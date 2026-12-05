@@ -20,7 +20,7 @@ from brindle.service.dto import ChatMessageDTO
 
 
 @pytest.mark.parametrize("scenario", [
-    "stopped",
+    pytest.param("stopped", marks=pytest.mark.variant("Continue must resend the unanswered prompt from a stopped turn")),
     pytest.param("double-continue", marks=pytest.mark.variant("Continue again while the resent prompt is in flight")),
     pytest.param("new-message", marks=pytest.mark.variant("A new chat message arrives as the pane opens")),
     pytest.param("drained-message", marks=pytest.mark.variant("A message drained into the failed request also needs delivery")),
@@ -242,8 +242,9 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
 
 
 @pytest.mark.parametrize("secret_case", [
-    "split-token",
-    "multiline-prefix",
+    pytest.param("split-token", marks=pytest.mark.variant("Stop must mask a secret split across streamed deltas")),
+    pytest.param("multiline-prefix",
+                 marks=pytest.mark.variant("Stop must mask the unfinished prefix of a multiline credential")),
     pytest.param("overlapping-values", marks=pytest.mark.variant("An incomplete value overlaps a complete secret")),
 ])
 def test_stop_keeps_partial_reply_in_transcript_and_next_request(tmp_path, monkeypatch, secret_case):
@@ -299,7 +300,12 @@ def test_stop_keeps_partial_reply_in_transcript_and_next_request(tmp_path, monke
     assert requests[1][-2] == {"role": "assistant", "content": history, "tool_calls": []}
 
 
-@pytest.mark.parametrize("committed", [False, True], ids=["torn-record", "committed-record"])
+@pytest.mark.parametrize("committed", [
+    pytest.param(False, id="torn-record",
+                 marks=pytest.mark.variant("Stop during a torn assistant write must retain the partial reply")),
+    pytest.param(True, id="committed-record",
+                 marks=pytest.mark.variant("Stop after the assistant write must not duplicate the committed reply")),
+])
 def test_stop_during_assistant_commit_reconciles_transcript_and_history(tmp_path, monkeypatch, committed):
     transcript = tmp_path / "native.jsonl"
     text = "Here is what I found."

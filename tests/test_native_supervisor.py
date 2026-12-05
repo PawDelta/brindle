@@ -119,36 +119,35 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch)
     assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
 
 
+@pytest.mark.variant("bug 8: notices and worker mail must retain their sender in the drawn session")
 def test_lead_notice_records_sender(db, root, monkeypatch):
     """Bug 8: a lead's turn_start names who sent a notice or a worker's mail,
     so the drawn view doesn't draw it as the person's; the person's has none."""
-    from test_native_loop import FakeEndpoint, openai_reply
+    from test_native_cloud import FakeOpener, as_json
+    from test_native_loop import openai_reply
 
     monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     monkeypatch.setattr(supervisor, "SupervisorTools", lambda *a, **kw: _NoTools())
     monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: None)
     db.add_agent(Agent("w1", root.id, "developer", "native", None, "assign", "done", "@1", None, time.time()))
-    ep = FakeEndpoint()
-    try:
-        supervisor.record_choice(db, "boss", replace(
-            load_profile("supervisor"), provider="native", api="openai", base_url=f"{ep.base_url}/v1",
-            model="tiny", api_key_env=None))
-        # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
-        for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
-                      lambda: db.enqueue("boss", "w1 reported.", "w1"),            # a worker's mail
-                      lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
-            ep.replies = [openai_reply("ok")]
-            queue()
-            assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
-    finally:
-        ep.close()
+    opener = FakeOpener(*(as_json(openai_reply("ok")) for _ in range(3)))
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    supervisor.record_choice(db, "boss", replace(
+        load_profile("supervisor"), provider="native", api="openai", base_url="https://model.example/v1",
+        model="tiny", api_key_env=None))
+    # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
+    for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
+                  lambda: db.enqueue("boss", "w1 reported.", "w1"),            # a worker's mail
+                  lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
+        queue()
+        assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
 
     lines = open(db.get_agent("boss").transcript_path, encoding="utf-8").read().splitlines()
     starts = [e for e in map(json.loads, lines) if e["type"] == "turn_start"]
     assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", None]
     # What the model reads still carries the delivery line, unchanged.
-    assert [r["messages"][-1]["content"] for r in ep.requests] == [
+    assert [json.loads(r.data)["messages"][-1]["content"] for r in opener.requests] == [
         f"{supervisor._lead(supervisor._sender(db, s))}\n{body}" for s, body in
         [(None, "Started worker w1."), ("w1", "w1 reported."), (supervisor.PERSON_SENDER, "How is it going?")]]
 
@@ -178,14 +177,7 @@ def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch
     assert supervisor.end_turn(db, "boss") == "keep going"        # a later turn can nudge again
 
 
-def test_system_prompt_is_the_supervisors_not_the_workers():
-    prompt = supervisor.system_prompt("You lead this session.")
-    assert prompt.startswith("You lead this session.")
-    assert supervisor.NATIVE_SUPERVISOR_NOTE and supervisor.NATIVE_SUPERVISOR_NOTE in prompt
-    assert DELIVERY_NOTE in prompt
-    assert runner.NATIVE_NOTE not in prompt
-
-
+@pytest.mark.variant("allowing supervisor tools must not loosen permission checks for other tools")
 def test_supervisor_may_call_every_brindle_tool_but_not_everything():
     perms = supervisor.supervisor_permissions(None, ["Bash(git status:*)"], ["assign", "merge_workspace"])
     assert perms.decide("assign", {"task": "x"}) == "allow"
@@ -444,12 +436,14 @@ def test_new_session_goal_is_the_persons(db, repo, monkeypatch):
     assert model_inputs == [f"{supervisor._lead(None)}\n{goal}"]
 
 
+@pytest.mark.variant("the real assign must reach the supervisor loop and the turn-end nudge must start a new turn")
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
     """End to end: a scripted endpoint drives run_supervisor. The person's
     message becomes a turn that calls brindle's assign over MCP; turn end's
     nudge becomes the next turn."""
     from brindle import mcp_server
-    from test_native_loop import FakeEndpoint, openai_reply
+    from test_native_cloud import FakeOpener, as_json
+    from test_native_loop import openai_reply
 
     monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
@@ -457,21 +451,25 @@ def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeyp
     monkeypatch.setattr(agents, "_launch", lambda db, agent, ws, **kw: None)   # the worker's CLI isn't started
     nudges = iter([{"decision": "block", "reason": "Keep going on the goal."}])
     monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: next(nudges, None))
-    ep = FakeEndpoint()
-    try:
-        supervisor.record_choice(db, "boss", replace(
-            load_profile("supervisor"), provider="native", api="openai", base_url=f"{ep.base_url}/v1",
-            model="tiny", api_key_env=None))
-        ep.replies = [openai_reply(calls=[("c1", "assign", {"task": "Build the settings page"})]),
-                      openai_reply("Assigned it."),
-                      openai_reply("Still on it.")]
-        supervisor.queue_person_message(db, "boss", "Add a settings page.")
-        assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
-    finally:
-        ep.close()
+    opener = FakeOpener(
+        as_json(openai_reply(calls=[("c1", "assign", {"task": "Build the settings page"})])),
+        as_json(openai_reply("Assigned it.")),
+        as_json(openai_reply("Still on it.")),
+    )
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    profile = load_profile("supervisor")
+    supervisor.record_choice(db, "boss", replace(
+        profile, provider="native", api="openai", base_url="https://model.example/v1",
+        model="tiny", api_key_env=None))
+    supervisor.queue_person_message(db, "boss", "Add a settings page.")
+    assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
 
-    first, after_assign, nudged = ep.requests
-    assert supervisor.NATIVE_SUPERVISOR_NOTE in first["messages"][0]["content"]
+    first, after_assign, nudged = (json.loads(request.data) for request in opener.requests)
+    prompt = first["messages"][0]["content"]
+    assert prompt.startswith(profile.prompt)
+    assert supervisor.NATIVE_SUPERVISOR_NOTE in prompt
+    assert DELIVERY_NOTE in prompt
+    assert runner.NATIVE_NOTE not in prompt
     assert {"assign", "set_goal", "Read"} <= {t["function"]["name"] for t in first["tools"]}
     assert first["messages"][-1]["content"].endswith("Add a settings page.")
     [worker] = [a for a in db.list_agents() if a.id != "boss"]

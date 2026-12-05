@@ -181,6 +181,7 @@ def test_full_model_ids_resolve_to_their_model(model, provider, display):
     assert model_names.model_name(model, provider).display == display
 
 
+@pytest.mark.variant("a hosted native session needs its concrete model label before a reply supplies one")
 def test_hosted_native_agent_shows_its_profile_model_before_any_reply(db, repo, monkeypatch):
     from brindle import config, view, workspaces
     from brindle.db import Agent

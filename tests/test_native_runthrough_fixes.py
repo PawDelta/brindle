@@ -15,9 +15,11 @@ SECRET = "fixture-credential-that-the-provider-echoed"
 
 
 @pytest.mark.parametrize(("api", "status", "source"), [
-    ("bedrock", None, "aws"),
-    ("vertex", 400, "google"),
-    ("openai", 401, "key"),
+    pytest.param("bedrock", None, "aws", marks=pytest.mark.variant("missing AWS credentials need local recovery before sending")),
+    pytest.param("vertex", 400, "google",
+                 marks=pytest.mark.variant("an ADC refresh failure needs Google sign-in without echoing its credential")),
+    pytest.param("openai", 401, "key",
+                 marks=pytest.mark.variant("a rejected API key must be identified by name and masked in the transcript")),
     pytest.param("anthropic", 403, "key", marks=pytest.mark.variant("a forbidden response also needs new credentials")),
 ])
 def test_runner_records_credential_failure_without_secrets(db, tmp_path, monkeypatch, capsys, api, status, source):
@@ -62,6 +64,7 @@ def test_runner_records_credential_failure_without_secrets(db, tmp_path, monkeyp
     assert len(requests) == (0 if api == "bedrock" else 1)
 
 
+@pytest.mark.variant("a Gemini reply on Vertex was missing its list-price estimate in the session view")
 def test_vertex_gemini_usage_gets_a_cost(db, tmp_path, monkeypatch):
     from brindle import config
 

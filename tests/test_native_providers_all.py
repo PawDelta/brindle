@@ -52,6 +52,7 @@ def test_resolves_provider_without_a_catalog_url(provider_table, provider, base_
     assert (resolved.base_url, resolved.api, resolved.api_key_env) == (base_url, "openai", key_env)
 
 
+@pytest.mark.variant("a configured Gemini key alias must work with Google's catalog URL lacking the OpenAI suffix")
 def test_google_uses_configured_key_and_compatible_url(provider_table, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fixture-key")
     provider_table("google", "gemini-example", ["GOOGLE_GENERATIVE_AI_API_KEY"],
@@ -68,7 +69,11 @@ def test_azure_reports_missing_resource(provider_table, monkeypatch):
         catalog.resolve("azure/gpt-4o")
 
 
-@pytest.mark.parametrize("cold_cache", [False, True], ids=["private-deployment", "cold-cache"])
+@pytest.mark.parametrize("cold_cache", [
+    pytest.param(False, id="private-deployment"),
+    pytest.param(True, id="cold-cache",
+                 marks=pytest.mark.variant("a private deployment with an explicit key must not require a catalog fetch")),
+])
 def test_explicit_azure_deployment_works_without_catalog_entry(tmp_path, monkeypatch, provider_table, cold_cache):
     monkeypatch.setenv("TEAM_AZURE_KEY", "fixture-key")
     provider_table("azure", "gpt-4o", ["AZURE_RESOURCE_NAME", "AZURE_API_KEY"], npm="@ai-sdk/azure")
@@ -89,9 +94,10 @@ def test_explicit_azure_deployment_works_without_catalog_entry(tmp_path, monkeyp
 
 @pytest.mark.parametrize("model,version,limit_field,cold_cache,explicit", [
     ("gpt-4o", "2024-06-01", "max_tokens", False, False),
-    ("o3", "2025-04-01-preview", "max_completion_tokens", False, False),
-    ("o3", "2025-04-01-preview", "max_completion_tokens", True, False),
-    pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, True, id="explicit-cold-o3"),
+    pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, False,
+                 marks=pytest.mark.variant("a cold catalog must still resolve an inferred Azure reasoning route")),
+    pytest.param("o3", "2025-04-01-preview", "max_completion_tokens", True, True, id="explicit-cold-o3",
+                 marks=pytest.mark.variant("an explicit Azure reasoning route needs the reasoning limit without fetching the catalog")),
 ])
 def test_azure_deployment_request(
         tmp_path, monkeypatch, provider_table, model, version, limit_field, cold_cache, explicit):

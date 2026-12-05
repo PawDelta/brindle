@@ -110,12 +110,16 @@ def test_cost_rank_comes_from_real_prices(repo):
 
 @pytest.mark.parametrize("api, model, region, base_url, label, factor", [
     ("bedrock", "us.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.1),
-    ("bedrock", "global.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None, "Bedrock us-east-1", 1.0),
-    ("vertex", "claude-opus-4-1@20250805", "us-east5", None, "Vertex us-east5", 1.0),
+    pytest.param("bedrock", "global.anthropic.claude-sonnet-5-5-20261001-v1:0", "us-east-1", None,
+                 "Bedrock us-east-1", 1.0,
+                 marks=pytest.mark.variant("a global Bedrock inference profile must not incur the geographic surcharge")),
+    pytest.param("vertex", "claude-opus-4-1@20250805", "us-east5", None, "Vertex us-east5", 1.0,
+                 marks=pytest.mark.variant("a dated Vertex snapshot must price as its underlying model")),
     ("openai", "qwen3-coder:30b", None, "http://localhost:11434/v1", "Ollama", None),
     ("azure", "mystery-model", None, "https://acme.openai.azure.com/openai/v1", "Azure OpenAI", None),
     # A custom server serving a known model id bills its own prices: none is guessed from the catalog.
-    ("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1/localhost", "llm.acme.internal", None),
+    pytest.param("openai", "claude-sonnet-5-5", None, "https://llm.acme.internal/v1/localhost", "llm.acme.internal", None,
+                 marks=pytest.mark.variant("a custom server must not inherit list prices for a known model ID")),
 ])
 def test_route_estimate_prices_a_model_on_its_route(api, model, region, base_url, label, factor):
     from brindle.native import route

@@ -21,8 +21,10 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
     ("idle", "n1", False),
     # Stale rows after a tmux restart: the pane id now belongs to another agent, or to an untagged
     # shell no row names. Only the pane's own tag vouches for it, never the DB's word alone.
-    ("processing", "n2", False),
-    ("processing", None, False),
+    pytest.param("processing", "n2", False,
+                 marks=pytest.mark.variant("a reused pane ID belonging to another agent must not receive Ctrl-C")),
+    pytest.param("processing", None, False,
+                 marks=pytest.mark.variant("a reused pane ID without an owner tag must not receive Ctrl-C")),
 ])
 def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monkeypatch, status, tag, sent):
     monkeypatch.setattr(tmux, "current_server", lambda: None)    # before the rows: add_agent records it
@@ -41,10 +43,8 @@ def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monk
     assert keys == ([("%3", "C-c")] if sent else [])
 
 
-@pytest.mark.parametrize("taken, stopped", [(False, True), (True, False)])
-def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_path, taken, stopped):
-    # The pane is n1's when the route looks; with ``taken`` it stops being n1's (another agent's tag)
-    # between that look and the send: tmux's own check then sends nothing, and the route says so.
+@pytest.mark.variant("a pane changing owners between the route check and send must report stopped=false")
+def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_path):
     tmux.ensure_session("s", str(tmp_path), {})
     pane = tmux.new_window("s", "w", str(tmp_path), ["cat"], {}, tag=(tmux.AGENT_TAG, "n1"))
     db.add_workspace(Workspace("ws", str(tmp_path), "ws", "worktree", "ws", "main", str(tmp_path), None, "ws", 1))
@@ -53,14 +53,18 @@ def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_p
 
     def look_then_lose(*a, **kw):
         snapshot = look(*a, **kw)
-        if taken:
-            tmux.set_pane_tag(pane, tmux.AGENT_TAG, "n2")
+        tmux.set_pane_tag(pane, tmux.AGENT_TAG, "n2")
         return snapshot
 
-    monkeypatch.setattr(tmux, "list_panes", look_then_lose)
     with TestClient(build_app(TOKEN)) as client:
-        got = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
-    assert got.status_code == 200 and got.json()["stopped"] is stopped
+        with monkeypatch.context() as race:
+            race.setattr(tmux, "list_panes", look_then_lose)
+            refused = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert refused.status_code == 200 and refused.json()["stopped"] is False
+
+        tmux.set_pane_tag(pane, tmux.AGENT_TAG, "n1")
+        stopped = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert stopped.status_code == 200 and stopped.json()["stopped"] is True
 
 
 def test_runner_takes_one_ctrl_c_per_turn_and_none_between_turns():
