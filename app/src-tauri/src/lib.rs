@@ -290,7 +290,9 @@ fn run_app() {
         #[cfg(target_os = "macos")]
         Some(instance::AFTER_EXIT_FLAG) => {
             if let Some(pid) = std::env::args().nth(2).and_then(|pid| pid.parse().ok()) {
+                startup::mark("instance_wait_started");
                 instance::wait_for_exit(pid);
+                startup::mark("instance_wait_finished");
             }
         }
         _ => {}
@@ -298,13 +300,17 @@ fn run_app() {
     // One brindle at a time: a second launch brings the running one to the front and ends here.
     let exe = std::env::current_exe().ok();
     let home = daemon::brindle_home();
-    let _place = match instance::take_place(&home, exe.as_deref()) {
+    startup::mark("instance_claim_started");
+    let place = instance::take_place(&home, exe.as_deref());
+    startup::mark("instance_claim_finished");
+    let _place = match place {
         instance::Place::Ours(claim) => claim,
         instance::Place::Taken => return,
     };
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     startup::hold_room(&home);
     let context = context();
+    startup::mark("tauri_context_created");
     // The visual sandbox tells the main webview what visuals say and do; its
     // app handle exists only once the app is built (setup fills it).
     let visuals_app: std::sync::Arc<std::sync::OnceLock<AppHandle>> = Default::default();
@@ -338,9 +344,14 @@ fn run_app() {
         // that died and came back): the streams the last page opened go with it.
         .on_page_load(|webview, payload| {
             // Only the app's page: a visual's child webview loads its own.
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                webview.state::<daemon::Engine>().close_all_streams();
-                webview.state::<pty_view::PtyViews>().close_all();
+            if webview.label() != "main" { return; }
+            match payload.event() {
+                tauri::webview::PageLoadEvent::Started => {
+                    startup::mark("page_load_started");
+                    webview.state::<daemon::Engine>().close_all_streams();
+                    webview.state::<pty_view::PtyViews>().close_all();
+                }
+                tauri::webview::PageLoadEvent::Finished => startup::mark("page_load_finished"),
             }
         });
     // A visual's page comes from the daemon's revision route, with the shell's token.
@@ -348,9 +359,10 @@ fn run_app() {
         let (status, body) = app.state::<daemon::Engine>().get(&visual.daemon_route())?;
         Ok(visual_scheme::Upstream { status, body: body.into_bytes() })
     });
-    let app = builder
+    let builder = builder
         .invoke_handler(invoke_handler())
         .setup(move |app| {
+            startup::mark("tauri_setup_started");
             // The single-instance plugin has accepted this launch before setup.
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             startup::hold_room(&home);
@@ -386,10 +398,12 @@ fn run_app() {
                 deep_links::register(app);
                 deep_links::from_args(app.handle(), std::env::args());
             }
+            startup::mark("tauri_setup_finished");
             Ok(())
-        })
-        .build(context)
-        .expect("error while building the brindle app");
+        });
+    startup::mark("tauri_build_started");
+    let app = builder.build(context).expect("error while building the brindle app");
+    startup::mark("tauri_build_finished");
     #[cfg(target_os = "macos")]
     let deep_link_listener = deep_links::macos::listen(app.handle());
     app.run(move |app, event| {

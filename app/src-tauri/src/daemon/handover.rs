@@ -88,7 +88,10 @@ fn restart_reply(info: &DaemonInfo) -> io::Result<super::Reply> {
 }
 
 fn request_restart(info: &DaemonInfo) -> Result<Restart, String> {
-    match restart_reply(info) {
+    crate::startup::mark("engine_swap_restart_started");
+    let reply = restart_reply(info);
+    crate::startup::mark("engine_swap_restart_finished");
+    match reply {
         Ok(reply) if reply.status == 202 => Ok(Restart::Accepted),
         Ok(reply) if reply.status == 404 => Ok(Restart::Unsupported),
         Ok(reply) if reply.status == 401 => Ok(Restart::Pending),
@@ -194,6 +197,7 @@ fn replace_with(
         match fs::read_to_string(home.join("daemon.json")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Cleanup removes this record after closing the old sockets and pausing sessions.
+                crate::startup::mark("engine_swap_old_record_removed");
                 crate::startup::mark("engine_swap");
                 let new = start()?;
                 if new.token != previous.token && new.install_stamp == Some(expected) { return Ok(new); }
@@ -203,9 +207,13 @@ fn replace_with(
             Ok(text) => {
                 let current = parse_info(&text)?;
                 if current.token != previous.token {
-                    if current.install_stamp == Some(expected) && !pausing(home, current.pid) && Conn::open(&current).is_ok() {
-                        crate::startup::mark("engine_swap");
-                        return Ok(current);
+                    if current.install_stamp == Some(expected) {
+                        crate::startup::mark("engine_swap_replacement_published");
+                        if !pausing(home, current.pid) && Conn::open(&current).is_ok() {
+                            crate::startup::mark("engine_swap_replacement_connected");
+                            crate::startup::mark("engine_swap");
+                            return Ok(current);
+                        }
                     }
                 } else if !asked && !pausing(home, current.pid) {
                     match request(&current)? {
