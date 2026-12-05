@@ -5,12 +5,12 @@
 // answer's tokens (L07w12) in xterm.js's buffer and in psmux's capture: each once, and no row
 // holding a piece of one (a word tail left by a cut row).
 //
-// Usage: node replay_scrollback.mjs <recording.jsonl>, run from a folder where
+// Usage: node replay_scrollback.mjs <recording.jsonl> [folder], run from (or naming) a folder where
 // `npm install @xterm/headless@6 @xterm/addon-unicode11` has been run (neither is the app's).
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire(`${process.cwd()}/`);
+const require = createRequire(`${process.argv[3] ?? process.cwd()}/`);   // [modules folder]
 const { Terminal } = require("@xterm/headless");
 const { Unicode11Addon } = require("@xterm/addon-unicode11");
 

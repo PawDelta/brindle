@@ -61,14 +61,19 @@ DRAG_STEP = 0.02
 DRAG_COLUMNS = 1
 
 
-WIDEN = False   # `widen` / `native widen`: narrow at once, settle, then wider at once (no drag)
+# `widen` / `native-widen`: narrow at once, settle, then wider at once (no drag). `widen-narrow` /
+# `native-widen-narrow`: the answer comes while the pane is narrow, then wider at once, twice.
+WIDEN = ""
+NARROW = (50, 30)
 
 
 def drag_plan() -> list[tuple[str, list[tuple[int, int]]]]:
     """Each stretch of resizes and the mark after it."""
     rows = SIZE[1]
+    if WIDEN == "narrow":
+        return [("widened", [(100, rows)]), ("wider still", [(150, rows)])]
     if WIDEN:
-        return [("narrow", [(50, rows)]), ("widened", [SIZE]), ("wider still", [(150, rows)])]
+        return [("narrow", [NARROW]), ("widened", [SIZE]), ("wider still", [(150, rows)])]
     drag = list(range(SIZE[0] - DRAG_COLUMNS, 59, -DRAG_COLUMNS))
     return [("narrower", [(c, rows) for c in drag]),
             ("wider", [(c, rows) for c in reversed(drag[:-1])] + [SIZE]),
@@ -256,10 +261,12 @@ def native(out: Path) -> int:
 
 
 def main() -> int:
-    global DRAG_STEP, DRAG_COLUMNS, LINES, WIDEN
+    global DRAG_STEP, DRAG_COLUMNS, LINES, WIDEN, SIZE
     out, mode = Path(sys.argv[1]), (sys.argv[2:] or ["flood"])[0]
-    if mode in ("widen", "native-widen"):
-        WIDEN, mode = True, {"widen": "drag", "native-widen": "native"}[mode]
+    if mode.removeprefix("native-").startswith("widen"):
+        WIDEN = "narrow" if mode.endswith("-narrow") else "wide"
+        SIZE = NARROW if WIDEN == "narrow" else SIZE
+        mode = "native" if mode.startswith("native-") else "drag"
     # The view's own account of each resize and redraw it looked for, beside the recording.
     view_log = logging.getLogger("brindle.daemon.pty_view")
     view_log.setLevel(logging.DEBUG)
