@@ -855,19 +855,28 @@ describe("App", () => {
     let roots: Record<string, "pending" | "released" | "failed" | "skipped"> = { sup1: "pending", sup2: "pending" };
     let finished: string[] = [];
     const meta = client.meta.bind(client);
-    vi.spyOn(client, "meta").mockImplementation(async () => ({
-      ...await meta(),
-      resuming,
-      recovered_at: resuming ? null : Date.now() / 1000,
-      recovery: resuming ? {
-        done: finished.length,
-        total: 2,
-        pending: Object.entries(roots).filter(([, state]) => state === "pending").map(([id]) => id),
-        roots: { ...roots },
-        finished: [...finished],
-      } : null,
-      recovery_sessions: ["sup1", "sup2"],
-    }));
+    let metaCalls = 0;
+    let rejectMeta = false;
+    let holdMeta: (() => void)[] | null = null;
+    vi.spyOn(client, "meta").mockImplementation(async () => {
+      metaCalls++;
+      if (rejectMeta) throw new Error("meta unavailable");
+      const answer = {
+        ...await meta(),
+        resuming,
+        recovered_at: resuming ? null : Date.now() / 1000,
+        recovery: resuming ? {
+          done: finished.length,
+          total: 2,
+          pending: Object.entries(roots).filter(([, state]) => state === "pending").map(([id]) => id),
+          roots: { ...roots },
+          finished: [...finished],
+        } : null,
+        recovery_sessions: ["sup1", "sup2"],
+      };
+      const held = holdMeta;
+      return held ? new Promise((ok) => held.push(() => ok(answer))) : answer;
+    });
     const readSnapshot = client.snapshot.bind(client);
     let holdSnapshot: (() => void)[] | null = null;
     vi.spyOn(client, "snapshot").mockImplementation(async () => {
@@ -949,7 +958,7 @@ describe("App", () => {
       expect(screen.getByTestId("terminal")).toBe(rootPane);
 
       // +14.50 s: w2 gets a fresh usable window while its session turn (sup2) is still open (sibling w2b still reconciling).
-      // w2 attaches immediately to its fresh target; sibling w2b stays returning and never attaches to its old target.
+      // First verify that a rejected meta request on an eligible snapshot does not spin in an unbounded request loop.
       fireEvent.click(treeAgent("w2"));
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
@@ -958,19 +967,34 @@ describe("App", () => {
         sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
         sup2Row("idle", newSup2Target), w2Row("idle", newW2Target), w2bRow("paused", oldW2bTarget),
       ];
+      rejectMeta = true;
+      const callsBeforeReject = metaCalls;
       act(() => daemon.publish("agent.status", { root_id: "sup2", agent_id: "w2", payload: { status: "idle" } }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
-      expect(screen.getByTestId("terminal").getAttribute("data-target")).toBe(newW2Target);
-      expect(attachedTargets.filter((t) => t === newW2Target)).toHaveLength(1);
-
-      // Sibling w2b still stays on returning even if an agent.status event arrives before a fresh snapshot confirms it.
-      fireEvent.click(treeAgent("w2b"));
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(metaCalls - callsBeforeReject).toBeGreaterThanOrEqual(1);
+      expect(metaCalls - callsBeforeReject).toBeLessThanOrEqual(2);
       expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
+      rejectMeta = false;
+
+      // Interleave a held meta verification response, a newer snapshot (w2b still paused on oldW2bTarget),
+      // and a status-only event mutating w2b to idle: w2 certifies on newW2Target, while w2b's old target must never certify.
+      const heldMetaReads: (() => void)[] = [];
+      holdMeta = heldMetaReads;
+      await act(async () => { await sync.refresh(); });
+      expect(heldMetaReads.length).toBeGreaterThan(0);
+      await act(async () => { await sync.refresh(); });
       const holdPreW2b: (() => void)[] = [];
       holdSnapshot = holdPreW2b;
       act(() => daemon.publish("agent.status", { root_id: "sup2", agent_id: "w2b", payload: { status: "idle" } }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+      holdMeta = null;
+      await act(async () => { heldMetaReads.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(100); });
+      expect(screen.getByTestId("terminal").getAttribute("data-target")).toBe(newW2Target);
+      expect(attachedTargets.filter((t) => t === newW2Target)).toHaveLength(1);
+
+      // Sibling w2b stayed paused in the unmutated snapshot and must remain returning despite the interleaved status-only event.
+      fireEvent.click(treeAgent("w2b"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
       expect(screen.queryByTestId("terminal")).toBeNull();
       expect(attachedTargets).not.toContain(oldW2bTarget);
