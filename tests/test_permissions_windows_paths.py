@@ -44,25 +44,30 @@ def _seeded(rule_id):
     return next(r for r in permissions.CREDENTIAL_DENIES if r.id == rule_id)
 
 
+def _bypass(rule, path, home=None, *, id):
+    """A row: one spelling of a denied file that got past the deny."""
+    return pytest.param(rule, path, home, id=id, marks=pytest.mark.variant(f"bypass: the {id} spelling of a path"))
+
+
 @pytest.mark.parametrize("rule, path, home", [
     pytest.param(Rule("read", "protected/**", "glob", "deny"), r"C:\repo\protected\x.py", None,
                  id="relative-glob-backslashes"),
-    pytest.param(Rule("read", r"C:\repo\Secret.txt", "exact", "deny"), r"c:\REPO\secret.TXT", None, id="case"),
-    pytest.param(Rule("read", "C:/repo/secrets/**", "glob", "deny"), r"C:\repo\secrets\k", None, id="mixed-slashes"),
-    pytest.param(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), r"\\?\C:\repo\protected\x.py", None,
-                 id="long-path-prefix"),
-    pytest.param(Rule("read", r"\\server\share\secret\*", "glob", "deny"), r"\\?\UNC\server\share\secret\x", None,
-                 id="long-unc-prefix"),
-    pytest.param(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), r"C:\repo\protected\x.py::$DATA", None,
-                 id="default-stream"),
-    pytest.param(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "C:\\repo\\protected\\x.py. ", None,
-                 id="trailing-dot-space"),
-    pytest.param(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "/c/repo/protected/x.py", None,
-                 id="git-bash-drive"),
-    pytest.param(Rule("read", "/secret", "prefix", "deny"), r"D:\secret\key", None, id="rooted-rule-any-drive"),
-    pytest.param(_seeded("d-ssh"), r"C:\Users\me\.ssh\id_rsa", None, id="ssh-under-userprofile"),
-    pytest.param(_seeded("d-aws"), r"D:\home\.aws\credentials", r"D:\home", id="aws-under-git-bash-home"),
-    pytest.param(_seeded("d-env"), r"C:\repo\.ENV", None, id="env-case"),
+    _bypass(Rule("read", r"C:\repo\Secret.txt", "exact", "deny"), r"c:\REPO\secret.TXT", id="case"),
+    _bypass(Rule("read", "C:/repo/secrets/**", "glob", "deny"), r"C:\repo\secrets\k", id="mixed-slashes"),
+    _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), r"\\?\C:\repo\protected\x.py",
+            id="long-path-prefix"),
+    _bypass(Rule("read", r"\\server\share\secret\*", "glob", "deny"), r"\\?\UNC\server\share\secret\x",
+            id="long-unc-prefix"),
+    _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), r"C:\repo\protected\x.py::$DATA",
+            id="default-stream"),
+    _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "C:\\repo\\protected\\x.py. ",
+            id="trailing-dot-space"),
+    _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "/c/repo/protected/x.py", id="git-bash-drive"),
+    _bypass(Rule("read", "/secret", "prefix", "deny"), r"D:\secret\key", id="rooted-rule-any-drive"),
+    _bypass(_seeded("d-ssh"), r"C:\Users\me\.ssh\id_rsa", id="ssh-under-userprofile"),
+    _bypass(_seeded("d-aws"), r"D:\home\.aws\credentials", r"D:\home", id="aws-under-git-bash-home"),
+    _bypass(_seeded("d-env"), r"C:\repo\.ENV", id="env-case"),
+    _bypass(_seeded("d-ssh"), r"\\localhost\c$\Users\me\.ssh\id_rsa", id="admin-share"),
 ])
 def test_a_deny_holds_on_every_windows_spelling(windows, rule, path, home):
     if home:
@@ -71,16 +76,22 @@ def test_a_deny_holds_on_every_windows_spelling(windows, rule, path, home):
 
 
 def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
-    """/c/x may be C:\\x or \\c\\x on the current drive: no path allow meets it."""
+    """/c/x may be C:\\x or \\c\\x on the current drive: no path allow meets it,
+    and a device path, which names no drive, is asked about whatever allows."""
     allow = Rule("read", "C:/repo/**", "glob", "allow")
     assert permissions.rule_matches(allow, _read(r"C:\repo\x.py"))
     assert not permissions.rule_matches(allow, _read("/c/repo/x.py"))
+    device = _read(r"\\?\GLOBALROOT\Device\HarddiskVolume3\Users\me\.ssh\id_rsa")
+    assert permissions.decide(device, rules=[Rule("read", "*", "glob", "allow")], unmatched="allow").decision == "ask"
 
 
 @pytest.mark.parametrize("command, prints", [
     pytest.param("cat /proc/self/environ", True, id="git-bash-proc"),
-    pytest.param("cat /root/.aws/credentials", True, id="git-bash-root-home"),
-    pytest.param("cat D:/home/.aws/credentials", True, id="under-home-not-userprofile"),
+    pytest.param("cat /root/.aws/credentials", True, id="git-bash-root-home",
+                 marks=pytest.mark.variant("bypass: Git Bash's own root home, not the current drive's")),
+    pytest.param("cat D:/home/.aws/credentials", True, id="under-home-not-userprofile",
+                 marks=pytest.mark.variant("bypass: a store under $HOME where %USERPROFILE% is elsewhere")),
+    pytest.param("cat '//127.0.0.1/c$/Users/me/.ssh/id_rsa'", True, id="admin-share"),
     pytest.param(r'grep -rln "~/.ssh\|~/.aws" docs', False, id="prose-no-windows-name-has-a-bar"),
 ])
 def test_credential_stores_in_windows_shell_words(windows, command, prints):
@@ -96,6 +107,13 @@ def test_an_unquoted_backslash_path_is_decided_as_both_commands(windows):
     for command in (r"cat C:\Users\me\.ssh\id_rsa", r"rm -rf C:\Users\me"):
         req = Request("claude", "bash", "Bash", r"C:\repo", r"C:\repo", r"C:\repo", command=command)
         assert permissions.decide(req).decision == "deny", command
+
+
+@pytest.mark.parametrize("command", ["rm -rf C:/Windows", pytest.param(
+    "rm -rf /c/Users/", marks=pytest.mark.variant("Git Bash's spelling of a drive must not escape the rule"))])
+def test_a_recursive_rm_of_a_drives_top_folder_is_destructive(windows, command):
+    """As rm -rf /usr is: a folder at a drive's top, as Windows or Git Bash spells it."""
+    assert permissions.destructive_rm(command)
 
 
 def test_scope_globs_on_windows_paths(windows):

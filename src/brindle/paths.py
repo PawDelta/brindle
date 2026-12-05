@@ -81,15 +81,31 @@ def match_key(path: str) -> str:
 
 
 def drive_form(path: str) -> str | None:
-    """On Windows, the drive path a POSIX-style spelling of one stands for:
+    """On Windows, the drive path another spelling of one may stand for:
     Git Bash's ``/c/x``, Cygwin's ``/cygdrive/c/x`` and WSL's ``/mnt/c/x``
-    are ``c:/x``. None for any other path, and anywhere but Windows."""
+    are ``c:/x``, and so is a drive's administrative share,
+    ``\\\\host\\c$\\x`` (this machine's C: when the host is this one). None
+    for any other path, and anywhere but Windows."""
     if not windows():
         return None
-    found = re.match(r"^[\\/]+(?:cygdrive[\\/]+|mnt[\\/]+)?([A-Za-z])(?=[\\/]|$)", path)
+    path = re.sub(r"^[\\/]{2}\?[\\/]unc[\\/]", "//", path, flags=re.IGNORECASE)
+    found = (re.match(r"^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/]+([A-Za-z])\$(?=[\\/]|$)", path)
+             or re.match(r"^[\\/]+(?:cygdrive[\\/]+|mnt[\\/]+)?([A-Za-z])(?=[\\/]|$)", path))
     if not found:
         return None
     return f"{found.group(1)}:/" + path[found.end():].lstrip("\\/")
+
+
+def placeable(path: str) -> bool:
+    """Whether brindle can tell which file ``path`` names. On Windows a
+    device path (``\\\\?\\GLOBALROOT\\...``, ``\\\\.\\PhysicalDrive0``) can't be
+    placed on a drive or share, so no rule about one can be checked; a
+    ``\\\\?\\`` or ``\\\\.\\`` prefix before a drive or ``UNC\\`` is only a
+    prefix. Elsewhere every path can."""
+    if not windows():
+        return True
+    device = re.match(r"^[\\/]{2}[?.][\\/](.*)", path)
+    return device is None or bool(re.match(r"[A-Za-z]:(?:[\\/]|$)|unc[\\/]", device.group(1), re.IGNORECASE))
 
 
 def _long(text: str) -> str:

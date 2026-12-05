@@ -3162,7 +3162,8 @@ def job_read_deny_paths(
     return tuple(seen), None
 
 
-_DRIVE_ROOT = re.compile(r"(?:[A-Za-z]:|/[A-Za-z])[\\/]*\*?")     # C:\ as Windows or Git Bash names it
+# C:\ as Windows or Git Bash names it, or a folder at its top (C:\Windows), as / and /usr are elsewhere.
+_DRIVE_ROOT = re.compile(r"(?:[A-Za-z]:|/[A-Za-z])[\\/]*\*?|(?:[A-Za-z]:|/[A-Za-z])[\\/]+[^\\/]+[\\/]?")
 
 
 def _slashed(path: str) -> str:
@@ -3223,6 +3224,8 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     # On Windows a POSIX absolute path (/proc/self/environ, /root/.aws) is Git Bash's own
     # (MSYS2 has /proc and its own root), not the current drive's: both are checked.
     spellings = {_slashed(full), *([_slashed(name)] if pathkeys.windows() and name.startswith("/") else [])}
+    # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).
+    spellings |= {_slashed(drive) for p in (name, full) if (drive := pathkeys.drive_form(p))}
     for path in spellings:
         if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
             return True
@@ -3806,6 +3809,9 @@ def _decide_as_written(req: Request, *, checks: list[str] | None, rules: list[Ru
                        unmatched: str | None, session: str | None, saved: list[SavedAction] | None,
                        spend: bool, groups: dict[str, dict] | None) -> Decision:
     """decide for ``req``'s command as it is written."""
+    if req.kind in PATH_KINDS and req.path and not pathkeys.placeable(req.path):
+        return Decision("ask", "brindle can't tell which file this device path names, so no rule about it "
+                               "can be checked; use a drive path (C:\\...)")
     if prints_credentials(req):
         if not prints_credentials(req, plain=True):
             return Decision("deny", "can't tell which file this reads, and it could be a credential store; "
