@@ -219,6 +219,19 @@ def test_a_duplicate_in_another_file_is_found_by_the_scoped_run_worth_committing
 
 
 @pytest.mark.variant("the module fallback: the covered function is a main() no test names")
+def test_on_windows_only_the_allowlisted_test_files_are_judged(tmp_path, monkeypatch):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_listed.py", "test_unlisted.py"):
+        (tests / name).write_text("from brindle import agents\ndef test_x(): agents.go()\n")
+    (tests / "windows_allowlist.txt").write_text("tests/test_listed.py\n")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    monkeypatch.setattr(gate, "_git", lambda *a, **kw: "tests/test_listed.py\ntests/test_unlisted.py\n")
+    monkeypatch.setattr(gate.windows_allowlist, "WINDOWS", True)
+    assert gate.changed_test_files("base") == ["tests/test_listed.py"]
+    assert gate.related_test_files({"go"}, {"agents"}, set(), tests) == ["tests/test_listed.py"]
+
+
 def test_related_tests_fall_back_to_the_module_worth_committing(tmp_path):
     tests = tmp_path / "tests"
     tests.mkdir()

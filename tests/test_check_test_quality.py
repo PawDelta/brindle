@@ -221,6 +221,16 @@ def test_suite_size_alone_no_longer_fails_worth_committing(tmp_path, monkeypatch
     assert "collection failed" in capsys.readouterr().out
 
 
+def test_on_windows_only_the_allowlisted_test_files_are_judged(tmp_path, monkeypatch):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_quality_listed.py").write_text("def test_runs(): pass\n")
+    (tests / "test_quality_unlisted.py").write_text("import module_windows_lacks\n")
+    (tests / "windows_allowlist.txt").write_text("tests/test_quality_listed.py\n")
+    monkeypatch.setattr(quality.windows_allowlist, "WINDOWS", True)
+    assert quality.main(["--root", str(tmp_path), "--strict"]) == 0
+
+
 def test_invalid_baselines_fail_closed(tmp_path, capsys):
     path = tmp_path / "baseline.json"
     for data in [{"version": 2, "violations": {}}, {"version": 1, "violations": {"sleep:x": -1}},
