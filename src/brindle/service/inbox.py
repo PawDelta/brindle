@@ -342,6 +342,10 @@ def permission_dismiss_key(agent_id: str, request_id: str) -> str:
     return json.dumps(["permission", agent_id, request_id])
 
 
+def withdrawn_plan_changes_key(owner: str, doc_id: int | str | None) -> str:
+    return json.dumps(["withdrawn_plan_changes", owner, doc_id])
+
+
 def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
@@ -732,8 +736,11 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
         " LEFT JOIN plan_threads t ON t.id=link.local_id"
         " WHERE s.doc_id=? AND s.owner=?", (item.thread_id, item.doc, owner)).fetchone()
     if row is None:
-        return db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=? AND owner=?",
-                               (item.doc, owner)).fetchone() is not None
+        # The Library can acknowledge the unshare before the feed refreshes.
+        return db.conn.execute(
+            "SELECT 1 FROM inbox_dismissed WHERE key=?"
+            " UNION ALL SELECT 1 FROM plan_unshares WHERE doc_id=? AND owner=?",
+            (withdrawn_plan_changes_key(owner, item.doc), item.doc, owner)).fetchone() is not None
     if identity_lock.locked_by(row["root_id"]):
         return False
     if row["state"] not in plans.HOLDING or row["dismissed_at"] is not None or row["session_status"] == "done":

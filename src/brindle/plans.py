@@ -1702,6 +1702,11 @@ def cancel(db: DB, plan_id: str, rev: Any, *, person: bool, caller: Agent | None
             notice = "Your held approval was withdrawn because the plan was cancelled."
             if withdraw_signoffs(c, p["id"], notice):
                 c.execute("UPDATE plans SET approval_notice=? WHERE id=?", (notice, p["id"]))
+            if row["doc_id"] is not None:
+                from brindle.service.inbox import withdrawn_plan_changes_key
+
+                c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
+                          (withdrawn_plan_changes_key(row["owner"], row["doc_id"]),))
             shared_docs.drop_share(c, row)
         queued = _queue_message(c, root, _cancelled_message(p, held, person))
     bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)

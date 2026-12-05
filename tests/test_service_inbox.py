@@ -382,6 +382,34 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     )
 
 
+@pytest.mark.parametrize("account, visible", [
+    pytest.param("owner", False, id="withdrawal-survives-unshare"),
+    pytest.param("other-account", True, id="same-doc-different-account", marks=pytest.mark.variant(
+        "a withdrawal must not suppress another account's card for the same document")),
+])
+def test_withdrawn_plan_notification_clears_after_unshare(db, monkeypatch, inbox_plan, account, visible):
+    from brindle import inbox_team, plans
+    from brindle.pro import shared_docs
+
+    root, _, plan_id = inbox_plan
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
+    monkeypatch.setattr(inbox, "_my_sub", lambda: account)
+    monkeypatch.setitem(inbox_team._seen, account, inbox_team._rows({"items": [{
+        "kind": inbox_team.CHANGES, "doc_id": "doc", "item_key": "doc:10", "thread_id": 10,
+    }]}))
+
+    def change_docs():
+        return {i.doc for i in inbox.items(db, None, snapshot_rows=[]) if i.kind == inbox_team.CHANGES}
+
+    assert change_docs() == {"doc"}
+    plans.cancel(db, plan_id, 1, person=False, caller=root)
+    monkeypatch.setattr(shared_docs, "_unshare", lambda *args: None)
+    shared_docs._send_unshares(db, "owner", None, None)
+    assert not db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id='doc'").fetchone()
+    assert change_docs() == ({"doc"} if visible else set())
+
+
 def test_plan_notification_clears_legacy_dismissal_on_same_title_revision(db, inbox_plan):
     from brindle import plans
     from brindle.approval_sources import PERSON_IN_APP
