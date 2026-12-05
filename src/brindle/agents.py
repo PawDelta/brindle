@@ -444,7 +444,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = load_profile(agent.profile, ws.repo_root).env
+            profile_env = _load_agent_profile(agent, ws.repo_root).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -924,15 +924,21 @@ def _pause_when_done(agent_id: str, argv: list[str]) -> list[str]:
     return ["/bin/sh", "-c", script, "brindle-agent", *argv]
 
 
+def _load_agent_profile(agent: Agent, repo_root: str | None):
+    from brindle.profiles import compose
+
+    return compose(agent.agent, agent.profile, repo_root) if agent.agent else load_profile(agent.profile, repo_root)
+
+
 def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     """``agent``'s profile with its guardrails as they apply (cleared, with a
     warning, without the Pro feature: see guardrails.effective); None when
-    it can't be loaded. ``load``: what loads it (default load_profile)."""
+    it can't be loaded. ``load`` overrides profile resolution."""
     from brindle import guardrails
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else load_profile(agent.profile, ws.repo_root if ws else None))
+        return guardrails.effective(load() if load else _load_agent_profile(agent, ws.repo_root if ws else None))
     except (KeyError, ProfileError):
         return None
 
@@ -1051,11 +1057,9 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.config import load_repo_config
 
     from brindle import guardrails
-    from brindle.profiles import compose, load_rule_packs, rules_prompt
+    from brindle.profiles import load_rule_packs, rules_prompt
 
-    profile = (compose(agent.agent, agent.profile, ws.repo_root) if agent.agent
-               else load_profile(agent.profile, ws.repo_root))
-    profile = guardrails.effective(profile)
+    profile = guardrails.effective(_load_agent_profile(agent, ws.repo_root))
     if agent.mode == "doc_question":
         return replace(profile, provider=agent.provider, permission_mode="plan", headless=False,
                        strict_mcp=True, add_dirs=[], read_dirs=[], allowed_tools=[],

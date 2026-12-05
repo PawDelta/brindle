@@ -61,7 +61,9 @@ describe("the Inbox queue", () => {
       return client;
     });
 
-    const card = within(await opened("setup")).getByTestId("preflight");
+    const setup = within(await opened("setup"));
+    expect(setup.queryByTestId("row-done")).toBeNull();
+    const card = setup.getByTestId("preflight");
     fireEvent.click(within(card).getByRole("checkbox"));
     await waitFor(() => expect(row("setup")).toBeNull());
     expect((await client.preflight("claude")).ok).toBe(true);

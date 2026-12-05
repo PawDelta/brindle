@@ -1754,31 +1754,44 @@ def _consent_holds(db: DB, t: Task) -> bool:
                                 or not providers.claude_onboarded())
 
 
+@contextlib.contextmanager
+def worker_consent_environment(db: DB, task: Task, caller_ws: Workspace, item: dict) -> Iterator[dict[str, str]]:
+    """Rebuild the held worker's current launch identity from its queued task."""
+    from brindle import identity_lock, provider_homes
+    from brindle.profiles import ProfileError
+
+    profile_name = item["action"]["body"].get("profile", task.profile)
+    provider = item["provider"]
+    ws = agents.delegation_workspace(db, caller_ws, bool(task.isolate), _queued_branch(task, task.profile)) or caller_ws
+    identity_lock.ensure_workspace(db, caller_ws)
+    identity_lock.ensure_workspace(db, ws)
+    home = provider_homes.decide(provider)
+    mode = "handoff_detached" if task.mode == "handoff" else task.mode
+    candidate = Agent("preflight", ws.id, profile_name, provider, task.caller_id, mode, "starting", "",
+                      None, 0.0, config_home=home, agent=task_agent(db, task.id), weight=task.weight)
+    with provider_homes.using(provider, home):
+        try:
+            profile = agents._profile_for(db, candidate, ws)
+        except (KeyError, ProfileError) as e:
+            raise agents.AgentError("The held worker's profile is unavailable") from e
+        if profile.provider != provider:
+            raise agents.AgentError("The held worker's provider has changed")
+        env, _, _ = agents.launch_identity(candidate, ws, profile)
+        yield env
+
+
 def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
     """An approval can reach Claude Code before the worker saves its hold.
     Recheck its identity before admitting it through the normal queue."""
-    from brindle import preflight, provider_homes
-    from brindle.profiles import compose
+    from brindle import preflight
 
     if t.waiting != CLAUDE_CONSENT_WAIT or t.state != "pending":
         return
     row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
     if row is None or (item := json.loads(row["item"]))["id"] != preflight.CLAUDE_API_KEY:
         return
-    profile_name = item["action"]["body"]["profile"]
-    provider = item["provider"]
     try:
-        ws = agents.delegation_workspace(db, caller_ws, bool(t.isolate), _queued_branch(t, profile_name)) or caller_ws
-        agent_name = task_agent(db, t.id)
-        home = provider_homes.decide(provider)
-        candidate = Agent("preflight", ws.id, profile_name, provider, t.caller_id, t.mode, "starting", "",
-                          None, 0.0, config_home=home, agent=agent_name)
-        load = (lambda: compose(agent_name, profile_name, ws.repo_root)) if agent_name else None
-        with provider_homes.using(provider, home):
-            profile = agents._guarded_profile(candidate, ws, load=load)
-            if profile is None:
-                return
-            env, _, _ = agents.launch_identity(candidate, ws, profile)
+        with worker_consent_environment(db, t, caller_ws, item) as env:
             if preflight.claude_api_key_consent(env) is not None:
                 return
     except (agents.AgentError, git.GitError, OSError):
@@ -1790,21 +1803,22 @@ def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
         bus.publish(db, "inbox.changed", repo_root=t.repo_root, task_id=t.id)
 
 
-def worker_consents(db: DB, repo_root: str | None = None):
+def worker_consents(db: DB, repo_root: str | None = None, *, task_id: str | None = None):
     """The preflight actions of workers still queued for consent."""
     return db.conn.execute(
         "SELECT t.id, t.caller_id, c.item FROM task_worker_consents c JOIN tasks t ON t.id=c.task_id "
-        "WHERE t.state IN ('pending', 'held') AND (? IS NULL OR t.repo_root=?) ORDER BY t.created_at",
-        (repo_root, repo_root),
+        "WHERE t.state IN ('pending', 'held') AND (? IS NULL OR t.repo_root=?) "
+        "AND (? IS NULL OR t.id=?) ORDER BY t.created_at",
+        (repo_root, repo_root, task_id, task_id),
     ).fetchall()
 
 
-def release_worker_consents(db: DB, item_id: str, key: str | None,
-                            *, stale_launch: dict[str, str | None] | None = None) -> list[str]:
+def release_worker_consents(db: DB, item_id: str, key: str | None, *, task_id: str | None = None,
+                            stale_launch: dict[str, str | None] | None = None) -> list[str]:
     """Release the matching cards after recording consent. A stale key
     action may request a fresh preflight for its own launch only."""
     matching = []
-    for row in worker_consents(db):
+    for row in worker_consents(db, task_id=task_id):
         item = json.loads(row["item"])
         body = item["action"]["body"]
         if item["id"] != item_id or body.get("key") != key:

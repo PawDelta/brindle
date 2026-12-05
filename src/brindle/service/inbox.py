@@ -181,6 +181,7 @@ def _worker_consents(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
             continue
         root = autopilot.root_of(db, row["caller_id"]) if row["caller_id"] else None
         key = (root, json.dumps(item["action"]["body"], sort_keys=True))
+        item["action"]["body"]["task_id"] = row["id"]
         out[key] = InboxItemDTO(kind="setup", reason=item["title"], root_id=root, preflight=item)
     return list(out.values())
 
@@ -387,6 +388,10 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _requires_consent(item: InboxItemDTO) -> bool:
+    return item.preflight is not None and item.preflight.kind == "consent"
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification only; never answer its underlying request.
 
@@ -397,6 +402,8 @@ def dismiss_item(db: DB, value: dict) -> dict:
         item = InboxItemDTO.model_validate(value)
     except ValueError as e:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
+    if _requires_consent(item):
+        raise ServiceError("conflict", "This worker still needs consent", 409)
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
     if item.agent_id:
@@ -506,7 +513,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if _dismiss_key(i) not in hidden and (not i.agent_id
+    shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
     # A choice visual is where the person answers the session. Fold in its
     # pane or blocked question and the generic card when the agent waits.

@@ -2672,16 +2672,27 @@ def _codex_trust(codex, repo, level):
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
 
 
-@pytest.mark.parametrize("session_key", [False, pytest.param(True, marks=pytest.mark.variant(
-    "the held worker needs a second consent for its session's API key"))])
-def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, session_key):
+@pytest.mark.parametrize("key_source", [None, pytest.param("session", marks=pytest.mark.variant(
+    "the held worker needs a second consent for its session's API key")), pytest.param(
+    "role", marks=pytest.mark.variant("consent must approve the role's key instead of the model profile's key"))])
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
     from brindle import tasks
 
     _provider_setup(tmp_path, monkeypatch, onboarded=False)
     db.update_agent("sup", provider="native")
     racing = None
-    if session_key:
+    profile, role = "developer", None
+    if key_source == "session":
         db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
+    if key_source == "role":
+        profile, role = "key-model", "key-role"
+        profiles = config.user_profiles_dir()
+        profiles.mkdir(parents=True, exist_ok=True)
+        model_key = "sk-ant-model-placeholder-0000000000abcd"
+        (profiles / f"{profile}.md").write_text(
+            f"---\nextends: developer\nmodel: sonnet\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+        (profiles / f"{role}.md").write_text(
+            f"---\nextends: developer\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
     monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
@@ -2692,8 +2703,8 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
     monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
     monkeypatch.setattr(agents.processes, "start", lambda *a, **kw: None)
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
-    task = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Fix the worker", "assign",
-                         isolate=True, branch=None, done_when=None, files=None, depends_on=None)
+    task = tasks.enqueue(db, db.get_agent("sup"), world, profile, "Fix the worker", "assign",
+                         isolate=True, branch=None, done_when=None, files=None, depends_on=None, agent=role)
 
     assert not tasks.start_with_room_now(db, task)
     pending = db.get_task(task.id)
@@ -2704,11 +2715,22 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
     assert not tasks.start_with_room_now(db, pending) and not opened
     status, rows = _send("GET", "/v1/inbox")
     assert status == 200
-    [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+    [card] = [row for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+    if key_source is None:
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": card})[0] == 409
+        # A dismissal made by an older client must also leave the card actionable.
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": {**card, "preflight": None}})[0] == 200
+        assert card in _send("GET", "/v1/inbox")[1] and tasks.held(db, pending)
 
-    action = consent["action"]
+    action = card["preflight"]["action"]
     assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
-    if session_key:
+    if key_source == "role":
+        assert tasks.held(db, db.get_task(task.id)) and not opened
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert providers.api_key_approved(SECRET) and not providers.api_key_approved(model_key)
+    if key_source == "session":
         pending = db.get_task(task.id)
         assert pending.state == "pending" and tasks.held(db, pending) and not opened
         status, rows = _send("GET", "/v1/inbox")

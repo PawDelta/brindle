@@ -516,8 +516,8 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
   );
 }
 
-/* A notice is cleared by reading it (its one action); every other row has Done. */
-const canDone = (row: Row) => row.kind !== "org_notice";
+const canDone = (row: Row) => row.kind !== "org_notice"
+  && !row.items.some((item) => item.preflight?.kind === "consent");
 
 const quoted = (d: DoneEntry) => d.what === "Answered" || d.what === "Replied";
 
