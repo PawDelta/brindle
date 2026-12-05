@@ -239,6 +239,20 @@ describe("TerminalPanel", () => {
     expect(screen.getByTestId("terminal-toggle").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("resizes on a drag of the grip when the panel's own parent has no box", async () => {
+    // As in App.tsx: the panel sits in a `display: contents` wrapper, whose rect is all zeros (jsdom's for every
+    // element), inside the column that has the height.
+    setup();
+    const column = vi.spyOn(document.body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 1000));
+    fireEvent.click(screen.getByTestId("terminal-toggle"));
+    const panel = await screen.findByTestId("terminal-panel");
+    fireEvent.mouseDown(screen.getByTestId("terminal-grip"));
+    fireEvent.mouseMove(window, { clientY: 400 });
+    fireEvent.mouseUp(window);
+    expect(panel.style.height).toBe("60%");
+    column.mockRestore();
+  });
+
   it("says why a shell can't be shown, keeps its tab, and tries again", async () => {
     const recheck = vi.fn();
     const unusable: PtyViews = { ...standInViews, status: { kind: "unusable", message: "tmux 3.2 or later is needed." }, recheck };
