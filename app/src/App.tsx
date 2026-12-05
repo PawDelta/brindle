@@ -37,7 +37,7 @@
    nothing but brindle's sign-in until the account reads signed in. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { reportFunnelStep } from "./api/activePing";
+import { reportFunnelStep, sendActivePingOnOpen } from "./api/activePing";
 import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
@@ -1056,6 +1056,7 @@ export default function App(props: AppProps) {
   useEffect(() => {
     if (!client) return;
     void reportFunnelStep(client, "opened");
+    void sendActivePingOnOpen(client);
   }, [client]);
   return (
     <StoreContext.Provider value={props.store}>

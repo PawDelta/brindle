@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
@@ -567,6 +567,10 @@ def _drain_disables() -> None:
             changed.pop(CONSENT_AT, None)
         if changed != state:
             config._replace_json(state_path, changed)
+        if intent.get("steps") or intent.get("forget"):
+            _discard_supervisor_prompts()
+        elif isinstance(intent.get("prompt_root"), str):
+            _discard_supervisor_prompts(intent["prompt_root"])
         if intent.get("usage"):
             _purge_usage(forget_follows=intent.get("forget") is True)
         elif isinstance(intent.get("root"), str):
@@ -1084,6 +1088,7 @@ def note_environment_opt_out() -> None:
                     # the usage spool go with it, before the lock is let go, and
                     # the usage counts' own switch is turned off.
                     config._replace_json(path, _without_unsent_steps({**state, ENV_OPT_OUT: True}))
+                    _discard_supervisor_prompts()
                     _usage_off_locked()
                     _purge_usage()
                 _queued_path().unlink(missing_ok=True)
@@ -1181,6 +1186,8 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
     try:
         with _disabling():
             if repo_root is not None:
+                if key != "usage_stats":
+                    _discard_supervisor_prompts(root or str(repo_root))
                 if root is None:
                     usage_events.purge_locked(known=known)
                 else:
@@ -1192,6 +1199,7 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
                 if changed != state:
                     config._replace_json(path, changed)
                 _usage_off_locked()
+                _discard_supervisor_prompts()
             _purge_usage()
     except _Busy:
         # The setting is written already, and every send weighs it under the
@@ -1201,9 +1209,9 @@ def purge_after_disable(key: str, repo_root: str | Path | None = None) -> None:
         if repo_root is None:
             _queue_disable(steps=key != "usage_stats", usage=True)
         elif root is not None:      # that repo's entries, its air gap as read before the lock
-            _queue_disable(root=root, airgapped=gapped)
+            _queue_disable(root=root, airgapped=gapped, prompt_root=root if key != "usage_stats" else None)
         else:
-            _queue_disable(spool=True, known=known)
+            _queue_disable(spool=True, known=known, prompt_root=str(repo_root) if key != "usage_stats" else None)
         if repo_root is None and key != "usage_stats" and usage_events.opted_in():
             config.update_user("usage_stats", lambda _: False, opt_out=True)
     except (OSError, ValueError):
@@ -1846,6 +1854,8 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
     if acknowledged:
         _acknowledge(changed)
     if clear_environment_opt_out:
+        if changed.get(ENV_OPT_OUT) or _opt_out_queued():
+            _discard_supervisor_prompts()
         changed.pop(ENV_OPT_OUT, None)
         _queued_path().unlink(missing_ok=True)
     if enabled is True:
@@ -1857,6 +1867,7 @@ def _update_locked(*, notice_seen: bool = False, enabled: bool | None = None,
                 changed = _without_unsent_steps(changed)
             changed.update({CONSENT: GRANTED, CONSENT_AT: _today()})
     if enabled is False:
+        _discard_supervisor_prompts()
         changed = _without_unsent_steps(changed)
         # Withdrawn: a later send needs a new opt-in where one is required.
         changed.pop(CONSENT, None)
@@ -2149,9 +2160,9 @@ def cli_trigger(show_notice, launch, *, count_activity: bool) -> None:
         pass
 
 
-def app_trigger(version: str | None = None) -> None:
-    """The app asks for its day's send: its session keeps the staff answer
-    now, and the send goes out a while later (send_in_background).
+def app_trigger(version: str | None = None, *, count_activity: bool = True) -> None:
+    """Schedule the app's privacy work, plus activity when it reports use.
+    An activity trigger keeps the staff answer before the existing send delay.
     ``version``: the app's own version, sent as the ping's (and kept for a
     send a funnel step asks for later, send_in_background)."""
     from brindle import usage_events
@@ -2163,15 +2174,24 @@ def app_trigger(version: str | None = None) -> None:
         note_environment_opt_out()
         state = config._read_json(_state_path())
         _share_local_seen(state)
-        if _may_send(True) and (_due(state, _today(), "app") or usage_events.due(state)):
+        if count_activity and _may_send(True) and (_due(state, _today(), "app") or usage_events.due(state)):
             learn_staff()
         if _account_due(state):
             _detach(sync_account)   # its network off the request's way
+        if not count_activity and (_forget_due(state, _today()) or _queued_forget()):
+            _detach(_send_app_privacy)
     except Exception:  # noqa: BLE001 - the send checks everything again itself
         pass
-    send_in_background(app=True, version=version)
+    if count_activity:
+        send_in_background(app=True, version=version)
     # Steps recorded before (another launch, a daemon restart) go at their own times.
     schedule_funnel()
+
+
+def _send_app_privacy() -> None:
+    with _reserved_pending(count_activity=False) as owned:
+        if owned is not None:
+            send_later(app=True, count_activity=False)
 
 
 def _base() -> str:
@@ -2589,20 +2609,76 @@ class _PromptActivity:
     workspaces: tuple[str, ...] = ()
 
 
+def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
+    """Discard pending CLI activity under the same state lock as its writes."""
+    from brindle.db import DB
+
+    if not config.db_path().exists():
+        return
+    with closing(DB().conn) as conn:
+        if repo_root is None:
+            conn.execute("DELETE FROM agent_marks WHERE kind=?", (_SUPERVISOR_PROMPT,))
+        else:
+            conn.execute(
+                "DELETE FROM agent_marks WHERE kind=? AND agent_id IN "
+                "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE w.repo_root=? OR w.path=?)",
+                (_SUPERVISOR_PROMPT, repo_root, repo_root),
+            )
+
+
+def _prompt_still_marked(prompt: _PromptActivity) -> bool:
+    """A queued or in-flight prompt still has a mark in one of its workspaces."""
+    from brindle.db import DB
+
+    if not config.db_path().exists():
+        return False
+    paths = prompt.workspaces or (os.getcwd(),)
+    with closing(DB().conn) as conn:
+        marks = conn.execute(
+            "SELECT w.path FROM agent_marks m JOIN agents a ON a.id=m.agent_id "
+            "JOIN workspaces w ON w.id=a.workspace_id WHERE m.kind=? AND m.value=?",
+            (_SUPERVISOR_PROMPT, prompt.day),
+        )
+        return any(row["path"] in paths for row in marks)
+
+
+def _prompt_repos_allow(workspaces: tuple[str, ...]) -> bool:
+    return not workspaces or any(
+        _repo_verdict("prompt-allows", workspace, _path_allows_ping, closed=False)
+        for workspace in workspaces
+    )
+
+
+def _prompt_due(state: dict, day: str) -> bool:
+    from brindle import usage_events
+
+    return _notice_current(state) and (
+        _due(state, day) or usage_events.due(state) or _forget_due(state, _today()) or _account_due(state)
+    )
+
+
 def note_supervisor_prompt(db, agent) -> None:
     """Leave only the prompt's local day for the daemon or a detached helper."""
     try:
         if in_ci() or airgap.enabled() or any(says_off(os.environ.get(name), name) for name in OPT_OUTS):
             return
         today = _today()
-        state = config._read_json(_state_path())
-        if not (_due(state, today) and consented(state) and config.active_ping_setting()) or state.get(ENV_OPT_OUT):
+        path = _state_path()
+        if not _prompt_due(config._read_json(path), today):
             return
         if db.mark(agent.id, _APP_SESSION) or _app_terminal_input(agent):
             return
-        if db.mark(agent.id, _SUPERVISOR_PROMPT) != today:
-            db.set_mark(agent.id, _SUPERVISOR_PROMPT, today)
-        if not _daemon_listening() and (workspace := db.get_workspace(agent.workspace_id)):
+        workspace = db.get_workspace(agent.workspace_id)
+        if not workspace or not _may_send(False) or not _prompt_repos_allow((workspace.path,)):
+            return
+        with _locked(path):
+            state = config._read_json(path)
+            if (not _prompt_due(state, today) or not consented(state) or not config.active_ping_setting()
+                    or state.get(ENV_OPT_OUT) or _opt_out_queued()):
+                return
+            if db.mark(agent.id, _SUPERVISOR_PROMPT) != today:
+                db.set_mark(agent.id, _SUPERVISOR_PROMPT, today)
+        if not _daemon_listening():
             from brindle.cli import _launch_active_ping
 
             with _reserved_pending(count_activity=True) as owned:
@@ -2660,13 +2736,13 @@ def sweep_supervisor_prompts(db) -> None:
             with db.tx() as conn:
                 conn.execute("DELETE FROM agent_marks WHERE kind=? AND value<?", (_SUPERVISOR_PROMPT, oldest))
         state = config._read_json(_state_path())
-        if not _due(state, today):
+        if not _prompt_due(state, today):
             return
         repos = set()
         latest = ""
         for row in rows:
             recorded = row["value"]
-            if recorded in (oldest, today) and _due(state, recorded) and (agent := db.get_agent(row["agent_id"])):
+            if recorded in (oldest, today) and _prompt_due(state, recorded) and (agent := db.get_agent(row["agent_id"])):
                 if workspace := db.get_workspace(agent.workspace_id):
                     repos.add(workspace.path)
                     latest = max(latest, recorded)
@@ -2676,7 +2752,8 @@ def sweep_supervisor_prompts(db) -> None:
         pass
 
 
-def send_if_due(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
+def send_if_due(*, app: bool = False, version: str | None = None, count_activity: bool = True,
+                prompt: _PromptActivity | None = None) -> None:
     """Send pending forgets, then activity if requested.
 
     The desktop app sends its own version and any unsent funnel steps.
@@ -2685,12 +2762,13 @@ def send_if_due(*, app: bool = False, version: str | None = None, count_activity
 
     if app and version is None:
         version = _app_version
+    daemon = app or (prompt is not None and bool(prompt.workspaces))
     # Nothing goes right after the notice was recorded (NOT_BEFORE), a forget
     # still waiting included; and a forget request just sent (here or by
     # another process) is never followed at once by the new id's ping or
     # steps: they wait it out (QUIET_UNTIL). Each claim checks again.
     _wait_out_quiet(app)
-    send_forgets(app=app)
+    send_forgets(app=daemon)
     if not count_activity:
         return
     _wait_out_quiet(app)
@@ -2699,17 +2777,18 @@ def send_if_due(*, app: bool = False, version: str | None = None, count_activity
         path = _state_path()
         # Before anything is weighed: a cleared air gap's repo is retired
         # (read holding no lock).
-        _retire_cleared_roots(app)
-        if not _may_send(app):
+        _retire_cleared_roots(daemon)
+        if not _may_send(daemon) or (prompt is not None and not _prompt_repos_allow(prompt.workspaces)):
             return
-        if _due(config._read_json(path), _today(), "app" if app else "cli"):
-            _dispatch_activity(path, app=app, version=version)
+        day = prompt.day if prompt is not None else _today()
+        if _due(config._read_json(path), day, "app" if app else "cli"):
+            _dispatch_activity(path, app=app, version=version, prompt=prompt)
     except Exception:
         pass
     try:
         if app:
             send_funnel()
-        usage_events.flush(app=app)
+        usage_events.flush(app=daemon)
     except Exception:  # noqa: BLE001 - best effort, like the ping
         pass
 
@@ -2755,13 +2834,10 @@ def _send_claimed(path: Path, *, app: bool, version: str | None = None,
     daemon = app or (prompt is not None and bool(prompt.workspaces))
 
     def prompt_repo_allows() -> bool:
-        return prompt is None or not prompt.workspaces or any(
-            _repo_verdict("prompt-allows", workspace, _path_allows_ping, closed=False)
-            for workspace in prompt.workspaces
-        )
+        return prompt is None or _prompt_repos_allow(prompt.workspaces)
 
     def allowed() -> bool:
-        return _may_send_locked(daemon) and prompt_repo_allows()
+        return _may_send_locked(daemon) and prompt_repo_allows() and (prompt is None or _prompt_still_marked(prompt))
 
     # No repo config is read under these locks: what the checks under them
     # use is read now (_snapshot_repos), and again once connected.
@@ -3028,14 +3104,14 @@ def _wait_to_send(app: bool) -> None:
 def _send_prompt_later(prompt: _PromptActivity) -> None:
     try:
         daemon = bool(prompt.workspaces)
-        path = _state_path()
-        if not _due(config._read_json(path), prompt.day) or not _may_send(daemon):
+        if (not _prompt_due(config._read_json(_state_path()), prompt.day) or not _may_send(daemon)
+                or not _prompt_repos_allow(prompt.workspaces) or not _prompt_still_marked(prompt)):
             return
+        sync_account()
         learn_staff()
         _wait_to_send(False)
-        _wait_out_quiet(False)
-        _retire_cleared_roots(daemon)
-        _dispatch_activity(path, app=False, prompt=prompt)
+        if _prompt_still_marked(prompt):
+            send_if_due(prompt=prompt)
     except Exception:  # noqa: BLE001 - best effort, like other activity sends
         pass
 
@@ -3344,6 +3420,8 @@ def _forget(*, turn_off: bool = False, app: bool = False) -> str:
         # and the forget request it queues: one transaction.
         if turn_off:
             _update_locked(enabled=False)
+        else:
+            _discard_supervisor_prompts()
         targets, pending = _queue_forget_locked(today)
     if not targets and not pending:
         return "nothing"

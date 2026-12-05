@@ -23,7 +23,7 @@ from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 from brindle import (
     active_ping, agents, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn,
-    telemetry_region, tmux,
+    telemetry_region, tmux, usage_events,
 )
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
@@ -390,6 +390,104 @@ def test_app_terminal_prompt_does_not_mark_cli_use(ping, db, tmp_path, monkeypat
 
     monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
     agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
+    assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
+
+
+@pytest.fixture
+def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
+    path = str(tmp_path)
+    db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
+    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "@1", None, 0))
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+
+    def submit():
+        agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
+
+    def run_helper():
+        monkeypatch.setattr(active_ping, "_daemon_listening", lambda: False)
+        with active_ping._reserved_pending(count_activity=True) as owned:
+            assert owned is not None
+            active_ping._main([str(os.dup(owned)), "--prompt-day", ping.clock.day.isoformat()])
+
+    return SimpleNamespace(submit=submit, run_helper=run_helper)
+
+
+def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
+    old, current = "b" * 32, "a" * 32
+    usage_events.count("session_started")
+    ping.clock.day += timedelta(days=1)
+    today = ping.clock.day.isoformat()
+    _set_state(install=current, install_created=today, ping_ok=current, last_sent=today,
+               forget_pending=[{"install": old, "base": BASE}])
+
+    cli_supervisor_prompt.submit()
+    cli_supervisor_prompt.run_helper()
+
+    assert _bodies(ping, "/forget") == [{"install": old}]
+    assert _bodies(ping) == []
+    assert len(_bodies(ping, "/usage")) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "withdraw",
+    pytest.param("forget", marks=pytest.mark.variant("rotating the id alone discards pending prompts")),
+    pytest.param("environment", marks=pytest.mark.variant("a sticky environment opt-out discards pending prompts")),
+    pytest.param("repo", marks=pytest.mark.variant("turning the repo's count off discards that repo's pending prompts")),
+])
+def test_privacy_changes_discard_supervisor_prompts(ping, db, cli_supervisor_prompt, monkeypatch, tmp_path, change):
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    active_ping.update(enabled=True)
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    cli_supervisor_prompt.submit()
+    assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)
+    remaining = []
+    if change == "repo":
+        other = str(tmp_path.parent / "other-repo")
+        db.add_workspace(Workspace("other", other, "main", "main", "main", None, other, None, "brindle", 0))
+        db.add_agent(Agent("other", "other", "supervisor", "claude", None, "interactive", "idle", "@2", None, 0))
+        db.set_mark("other", active_ping._SUPERVISOR_PROMPT, ping.clock.day.isoformat())
+        remaining = ["other"]
+    def apply_change():
+        if change == "forget":
+            active_ping.forget()
+        elif change == "environment":
+            with monkeypatch.context() as env:
+                env.setenv("DO_NOT_TRACK", "1")
+                active_ping.note_environment_opt_out()
+        elif change == "repo":
+            config.set_repo(tmp_path, "active_ping", False)
+            config.set_repo(tmp_path, "active_ping", True)
+        else:
+            active_ping.update(enabled=False)
+        active_ping.update(enabled=True, clear_environment_opt_out=True)
+
+    if change == "withdraw":
+        # Withdraw and re-enable while a detached prompt helper is waiting to send.
+        wait = active_ping._wait
+
+        def withdraw(seconds):
+            monkeypatch.setattr(active_ping, "_wait", wait)
+            apply_change()
+            wait(seconds)
+
+        monkeypatch.setattr(active_ping, "_wait", withdraw)
+    else:
+        apply_change()
+    cli_supervisor_prompt.run_helper()
+    assert [row["agent_id"] for row in db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)] == remaining
+    assert _bodies(ping) == []
+
+
+@pytest.mark.parametrize("settings", [
+    {"active_ping": False},
+    pytest.param({"airgap": True}, marks=pytest.mark.variant("a repo air gap prevents hook activity")),
+])
+def test_prompt_hook_does_not_mark_a_repo_that_blocks_pings(db, cli_supervisor_prompt, tmp_path, settings):
+    (tmp_path / ".git").mkdir()
+    _repo_config(tmp_path, "config.json", settings)
+    cli_supervisor_prompt.submit()
     assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
 
 
@@ -1423,6 +1521,18 @@ def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
 def test_the_cli_helper_with_only_the_privacy_flag_does_not_count(ping):
     _set_state(notice_seen=active_ping.POLICY_VERSION)
     active_ping._main(["--privacy-only"])
+    assert _bodies(ping) == []
+
+
+def test_app_open_dispatches_pending_forget_without_activity(ping, accounts):
+    old = "b" * 32
+    accounts.install("existing")
+    accounts.sign_in("ann", login=False)
+    _set_state(notice_seen=active_ping.POLICY_VERSION, forget_pending=[{"install": old, "base": BASE}])
+    assert ping.app.post("/v1/active-ping/send", json={"surface": "app", "privacy_only": True}).is_success
+    ping.drain()
+    assert accounts.asked == ["GET"]
+    assert _bodies(ping, "/forget") == [{"install": old}]
     assert _bodies(ping) == []
 
 
