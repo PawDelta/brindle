@@ -52,6 +52,26 @@ the signed-in account's Library permissions. If the link names a different
 org, the app waits for the person to confirm the switch before opening
 the document.
 
+## Inbox and notification links (Windows notifications)
+
+`brindle://inbox` opens the Inbox. `brindle://inbox?session={root_id}` opens
+it showing only that session's items; `{root_id}` is letters, digits, `-` and
+`_`, at most 64 characters, and anything else opens the "Couldn't open this
+link" page.
+
+On Windows the app shows its own notifications
+(`app/src-tauri/src/notifications.rs`). Clicking one, on screen or in the
+notification centre, launches `brindle://notification/{token}`. The shell
+handles that link itself and never queues it for the page. It brings the main
+window forward, restoring it if it was minimised, then:
+
+- for a pull request notification, opens the pull request in the browser;
+- for any other notification, opens the Inbox for that item's session, or the
+  whole Inbox if the item has no session.
+
+A token the running app never issued, such as one from a notification an
+earlier run left in the notification centre, only brings the window forward.
+
 ## What the app does with one
 
 1. The shell (`app/src-tauri/src/deep_links.rs`) receives the original link
