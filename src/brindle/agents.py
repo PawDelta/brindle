@@ -38,8 +38,9 @@ from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
 from brindle.pro import route_health
+from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import load_profile, local_fallback, missing_add_dirs
+from brindle.profiles import load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -911,6 +912,8 @@ def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
         return None
 
 
+@reading_license()
+@reading_profiles()
 def supervisor_choice(repo_root: str):
     """The profile a new supervisor chat takes its provider, model and effort
     from: the first of the owner's ``supervisor_profile`` and
@@ -932,7 +935,8 @@ def supervisor_choice(repo_root: str):
     cfg = load_repo_config(repo_root)
     if not cfg.supervisor_profile and not cfg.supervisor_fallbacks:
         return None   # nothing chosen: the launch picks a usable provider itself (service.sessions)
-    policy = RoutingPolicy.load(repo_root)
+    with _launch_step("profile_supervisor_routing_policy_load_s"):
+        policy = RoutingPolicy.load(repo_root)
     loaded: dict = {}
 
     @cache
@@ -946,7 +950,7 @@ def supervisor_choice(repo_root: str):
         if resolved != p.model:
             p = replace(p, model=resolved)
         with _launch_step("profile_supervisor_routing_policy_s"):
-            why = policy.refusal(p)
+            why = policy.refusal(p, loaded_profile=True)
         if not why:
             with _launch_step("profile_supervisor_routing_account_s"):
                 why = _shared_supervisor_account(p)
@@ -969,7 +973,7 @@ def supervisor_choice(repo_root: str):
 
 
 def _shared_supervisor_account(profile):
-    """Share account probes, while resolving routing and health afresh."""
+    """Share account probes while checking routing and health on each launch."""
     if _shared_checks.get() is None:
         return unusable(profile.provider, profile.env)
 
@@ -1194,11 +1198,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
             map_guidance = codemap.guidance(ws)
         with _launch_step("profile_session_guidance_s"):
-            # Other sessions is read for each launch, never shared within a recovery's
-            # shared_launch_checks like the repo map: it says which sessions' panes are live
-            # and which workers run, and a recovery is what brings those back, one launch
-            # after another. A snapshot from its first launch would leave them out of every
-            # later chat's prompt. It is in the launch command, so it can't wait for the pane.
+            # Pane liveness and running tasks can change as each session comes back.
             attached = repos.guidance(db, agent.id)
             with _launch_step("profile_other_sessions_repo_key_s"):
                 repo_key = _shared_guidance_repo_key(ws.repo_root)
@@ -1958,9 +1958,13 @@ def _shared_profile_input(span: str, key: tuple, prepare):
 def shared_launch_checks():
     """Within it, launches share their model checks and preflights (_SharedChecks):
     a daemon start's recovery, whose threads each run in a copy of this context."""
-    token = _shared_checks.set(_SharedChecks())
+    from brindle.pro import team_policy
+
+    checks = _SharedChecks()
+    token = _shared_checks.set(checks)
     try:
-        yield
+        with team_policy.share_cached_policy_reads(checks.get):
+            yield
     finally:
         _shared_checks.reset(token)
 

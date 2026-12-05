@@ -176,7 +176,10 @@ def other_sessions(db: DB, repo_key: str, root_id: str) -> list[dict]:
     for task, agent, task_ws in tasks.running_tasks(db, ws.repo_root):
         running.setdefault(autopilot.root_of(db, agent.id), []).append(
             (json.loads(task.files) if task.files else [], task_ws.branch if task_ws else ""))
-    shown = {s.root.id: s for s in sessions.live(db, ws.repo_root)}
+    # Running tasks already qualify, even when their session has no live pane.
+    # Only an intent without a running task needs a tmux liveness check.
+    needs_pane = live.keys() - running.keys() - {root_id}
+    shown = {s.root.id: s for s in sessions.live(db, ws.repo_root)} if needs_pane else {}
     out = []
     for sid in dict.fromkeys([*shown, *running]):
         if sid == root_id or (sid not in live and sid not in running):
