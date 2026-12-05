@@ -439,20 +439,30 @@ def _file_revision(path: Path) -> tuple[str, int, int, int, int, bytes] | None:
     return (real, fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, hashlib.sha256(data).digest())
 
 
-def _confirmed_key(home: Path, binary: str, command: str) -> tuple | None:
-    """Full revision key for a confirmed trust, or None when any revision can't be established."""
+def _state_guard(home: Path, binary: str, command: str) -> tuple | None:
+    """Revision guard for config/trust invalidation, or None when config or store revision can't be established."""
     from brindle import permissions
 
-    bin_rev = _binary_revision(binary)
-    if bin_rev is None:
-        return None
     cfg_rev = _file_revision(home / "config.toml")
     if cfg_rev is None:
         return None
     store_rev = _file_revision(permissions.store_path())
     if store_rev is None:
         return None
-    return (_home_key(home), bin_rev, definition(command), cfg_rev, store_rev, inspect, trust, _AppServer)
+    return (_home_key(home), _binary_revision(binary), definition(command), cfg_rev, store_rev,
+            inspect, trust, _AppServer)
+
+
+def _confirmed_key(home: Path, binary: str, command: str) -> tuple | None:
+    """Full revision key for a confirmed trust, or None when any revision can't be established."""
+    guard = _state_guard(home, binary, command)
+    if guard is None or guard[1] is None:
+        return None
+    return guard
+
+
+class _RevisionChanged(Exception):
+    """Sentinel raised inside permissions.editing() to abort without rewriting the store."""
 
 
 def _record_confirmed(key: tuple | None) -> None:
@@ -493,7 +503,8 @@ def _recheck_current(binary: str, command: str, home: Path, *, allow_recheck: bo
 
 def _verify_and_trust(binary: str, command: str, now: str, home: Path, *, allow_recheck: bool = True) -> str:
     was_trusted = now == TRUSTED
-    pre_key = _confirmed_key(home, binary, command)
+    pre_guard = _state_guard(home, binary, command)
+    pre_key = pre_guard if pre_guard is not None and pre_guard[1] is not None else None
     try:
         state = inspect(binary, command)
         if was_trusted and state.status == "trusted":
@@ -518,19 +529,28 @@ def _verify_and_trust(binary: str, command: str, now: str, home: Path, *, allow_
                 return rechecked
         return REMOVED
     except Exception:  # noqa: BLE001 - Codex missing, too old, or not answering
-        if pre_key is not None:
-            _drop_confirmed_key(pre_key)
-            post_key = _confirmed_key(home, binary, command)
-            if post_key != pre_key:
+        _drop_confirmed_key(pre_key)
+        post_guard = _state_guard(home, binary, command)
+        if pre_guard is None:
+            cur_now = status(command)
+            if cur_now not in (NEW, MOVED, TRUSTED):
+                return cur_now
+            if post_guard is not None:
                 rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
                 if rechecked is not None:
                     return rechecked
+            return MOVED if was_trusted else now
+        if post_guard != pre_guard:
+            rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
+            if rechecked is not None:
+                return rechecked
+            return MOVED if was_trusted else now
         if not was_trusted:
             return now
         # Can't verify a trust brindle has on record: don't pass the hook on it,
         # and don't keep calling it trusted (the warning, the supervisor's
         # notice and the inbox read the record); the next launch asks again.
-        if not _forget_definition(home=home, binary=binary, command=command, expected_key=pre_key):
+        if not _forget_definition(home=home, binary=binary, command=command, expected_guard=pre_guard):
             rechecked = _recheck_current(binary, command, home, allow_recheck=allow_recheck)
             if rechecked is not None:
                 return rechecked
@@ -603,26 +623,29 @@ def ensure(binary: str | None = None, command: str | None = None) -> str:
 
 
 def _forget_definition(*, home: Path | None = None, binary: str | None = None,
-                       command: str | None = None, expected_key: tuple | None = None) -> bool:
+                       command: str | None = None, expected_guard: tuple | None = None) -> bool:
     from brindle import permissions
 
     target_home = home or codex_home()
     home_key = _home_key(target_home)
-    if expected_key is None:
+    if expected_guard is None:
         _drop_confirmed(home_key)
         with permissions.editing() as store:
             rec = store.codex_hook.get(home_key)
             if rec:
                 rec.pop("definition", None)
         return True
-    with permissions.editing() as store:
-        if binary is None or command is None or _confirmed_key(target_home, binary, command) != expected_key:
-            return False
-        _drop_confirmed_key(expected_key)
-        rec = store.codex_hook.get(home_key)
-        if rec:
-            rec.pop("definition", None)
-        return True
+    try:
+        with permissions.editing() as store:
+            if binary is None or command is None or _state_guard(target_home, binary, command) != expected_guard:
+                raise _RevisionChanged
+            _drop_confirmed_key(expected_guard)
+            rec = store.codex_hook.get(home_key)
+            if rec:
+                rec.pop("definition", None)
+    except _RevisionChanged:
+        return False
+    return True
 
 
 # How long a hook Codex wouldn't take is left before keep_trusted asks again:
