@@ -29,30 +29,41 @@ URL = "https://models.dev/api.json"
 TTL = 24 * 3600
 COLD_TIMEOUT = 5.0      # seconds to wait for the first fetch, when there is no cache
 CACHE_NAME = "models-catalog.json"
-# Compatible endpoints for catalog entries that rely on their SDK for the URL.
-DEFAULT_BASE_URLS = {
-    "anthropic": "https://api.anthropic.com",
-    "cerebras": "https://api.cerebras.ai/v1",
-    "cohere": "https://api.cohere.ai/compatibility/v1",
-    "deepinfra": "https://api.deepinfra.com/v1/openai",
-    "deepseek": "https://api.deepseek.com",
-    "fireworks-ai": "https://api.fireworks.ai/inference/v1",
-    "google": "https://generativelanguage.googleapis.com/v1beta/openai",
-    "groq": "https://api.groq.com/openai/v1",
-    "mistral": "https://api.mistral.ai/v1",
-    "openai": "https://api.openai.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "salad-cloud": "https://ai.salad.cloud/v1",
-    "togetherai": "https://api.together.ai/v1",
-    "venice": "https://api.venice.ai/api/v1",
-    "vercel": "https://ai-gateway.vercel.sh/v1",
-    "xai": "https://api.x.ai/v1",
-}
 GOOGLE_KEY_ENVS = ("GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY")
 AZURE_ENV = {
     "azure": ("AZURE_RESOURCE_NAME", "AZURE_API_KEY"),
     "azure-cognitive-services": ("AZURE_COGNITIVE_SERVICES_RESOURCE_NAME", "AZURE_COGNITIVE_SERVICES_API_KEY"),
 }
+
+
+@dataclass(frozen=True)
+class KeyProvider:
+    name: str
+    base_url: str
+    key_envs: tuple[str, ...]
+
+
+# Catalog routes the native loop can use with a maker's API key alone.
+KEY_PROVIDERS = {
+    "anthropic": KeyProvider("Anthropic", "https://api.anthropic.com", ("ANTHROPIC_API_KEY",)),
+    "openai": KeyProvider("OpenAI", "https://api.openai.com/v1", ("OPENAI_API_KEY",)),
+    "google": KeyProvider("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", GOOGLE_KEY_ENVS),
+    "openrouter": KeyProvider("OpenRouter", "https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
+    "cerebras": KeyProvider("Cerebras", "https://api.cerebras.ai/v1", ("CEREBRAS_API_KEY",)),
+    "cohere": KeyProvider("Cohere", "https://api.cohere.ai/compatibility/v1", ("COHERE_API_KEY",)),
+    "deepinfra": KeyProvider("DeepInfra", "https://api.deepinfra.com/v1/openai", ("DEEPINFRA_API_KEY",)),
+    "deepseek": KeyProvider("DeepSeek", "https://api.deepseek.com", ("DEEPSEEK_API_KEY",)),
+    "fireworks-ai": KeyProvider("Fireworks AI", "https://api.fireworks.ai/inference/v1", ("FIREWORKS_API_KEY",)),
+    "groq": KeyProvider("Groq", "https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
+    "mistral": KeyProvider("Mistral", "https://api.mistral.ai/v1", ("MISTRAL_API_KEY",)),
+    "salad-cloud": KeyProvider("SaladCloud", "https://ai.salad.cloud/v1", ("SALAD_CLOUD_API_KEY",)),
+    "togetherai": KeyProvider("Together AI", "https://api.together.ai/v1", ("TOGETHER_API_KEY",)),
+    "venice": KeyProvider("Venice", "https://api.venice.ai/api/v1", ("VENICE_API_KEY",)),
+    "vercel": KeyProvider("Vercel", "https://ai-gateway.vercel.sh/v1", ("AI_GATEWAY_API_KEY",)),
+    "xai": KeyProvider("xAI", "https://api.x.ai/v1", ("XAI_API_KEY",)),
+}
+
+DEFAULT_BASE_URLS = {maker: provider.base_url for maker, provider in KEY_PROVIDERS.items()}
 
 
 class CatalogError(Exception):
@@ -242,9 +253,9 @@ def _resolve(spec: str, provider_id: str, model_id: str, catalog: dict, own_url:
                                "set base_url to a compatible endpoint")
         api = "anthropic" if "anthropic" in str(provider.get("npm") or "") else "openai"
         key_env = env[0] if env else None
-        if provider_id == "google":
-            key_env = next((name for name in (*env, *GOOGLE_KEY_ENVS) if os.environ.get(name)),
-                           key_env or GOOGLE_KEY_ENVS[0])
+        if direct := KEY_PROVIDERS.get(provider_id):
+            names = tuple(name for name in env if name in direct.key_envs) + direct.key_envs
+            key_env = next((name for name in names if os.environ.get(name)), names[0])
     limit = entry.get("limit") or {}
     context = limit.get("context")
     tokens = None

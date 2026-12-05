@@ -2,12 +2,12 @@
 brindle's own loop (native.leads, GET /providers/native-leads)."""
 
 from brindle import keystore, model_availability
-from brindle.native import leads, serve
+from brindle.native import catalog, leads, serve
 
 
 def _no_keys(monkeypatch):
-    for names, *_ in leads.KEYS:
-        for name in names:
+    for provider in catalog.KEY_PROVIDERS.values():
+        for name in provider.key_envs:
             monkeypatch.delenv(name, raising=False)
 
 
@@ -47,6 +47,22 @@ def test_key_models_come_from_the_catalog_resolver_and_never_a_subscription(repo
     ]
     # Nothing picked yet: a session leads on the key's medium model, not its priciest.
     assert leads.default_lead(rows).model == "anthropic/claude-sonnet-5-5"
+
+
+def test_new_session_lists_every_supported_key_maker(repo, monkeypatch):
+    monkeypatch.setenv("MISTRAL_API_KEY", "test-mistral-key")
+    data = {"mistral": {"name": "Mistral", "env": ["MISTRAL_API_KEY"],
+                        "models": {"devstral-small-latest": {"tool_call": True}}}}
+
+    def offered():
+        rows = leads.lead_models(str(repo), catalog_data=data, local_has=lambda *a: False)
+        return [(r.model, r.pays, r.profile) for r in rows]
+
+    expected = [("mistral/devstral-small-latest", "Mistral key", None)]
+    assert offered() == expected
+    monkeypatch.delenv("MISTRAL_API_KEY")
+    keystore.set_key("MISTRAL_API_KEY", "test-mistral-key")
+    assert offered() == expected
 
 
 def test_local_models_are_asked_the_way_their_server_answers(repo, monkeypatch):

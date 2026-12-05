@@ -350,12 +350,15 @@ def native_route(db: DB, ws: Workspace, *, model: str | None = None, profile: st
         raise ServiceError("forbidden", why, 403)
     credentials = native_supervisor.launch_credentials(agent, ws, route, m)
     if model and not profile and route.api_key_env and not credentials.get(route.api_key_env):
-        # A maker's key goes by several names (native.leads.KEYS lists the pick for any
-        # of them, stored ones too), and the catalog named the first it saw in this
-        # process's environment: pin the one this launch's pane will actually get.
-        from brindle.native import leads
+        # The catalog picks a key name from this process's environment. Try the
+        # same maker's aliases in case the pane gets a different one from the store.
+        from brindle.native.catalog import KEY_PROVIDERS
 
-        for alias in next((names for names, _, _ in leads.KEYS if route.api_key_env in names), ()):
+        maker = KEY_PROVIDERS.get(model.partition("/")[0])
+        aliases = maker.key_envs if maker and route.api_key_env in maker.key_envs else ()
+        for alias in aliases:
+            if alias == route.api_key_env:
+                continue
             other = replace(route, api_key_env=alias)
             got = native_supervisor.launch_credentials(agent, ws, other, m)
             if got.get(alias):
