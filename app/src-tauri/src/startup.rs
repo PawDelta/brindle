@@ -1,22 +1,23 @@
 //! Startup marks stay in memory until the engine confirms a staff account.
 //! Incomplete starts remain useful, including starts with no terminal to attach.
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
-const STEPS: [&str; 8] = [
-    "webview", "daemon", "meta", "snapshot", "sessions_feed",
+const STEPS: [&str; 10] = [
+    "webview", "engine_swap_started", "engine_swap", "daemon", "meta", "snapshot", "sessions_feed",
     "shell_painted", "panes_ready", "terminal_attached",
 ];
 
 struct Timing<W> {
     since: Instant,
     started: u128,
-    steps: [Option<u128>; 8],
+    steps: [Option<u128>; STEPS.len()],
     output: Option<(W, u64)>,
+    opening_marker: Option<PathBuf>,
 }
 
 impl<W: Write + Seek> Timing<W> {
@@ -24,8 +25,9 @@ impl<W: Write + Seek> Timing<W> {
         Self {
             since: Instant::now(),
             started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-            steps: [None; 8],
+            steps: [None; STEPS.len()],
             output: None,
+            opening_marker: None,
         }
     }
 
@@ -54,7 +56,17 @@ impl<W: Write + Seek> Timing<W> {
     fn mark(&mut self, step: &str) {
         let Some(index) = STEPS.iter().position(|known| *known == step) else { return };
         if self.steps[index].is_some() { return; }
+        if matches!(step, "engine_swap_started" | "engine_swap")
+            && STEPS.iter().zip(self.steps).any(|(name, mark)| *name == "daemon" && mark.is_some())
+        {
+            return;
+        }
         self.steps[index] = Some(self.since.elapsed().as_millis());
+        if matches!(step, "terminal_attached" | "panes_ready") {
+            if let Some(marker) = self.opening_marker.take() {
+                let _ = fs::remove_file(marker);
+            }
+        }
         self.persist();
     }
 }
@@ -64,6 +76,14 @@ static AUTHORIZING: OnceLock<()> = OnceLock::new();
 
 pub fn begin() {
     let _ = TIMING.set(Mutex::new(Timing::new()));
+}
+
+pub fn hold_room(home: &Path) {
+    if let Some(timing) = TIMING.get() {
+        if let Ok(mut timing) = timing.lock() {
+            timing.hold_room_in(home);
+        }
+    }
 }
 
 pub fn open(app: &tauri::AppHandle) {
@@ -109,6 +129,19 @@ fn staff_after_recovery(get: impl Fn(&str) -> Result<(u16, String), String>) -> 
 }
 
 impl Timing<File> {
+    fn hold_room_in(&mut self, home: &Path) {
+        if fs::create_dir_all(home).is_err() { return; }
+        let marker = home.join("app-opening");
+        let staged = home.join(format!(".app-opening-{}-{}", std::process::id(), self.started));
+        let Ok(file) = File::create_new(&staged) else { return };
+        drop(file);
+        if fs::rename(&staged, &marker).is_ok() {
+            self.opening_marker = Some(marker);
+        } else {
+            let _ = fs::remove_file(staged);
+        }
+    }
+
     fn open_in(&mut self, dir: &Path, staff: bool) {
         if !staff { return; }
         if std::fs::create_dir_all(dir).is_err() { return; }
@@ -147,6 +180,27 @@ pub fn app_library_timing(label: String, start_ms: f64, elapsed: f64, decode: f6
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn app_opening_marker_clears_at_first_ready_mark() {
+        for (first, second) in [("terminal_attached", "panes_ready"), ("panes_ready", "terminal_attached")] {
+            let home = std::env::current_dir().unwrap()
+                .join(format!("target/app-opening-{}-{first}", std::process::id()));
+            let marker = home.join("app-opening");
+            let mut timing = Timing::<File>::new();
+            timing.hold_room_in(&home);
+            assert!(marker.is_file());
+            timing.mark("shell_painted");
+            assert!(marker.is_file());
+            timing.mark(first);
+            assert!(!marker.exists());
+
+            File::create(&marker).unwrap();
+            timing.mark(second);
+            assert!(marker.is_file());
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
 
     #[test]
     fn deadline_during_recovery_keeps_startup_authorization_pending() {
@@ -235,5 +289,13 @@ mod tests {
             assert!(record["elapsed_ms"][step].is_number());
             assert!(!String::from_utf8_lossy(bytes).contains("secret"));
         }
+
+        let mut reused = Timing::<Cursor<Vec<u8>>>::new();
+        reused.mark("daemon");
+        reused.mark("engine_swap_started");
+        reused.mark("engine_swap");
+        let record: serde_json::Value = serde_json::from_str(&reused.line()).unwrap();
+        assert!(record["elapsed_ms"]["engine_swap_started"].is_null());
+        assert!(record["elapsed_ms"]["engine_swap"].is_null());
     }
 }

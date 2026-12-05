@@ -86,6 +86,11 @@ class InstallWatch:
         self._seen = self._start
         self._changed = False
 
+    @property
+    def start_stamp(self) -> tuple[int, ...] | None:
+        """Identity of the install this watch compares against."""
+        return self._start
+
     def changed(self) -> bool:
         now = _stamp()
         if now != self._seen:
