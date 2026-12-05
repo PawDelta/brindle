@@ -483,10 +483,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    team_items = _team_items(db, _my_sub())
+    team_items, handled_changes = _team_items(db, _my_sub())
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
-    review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+    review_items = [i for i in _review_items(db, repo_root, handled_changes)
+                    if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
@@ -707,7 +708,7 @@ def _held_plan_approvals(db: DB) -> set[str]:
         " WHERE p.state='open' AND json_extract(s.approve_wanted,'$.rev')=p.rev")}
 
 
-def _new_plan_objections(db: DB, plan_id: str, owner: str, gate: dict) -> bool:
+def _new_plan_objections(db: DB, plan_id: str, owner: str, gate: dict, handled_threads: set[int]) -> bool:
     """An old thread can still block the build after a new proposal addresses it."""
     from brindle.plan_docs import PERSON, TEAMMATE
     from brindle.plans import CHANGES
@@ -716,22 +717,31 @@ def _new_plan_objections(db: DB, plan_id: str, owner: str, gate: dict) -> bool:
     objectors = {sub for r in gate["reviewers"] if r["required"] and r["status"] == CHANGES
                  for sub in ([r["sub"]] if r["sub"] else r["changes_by"])}
     authors = {PERSON if sub == owner else TEAMMATE + sub for sub in objectors}
-    return any(r["author"] in authors for r in db.conn.execute(
-        "SELECT author FROM plan_threads WHERE plan_id=? AND parent_id IS NULL AND status='open' AND question=0"
-        " AND rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
-        " AND id NOT IN (SELECT local_id FROM plan_share_threads WHERE plan_id=? AND remote_id<0 AND status<>?)",
-        (plan_id, plan_id, plan_id, SENDING)))
+    return any(r["author"] in authors and r["remote_id"] not in handled_threads
+               for r in db.conn.execute(
+                   "SELECT t.author, link.remote_id FROM plan_threads t LEFT JOIN plan_share_threads link"
+                   " ON link.plan_id=t.plan_id AND link.local_id=t.id AND link.remote_id>=0 WHERE t.plan_id=?"
+                   " AND t.parent_id IS NULL AND t.status='open' AND t.question=0"
+                   " AND t.rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
+                   " AND (link.remote_id IS NULL OR t.created_at<=0 OR t.created_at >= COALESCE("
+                   " (SELECT CAST(updated_at AS INTEGER) FROM visuals WHERE id=t.plan_id), 0))"
+                   " AND t.id NOT IN (SELECT local_id FROM plan_share_threads"
+                   " WHERE plan_id=? AND remote_id<0 AND status<>?)",
+                   (plan_id, plan_id, plan_id, SENDING)))
 
 
-def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
+def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO,
+                            created_at: int, observed_at: float | None) -> bool:
     """Reconcile the cached feed with this account's handling of the exact objection."""
     from brindle import plans
 
     row = db.conn.execute(
-        "SELECT p.root_id, p.state, p.updated_at, a.dismissed_at, a.status AS session_status,"
-        " t.rev, t.status, t.created_at,"
+        "SELECT p.root_id, p.state, COALESCE(json_extract(p.decision,'$.at'), p.updated_at) AS verdict_at,"
+        " a.dismissed_at, a.status AS session_status,"
+        " t.rev, t.status, t.created_at, v.updated_at AS published_at,"
         " (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=p.id AND source='proposal') AS proposal_rev"
         " FROM plan_shares s JOIN plans p ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
+        " LEFT JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_share_threads link ON link.plan_id=p.id AND link.remote_id=?"
         " LEFT JOIN plan_threads t ON t.id=link.local_id"
         " WHERE s.doc_id=? AND s.owner=?", (item.thread_id, item.doc, owner)).fetchone()
@@ -745,21 +755,35 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
         return False
     if row["state"] not in plans.HOLDING or row["dismissed_at"] is not None or row["session_status"] == "done":
         return True
+    handled_at = row["verdict_at"] if row["state"] == "redirected" else row["published_at"]
+    # Library times have second precision. The daemon's first observation orders rows within that second.
+    if handled_at is not None and (0 < created_at < int(handled_at)
+                                   or (observed_at is not None and observed_at < handled_at)):
+        return True
     # The feed can announce a new thread before the plan sync links it.
     if row["rev"] is None:
         return False
     return (row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
-            or (row["state"] == "redirected" and row["created_at"] <= row["updated_at"]))
+            or (handled_at is not None and 0 < row["created_at"] < int(handled_at)))
 
 
-def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+def _team_items(db: DB, owner: str | None) -> tuple[list[InboxItemDTO], dict[tuple[str, str | int | None], set[int]]]:
+    handled: dict[tuple[str, str | int | None], set[int]] = {}
     if owner is None:
-        return []
-    return [item for item in inbox_team.items(owner)
-            if item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item)]
+        return [], handled
+
+    def include_change(item: InboxItemDTO, created_at: int, observed_at: float | None) -> bool:
+        if not _superseded_team_change(db, owner, item, created_at, observed_at):
+            return True
+        if item.thread_id is not None:
+            handled.setdefault((owner, item.doc), set()).add(item.thread_id)
+        return False
+
+    return inbox_team.items(owner, include_change=include_change), handled
 
 
-def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+def _review_items(db: DB, repo_root: str | None,
+                  handled_changes: dict[tuple[str, str | int | None], set[int]] | None = None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
     Library's queue asks this account (pro/review_queue);
@@ -792,7 +816,8 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         if r["owner"] == me and p["state"] == "open":
             found = plans.gate(db, p)
             state = found and found["state"]
-            if state == plans.CHANGES and _new_plan_objections(db, p["id"], me, found):
+            if state == plans.CHANGES and _new_plan_objections(
+                    db, p["id"], me, found, (handled_changes or {}).get((me, r["doc_id"]), set())):
                 out.append(InboxItemDTO(kind="changes_requested", reason="Changes requested",
                                         detail=links[r["doc_id"]]["title"], **link))
             elif state == "ready" and found["has_sign_off"] and json.loads(r["approve_wanted"] or "{}").get("rev") != p["rev"]:

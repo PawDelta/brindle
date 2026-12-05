@@ -340,46 +340,79 @@ def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
 
 
 def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch, inbox_plan):
+    from types import SimpleNamespace
+
     from brindle import inbox_team, plan_docs, plans
     from brindle.approval_sources import PERSON_IN_APP
+    from brindle.pro import review_queue
 
     root, markdown, plan_id = inbox_plan
+    second = int(time.time()) + 1
+    clock = second + 0.1
+    monkeypatch.setattr(time, "time", lambda: clock)
+    monkeypatch.setitem(inbox_team._seen, "owner", [])
+    library = {}
+    client = SimpleNamespace(call=lambda *args, **kwargs: (200, library))
+    monkeypatch.setattr(review_queue, "account", lambda *args: (client, "owner", None))
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
 
-    def objection(remote_id, rev):
+    def objection(remote_id, rev, created_at=None):
         local_id = plan_docs.comment(db, plan_id, rev, {"kind": "section", "section": "s1"},
                                      "Add a rollback step.", author=plan_docs.TEAMMATE + "reviewer")
         with db.tx() as c:
             c.execute("INSERT INTO plan_share_threads (plan_id, remote_id, local_id, status) VALUES (?,?,?,'open')",
                       (plan_id, remote_id, local_id))
+            if created_at is not None:
+                c.execute("UPDATE plan_threads SET created_at=? WHERE id=?", (created_at, local_id))
 
     def feed(*rows):
-        monkeypatch.setitem(inbox_team._seen, "owner", inbox_team._rows({"items": [
-            {"kind": inbox_team.CHANGES, "doc_id": doc, "item_key": f"{doc}:{thread_id}", "thread_id": thread_id}
+        library["items"] = [
+            {"kind": inbox_team.CHANGES, "doc_id": doc, "item_key": f"{doc}:{thread_id}", "thread_id": thread_id,
+             "created_at": second}
             for doc, thread_id in rows
-        ]}))
+        ]
+        inbox_team.poll(db)
 
     def cards():
         return {(i.doc, i.thread_id) for i in inbox.items(db, None, snapshot_rows=[]) if i.kind == inbox_team.CHANGES}
 
     unrelated = ("other-doc", 10)
     old = ("doc", 10)
+    unlinked = ("doc", 12)
+    during_revision = ("doc", 13)
     fresh = ("doc", 11)
     objection(10, 1)
-    feed(old, unrelated)
-    assert cards() == {old, unrelated}
+    feed(old, unlinked, unrelated)
+    assert cards() == {old, unlinked, unrelated}
+    clock += 0.1
     plans.decide(db, plan_id, 1, False, note="Add a rollback step.", approval=PERSON_IN_APP)
-    redirected = cards()
-    plans.propose(db, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
-    feed(old, fresh, unrelated)
-    before_sync = cards()
+    assert cards() == {unrelated}
+    clock += 0.1
+    feed(old, unlinked, during_revision, unrelated)
+    assert cards() == {during_revision, unrelated}
+    objection(13, 1, created_at=second)
+    assert cards() == {during_revision, unrelated}
+    clock += 0.1
+    with monkeypatch.context() as supervisor:
+        # The supervisor's MCP process does not have the daemon's cached feed.
+        supervisor.setattr(inbox_team, "_seen", {})
+        plans.propose(db, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
+    clock += 0.1
+    objection(12, 2)  # The old Library thread is first pulled against the new local revision.
+    with db.tx() as c:
+        review = {"rev": 2, "reviewers": [{"sub": "reviewer", "required": True}],
+                  "policy_reviewers": [], "sign_offs": []}
+        c.execute("UPDATE plan_shares SET local_rev=2, remote_rev=2, review=? WHERE plan_id=?",
+                  (json.dumps(review), plan_id))
+    assert cards() == {unrelated}
+    clock += 0.1
+    feed(old, unlinked, during_revision, fresh, unrelated)
+    assert cards() == {fresh, unrelated}
     objection(11, 2)
-    revised = cards()
+    assert cards() == {fresh, unrelated}
     plans.cancel(db, plan_id, 2, person=False, caller=root)
-    assert (redirected, before_sync, revised, cards()) == (
-        {unrelated}, {fresh, unrelated}, {fresh, unrelated}, {unrelated},
-    )
+    assert cards() == {unrelated}
 
 
 @pytest.mark.parametrize("account, visible", [

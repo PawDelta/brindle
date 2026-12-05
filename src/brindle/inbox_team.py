@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections.abc import Callable
 
 from brindle import bus
 from brindle.db import DB
@@ -135,7 +137,15 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         # A feed captured before a successful read must not undo its acknowledgement.
         if version != _read_versions.get(sub, 0):
             return False
-        changed = _seen.get(sub) != rows
+        previous = _seen.get(sub)
+        # Keep local ordering through refreshes, including several events in one Library second.
+        first_seen = {(r["key"], r["created_at"]): r["observed_at"]
+                      for r in previous or [] if r["kind"] == CHANGES and "observed_at" in r}
+        observed_at = time.time()
+        for row in rows:
+            if row["kind"] == CHANGES:
+                row["observed_at"] = first_seen.get((row["key"], row["created_at"]), observed_at)
+        changed = previous != rows
         _seen[sub] = rows
     if changed:
         bus.publish(db, CHANGED)
@@ -205,9 +215,11 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-def items(sub: str | None) -> list[InboxItemDTO]:
+def items(sub: str | None, *,
+          include_change: Callable[[InboxItemDTO, int, float | None], bool] | None = None) -> list[InboxItemDTO]:
     """Sign-off progress, change requests and comments for ``sub``'s Inbox, from the
-    last feed read, newest first. Nothing for no account, or one never read."""
+    last feed read, newest first. Nothing for no account, or one never read.
+    A change filter gets both the Library's creation time and our first observation."""
     if not sub:
         return []
     with _lock:
@@ -234,11 +246,13 @@ def items(sub: str | None) -> list[InboxItemDTO]:
         if r["kind"] not in (COMMENT, CHANGES):
             continue
         what = "Changes requested" if r["kind"] == CHANGES else "Suggested" if r["suggestion"] else "Commented"
-        out.append((r["created_at"], InboxItemDTO(
+        item = InboxItemDTO(
             kind=r["kind"], reason=what if r["kind"] == CHANGES or r["count"] == 1 else f"{r['count']} comments",
             inbox_group=FROM_TEAM,
             doc=r["doc_id"], detail=r["title"], from_person=r["author"], item_key=r["key"], read=r["read"],
-            thread_id=r["thread_id"], excerpt=r["excerpt"])))
+            thread_id=r["thread_id"], excerpt=r["excerpt"])
+        if r["kind"] != CHANGES or include_change is None or include_change(item, r["created_at"], r.get("observed_at")):
+            out.append((r["created_at"], item))
     out.sort(key=lambda t: -t[0])
     return [i for _, i in out]
 
