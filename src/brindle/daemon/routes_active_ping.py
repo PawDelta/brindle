@@ -178,16 +178,17 @@ async def send(request: Request) -> JSONResponse:
     from brindle import active_ping
 
     data = await _body(request)
-    if (not isinstance(data, dict) or set(data) - {"surface", "version"}
+    if (not isinstance(data, dict) or set(data) - {"surface", "version", "privacy_only"}
             or data.get("surface", "app") != "app"
+            or ("privacy_only" in data and not isinstance(data["privacy_only"], bool))
             or ("version" in data and not isinstance(data["version"], str))):
-        return JSONResponse({"error": 'Expected {"surface": "app", "version": "<app version>"}'}, status_code=400)
+        return JSONResponse({"error": 'Expected app surface with optional version and boolean privacy_only'},
+                            status_code=400)
     refused = await _agent_refusal(request, identified_only=True)
     if refused:
         return JSONResponse({"error": f"refused: {refused}; only the app sends the activity ping"}, status_code=403)
-    # The app's session learns the staff answer now (it reads the credentials);
-    # the send itself goes out a random while later and reads only what was kept.
-    await run_in_threadpool(active_ping.app_trigger, data.get("version"))
+    # Only a report of use learns the staff answer and schedules activity.
+    await run_in_threadpool(active_ping.app_trigger, data.get("version"), count_activity=not data.get("privacy_only"))
     return JSONResponse({"ok": True})
 
 
