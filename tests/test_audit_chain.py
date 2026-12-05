@@ -152,6 +152,29 @@ def test_files_are_private(brindle_home):
     assert stat.S_IMODE(os.stat(log_path(REPO, brindle_home)).st_mode) == 0o600
 
 
+@pytest.mark.parametrize("left", [
+    "empty, no records",
+    pytest.param("empty beside records", marks=pytest.mark.variant(
+        "an empty key beside records is evidence of tampering, never a leftover to replace")),
+    pytest.param("not a key", marks=pytest.mark.variant(
+        "a key file with anything in it is never replaced, whatever it holds"))])
+def test_a_key_file_never_written_is_replaced_but_any_other_bad_key_stops_the_chain(brindle_home, left):
+    """A brindle that couldn't make the key private (os.fchmod on Windows)
+    left an empty signing.key: the chain makes a fresh key and goes on. A
+    key that was written to, or that records were signed with, still stops it."""
+    key = audit_dir(brindle_home) / audit_chain.KEY_FILE
+    if left == "empty beside records":
+        chain(brindle_home, 1)
+    key.write_text("" if left.startswith("empty") else "not hex\n")
+    p = chain(brindle_home, 2)
+    if left == "empty, no records":
+        assert p.dropped == 0 and verify(REPO, home=brindle_home).ok
+        return
+    assert p.dropped == 2
+    with pytest.raises(audit_chain.AuditError):
+        verify(REPO, home=brindle_home)
+
+
 def test_on_windows_a_signing_key_someone_else_may_read_stops_the_chain(brindle_home, acls):
     """Where modes say nothing (Windows) the chain is kept by ACLs. A key
     someone else may read signs nothing more and verifies nothing: the event

@@ -67,6 +67,7 @@ log = logging.getLogger(__name__)
 FEATURE = "audit"
 ZERO_HASH = "0" * 64
 KEY_FILE = "signing.key"
+KEY_LOCK = "signing.key.lock"
 EVENT_KEYS = ("kind", "agent", "branch", "profile", "provider", "model", "actor", "workspace",
               "repo_root", "at", "approved", "merged", "reason")
 RECORD_KEYS = ("seq", "ts", "event", "prev_hash", "hash", "sig")
@@ -268,30 +269,56 @@ def key_path(home: Path | None = None) -> Path:
 
 def signing_key(home: Path | None = None, create: bool = True) -> Ed25519PrivateKey | None:
     """This install's key (32 raw bytes, hex, in a 0600 file), created on
-    first use unless ``create`` is False (then None when there is none)."""
+    first use unless ``create`` is False (then None when there is none).
+    A key file that was never written (``_unwritten_key``) counts as none,
+    and is replaced when creating."""
     path = key_path(home)
-    while True:
-        try:
-            fd = _open_private(path, os.O_RDONLY)
-        except FileNotFoundError:
-            if not create:
-                return None
-            fresh = Ed25519PrivateKey.generate()
-            try:
-                fd = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-            except FileExistsError:
-                continue                     # another process won the race; read theirs
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(fresh.private_bytes_raw().hex() + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            return fresh
-        with os.fdopen(fd, "r", encoding="ascii", errors="replace") as fh:
-            raw = fh.read(256).strip()
-        try:
-            return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
-        except ValueError as e:
-            raise AuditError(f"{path} does not hold an Ed25519 key") from e
+    if not create:
+        return None if _unwritten_key(path) else _read_key(path)
+    fd = _open_private(path.with_name(KEY_LOCK), os.O_RDWR | os.O_CREAT)
+    try:
+        filelock.acquire(fd)     # one creator, reader or replacer at a time
+        if _unwritten_key(path):
+            os.unlink(path)
+        key = _read_key(path)
+        if key is not None:
+            return key
+        fresh = Ed25519PrivateKey.generate()
+        key_fd = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        with os.fdopen(key_fd, "w", encoding="ascii") as fh:
+            fh.write(fresh.private_bytes_raw().hex() + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        return fresh
+    finally:
+        os.close(fd)     # lets the lock go
+
+
+def _unwritten_key(path: Path) -> bool:
+    """A key file of 0 bytes beside no audit record: what a brindle that died, or gave
+    up, between making the file and writing the key left (one that couldn't make it
+    private on Windows, which has no os.fchmod). Nothing was signed with it. A link, a
+    key with anything in it, or an empty one beside records is never this."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size:
+        return False
+    return not any(log.stat().st_size for log in path.parent.glob("*.jsonl"))
+
+
+def _read_key(path: Path) -> Ed25519PrivateKey | None:
+    try:
+        fd = _open_private(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "r", encoding="ascii", errors="replace") as fh:
+        raw = fh.read(256).strip()
+    try:
+        return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
+    except ValueError:
+        raise AuditError(f"{path} does not hold an Ed25519 key") from None
 
 
 def public_key(home: Path | None = None, create: bool = True) -> Ed25519PublicKey | None:

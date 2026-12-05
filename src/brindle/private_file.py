@@ -268,7 +268,10 @@ def _windows_create(path: str) -> int:
     try:
         security = _windows_attributes(descriptor)
         # Shared with nobody while it is written. CREATE_NEW: an existing file would keep its own ACL.
-        handle = kernel32.CreateFileW(path, _GENERIC_WRITE, 0, ctypes.byref(security), _CREATE_NEW, _NORMAL, None)
+        # OPEN_REPARSE_POINT: a link in its place, dangling or not, is the file that exists (so it
+        # fails), never one to make where it points; it changes nothing when the file is made.
+        handle = kernel32.CreateFileW(path, _GENERIC_WRITE, 0, ctypes.byref(security), _CREATE_NEW,
+                                      _NORMAL | _REPARSE_ITSELF, None)
         if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
             raise _error()
     finally:

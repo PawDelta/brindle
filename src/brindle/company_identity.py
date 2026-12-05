@@ -30,6 +30,7 @@ remembered, and doctor never reads the file.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -38,7 +39,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import cloud_credential, company_login, config
+from brindle import cloud_credential, company_login, config, private_file
 from brindle.providers import SingleFlight
 
 CACHE_SECONDS = 30.0
@@ -233,12 +234,15 @@ def _remember_launch(key: str) -> None:
     path = _launch_cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            os.fchmod(f.fileno(), 0o600)
-            f.write(json.dumps(entries))
-        os.replace(tmp, path)
+        fd, tmp = private_file.create_temp(path.parent, f"{path.name}.")     # 0600, or this user's ACL alone
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(entries))
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
     except OSError:
         pass  # a cache that can't be written only means the next launch probes
 

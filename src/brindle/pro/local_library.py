@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlencode
 
+from brindle import private_file
 from brindle.pro import analysis_policy
 from brindle.pro._files import private_dir
 
@@ -121,7 +122,7 @@ def _write(path: Path, data: dict) -> None:
 
 def _read(path: Path) -> dict | None:
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = private_file.open_no_link(path, os.O_RDONLY)
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:
