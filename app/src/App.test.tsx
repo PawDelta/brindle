@@ -818,9 +818,10 @@ describe("App", () => {
     const oldSup1Target = windowOf("sup1-old");
     const oldW1Target = windowOf("w1-old");
     const oldSup2Target = windowOf("sup2-old");
+    const oldW2Target = windowOf("w2-old");
     const newSup1Target = windowOf("sup1-new");
-    const newW1Target = windowOf("w1-new");
     const newSup2Target = windowOf("sup2-new");
+    const newW2Target = windowOf("w2-new");
     const sup1Row = (status: string, target: string | null) => ({
       ...root, id: "proj", agents: root.agents?.map((a) => ({ ...a, id: "sup1", status, window: target })),
     });
@@ -830,28 +831,35 @@ describe("App", () => {
     const sup2Row = (status: string, target: string | null) => ({
       ...root, id: "proj/sup2", agents: root.agents?.map((a) => ({ ...a, id: "sup2", status, window: target })),
     });
+    const w2Row = (status: string, target: string | null) => ({
+      ...worker, id: "proj/sup2-w2", agents: worker.agents?.map((a) => ({ ...a, id: "w2", parent_id: "sup2", status, window: target })),
+    });
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }],
       sessions: [
         { ...session, id: "sup1", workspace_id: "proj", status: "paused" },
         { ...session, id: "sup2", workspace_id: "proj/sup2", status: "paused" },
       ],
-      workspaces: [sup1Row("paused", oldSup1Target), w1Row("paused", oldW1Target), sup2Row("paused", oldSup2Target)],
+      workspaces: [
+        sup1Row("paused", oldSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("paused", oldSup2Target), w2Row("paused", oldW2Target),
+      ],
     });
     const { client, store, sync } = connectDaemon(daemon);
     let resuming = true;
     let roots: Record<string, "pending" | "released" | "failed" | "skipped"> = { sup1: "pending", sup2: "pending" };
-    let done = 0;
+    let finished: string[] = [];
     const meta = client.meta.bind(client);
     vi.spyOn(client, "meta").mockImplementation(async () => ({
       ...await meta(),
       resuming,
       recovered_at: resuming ? null : Date.now() / 1000,
       recovery: resuming ? {
-        done,
+        done: finished.length,
         total: 2,
         pending: Object.entries(roots).filter(([, state]) => state === "pending").map(([id]) => id),
         roots: { ...roots },
+        finished: [...finished],
       } : null,
       recovery_sessions: ["sup1", "sup2"],
     }));
@@ -882,13 +890,16 @@ describe("App", () => {
       expect(paneWaits()).toBe(true);
       expect(steps()).not.toContain("panes_ready");
 
-      // +3.78 s: viewed chat sup1 releases while sup2 and w1 are still recovering.
+      // +3.78 s: viewed chat sup1 releases while sup2 and both workers are still recovering.
       await act(async () => { await vi.advanceTimersByTimeAsync(2780); });
       daemon.data.sessions = [
         { ...session, id: "sup1", workspace_id: "proj", status: "idle" },
         { ...session, id: "sup2", workspace_id: "proj/sup2", status: "paused" },
       ];
-      daemon.data.workspaces = [sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target), sup2Row("paused", oldSup2Target)];
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("paused", oldSup2Target), w2Row("paused", oldW2Target),
+      ];
       roots = { sup1: "released", sup2: "pending" };
       act(() => daemon.publish("session.changed", { root_id: "sup1" }));
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
@@ -897,22 +908,26 @@ describe("App", () => {
       expect(steps()).not.toContain("panes_ready");
 
       // Hold a snapshot begun before the last root releases, carrying a stale window for sup2.
-      daemon.data.workspaces = [sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target), sup2Row("idle", oldSup2Target)];
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("idle", oldSup2Target), w2Row("paused", oldW2Target),
+      ];
       holdSnapshot = [];
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(holdSnapshot.length).toBeGreaterThan(0);
 
-      // +13.73 s: last root sup2 releases with its new window while w1 stays paused and meta.resuming stays true.
+      // +13.73 s: last root sup2 releases with its new window while workers stay paused and meta.resuming stays true.
       await act(async () => { await vi.advanceTimersByTimeAsync(7950); });
       const staleReads = holdSnapshot;
-      holdSnapshot = null;
       daemon.data.sessions = [
         { ...session, id: "sup1", workspace_id: "proj", status: "idle" },
         { ...session, id: "sup2", workspace_id: "proj/sup2", status: "idle" },
       ];
-      daemon.data.workspaces = [sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target), sup2Row("idle", newSup2Target)];
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", oldW1Target),
+        sup2Row("idle", newSup2Target), w2Row("paused", oldW2Target),
+      ];
       roots = { sup1: "released", sup2: "released" };
-      done = 1;
       // Deliver the stale snapshot first (begun before sup2's release): global readiness must not fire from it.
       const holdFresh: (() => void)[] = [];
       holdSnapshot = holdFresh;
@@ -921,7 +936,7 @@ describe("App", () => {
       await act(async () => { staleReads.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(100); });
       expect(steps()).not.toContain("panes_ready");
 
-      // Deliver the fresh snapshot begun after sup2's release: panes_ready fires while w1 still shows returning.
+      // Deliver the fresh snapshot begun after sup2's release: panes_ready fires while workers still show returning.
       holdSnapshot = null;
       await act(async () => { holdFresh.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(600); });
       expect(steps()).toContain("panes_ready");
@@ -935,28 +950,65 @@ describe("App", () => {
       expect(screen.queryByTestId("terminal")).toBeNull();
       expect(attachedTargets).not.toContain(oldW1Target);
 
-      // Return to the root chat before recovery completes to verify its mounted view survives completion.
-      fireEvent.click(treeSession("sup1"));
+      // +15.76 s: sup1's worker turn finishes (w1 remains paused) while sup2's worker keeps meta.resuming true.
+      // Hold a stale snapshot begun before sup1 finishes, then deliver a fresh one.
+      holdSnapshot = [];
+      await act(async () => { await vi.advanceTimersByTimeAsync(1130); });
+      void sync.refresh();
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-      const rootBeforeComplete = screen.getByTestId("terminal");
-      expect(rootBeforeComplete.getAttribute("data-target")).toBe(newSup1Target);
+      const staleWorkerReads = holdSnapshot;
+      const holdFreshWorker: (() => void)[] = [];
+      holdSnapshot = holdFreshWorker;
+      finished = ["sup1"];
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", null),
+        sup2Row("idle", newSup2Target), w2Row("paused", oldW2Target),
+      ];
+      act(() => daemon.publish("session.changed", { root_id: "sup1" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { staleWorkerReads.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(100); });
+      // Stale snapshot must not clear w1's returning card.
+      expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
 
-      // +22.29 s: worker launches with a fresh valid window and recovery completes.
-      await act(async () => { await vi.advanceTimersByTimeAsync(7560); });
-      daemon.data.workspaces = [sup1Row("idle", newSup1Target), w1Row("idle", newW1Target), sup2Row("idle", newSup2Target)];
+      // Fresh snapshot after sup1 finished: w1 leaves returning and shows its actual paused state,
+      // while sup2's w2 still shows returning because sup2 keeps meta.resuming true.
+      holdSnapshot = null;
+      await act(async () => { holdFreshWorker.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(600); });
+      expect(screen.getByTestId("state-card").dataset.kind).toBe("ended");
+      expect(steps()).not.toContain("recovery_complete");
+
+      fireEvent.click(treeAgent("w2"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
+      expect(screen.queryByTestId("terminal")).toBeNull();
+      expect(attachedTargets).not.toContain(oldW2Target);
+
+      // +22.29 s: release w2 with a fresh valid window and complete recovery while holding the final snapshot.
+      // recovery_complete must fire from validated current-daemon meta while the snapshot barrier still holds w2.
+      await act(async () => { await vi.advanceTimersByTimeAsync(5330); });
+      const holdFinal: (() => void)[] = [];
+      holdSnapshot = holdFinal;
+      daemon.data.workspaces = [
+        sup1Row("idle", newSup1Target), w1Row("paused", null),
+        sup2Row("idle", newSup2Target), w2Row("idle", newW2Target),
+      ];
       resuming = false;
-      done = 2;
-      act(() => daemon.publish("agent.status", { root_id: "sup1", agent_id: "w1", payload: { status: "idle" } }));
+      finished = ["sup1", "sup2"];
+      act(() => daemon.publish("agent.status", { root_id: "sup2", agent_id: "w2", payload: { status: "idle" } }));
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(holdFinal.length).toBeGreaterThan(0);
       expect(steps()).toContain("recovery_complete");
-      expect(screen.getByTestId("terminal")).toBe(rootBeforeComplete);
+      expect(screen.getByTestId("state-card").dataset.kind).toBe("returning");
+      expect(screen.queryByTestId("terminal")).toBeNull();
+      expect(attachedTargets).not.toContain(oldW2Target);
 
-      // Worker now attaches once to its fresh valid window and never attached to the old target.
-      fireEvent.click(treeAgent("w1"));
-      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-      expect(screen.getByTestId("terminal").getAttribute("data-target")).toBe(newW1Target);
-      expect(attachedTargets.filter((t) => t === newW1Target)).toHaveLength(1);
+      // Release the final snapshot: w2 attaches once to its fresh valid window and never attached to old targets.
+      holdSnapshot = null;
+      await act(async () => { holdFinal.forEach((deliver) => deliver()); await vi.advanceTimersByTimeAsync(600); });
+      expect(screen.getByTestId("terminal").getAttribute("data-target")).toBe(newW2Target);
+      expect(attachedTargets.filter((t) => t === newW2Target)).toHaveLength(1);
       expect(attachedTargets).not.toContain(oldW1Target);
+      expect(attachedTargets).not.toContain(oldW2Target);
     } finally {
       observer.disconnect();
       sync.stop();

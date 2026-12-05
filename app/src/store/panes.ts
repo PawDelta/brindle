@@ -14,6 +14,8 @@ export interface PanesReady {
   ready: boolean;
   /* All expected root chats resolved with fresh rows, while workers may still be returning. */
   chatsReady?: boolean;
+  /* Session roots whose full recovery turn (workers included) finished and was confirmed by a fresh snapshot. */
+  workersReady?: string[];
   epoch: number;
   /* How far the engine's recovery has come, while it is under way. */
   recovery?: { done: number; total: number } | null;
@@ -41,10 +43,13 @@ export interface PanesReady {
   recovered?: string[];
 }
 
-/* Whether this session's chat may show: full recovery is ready, all expected chats are back, or this root is back.
-   Paused worker panes still read `!panes.ready` until full reconciliation finishes. */
+/* Whether this session's chat may show: full recovery is ready, all expected chats are back, or this root is back. */
 export const panesReadyFor = (panes: PanesReady, root: string | undefined) =>
   panes.ready || !!panes.chatsReady || (!!root && !!panes.back?.includes(root));
+
+/* Whether this session's workers have finished recovery and been confirmed by a fresh snapshot. */
+export const workersReadyFor = (panes: PanesReady, root: string | undefined) =>
+  panes.ready || (!!root && !!panes.workersReady?.includes(root));
 
 export const PanesReadyContext = createContext<PanesReady>({ ready: true, epoch: 0 });
 

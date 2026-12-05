@@ -566,8 +566,24 @@ function waitingForPanes(workspaces: WorkspaceDTO[], only?: Set<string>): boolea
 const NOT_RUNNING = ["paused", "done", "failed", "closed", "rewound", "exited"];
 
 type RootOutcome = "pending" | "released" | "failed" | "skipped" | "finished";
-type RecoveryProgress = NonNullable<Meta["recovery"]> & { roots?: Record<string, RootOutcome> };
+type RecoveryProgress = NonNullable<Meta["recovery"]> & { roots?: Record<string, RootOutcome>; finished?: string[] };
 type RecoveryMeta = Omit<Meta, "recovery"> & { recovery?: RecoveryProgress | null };
+
+function sessionAgentIds(workspaces: WorkspaceDTO[], rootId: string): Set<string> {
+  const agents = workspaces.flatMap((w) => w.agents ?? []);
+  const ids = new Set<string>([rootId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const a of agents) {
+      if (a.parent_id && ids.has(a.parent_id) && !ids.has(a.id)) {
+        ids.add(a.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
+}
 
 function pendingRoots(meta: RecoveryMeta): string[] | undefined {
   if (!meta.resuming) return undefined;
@@ -650,6 +666,12 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
   // When all expected roots resolved on the current daemon, and the daemon pid already marked chat-ready.
   const allRootsAt = useRef<{ pid: number; ticket: number; generation: number; lifecycle: number; roots: Record<string, RootOutcome> } | null>(null);
   const chatsReadyPid = useRef<number | null>(null);
+  // Per-session worker completion: roots whose full turn ended in meta.recovery.finished, awaiting a fresh snapshot,
+  // and those confirmed fresh on the current daemon.
+  const workersFinishedSince = useRef<Map<string, { ticket: number; generation: number; lifecycle: number }>>(new Map());
+  const workersReadyNow = useRef<Set<string>>(new Set());
+  // Daemon pid for which `recovery_complete` was recorded from validated meta.
+  const recoveryCompletePid = useRef<number | null>(null);
   // Sticky across probes and stream drops: a later calm meta response alone
   // cannot make sync's pre-recovery rows safe. Clear only after the barrier.
   const recovering = useRef(false);
@@ -671,9 +693,8 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       if (!recoveredNow.current.includes(id)) recoveredNow.current = [...recoveredNow.current, id];
     };
     // The engine has said recovery is over (or there was none): the gate's work is done.
-    const settle = (pid: number | null, recoveryEnded = false) => {
+    const settle = (pid: number | null) => {
       startupStep("panes_ready");
-      if (recoveryEnded) startupStep("recovery_complete");
       current = false;
       clearTimeout(next);
       clearTimeout(poll);
@@ -690,10 +711,11 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       returningNow.current = new Set();
       const stale = [...staleNow.current];
       const recovered = recoveredNow.current;
+      const workersReady = [...workersReadyNow.current];
       // `back` stays: a session released ahead of the rest already has its fresh view. So does `stale`: those
       // rows can't say paused until a feed read begun after their return answers (readStale). The epoch moves
       // only when the panes weren't shown yet (the deadline or chat readiness may have shown them).
-      setPanes((p) => ({ ready: true, chatsReady: true, epoch: p.ready || p.chatsReady ? p.epoch : p.epoch + 1, recovery: null, back: p.back, stale, recovered }));
+      setPanes((p) => ({ ready: true, chatsReady: true, workersReady, epoch: p.ready || p.chatsReady ? p.epoch : p.epoch + 1, recovery: null, back: p.back, stale, recovered }));
       void readStale().catch(() => {});
     };
     // The startup deadline while the engine is (or may be) still bringing sessions back: the panes show, but
@@ -746,6 +768,37 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
         void readStale().catch(() => {});
       }).catch(() => {}).finally(() => { verifyingChats = false; });
     };
+    // Per-session worker completion: once a session's turn finishes and a fresh snapshot begun after that
+    // confirms its workers on the current daemon, its paused worker panes stop showing returning.
+    let verifyingWorkers = false;
+    const maybeReadyWorkers = () => {
+      const pid = backPid.current;
+      if (!current || pid === null || workersFinishedSince.current.size === 0 || verifyingWorkers) return;
+      const state = store.getState();
+      if (state.error) return;
+      const ready = [...workersFinishedSince.current].filter(([id, at]) => state.snapshotBegan > at.ticket
+        && state.connectionGeneration === at.generation && state.lifecycleVersion === at.lifecycle
+        && !waitingForPanes(state.workspaces, sessionAgentIds(state.workspaces, id)));
+      if (!ready.length) return;
+      verifyingWorkers = true;
+      void client.meta().then((latestRaw) => {
+        const latest = latestRaw as RecoveryMeta;
+        const now = store.getState();
+        if (!current || backPid.current !== pid || latest.pid !== pid || now.error) return;
+        const confirmed = ready.filter(([id, at]) => workersFinishedSince.current.get(id) === at
+          && now.snapshotBegan > at.ticket
+          && now.connectionGeneration === at.generation
+          && now.lifecycleVersion === at.lifecycle
+          && (!latest.resuming || !!latest.recovery?.finished?.includes(id))
+          && !waitingForPanes(now.workspaces, sessionAgentIds(now.workspaces, id))).map(([id]) => id);
+        if (!confirmed.length) return;
+        for (const id of confirmed) {
+          workersFinishedSince.current.delete(id);
+          workersReadyNow.current.add(id);
+        }
+        setPanes((p) => ({ ...p, workersReady: [...workersReadyNow.current] }));
+      }).catch(() => {}).finally(() => { verifyingWorkers = false; });
+    };
     // Per session (an engine that names the sessions still to come back): each one whose chat has its
     // window in rows read after it came back is released at once, whatever the others are doing. Its
     // workers relaunch after it (a worker's launch took 8 s of a 15.7 s return): each pane shows them
@@ -757,7 +810,8 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       const eligible = fresh(workspaces, pending);
       const at = allRootsAt.current;
       const confirmsChats = !!at && at.pid === meta.pid && chatsReadyPid.current !== meta.pid && seq > at.ticket;
-      if (!eligible.length && !confirmsChats) return;
+      const confirmsWorkers = [...workersFinishedSince.current.values()].some((w) => seq > w.ticket);
+      if (!eligible.length && !confirmsChats && !confirmsWorkers) return;
       // These rows were read after the meta that left them out of pending, so they are the session's
       // own: apply them as they are (as the settled path does) rather than wait for a slow store
       // refresh, which only follows in the background to catch the inbox and anything newer.
@@ -777,6 +831,7 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       const ready = fresh(applied.workspaces, stillPending).filter((id) => eligible.includes(id));
       if (ready.length) knownBack(ready);
       maybeReadyChats();
+      maybeReadyWorkers();
       void Promise.all([readStale(), refresh?.()]).catch(() => {});
     };
     // The sessions feed's rows for released sessions are read again: until a read begun after their release
@@ -826,6 +881,7 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
         }
       }
       maybeReadyChats();
+      maybeReadyWorkers();
     };
     // The session on screen, once back: its chat read alone (GET /sessions/{root}/view, which never
     // queues behind the snapshot's rendering) and its pane shown from that row, rather than from the
@@ -878,7 +934,17 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
       } else if (meta.resuming && allRootsAt.current?.pid === meta.pid) {
         allRootsAt.current = null;
       }
-      if (!marked && !rootsChanged) return;
+      let finishedChanged = false;
+      const finished = meta.resuming ? meta.recovery?.finished : undefined;
+      if (finished) {
+        for (const id of finished) {
+          if (!workersReadyNow.current.has(id) && !workersFinishedSince.current.has(id)) {
+            workersFinishedSince.current.set(id, { ticket: snapshotTicket(), generation, lifecycle });
+            finishedChanged = true;
+          }
+        }
+      }
+      if (!marked && !rootsChanged && !finishedChanged) return;
       // The session on screen at once, from its chat alone.
       const openOutcome = openNow.current ? backSince.current.get(openNow.current)?.outcome : undefined;
       if (openNow.current && backSince.current.has(openNow.current) && (!openOutcome || openOutcome === "released")) {
@@ -896,7 +962,9 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
     const lookOnEvent = () => {
       const { lastEventId } = store.getState();
       if (!current || looking || lastEventId === looked || backPid.current === null) return;
-      if (![...returningNow.current].some((id) => !backNow.current.has(id) && !backSince.current.has(id))) return;
+      const needsRoot = [...returningNow.current].some((id) => !backNow.current.has(id) && !backSince.current.has(id));
+      const needsWorker = [...returningNow.current].some((id) => !workersReadyNow.current.has(id) && !workersFinishedSince.current.has(id));
+      if (!needsRoot && !needsWorker) return;
       looked = lastEventId;
       looking = true;
       void client.meta().then((meta) => {
@@ -921,7 +989,9 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
     // Whether a session the engine named pending at `then` is back by `now` (or `now` is another daemon):
     // a read begun at `then` cannot show it. One that ends recovery with none newly back changes nothing.
     const cameBack = (then: RecoveryMeta, now: RecoveryMeta) => now.pid !== then.pid
-      || (then.resuming && (pendingRoots(then) ?? []).some((id) => !now.resuming || !pendingRoots(now)?.includes(id)));
+      || (then.resuming && (!now.resuming
+        || (pendingRoots(then) ?? []).some((id) => !pendingRoots(now)?.includes(id))
+        || (now.recovery?.finished ?? []).some((id) => !(then.recovery?.finished ?? []).includes(id))));
     let poll: ReturnType<typeof setTimeout> | undefined;
     /* A snapshot can take seconds while sessions launch (a cold git status per worktree), so while
        the gate's reads are out the engine keeps being asked: a session that comes back meanwhile gets
@@ -994,6 +1064,15 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
           recoveredNow.current = [];
           allRootsAt.current = null;
           chatsReadyPid.current = null;
+          workersFinishedSince.current = new Map();
+          workersReadyNow.current = new Set();
+          recoveryCompletePid.current = null;
+        }
+        // Record recovery_complete as soon as validated current-daemon meta reports full reconciliation ended;
+        // the post-recovery snapshot barrier below still governs exposing the final panes.
+        if (!meta.resuming && recovering.current && recoveryCompletePid.current !== meta.pid) {
+          recoveryCompletePid.current = meta.pid;
+          startupStep("recovery_complete");
         }
         hide(meta.pid);
         // Those this recovery brings back, or brought while this app was starting (back before its first meta,
@@ -1005,12 +1084,13 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
         const stale = [...staleNow.current];
         const returning = [...returningNow.current];
         const recovered = recoveredNow.current;
-        setPanes((p) => (!daemonChanged && !p.unsure && p.recovery?.done === recovery?.done && p.recovery?.total === recovery?.total && p.pending?.join() === pending?.join() && p.back?.join() === back.join() && (p.stale ?? []).join() === stale.join() && (p.returning ?? []).join() === returning.join() && p.recovered === recovered
-          ? p : { ...p, recovery, pending: pending ?? null, back, stale, returning, unsure: false, recovered, chatsReady: daemonChanged ? false : p.chatsReady }));
+        const workersReady = [...workersReadyNow.current];
+        setPanes((p) => (!daemonChanged && !p.unsure && p.recovery?.done === recovery?.done && p.recovery?.total === recovery?.total && p.pending?.join() === pending?.join() && p.back?.join() === back.join() && (p.stale ?? []).join() === stale.join() && (p.returning ?? []).join() === returning.join() && p.recovered === recovered && (p.workersReady ?? []).join() === workersReady.join()
+          ? p : { ...p, recovery, pending: pending ?? null, back, stale, returning, unsure: false, recovered, workersReady, chatsReady: daemonChanged ? false : p.chatsReady }));
         if (pending) {
           // A released session whose feed row a failed read left stale: ask again.
           void readStale();
-          if (chatsReadyPid.current !== meta.pid) {
+          if (chatsReadyPid.current !== meta.pid || workersFinishedSince.current.size > 0) {
             const { seq, workspaces } = await readAfter(meta);
             if (!unchanged()) return;
             await releaseBack(meta, pending, seq, workspaces, unchanged);
@@ -1031,9 +1111,8 @@ function usePanesReady(client: DaemonClient | null, refresh?: () => Promise<void
             apply(seq, workspaces);
             // Unless a read begun after it has landed first: the store kept those rows, and they decide.
             if (!released && waitingForPanes(store.getState().workspaces)) return;
-            const wasRecovering = recovering.current;
             recovering.current = false;
-            settle(meta.pid, wasRecovering);
+            settle(meta.pid);
             void Promise.all([reload(), refresh?.()]).catch(() => {});
             return;
           }

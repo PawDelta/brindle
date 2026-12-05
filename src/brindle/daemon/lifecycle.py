@@ -601,7 +601,10 @@ class Recovery:
             self.pending.remove(entry)
             self.returning.discard(entry["id"])
             if entry["id"] not in self.released:
-                self.outcomes[entry["id"]] = outcome or "finished"
+                if outcome in ("failed", "skipped"):
+                    self.outcomes[entry["id"]] = outcome
+                else:
+                    self.outcomes.setdefault(entry["id"], outcome or "finished")
 
     def expect(self, ids: Iterable[str]) -> None:
         """The sessions this start will bring back, read as the daemon starts, before it serves
@@ -676,13 +679,16 @@ class Recovery:
         with self.lock:
             if self.expected and self.idle.is_set():
                 return {"done": 0, "total": len(self.expected), "pending": sorted(self.expected),
-                        "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(self.expected)}}
+                        "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(self.expected)},
+                        "finished": []}
             if self.idle.is_set() or not self.total:
                 return None
-            tracked = self.root_ids | set(self.outcomes) | {e["id"] for e in self.pending}
+            pending_ids = {e["id"] for e in self.pending}
+            tracked = self.root_ids | set(self.outcomes) | pending_ids
             return {"done": self.total - len(self.pending), "total": self.total,
                     "pending": [e["id"] for e in self.record if e["id"] not in self.released],
-                    "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(tracked)}}
+                    "roots": {rid: self.outcomes.get(rid, "pending") for rid in sorted(tracked)},
+                    "finished": sorted(tracked - pending_ids)}
 
     @contextmanager
     def launching(self):
@@ -793,13 +799,25 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
             return False
         steps: list[str] = [f"room {waited:.2f}s"]     # how long it waited for the machine to have room
         size = _read_window_size()
+        chat_up = False
+
+        def chat_released() -> None:
+            nonlocal chat_up
+            chat_up = True
+            if on_chat_up is not None:
+                on_chat_up()
+
         try:
             with _timed(steps, "resume"):
-                agents.resume(db, root.id, only={a.id for a in tree} - held, settle=True, on_chat_up=on_chat_up,
+                agents.resume(db, root.id, only={a.id for a in tree} - held, settle=True, on_chat_up=chat_released,
                               gate=recovery.launching, recovery_env=env, **({"window_size": size} if size else {}))
         finally:
             # A warning, so it's seen: the daemon's log is its stderr (app-daemon.log), warnings only.
             debuglog.recovery_timing(log, "brindle: session %s recovery: %s", root.id, ", ".join(steps))
+        if not chat_up and root.id not in held:
+            latest = db.get_agent(root.id)
+            if latest is not None and latest.tmux_window and latest.status not in ("paused", "done", "failed", "exited"):
+                chat_released()
         if agents.panes_match(db, root.id, held):
             recovery.settled(entry)
         return True
@@ -1070,9 +1088,8 @@ def _resume_after_start(recovery: Recovery | None = None) -> list[str]:
                     outcome = "failed"
                 elif _resume_session(db, entry, server, recovery, env, waited=waited,
                                      on_chat_up=lambda: back(db, entry["id"])):
-                    back(db, entry["id"])     # if its chat wasn't the one launched
                     resumed.append(entry["id"])
-                    outcome = "released"
+                    outcome = "released" if entry["id"] in recovery.released else "finished"
                 elif entry.get("tries", 0) > RESUME_TRIES:
                     outcome = "failed"
             except agents.Cancelled:
