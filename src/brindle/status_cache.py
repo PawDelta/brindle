@@ -632,6 +632,19 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | 
 _remotes: dict[tuple, frozenset[str]] = {}
 
 
+def config_entries(path: Path) -> str | None:
+    """Git's NUL-separated config entries, re-read when their sources change."""
+    try:
+        wt_gitdir = _worktree_gitdir(path)
+        common = _common_gitdir(wt_gitdir)
+    except (OSError, ValueError, IndexError):
+        return None
+    if _outside_sources(path, wt_gitdir, common) is None:
+        return None
+    snapshot = _sources.get(str(path))
+    return snapshot[2] if snapshot is not None else None
+
+
 def remotes(path: str | Path) -> frozenset[str] | None:
     """The remotes ``git remote`` lists in the checkout at ``path``, asked of
     git once per repo and per config as git reads it there, includes and

@@ -205,28 +205,29 @@ def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, 
 
 
 @pytest.mark.variant("chats recovering together must share one supervisor-choice computation, not one each")
-def test_chats_coming_back_together_work_out_the_supervisor_choice_once(monkeypatch):
-    """Each chat's launch worked out the owner's supervisor choice on its own
-    (profiles, policy, provider health probes): 2.3-2.7 s of a 4.4 s launch
-    with five chats coming back at once. Within a recovery it is shared per repo."""
+def test_chats_coming_back_together_share_the_supervisor_account_probe(monkeypatch):
+    """Chats resolving the same account during recovery share the probe in progress."""
+    from types import SimpleNamespace
+
     calls, go = [], threading.Event()
 
-    def choice(repo_root):
-        calls.append(repo_root)
+    def probe(provider, env):
+        calls.append(provider)
         go.wait(5)
         return None
 
-    monkeypatch.setattr(agents, "supervisor_choice", choice)
+    monkeypatch.setattr(agents, "unusable", probe)
+    profile = SimpleNamespace(provider="claude", env={})
     with agents.shared_launch_checks():
         threads = [threading.Thread(target=contextvars.copy_context().run,
-                                    args=(agents._with_supervisor_choice, "profile", "claude", "/repo"))
+                                    args=(agents._shared_supervisor_account, profile))
                    for _ in range(5)]
         for thread in threads:
             thread.start()
         go.set()
         for thread in threads:
             thread.join(5)
-    assert calls == ["/repo"]
+    assert calls == ["claude"]
 
 
 @pytest.mark.variant("the managed-models read must happen during warm-up, not inside the first launch")

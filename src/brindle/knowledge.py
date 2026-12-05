@@ -53,6 +53,15 @@ def repo_key(repo_root: str | Path) -> str:
     return normalize_remote(url) or root
 
 
+def repo_key_from_config(root: Path, entries: str) -> str:
+    """The repo key from a Git config listing, using the last origin URL."""
+    for entry in reversed(entries.split("\0")):
+        key, _, value = entry.partition("\n")
+        if key == "remote.origin.url":
+            return normalize_remote(value) or str(root)
+    return str(root)
+
+
 def append(db: DB, repo_key: str, kind: str, payload: dict, *, actor: str | None = None,
            session: str | None = None, machine: str | None = None,
            ts: float | None = None) -> str:
