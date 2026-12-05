@@ -1854,3 +1854,25 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
     plan_docs.edit(db, other, 3, "summary", 0, "Agents", "Nodes")
     assert sd.sync(db, other, **net)["pushed"] is True
     assert len(sent(backend, f"POST {DESIGN}/revisions")[revs_before:]) == 3
+
+
+@pytest.mark.xfail(strict=True, reason="reproduces the stuck shared plan: a revision the Library's firewall refuses "
+                                       "for good is retried silently and the person is never told or offered a way out")
+def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, **net)
+    revise = lib.revise
+    # As pawdelta.com's firewall did: a body holding a drawing never reaches the Library, and the 403 names no error.
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {}) if "<svg" in json.dumps(f) else revise(f, h)
+    plan_docs.edit(db, pid, 1, "summary", 0, "", "<svg><rect/></svg> ")
+    plan_docs.comment(db, pid, 2, {"kind": "section", "section": "summary"}, "Looks right.")
+    sd.sync_open(db, **net)
+    sd.sync_open(db, **net)
+
+    # Nobody clicked Approve, and the background pass alone must say the revision was refused: today the gate
+    # only says it "hasn't reached the Library yet", the comment waits behind it, and each pass posts it again.
+    gate = plans.gate(db, plans.get(db, pid))
+    assert sd.link(db, pid)["local_rev"] == 1 and gate["state"] in plans.GATE_SHUT
+    assert gate["unconfirmed"] is not None
+    assert [item["state"] for item in sd.author_delivery(db, pid)] != ["waiting"]
