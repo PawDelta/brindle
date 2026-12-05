@@ -1758,7 +1758,7 @@ def _consent_holds(db: DB, t: Task) -> bool:
 def worker_consent_environment(db: DB, task: Task, caller_ws: Workspace, item: dict) -> Iterator[dict[str, str]]:
     """Rebuild the held worker's current launch identity from its queued task."""
     from brindle import identity_lock, preflight, provider_homes
-    from brindle.profiles import ProfileError
+    from brindle.profiles import ProfileError, reading
 
     profile_name = item["action"]["body"].get("profile", task.profile)
     provider = item["provider"]
@@ -1769,7 +1769,7 @@ def worker_consent_environment(db: DB, task: Task, caller_ws: Workspace, item: d
     mode = "handoff_detached" if task.mode == "handoff" else task.mode
     candidate = Agent("preflight", ws.id, profile_name, provider, task.caller_id, mode, "starting", "",
                       None, 0.0, config_home=home, agent=task_agent(db, task.id), weight=task.weight)
-    with provider_homes.using(provider, home):
+    with provider_homes.using(provider, home), reading():
         try:
             # Launch defaults use the candidate's provider, which comes from the old card.
             selected_provider = agents._load_agent_profile(candidate, ws.repo_root).provider

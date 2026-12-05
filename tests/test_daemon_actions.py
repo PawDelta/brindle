@@ -2680,7 +2680,9 @@ def _codex_trust(codex, repo, level):
     pytest.param("key-profile-removed", marks=pytest.mark.variant(
         "a stale API-key card lets the queue report the removed profile")),
     pytest.param("key-provider-changed", marks=pytest.mark.variant(
-        "the old provider's key cannot be approved after a provider change retains it"))])
+        "the old provider's key cannot be approved after a provider change retains it")),
+    pytest.param("key-provider-edited-during-consent", marks=pytest.mark.variant(
+        "provider validation and key resolution must use one profile revision"))])
 def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
     from brindle import tasks
 
@@ -2744,6 +2746,27 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
             model_path.write_text(f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
         assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 409
         assert not providers.api_key_approved(model_key)
+    if key_source == "key-provider-edited-during-consent":
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        load_profile = agents._load_agent_profile
+        edited = False
+
+        def edit_after_validation(agent, repo_root):
+            nonlocal edited
+            result = load_profile(agent, repo_root)
+            if not edited and agent.profile == profile:
+                edited = True
+                replacement = model_path.with_suffix(".new")
+                replacement.write_text(
+                    f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
+                replacement.replace(model_path)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "_load_agent_profile", edit_after_validation)
+            assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert edited and providers.api_key_approved(model_key) and not providers.api_key_approved(SECRET)
     if key_source == "role":
         assert tasks.held(db, db.get_task(task.id)) and not opened
         [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
@@ -2789,7 +2812,7 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
         assert started.state == "cancelled" and not opened
     else:
         assert started.state == "started" and opened == [started.agent_id]
-    if key_source == "key-provider-changed":
+    if key_source in ("key-provider-changed", "key-provider-edited-during-consent"):
         assert db.get_agent(started.agent_id).provider == "codex"
     if racing:
         assert tasks.start_with_room(db) == 1
