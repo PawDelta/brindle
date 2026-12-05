@@ -46,6 +46,32 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     assert invalid.is_error and invalid.content
 
 
+def test_lead_tools_see_brindle_key(db, root, repo, monkeypatch):
+    from brindle import mcp_server, tmux
+
+    profiles = repo / ".brindle" / "agents"
+    profiles.mkdir(parents=True, exist_ok=True)
+    (profiles / "key-worker.md").write_text(
+        "---\nname: key-worker\nprovider: native\napi: anthropic\n"
+        "base_url: https://api.anthropic.com\nmodel: example\n"
+        "api_key_env: ANTHROPIC_API_KEY\n---\nWorker.\n"
+    )
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    # Model stdio's filtered environment and the environment inherited by the worker pane.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {"ANTHROPIC_API_KEY": "test-key"})
+    launched = []
+    monkeypatch.setattr(agents, "_launch_headless", lambda db, agent, ws, **kw: launched.append(agent.id))
+
+    with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
+        assign = next(tool for tool in st.tools() if tool.name == "assign")
+        result = assign.run({"agent_profile": "key-worker", "task": "Build the settings page", "isolate": False})
+
+    [task] = db.list_tasks(root.repo_root)
+    assert task.state == "started", result.content
+    assert launched == [task.agent_id]
+
+
 def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     config.set_user("visuals", "on")
