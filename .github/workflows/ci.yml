@@ -89,7 +89,9 @@ jobs:
         if: always()
         with:
           name: windows-suite-${{ matrix.part }}
-          path: ${{ runner.temp }}\suite\*.json
+          path: |
+            ${{ runner.temp }}\suite\*.json
+            ${{ runner.temp }}\suite\*.log
           if-no-files-found: error
 
   changes:
