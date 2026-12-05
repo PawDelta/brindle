@@ -126,7 +126,8 @@ def test_a_session_is_back_once_its_pane_runs_before_claude_draws_its_prompt(db,
     try:
         assert worker_up.wait(5)
         # The chat runs and its worker is still launching: shown back, though kept on the record.
-        assert not recovery.resuming() and recovery.progress()["pending"] == []
+        progress = recovery.progress()
+        assert not recovery.resuming() and progress["pending"] == [] and progress["roots"] == {"s": "released"}
         assert lifecycle._read_resume() == [{"id": "s", "server": here, "tries": 1}]
         assert not flushed.is_set()     # nothing typed before the prompt is up
         drawn.set()

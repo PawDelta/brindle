@@ -500,10 +500,11 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     def statuses(db_):
         return {row["id"]: row["status"] for row in routes_read.list_sessions.__wrapped__(db_, request)}
 
-    seen, launching, orders = [], [], []
+    seen, launching, orders, progress_roots = [], [], [], []
 
     def resume(db_, root_id, **kw):
         seen.append(statuses(db_))
+        progress_roots.append(recovery.progress()["roots"])
         transitions = [list(seen[-1])]
         # During launch it leaves both the paused list and the live-pane list.
         db_.set_status(root_id, "starting")
@@ -528,9 +529,14 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     assert statuses(db) == {"first": "resuming", "queued": "resuming", "exhausted": "paused",
                             "foreign": "paused", "manual": "paused"}
     assert recovery.progress()["pending"] == ["first", "queued"]
+    assert recovery.progress()["roots"] == {"first": "pending", "queued": "pending"}
     assert lifecycle.resume_after_start(recovery) == []
     assert seen[0] == {"first": "resuming", "queued": "resuming", "exhausted": "paused",
                        "foreign": "paused", "manual": "paused"}
+    assert progress_roots == [
+        {"exhausted": "failed", "first": "pending", "foreign": "skipped", "queued": "pending"},
+        {"exhausted": "failed", "first": "failed", "foreign": "skipped", "queued": "pending"},
+    ]
     assert seen[1]["first"] == "paused" and seen[1]["queued"] == "resuming"
     assert launching == [("first", "resuming"), ("queued", "resuming")]
     assert orders[0] == [["first", "queued", "exhausted", "foreign", "manual"]] * 3
@@ -682,6 +688,11 @@ def test_recovery_progress_counts_sessions_as_they_finish(db, root, monkeypatch)
     lifecycle.resume_after_start(recovery)
     assert [(p["done"], p["total"]) for p in seen] == [(0, 3), (1, 3), (2, 3)]
     assert sorted(seen[2]["pending"]) == ["bad", "later"]   # confirmed back: gone at once; failed: still to come
+    assert [p["roots"] for p in seen] == [
+        {"back": "pending", "bad": "pending", "later": "pending"},
+        {"back": "released", "bad": "pending", "later": "pending"},
+        {"back": "released", "bad": "failed", "later": "pending"},
+    ]
     assert recovery.progress() is None      # over: the app's line goes
 
 

@@ -10,7 +10,10 @@
 import { createContext } from "react";
 
 export interface PanesReady {
+  /* Full recovery has ended (workers reconciled too); stays false while workers may still be coming back. */
   ready: boolean;
+  /* All expected root chats resolved with fresh rows, while workers may still be returning. */
+  chatsReady?: boolean;
   epoch: number;
   /* How far the engine's recovery has come, while it is under way. */
   recovery?: { done: number; total: number } | null;
@@ -38,9 +41,10 @@ export interface PanesReady {
   recovered?: string[];
 }
 
-/* Whether this session's panes may show: all of them are ready, or this one is back. */
+/* Whether this session's chat may show: full recovery is ready, all expected chats are back, or this root is back.
+   Paused worker panes still read `!panes.ready` until full reconciliation finishes. */
 export const panesReadyFor = (panes: PanesReady, root: string | undefined) =>
-  panes.ready || (!!root && !!panes.back?.includes(root));
+  panes.ready || !!panes.chatsReady || (!!root && !!panes.back?.includes(root));
 
 export const PanesReadyContext = createContext<PanesReady>({ ready: true, epoch: 0 });
 
