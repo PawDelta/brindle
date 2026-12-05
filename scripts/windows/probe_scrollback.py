@@ -71,7 +71,7 @@ def drag_plan() -> list[tuple[str, list[tuple[int, int]]]]:
     """Each stretch of resizes and the mark after it."""
     rows = SIZE[1]
     if WIDEN == "narrow":
-        return [("widened", [(100, rows)]), ("wider still", [(150, rows)])]
+        return [("widened", [(100, rows)]), ("wider still", [(150, rows)]), ("maximised", [(160, 45)])]
     if WIDEN:
         return [("narrow", [NARROW]), ("widened", [SIZE]), ("wider still", [(150, rows)])]
     drag = list(range(SIZE[0] - DRAG_COLUMNS, 59, -DRAG_COLUMNS))
