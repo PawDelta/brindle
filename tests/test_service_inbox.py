@@ -433,7 +433,8 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
 
 
 @pytest.mark.parametrize("account, visible", [
-    pytest.param("owner", False, id="withdrawal-survives-unshare"),
+    pytest.param("owner", False, id="withdrawal-survives-unshare", marks=pytest.mark.variant(
+        "the withdrawn card must stay retired after the Library acknowledges the unshare and its outbox row is deleted")),
     pytest.param("other-account", True, id="same-doc-different-account", marks=pytest.mark.variant(
         "a withdrawal must not suppress another account's card for the same document")),
 ])
@@ -460,6 +461,7 @@ def test_withdrawn_plan_notification_clears_after_unshare(db, monkeypatch, inbox
     assert change_docs() == ({"doc"} if visible else set())
 
 
+@pytest.mark.variant("a card dismissed under the old key (no request id) must clear once, not return twice, after a same-title revision")
 def test_plan_notification_clears_legacy_dismissal_on_same_title_revision(db, inbox_plan):
     from brindle import plans
     from brindle.approval_sources import PERSON_IN_APP

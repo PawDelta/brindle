@@ -96,6 +96,7 @@ def test_invalid_weight_is_refused(db, repo, boss):
         choose(db, repo, weight="enormous")
 
 
+@pytest.mark.variant("the reported bug: routing labelled dev.gemini as Gemini 4 Argon while the newest-model bump launched Gemini 4 Neon")
 def test_priors_current_names_routing_label_actual_model(db, repo, boss, launches, detached, monkeypatch):
     from brindle import model_availability, provider_health, providers
     from brindle.model_names import model_name
