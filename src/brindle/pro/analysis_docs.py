@@ -414,23 +414,26 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     return status, resp if isinstance(resp, dict) else {}
 
 
-FIREWALL_BODY_LIMIT = 8 * 1024   # bytes: pawdelta.com's firewall refused larger request bodies (measured 2026-11-20)
+# A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
+FIREWALL = "firewall"
 
 
-def why_refused(status: int, resp: dict, body: dict | None = None) -> str:
-    """The reason for a non-200 answer that carries no Library error code. The
-    Library always names its own refusals, so a 403 without one came from the
-    firewall in front of it, before the Library read the request: it says so,
-    and gives the request's size (as :func:`_call` sends it) when that is over
-    the size the firewall lets through."""
-    if status != 403:
-        return f"HTTP {status}"
-    size = len(json.dumps(mask_data(body), separators=(",", ":")).encode()) if body is not None else 0
-    why = "pawdelta.com's firewall refused the request before the Library read it"
-    if size > FIREWALL_BODY_LIMIT:
-        return (f"{why}: it was {-(-size // 1024)} KB, over the {FIREWALL_BODY_LIMIT // 1024} KB the firewall "
-                "lets through (HTTP 403)")
-    return f"{why} (HTTP 403)"
+def firewall_refused(status: int, resp: dict) -> bool:
+    """Whether a non-200 answer came from the firewall in front of the Library.
+    The Library always names its own refusals, so a 403 without a Library error
+    code was refused before the Library read the request. The firewall lets
+    large bodies through to the brindle API (measured 2026-12-04: the Library
+    itself answers 413), but refuses any body holding HTML or SVG markup."""
+    code = resp.get("error")
+    return status == 403 and not (isinstance(code, str) and code)
+
+
+def why_refused(status: int, resp: dict) -> str:
+    """The reason for a non-200 answer that carries no Library error code."""
+    if firewall_refused(status, resp):
+        return ("pawdelta.com's firewall refused the request's content before the Library read it: it refuses "
+                "HTML or SVG markup in a request (HTTP 403)")
+    return f"HTTP {status}"
 
 
 class Refused(RuntimeError):
@@ -445,13 +448,13 @@ class Refused(RuntimeError):
         self.firewall_message: str | None = None
 
     @classmethod
-    def from_response(cls, status: int, resp: dict, body: dict | None = None) -> Refused:
+    def from_response(cls, status: int, resp: dict) -> Refused:
         code = resp.get("error")
         code = code if isinstance(code, str) and code else None
         reason = resp.get("error_description")
-        error = cls(code or why_refused(status, resp, body), status, code,
+        error = cls(code or why_refused(status, resp), status, code,
                     reason if isinstance(reason, str) and reason.strip() else None)
-        if status == 403 and code is None:
+        if firewall_refused(status, resp):
             error.firewall_message = str(error)
         return error
 
@@ -464,7 +467,7 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
     status, resp = _call(method, path, body, client=client, store=store)
     if status != 200:
-        raise Refused.from_response(status, resp, body)
+        raise Refused.from_response(status, resp)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:
         return resp
     return resp if isinstance(resp, dict) else {}
