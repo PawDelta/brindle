@@ -2674,7 +2674,13 @@ def _codex_trust(codex, repo, level):
 
 @pytest.mark.parametrize("key_source", [None, pytest.param("session", marks=pytest.mark.variant(
     "the held worker needs a second consent for its session's API key")), pytest.param(
-    "role", marks=pytest.mark.variant("consent must approve the role's key instead of the model profile's key"))])
+    "role", marks=pytest.mark.variant("consent must approve the role's key instead of the model profile's key")),
+    pytest.param("onboarding-profile-removed", marks=pytest.mark.variant(
+        "onboarding acknowledgment survives removal of the worker's profile")),
+    pytest.param("key-profile-removed", marks=pytest.mark.variant(
+        "a stale API-key card lets the queue report the removed profile")),
+    pytest.param("key-provider-changed", marks=pytest.mark.variant(
+        "the old provider's key cannot be approved after a provider change retains it"))])
 def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
     from brindle import tasks
 
@@ -2684,13 +2690,16 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
     profile, role = "developer", None
     if key_source == "session":
         db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
-    if key_source == "role":
-        profile, role = "key-model", "key-role"
+    if key_source not in (None, "session"):
+        profile = "key-model"
         profiles = config.user_profiles_dir()
         profiles.mkdir(parents=True, exist_ok=True)
         model_key = "sk-ant-model-placeholder-0000000000abcd"
-        (profiles / f"{profile}.md").write_text(
+        model_path = profiles / f"{profile}.md"
+        model_path.write_text(
             f"---\nextends: developer\nmodel: sonnet\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+    if key_source == "role":
+        role = "key-role"
         (profiles / f"{role}.md").write_text(
             f"---\nextends: developer\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
     monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
@@ -2723,7 +2732,18 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
         assert card in _send("GET", "/v1/inbox")[1] and tasks.held(db, pending)
 
     action = card["preflight"]["action"]
+    if key_source == "onboarding-profile-removed":
+        model_path.unlink()
     assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    if key_source in ("key-profile-removed", "key-provider-changed"):
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        if key_source == "key-profile-removed":
+            model_path.unlink()
+        else:
+            model_path.write_text(f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 409
+        assert not providers.api_key_approved(model_key)
     if key_source == "role":
         assert tasks.held(db, db.get_task(task.id)) and not opened
         [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
@@ -2764,7 +2784,13 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
         assert db.get_task(racing.id).state == "pending"
         assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
     started = db.get_task(task.id)
-    assert started.state == "started" and opened == [started.agent_id]
+    if key_source in ("onboarding-profile-removed", "key-profile-removed"):
+        assert providers.claude_onboarded()
+        assert started.state == "cancelled" and not opened
+    else:
+        assert started.state == "started" and opened == [started.agent_id]
+    if key_source == "key-provider-changed":
+        assert db.get_agent(started.agent_id).provider == "codex"
     if racing:
         assert tasks.start_with_room(db) == 1
         second = db.get_task(racing.id)

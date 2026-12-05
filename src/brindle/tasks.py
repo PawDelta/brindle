@@ -1757,7 +1757,7 @@ def _consent_holds(db: DB, t: Task) -> bool:
 @contextlib.contextmanager
 def worker_consent_environment(db: DB, task: Task, caller_ws: Workspace, item: dict) -> Iterator[dict[str, str]]:
     """Rebuild the held worker's current launch identity from its queued task."""
-    from brindle import identity_lock, provider_homes
+    from brindle import identity_lock, preflight, provider_homes
     from brindle.profiles import ProfileError
 
     profile_name = item["action"]["body"].get("profile", task.profile)
@@ -1771,11 +1771,13 @@ def worker_consent_environment(db: DB, task: Task, caller_ws: Workspace, item: d
                       None, 0.0, config_home=home, agent=task_agent(db, task.id), weight=task.weight)
     with provider_homes.using(provider, home):
         try:
+            # Launch defaults use the candidate's provider, which comes from the old card.
+            selected_provider = agents._load_agent_profile(candidate, ws.repo_root).provider
+            if selected_provider != provider:
+                raise preflight.StaleConsent("The held worker's provider has changed. Check the Inbox again.")
             profile = agents._profile_for(db, candidate, ws)
-        except (KeyError, ProfileError) as e:
-            raise agents.AgentError("The held worker's profile is unavailable") from e
-        if profile.provider != provider:
-            raise agents.AgentError("The held worker's provider has changed")
+        except (KeyError, ProfileError, agents.AgentError):
+            raise preflight.StaleConsent("The held worker's profile is unavailable. Check the Inbox again.") from None
         env, _, _ = agents.launch_identity(candidate, ws, profile)
         yield env
 
@@ -1794,7 +1796,7 @@ def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
         with worker_consent_environment(db, t, caller_ws, item) as env:
             if preflight.claude_api_key_consent(env) is not None:
                 return
-    except (agents.AgentError, git.GitError, OSError):
+    except (preflight.StaleConsent, agents.AgentError, git.GitError, OSError):
         return   # An unavailable identity cannot release a consent hold.
     with db.tx() as c:
         removed = c.execute("DELETE FROM task_worker_consents WHERE task_id=? AND item=?",

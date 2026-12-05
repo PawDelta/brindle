@@ -3452,7 +3452,7 @@ def provider_consent(db: DB, params: dict, body: Body) -> Any:
     """The person accepted a preflight ``consent`` item (``id``) in the app:
     brindle records it as the CLI does. Only this route, on the person's own
     confirmation, ever records one."""
-    from brindle import tasks
+    from brindle import provider_homes, tasks
 
     if _get(body, "accept", bool) is not True:
         raise ServiceError("invalid", "accept must be true: only the person's confirmation records a consent")
@@ -3468,8 +3468,12 @@ def provider_consent(db: DB, params: dict, body: Body) -> Any:
             if (ws is None or consent["provider"] != provider or consent["id"] != item
                     or consent["action"]["body"].get("key") != key):
                 raise ServiceError("conflict", "This worker consent has changed. Check the Inbox again.", 409)
-            with tasks.worker_consent_environment(db, task, ws, consent) as env:
-                preflight.record_consent(provider, item, env, key)
+            if item == preflight.CLAUDE_ONBOARDING:
+                with provider_homes.using(provider, provider_homes.decide(provider)):
+                    preflight.record_consent(provider, item, None, key)
+            else:
+                with tasks.worker_consent_environment(db, task, ws, consent) as env:
+                    preflight.record_consent(provider, item, env, key)
         else:
             env = agents.consent_identity(db, repo, profile, provider, session) if repo and profile else None
             preflight.record_consent(provider, item, env, key)
