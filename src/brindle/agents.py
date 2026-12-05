@@ -488,7 +488,9 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
                                     m, org_managed)
         no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
 
-        creds = set() if org else secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+        from brindle.native import supervisor as native_supervisor
+
+        creds = set() if org else native_supervisor.credential_names(agent, ws.repo_root)
         recovery_keys = {}
         for k in creds:
             if k in no_stored:
@@ -1740,7 +1742,13 @@ def launch_identity(agent: Agent, ws: Workspace, profile=None, m=_UNREAD) -> tup
     deny = pane_auth.deny_names(agent.provider, profile.auth, m,
                                 agent.provider == "claude" and bool(providers.claude_org_managed()))
     org_key = managed_models.has_org_key(m, agent.provider)
-    prov_creds = set() if org_key else secrets.agent_credentials(agent.provider, profile.name, ws.repo_root)
+    from brindle.native import supervisor as native_supervisor
+
+    prov_creds = set() if org_key else (
+        native_supervisor.credential_names(agent, ws.repo_root)
+        if agent.provider == "native"
+        else secrets.agent_credentials(agent.provider, profile.name, ws.repo_root)
+    )
     eff_env = _window_environment(agent, ws, m)[0]
     names = prov_creds | (cloud_login.IDENTITY_ENV if agent.provider in ("claude", "opencode") else frozenset())
     probe_env = {**launch_env, **{k: eff_env[k] for k in names if k in eff_env}}
@@ -2879,12 +2887,15 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
     # provider/profile boundary as agent_env, including repo-local profiles.
     # Include the whole tree: workers may come back during the root's launch.
     # `only` limits launches; the session's shared credentials stay coherent.
+    from brindle.native import supervisor as native_supervisor
+
     needed_keys, named_keys = set(), set()
-    identities = {(a.provider, a.profile, a.workspace_id) for a in tree(db, root_id)}
-    for provider, profile, workspace_id in identities:
-        ws = db.get_workspace(workspace_id)
-        key_env = secrets.profile_key_env(profile, ws.repo_root if ws else None)
-        needed_keys.update(secrets.provider_credentials(provider, key_env))
+    for a in tree(db, root_id):
+        ws = db.get_workspace(a.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        needed_keys.update(native_supervisor.credential_names(a, repo_root, db=db))
+        fields = native_supervisor._recorded(db, a) if a.provider == "native" else None
+        key_env = fields.get("api_key_env") if fields is not None else secrets.profile_key_env(a.profile, repo_root)
         if key_env:
             named_keys.add(key_env)
     # Keep known_names' exclusions and ordering, without touching any store

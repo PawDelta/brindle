@@ -294,7 +294,14 @@ def _recorded(db: DB | None, agent: Any) -> dict[str, Any] | None:
         return _route_fields(held)
     if not is_native_supervisor(agent):
         return None
-    raw = (db or DB()).mark(agent.id, CHOICE_MARK)
+    if db is not None:
+        raw = db.mark(agent.id, CHOICE_MARK)
+    else:
+        own = DB()
+        try:
+            raw = own.mark(agent.id, CHOICE_MARK)
+        finally:
+            own.conn.close()
     if not raw:
         return None
     try:
@@ -368,19 +375,21 @@ def launch_credentials(agent: Any, ws: Any, route: Profile, m: Any) -> dict[str,
     return {n: env[n] for n in credential_names(agent, ws.repo_root) if env.get(n)}
 
 
-def credential_names(agent: Any, repo_root: str) -> frozenset[str]:
+def credential_names(agent: Any, repo_root: str | None, db: DB | None = None) -> frozenset[str]:
     """The credential names ``agent``'s pane may get (stored keys included,
     through keystore.pane_keys): for a native supervisor, its route's
-    ``api_key_env`` (the one preflight holds in memory on the unsaved agent,
-    else the recorded one) through secrets.provider_credentials, where
-    secrets.agent_credentials reads only the base profile's. Everyone else:
-    agent_credentials as today. agents._window_environment calls this in its
-    place, so the deny and scrub rules after it still apply."""
+    ``api_key_env`` and cloud ``api`` (the one preflight holds in memory on
+    the unsaved agent, else the recorded one) through
+    secrets.provider_credentials, where secrets.agent_credentials reads only
+    the base profile's. Everyone else: agent_credentials as today.
+    agents._window_environment calls this in its place, so the deny and scrub
+    rules after it still apply."""
     from brindle import secrets
 
-    fields = _recorded(None, agent) if agent.provider == "native" else None
+    fields = _recorded(db, agent) if agent.provider == "native" else None
     if fields is not None:
-        return secrets.provider_credentials(agent.provider, fields.get("api_key_env"))
+        return secrets.provider_credentials(agent.provider, fields.get("api_key_env"),
+                                            api=fields.get("api"))
     return secrets.agent_credentials(agent.provider, agent.profile, repo_root)
 
 
