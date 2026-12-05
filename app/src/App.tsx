@@ -965,7 +965,7 @@ function PanesGate({ client, refresh, children }: { client: DaemonClient | null;
 /* The sign-in gate: the app needs a brindle account. Once the engine
    answers (Launch is past "ready" when App mounts), the app asks it for the
    account (GET /account) and, until that reads signed in, shows brindle's
-   sign-in (Onboarding's step 1, BrindleSignIn) and nothing else: no
+   sign-in (Onboarding's BrindleSignIn) and nothing else: no
    onboarding, no sidebar, whatever `brindle.onboarded` or the providers
    say. A read that fails (an engine without the route, the network) says
    so on the same screen with Retry; it never falls through to the app.
@@ -1047,7 +1047,7 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
   return (
     <div className="h-full" data-testid="signin-gate">
       {/* A first launch's step 1 of the flow that follows; on later launches, just the account. */}
-      <BrindleSignIn client={client} openUrl={openUrl} onSignedIn={ask} kicker={readOnboarded() ? "brindle account" : "Step 1 of 3"} problem={problem} />
+      <BrindleSignIn client={client} openUrl={openUrl} onSignedIn={ask} kicker={readOnboarded() ? "brindle account" : undefined} problem={problem} />
     </div>
   );
 }

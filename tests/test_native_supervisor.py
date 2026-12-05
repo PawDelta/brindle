@@ -46,6 +46,32 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     assert invalid.is_error and invalid.content
 
 
+def test_lead_tools_see_brindle_key(db, root, repo, monkeypatch):
+    from brindle import mcp_server, tmux
+
+    profiles = repo / ".brindle" / "agents"
+    profiles.mkdir(parents=True, exist_ok=True)
+    (profiles / "key-worker.md").write_text(
+        "---\nname: key-worker\nprovider: native\napi: anthropic\n"
+        "base_url: https://api.anthropic.com\nmodel: example\n"
+        "api_key_env: ANTHROPIC_API_KEY\n---\nWorker.\n"
+    )
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    # Model stdio's filtered environment and the environment inherited by the worker pane.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {"ANTHROPIC_API_KEY": "test-key"})
+    launched = []
+    monkeypatch.setattr(agents, "_launch_headless", lambda db, agent, ws, **kw: launched.append(agent.id))
+
+    with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
+        assign = next(tool for tool in st.tools() if tool.name == "assign")
+        result = assign.run({"agent_profile": "key-worker", "task": "Build the settings page", "isolate": False})
+
+    [task] = db.list_tasks(root.repo_root)
+    assert task.state == "started", result.content
+    assert launched == [task.agent_id]
+
+
 def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     config.set_user("visuals", "on")
@@ -295,6 +321,32 @@ def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
         agents._effective_window_env(agent, ws).get("MY_KEY")))
     post(profile="mine", model="m2", choice="p")
     assert db.get_agent("other").status == "paused" and panes == ["k"]
+
+
+def test_new_session_lead_is_drawn(db, repo, monkeypatch):
+    from brindle import git, model_names, view
+    from brindle.daemon import routes_actions
+
+    model = "gpt-5.4-mini"
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "picked.md").write_text(
+        f"---\nprovider: native\napi: openai\nbase_url: https://api.openai.com/v1\n"
+        f"api_key_env: OPENAI_API_KEY\nmodel: {model}\n---\n")
+    config.user_config_path().write_text('{"native_view": "on"}')
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(agents, "_launch_deferred", lambda *args: None)
+
+    started = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native",
+                                                   "profile": "picked", "model": model})
+    lead = db.get_agent(started["id"])
+    db.record_agent_launch_model(lead.id, "claude-sonnet-4-5")
+
+    entry = view.agent_entry(db, lead, alive=False, read_screen=False)
+
+    assert (entry["surface"], entry["model"]) == ("native", model)
+    assert entry["model_display"] == model_names.model_name(model, "native", api="openai").display
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
