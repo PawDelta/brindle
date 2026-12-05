@@ -402,6 +402,15 @@ fn run_app() {
         .invoke_handler(invoke_handler())
         .setup(move |app| {
             let _ = visuals_app.set(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                // The configured dark canvas also lets WebKit show the native
+                // background before the page paints. Match the light canvas
+                // from styles.css before showing the window in light mode.
+                if matches!(window.theme(), Ok(tauri::Theme::Light)) {
+                    window.set_background_color(Some(tauri::window::Color(244, 246, 246, 255)))?;
+                }
+                window.show()?;
+            }
             // No tray icon on Windows: the taskbar button is the app's one icon, and its menu
             // carries Quit (the jump list, below).
             #[cfg(not(target_os = "windows"))]

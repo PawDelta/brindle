@@ -5,9 +5,106 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/src/assets/brindle-mark.svg" />
     <title>brindle</title>
+    <style>
+      /* Starting.tsx and styles.css supply these styles once the app mounts. */
+      [data-boot-splash] {
+        --boot-canvas: #080d0b;
+        --boot-ink: #e8f0eb;
+        --boot-line: rgba(120, 150, 135, 0.16);
+        --boot-branch: #a99be0;
+        --boot-thread-in: #d7af87;
+        --boot-thread-top: #e8875a;
+        --boot-thread-mid: #a99be0;
+        --boot-thread-out: #34d399;
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 0 24px;
+        background: var(--canvas, var(--boot-canvas));
+        color: var(--ink, var(--boot-ink));
+        font-family: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      @media (prefers-color-scheme: light) {
+        [data-boot-splash] {
+          --boot-canvas: #f4f6f6;
+          --boot-ink: #0e1716;
+          --boot-line: rgba(20, 40, 36, 0.11);
+          --boot-branch: #6350b3;
+          --boot-thread-in: #86572a;
+          --boot-thread-top: #9b4724;
+          --boot-thread-mid: #6350b3;
+          --boot-thread-out: #06744f;
+        }
+      }
+
+      [data-boot-splash] .logo {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5em;
+        font-size: 1.5rem;
+        font-weight: 600;
+        line-height: 24px;
+        white-space: nowrap;
+      }
+
+      [data-boot-splash] .logo-mark { flex: none; display: block; width: 1.98em; height: 1.375em; }
+      [data-boot-splash] .logo-word { letter-spacing: -0.02em; }
+      [data-boot-splash] .lm-in { stroke: var(--thread-in, var(--boot-thread-in)); }
+      [data-boot-splash] .lm-top { stroke: var(--thread-top, var(--boot-thread-top)); }
+      [data-boot-splash] .lm-mid { stroke: var(--thread-mid, var(--boot-thread-mid)); }
+      [data-boot-splash] .lm-bot { stroke: var(--thread-out, var(--boot-thread-out)); }
+
+      [data-boot-splash] .onb-bar {
+        width: 12rem;
+        height: 0.25rem;
+        overflow: hidden;
+        border-radius: 9999px;
+        background: var(--line, var(--boot-line));
+      }
+
+      [data-boot-splash] .onb-bar i {
+        display: block;
+        width: 40%;
+        height: 100%;
+        border-radius: inherit;
+        background: var(--branch, var(--boot-branch));
+        animation: boot-slide 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      }
+
+      @keyframes boot-slide {
+        from { transform: translateX(-100%); }
+        to { transform: translateX(250%); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        [data-boot-splash] .onb-bar i { animation: none; width: 100%; opacity: 0.5; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div data-boot-splash role="status" aria-label="Starting brindle">
+        <span class="logo" role="img" aria-label="brindle">
+          <svg class="logo-mark" xmlns="http://www.w3.org/2000/svg" viewBox="1.2 5.6 29.6 20.8" width="32" height="22" aria-hidden="true">
+            <g fill="none" stroke-width="3" stroke-linecap="round">
+              <path class="lm-mid" d="M9 16 H23" />
+              <path class="lm-top" d="M8 16 C11 16 11.5 7.5 16 7.5 C20.5 7.5 21 16 24 16" />
+              <path class="lm-bot" d="M8 16 C11 16 11.5 24.5 16 24.5 C20.5 24.5 21 16 24 16" />
+              <path class="lm-in" stroke-width="4.8" d="M3.8 16 H9" />
+              <path class="lm-bot" stroke-width="4.8" d="M23 16 H28.2" />
+            </g>
+          </svg>
+          <span class="logo-word">brindle</span>
+        </span>
+        <div class="onb-bar" aria-hidden="true"><i></i></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
