@@ -220,14 +220,21 @@ def test_max_steps_ends_a_runaway_loop(fake, tmp_path):
     assert a.steps == 3 and len(fake.requests) == 3
 
 
-def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(fake, tmp_path, monkeypatch):
+@pytest.mark.variant("interrupting a tool batch must settle every pending call before the next turn")
+def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(tmp_path, monkeypatch):
     from brindle.native import events
     from brindle.native.loop import STOPPED
+    from test_native_cloud import FakeOpener, as_json
 
-    fake.replies = [openai_reply(calls=[("c1", "Bash", {"command": "echo one"}), ("c2", "Bash", {"command": "echo two"})]),
-                    openai_reply("ok")]
+    opener = FakeOpener(
+        as_json(openai_reply(calls=[("c1", "Bash", {"command": "echo one"}), ("c2", "Bash", {"command": "echo two"})])),
+        as_json(openai_reply("ok")),
+    )
+    monkeypatch.setattr("brindle.native.client._opener", opener)
     transcript = tmp_path / "t.jsonl"
-    a = agent(fake, tmp_path, transcript=transcript)
+    c = Client(Endpoint("https://model.example/v1", "fake-model"))
+    box = Toolbox().add(*core_tools(str(tmp_path)))
+    a = NativeAgent(c, box, Permissions("acceptEdits", ["Bash(echo:*)"]), "sys", transcript=transcript)
 
     def stopped(name, args):    # the runner's Stop arrives while the first call runs
         raise KeyboardInterrupt
@@ -239,45 +246,48 @@ def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(fake, tmp_pa
     assert [(e["type"], e.get("reason") or e.get("kind")) for e in written[-2:]] == [("note", "stopped"), ("turn_end", "stopped")]
     # The next turn's request answers both calls, so the endpoint takes it.
     assert a.run("go on") == "ok"
-    answered = [(m["tool_call_id"], m["content"]) for m in fake.requests[1]["messages"] if m["role"] == "tool"]
+    messages = json.loads(opener.requests[1].data)["messages"]
+    answered = [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"]
     assert answered == [("c1", STOPPED), ("c2", STOPPED)]
 
 
-def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(fake, tmp_path):
+@pytest.mark.variant("after a refusal, usage must follow the fallback route and omit its credential")
+def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(tmp_path, monkeypatch):
     from brindle.native import events
+    from test_native_cloud import FakeOpener, as_json
 
-    other = FakeEndpoint()
-    try:
-        fake.replies = [openai_reply(finish="content_filter")]
-        other.replies = [openai_reply("ok")]
-        c = client(fake)
-        # A custom endpoint whose path carries an opaque credential: only its origin is kept.
-        c.fallback = lambda: Endpoint(other.base_url + "/opaque-credential-7f3a/v1", "qwen3-coder:30b",
-                                      api="openai", retries=0)
-        transcript = tmp_path / "t.jsonl"
-        a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
-        assert a.run("go") == "ok"
-    finally:
-        other.close()
+    opener = FakeOpener(as_json(openai_reply(finish="content_filter")), as_json(openai_reply("ok")))
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    c = Client(Endpoint("https://primary.example/v1", "fake-model"))
+    # A custom endpoint whose path carries an opaque credential: only its origin is kept.
+    origin = "https://fallback.example"
+    c.fallback = lambda: Endpoint(origin + "/opaque-credential-7f3a/v1", "qwen3-coder:30b", api="openai")
+    transcript = tmp_path / "t.jsonl"
+    a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
+    assert a.run("go") == "ok"
     went = [e["route"]["origin"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
-    assert went == [other.base_url]
+    assert went == [origin]
     assert "opaque-credential-7f3a" not in transcript.read_text()
 
 
 @pytest.mark.parametrize("at, first", [
     # Just after "processing" is published: no turn was opened, so none is closed.
-    ("status", []),
+    pytest.param("status", [], marks=pytest.mark.variant("Stop after publishing processing must not close an unopened turn")),
     # Just after turn_start is written, before run() knows it: that turn is closed, stopped.
-    ("turn_start", [("turn_start", "go"), ("turn_end", "stopped")]),
+    pytest.param("turn_start", [("turn_start", "go"), ("turn_end", "stopped")],
+                 marks=pytest.mark.variant("Stop before the in-memory update must close the start already on disk")),
     # Part way through writing turn_start: the fragment never counts, and never swallows the next record.
-    ("partial", []),
+    pytest.param("partial", [], marks=pytest.mark.variant("an interrupted JSON fragment must not obscure the next turn")),
     # The whole record but its newline: still not written, so the same.
-    ("unterminated", []),
+    pytest.param("unterminated", [],
+                 marks=pytest.mark.variant("complete JSON without the final newline is still an uncommitted start")),
 ])
-def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(fake, tmp_path, at, first):
+def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(tmp_path, monkeypatch, at, first):
     from brindle.native import events
+    from test_native_cloud import FakeOpener, as_json
 
-    fake.replies = [openai_reply("ok")]
+    opener = FakeOpener(as_json(openai_reply("ok")))
+    monkeypatch.setattr("brindle.native.client._opener", opener)
     seen = []
 
     def on_status(status):
@@ -286,7 +296,8 @@ def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(f
             raise KeyboardInterrupt
 
     transcript = tmp_path / "t.jsonl"
-    a = agent(fake, tmp_path, transcript=transcript, on_status=on_status)
+    c = Client(Endpoint("https://model.example/v1", "fake-model"))
+    a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript, on_status=on_status)
     record = a.events.record
 
     def stop_once_started(type_, **fields):
@@ -310,7 +321,8 @@ def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(f
                if e["type"] in ("turn_start", "turn_end")]
     assert written == [*first, ("turn_start", "go on"), ("turn_end", "done")]
     # Only a prompt the log took stays in the conversation.
-    assert [m["content"] for m in fake.requests[0]["messages"] if m["role"] == "user"] == [
+    messages = json.loads(opener.requests[0].data)["messages"]
+    assert [m["content"] for m in messages if m["role"] == "user"] == [
         *(["go"] if first else []), "go on"]
 
 

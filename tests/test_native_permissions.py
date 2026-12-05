@@ -89,27 +89,6 @@ def _requests(transcript):
     return [e for e in map(json.loads, transcript.read_text().splitlines()) if e["type"] == "permission_request"]
 
 
-def test_an_answer_through_the_route_unblocks_the_loop(native):
-    ran, replies, fallback = [], [], []
-    with TestClient(build_app(TOKEN)) as client:
-        def answer(request_id):
-            replies.append(client.post("/v1/agents/n1/permission", headers=AUTH, json={
-                "request": request_id, "answer": "allow_pattern", "pattern": "Bash(git status:*)"}).json())
-
-        def app(request_id, tool, args, keepable):
-            return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), answer), 60)
-
-        loop = _loop(native, ["git status --short", "git status"], ran, app,
-                     lambda tool, args: fallback.append(tool) or False)
-        assert loop.run("go") == "done"
-    assert ran == ["git status --short", "git status"]   # the kept pattern covers the second call
-    assert fallback == []
-    assert replies[0]["delivered"] and replies[0]["rule"] == "Bash(git status:*)"
-    assert asks.allowed("/repo", "dev") == ["Bash(git status:*)"]
-    [request] = _requests(native)
-    assert (request["tool"], request["command"], request["via"]) == ("Bash", "git status --short", "app")
-
-
 def test_no_answer_in_the_wait_falls_back_to_the_inbox(native):
     now = [0.0]
 
@@ -174,7 +153,8 @@ def _answering(client, first, then="deny"):
 
 
 @pytest.mark.parametrize("expires, reached", [
-    ("while the grant is written", True),
+    pytest.param("while the grant is written", True,
+                 marks=pytest.mark.variant("an acknowledged grant survives expiration during persistence")),
     # Settled, then gone before the loop took the answer: nothing may be kept for it.
     pytest.param("before the loop takes it", False,
                  marks=pytest.mark.variant("an answer that never reached the loop keeps no grant")),
@@ -193,22 +173,29 @@ def test_a_grant_is_kept_only_with_an_answer_the_loop_took(native, monkeypatch, 
         keep(*args)
 
     monkeypatch.setattr(asks, "add_allowed", slow_keep)
-    ran, fallback = [], []
+    ran, fallback, replies = [], [], []
+    commands = ["make deploy", "make check"] if reached else ["make deploy"]
     with TestClient(build_app(TOKEN)) as client:
-        answer, statuses = _answering(client, {"answer": "allow_pattern", "pattern": "Bash(make:*)"})
-
         def on_wait(request_id):
-            answer(request_id)
+            response = client.post("/v1/agents/n1/permission", headers=AUTH, json={
+                "request": request_id, "answer": "allow_pattern", "pattern": "Bash(make:*)",
+            })
+            assert response.status_code == 200
+            replies.append(response.json())
             if expires == "before the loop takes it":
                 expire()
 
         def app(request_id, tool, args, keepable):
             return asks.open_request(_InProcessHold("n1", request_id, asks.digest(tool, args), on_wait), 30)
 
-        _loop(native, ["make deploy"], ran, app, lambda tool, args: fallback.append(tool) or False).run("go")
-    assert statuses == [200]
-    assert (ran, fallback) == ((["make deploy"], []) if reached else ([], ["Bash"]))
+        loop = _loop(native, commands, ran, app, lambda tool, args: fallback.append(tool) or False)
+        assert loop.run("go") == "done"
+    [reply] = replies
+    assert reply["delivered"] and reply["rule"] == "Bash(make:*)"
+    assert (ran, fallback) == ((commands, []) if reached else ([], ["Bash"]))
     assert asks.allowed("/repo", "dev") == (["Bash(make:*)"] if reached else [])
+    [request] = _requests(native)
+    assert (request["tool"], request["command"], request["via"]) == ("Bash", "make deploy", "app")
 
 
 def test_a_pattern_for_another_event_reusing_the_id_is_refused(native):
@@ -235,7 +222,8 @@ def test_a_pattern_for_another_event_reusing_the_id_is_refused(native):
 
 
 @pytest.mark.parametrize("call, other", [
-    (("Bash", {"command": "git status && make deploy"}), ("Bash", {"command": "make deploy"})),
+    pytest.param(("Bash", {"command": "git status && make deploy"}), ("Bash", {"command": "make deploy"}),
+                 marks=pytest.mark.variant("an exact grant for a compound command must not authorize a component alone")),
     pytest.param(("Write", {"path": "src/*.py"}), ("Write", {"path": "src/a.py"}),
                  marks=pytest.mark.variant("a literal glob in a path must not be kept as a glob rule")),
 ])
@@ -285,6 +273,7 @@ def _answered_hold(request_id="r1", nonce=None):
     return nonce
 
 
+@pytest.mark.variant("an answer lost while writing the wait response must not persist a grant")
 def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
     nonce = _answered_hold()
     with pytest.raises(OSError):

@@ -249,6 +249,7 @@ def test_bedrock_llama_takes_a_failed_tool_in_its_text(opener):
     assert (reply.usage.input_tokens, reply.usage.output_tokens) == (120, 33)
 
 
+@pytest.mark.variant("Vertex Claude must stream through the regional publisher endpoint with a Google bearer token")
 def test_vertex_claude_streams_with_a_google_token(opener):
     events = [
         {"type": "message_start", "message": {"model": "claude-x", "usage": {"input_tokens": 12, "output_tokens": 1}}},
@@ -342,6 +343,7 @@ def test_vertex_gemini_resumes_a_save_from_before_raw_parts(opener, tmp_path):
     assert agent.messages == before
 
 
+@pytest.mark.variant("Meta Llama must keep Chat Completions tool calls after adding Meta Muse's Responses route")
 def test_vertex_partner_model_uses_the_openai_endpoint(opener):
     opener.replies = [as_json({"model": "meta/llama-4-maverick-17b-128e-instruct-maas", "choices": [{
         "index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [{
@@ -363,14 +365,16 @@ CHAT_OK = {"choices": [{"index": 0, "message": {"role": "assistant", "content": 
 
 @pytest.mark.parametrize("model, region, path, body_model, answer", [
     # OpenAI's GPT models answer only on OpenAI's Responses endpoint, by bare id...
-    ("gpt-6.1-sol", "global", "aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
-     "publishers/openai/v1/responses", "gpt-6.1-sol", RESPONSES_OK),
+    pytest.param("gpt-6.1-sol", "global", "aiplatform.googleapis.com/v1/projects/my-proj/locations/global/"
+                 "publishers/openai/v1/responses", "gpt-6.1-sol", RESPONSES_OK,
+                 marks=pytest.mark.variant("a bare GPT ID must select OpenAI Responses on the global hostname")),
     # ...named with their publisher too, here in the US multi-region.
     ("openai/gpt-6.2-astra", "us", "aiplatform.us.rep.googleapis.com/v1/projects/my-proj/locations/us/"
      "publishers/openai/v1/responses", "gpt-6.2-astra", RESPONSES_OK),
     # OpenAI's open-weight models are served models: still Chat Completions.
-    ("openai/gpt-oss-120b-maas", "us-central1", "us-central1-aiplatform.googleapis.com/v1/projects/my-proj/"
-     "locations/us-central1/endpoints/openapi/chat/completions", "openai/gpt-oss-120b-maas", CHAT_OK),
+    pytest.param("openai/gpt-oss-120b-maas", "us-central1", "us-central1-aiplatform.googleapis.com/v1/projects/my-proj/"
+                 "locations/us-central1/endpoints/openapi/chat/completions", "openai/gpt-oss-120b-maas", CHAT_OK,
+                 marks=pytest.mark.variant("the OpenAI publisher prefix must not send GPT-OSS to Responses")),
 ])
 def test_vertex_partner_models_go_to_their_publishers_api(opener, model, region, path, body_model, answer):
     opener.replies = [as_json(answer)]
@@ -420,6 +424,7 @@ def test_vertex_muse_uses_metas_responses_endpoint(opener):
         {"type": "function_call_output", "call_id": "call_9", "output": "a b"}]
 
 
+@pytest.mark.variant("credentials for each cloud must be withheld even from another service in that cloud")
 @pytest.mark.parametrize("api, base_url", [
     ("bedrock", "https://sts.us-west-2.amazonaws.com"),       # AWS, but not Bedrock
     ("vertex", "https://storage.googleapis.com"),             # Google, but not Vertex AI
@@ -458,8 +463,10 @@ IMPERSONATE = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccoun
 
 
 @pytest.mark.parametrize("info, replies, urls, last_header, token", [
-    (USER_ADC, [{"access_token": "ya29.fresh", "expires_in": 3599}],
-     [cloud.GOOGLE_TOKEN_URL], ("Content-type", "application/x-www-form-urlencoded"), ("ya29.fresh", NOW + 3599)),
+    pytest.param(USER_ADC, [{"access_token": "ya29.fresh", "expires_in": 3599}],
+                 [cloud.GOOGLE_TOKEN_URL], ("Content-type", "application/x-www-form-urlencoded"),
+                 ("ya29.fresh", NOW + 3599),
+                 marks=pytest.mark.variant("direct user ADC refresh must return the token with its OAuth expiry")),
     ({"type": "impersonated_service_account", "source_credentials": USER_ADC,
       "service_account_impersonation_url": IMPERSONATE},
      [{"access_token": "ya29.user", "expires_in": 3599},
