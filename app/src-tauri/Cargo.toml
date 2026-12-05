@@ -57,6 +57,7 @@ objc2-web-kit = { version = "0.3", features = ["block2", "WKContentRuleList", "W
 block2 = "0.6"
 # The main queue a link's activation waits on (deep_links.rs); the version tao uses.
 dispatch2 = "0.3"
+plist = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.39"

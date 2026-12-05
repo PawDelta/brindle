@@ -688,13 +688,18 @@ fn launchd_service(label: &str) -> String {
     format!("{}/{label}", launchd_domain())
 }
 
-/// `launchctl args`: its output, or what it said when it failed.
 #[cfg(target_os = "macos")]
-fn launchctl(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("/bin/launchctl")
+pub(crate) fn macos_command_output(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .output()
+}
+
+/// `launchctl args`: its output, or what it said when it failed.
+#[cfg(target_os = "macos")]
+fn launchctl(args: &[&str]) -> Result<String, String> {
+    let out = macos_command_output("/bin/launchctl", args)
         .map_err(|e| format!("couldn't run launchctl: {e}"))?;
     if !out.status.success() {
         return Err(format!("launchctl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
