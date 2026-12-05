@@ -122,7 +122,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       const current = generation.current;
       // Seen, also where the count waits for an opt-in: no other install of
       // this person shows it again. That is no consent: nothing is sent then.
-      void recordActivePingNotice(client, privacyPolicy.version, !optIn).catch((cause: unknown) => {
+      void recordActivePingNotice(client, privacyPolicy.version).catch((cause: unknown) => {
         const refusal = noticeRefusal(cause, notice.status.policy_version);
         if (generation.current === current && refusal) setError(refusal);
       });
@@ -141,7 +141,7 @@ export function PrivacyNotice({ client, onOpenPolicy, covered = false }: { clien
       window.removeEventListener("blur", onWindowChange);
       document.removeEventListener("visibilitychange", onWindowChange);
     };
-  }, [client, notice, optIn, covered]);
+  }, [client, notice, covered]);
 
   if (!notice || notice.client !== client) return null;
   const policyVersion = notice.status.policy_version;

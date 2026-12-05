@@ -2203,12 +2203,12 @@ describe("the sign-in gate", () => {
     second.sync.stop();
   });
 
-  it("an account read that fails shows the sign-in screen with Retry, never the app; Retry reads it again", async () => {
+  it("recovers from a failed account read without sending a daily ping on open", async () => {
     localStorage.setItem(ONBOARDED_KEY, "1");
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }] });
     let failing = true;
-    let unavailablePings = 0;
     let pings = 0;
+    let privacy = 0;
     start(daemon, async (input, init) => {
       const { pathname } = new URL(String(input));
       if (pathname === "/v1/account" && failing) return new Response(null, { status: 503 });
@@ -2216,11 +2216,8 @@ describe("the sign-in gate", () => {
         return Response.json({ notice_seen: true, enabled: true, policy_url: "https://example.com/privacy", policy_version: "v2" });
       }
       if (pathname === "/v1/active-ping/send" && init?.method === "POST") {
-        if (failing) {
-          unavailablePings++;
-          return new Response(null, { status: 503 });
-        }
-        pings++;
+        if (JSON.parse(String(init.body)).privacy_only === true) privacy++;
+        else pings++;
         return new Response(null, { status: 204 });
       }
       return daemon.fetch(input, init);
@@ -2230,12 +2227,15 @@ describe("the sign-in gate", () => {
     onlySignIn();
     await flush();
     expect(sidebar()).toBeNull();
-    expect(unavailablePings).toBe(1);
+    expect(pings).toBe(0);
+    expect(privacy).toBe(1);
     failing = false;
     fireEvent.click(within(failed).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("form", { name: "Start a session" })).toBeTruthy();
     expect(screen.queryByTestId("signin-gate")).toBeNull();
-    await waitFor(() => expect(pings).toBe(1));
+    await flush();
+    expect(pings).toBe(0);
+    expect(privacy).toBe(1);
     expect(screen.queryByRole("link", { name: "Read it" })).toBeNull();
   });
 

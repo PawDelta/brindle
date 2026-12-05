@@ -276,6 +276,8 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     turned off is refused (403 / 409, with ``usable``), and with none usable
     nothing starts. Only opening a session that is running now launches
     nothing, so only that isn't checked."""
+    from brindle import active_ping
+
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
@@ -298,16 +300,15 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
                 if blocked:
                     usable = svc.usable_providers(repo_root) if provider else []
                     return SessionBlocked(blocked.items, [p for p in usable if p != provider])
-        got = svc.start(db, repo, provider=provider,
-                        prompt=_get(body, "prompt"), watch=_get(body, "watch", bool, True),
-                        autopilot=_get(body, "autopilot", bool), branch=branch,
-                        worktree=worktree, choice=_get(body, "choice"),
-                        session_id=_get(body, "session_id"), fetched=fetched, defer=True)
+        with active_ping.app_session_launch():
+            got = svc.start(db, repo, provider=provider,
+                            prompt=_get(body, "prompt"), watch=_get(body, "watch", bool, True),
+                            autopilot=_get(body, "autopilot", bool), branch=branch,
+                            worktree=worktree, choice=_get(body, "choice"),
+                            session_id=_get(body, "session_id"), fetched=fetched, defer=True)
     if isinstance(got, svc.Opened):
         return {"opened": SessionDTO.from_agent(got.root).to_json()}
     if isinstance(got, svc.Started):
-        from brindle import active_ping
-
         # The app's first_session step, recorded from this start: its repo's config decides.
         active_ping.note_session_started(got.workspace.repo_root)
         got.agent.name = name
@@ -327,7 +328,7 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
     ``preflight`` as POST /sessions does, with the practice repo it was asked
     for: that repo is kept (the items' actions name it) and the next start
     launches in it; DELETE /demo removes it."""
-    from brindle import airgap
+    from brindle import active_ping, airgap
     from brindle import demo as demo_mod
 
     if airgap.enabled():
@@ -341,13 +342,12 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
         blocked = session_blockers(db, str(root), provider)
         if blocked:
             return DemoBlocked(blocked.items, str(root))
-        got = svc.start(db, str(root), provider=provider)
+        with active_ping.app_session_launch():
+            got = svc.start(db, str(root), provider=provider)
     finally:
         _DEMO_LOCK.release()
     if not isinstance(got, svc.Started):     # a repo no session ran in has none to open or choose
         return got
-    from brindle import active_ping
-
     active_ping.note_session_started(got.workspace.repo_root)     # the app's first_session step, from this start
     return {**got.to_json(), "repo": got.workspace.repo_root, "notes": _notes(got.notes)}
 
