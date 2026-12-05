@@ -47,6 +47,9 @@ class InboxInput:
     id: int
     text: str
     prefix: str = ""
+    # Who sent it, for the drawn view only (turn_start's ``sender``): "brindle" for brindle's own
+    # notices, "<profile> agent <id>" for an agent's mail; None for the person's own words.
+    sender: str | None = None
 
 
 @dataclass
@@ -108,11 +111,13 @@ class NativeAgent:
 
     # -- one turn ------------------------------------------------------------
 
-    def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "") -> str:
+    def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "",
+            sender: str | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good. ``prefix``: the line that says who sent queued message
-        ``message_id`` (a supervisor's turn input), kept with it for recovery."""
+        ``message_id`` (a supervisor's turn input), kept with it for recovery.
+        ``sender``: who that was, recorded on turn_start (InboxInput.sender)."""
         cutoffs = 0
         start, reason = self.steps, "error"
         # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
@@ -138,7 +143,7 @@ class NativeAgent:
                 self.pending_message_id = None
             else:
                 self.input_ids.clear()
-                source = InboxInput(message_id, prompt, prefix) if message_id is not None else None
+                source = InboxInput(message_id, prompt, prefix, sender) if message_id is not None else None
                 self._user(prefix + prompt, "turn_start", source=source)
             opened = True
             for _ in range(self.config.max_steps):
@@ -331,8 +336,10 @@ class NativeAgent:
             message["inbox"] = (source.id, source.prefix)
         self.messages.append(message)
         if kind == "turn_start":
-            # What was sent, without the delivery line a supervisor's turn input carries.
-            self._record("turn_start", content=text.removeprefix(source.prefix) if source else text)
+            # What was sent, without the delivery line a supervisor's turn input carries; a notice or
+            # an agent's mail names its sender, so the view doesn't draw it as the person's.
+            sender = {"sender": source.sender} if source and source.sender else {}
+            self._record("turn_start", content=text.removeprefix(source.prefix) if source else text, **sender)
         else:
             self._record("note", kind=kind, text=text)
 

@@ -163,6 +163,8 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     const turns = state.turns.slice();
     const prev = turns[turns.length - 1];
     let prompt = parseMessage(e.content, e.ts);
+    // A lead's notice or agent mail names its sender on the event; its text has no delivery line.
+    if (e.sender) prompt = { ...prompt, from: e.sender === "brindle" ? "brindle" : who(e.sender) };
     if (e.resumed && prev) {
       prompt = prev.prompt ?? prompt;
       turns[turns.length - 1] = { ...prev, prompt: null };

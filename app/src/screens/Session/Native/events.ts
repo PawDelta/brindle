@@ -19,7 +19,7 @@ export interface ToolCallRef {
 export type NativeEvent = Base &
   (
     /* `resumed`: Continue re-sending a stopped turn's message, which the stopped turn already shows. */
-    | { type: "turn_start"; content: string; resumed?: boolean }
+    | { type: "turn_start"; content: string; resumed?: boolean; sender?: string }
     | { type: "assistant"; content: string | null; stop_reason?: string | null; tool_calls?: ToolCallRef[]; message?: { id?: string; model?: string | null; usage?: Record<string, number> } }
     | ({ type: "tool_call" } & ToolCallRef)
     | {

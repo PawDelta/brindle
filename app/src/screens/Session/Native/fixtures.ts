@@ -154,3 +154,24 @@ export const LONG = log([
   result("v1", "Read", "1\t# billing/export.py"),
   call("v2", "assign", { agent_profile: "reviewer", task: "Check the CSV escaping in billing/export.py" }, 3202),
 ]);
+
+/* A native lead (run-through 3b, bug 8): brindle's notice that a worker started and the worker's report,
+   each with its sender on turn_start, then the person's own message. */
+export const LEAD = log([
+  { type: "turn_start", content: "Add a farewell line to app.py. Use one worker.", at: 0 },
+  call("l1", "assign", { task: "Add a farewell line to app.py" }, 1),
+  result("l1", "assign", "Started worker 0ca045c4 (developer) in workspace 7e1b09c2 on branch feat/farewell.", false, 3),
+  { type: "assistant", content: "A worker is on it; I'll wait for its result.", stop_reason: "end_turn", tool_calls: [], at: 4 },
+  { type: "turn_end", reason: "done", steps: 2, at: 4 },
+  { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell.", sender: "brindle", at: 5 },
+  { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 6 },
+  { type: "turn_end", reason: "done", steps: 1, at: 6 },
+  { type: "turn_start", content: "0ca045c4 reported on branch feat/farewell: the farewell line is in app.py and the tests pass.", sender: "developer agent 0ca045c4", at: 90 },
+  call("l2", "read_messages", {}, 91),
+  result("l2", "read_messages", "0ca045c4: the farewell line is in app.py; 12 tests pass.", false, 93),
+  { type: "assistant", content: "The worker finished: the farewell line is in app.py and the tests pass.", stop_reason: "end_turn", tool_calls: [], at: 94 },
+  { type: "turn_end", reason: "done", steps: 2, at: 94 },
+  { type: "turn_start", content: "Is the farewell in? Answer in one line.", at: 120 },
+  { type: "assistant", content: "Yes: app.py prints the farewell line on exit.", stop_reason: "end_turn", tool_calls: [], at: 122 },
+  { type: "turn_end", reason: "done", steps: 1, at: 122 },
+]);
