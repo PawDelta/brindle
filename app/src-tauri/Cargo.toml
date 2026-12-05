@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 # `unstable`: child webviews (Window::add_child), one per open visual (visual_scheme.rs).
@@ -71,7 +72,8 @@ glib = "0.18"
 gio = "0.18"
 
 # The hostile-page probe suite (tests/visual_probes.rs) drives a real webview, so
-# it runs on the main thread as its own program, not under libtest.
+# it runs on the main thread as its own program via `cargo test --test visual_probes`.
 [[test]]
 name = "visual_probes"
 harness = false
+test = false

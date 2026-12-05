@@ -50,6 +50,7 @@ from brindle import app_install, debuglog, procs, spawn, sweep_timing, upgrade
 from brindle.config import brindle_home
 
 HOST = "127.0.0.1"
+MACOS = sys.platform == "darwin"
 IDLE_SECONDS = 600.0
 WATCH_INTERVAL = 5.0     # seconds between the idle / upgrade checks
 CODEX_HOOK_EVERY = 60.0  # seconds between looks at the Codex hook's trust (codex_hook.keep_trusted)
@@ -195,6 +196,9 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
         socks: list[socket.socket] = []
         info: dict = {"socket": None, "port": None, "token": token,
                       "version": brindle.__version__, "pid": os.getpid()}
+        if MACOS:
+            stamp = upgrade.install.start_stamp
+            info["install_stamp"] = list(stamp) if stamp is not None else None
         try:
             if unix:
                 path = sock_path or socket_path()
@@ -1517,6 +1521,13 @@ def make_server(app):
 
     class Server(uvicorn.Server):
         stopping = None     # called as it starts to shut down, however it was told to
+        connection_info = None
+
+        async def startup(self, sockets=None) -> None:
+            await super().startup(sockets)
+            if self.started and self.connection_info is not None:
+                # Publish again once the sockets are listening for the app's handover.
+                _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
             if self.stopping is not None:
@@ -1557,6 +1568,13 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity = Activity(build_app(token, port=info["port"], poller=poller))
     activity.state.resuming = idle_exit
     server = make_server(activity)
+    if MACOS:
+        server.connection_info = info
+
+        async def restart_for_update() -> None:
+            _restart_on_update(server, time.monotonic())
+
+        activity.state.restart_for_update = restart_for_update
     recovery = Recovery()
     activity.state.recovery = recovery      # /v1/meta reports its progress to the app
     if idle_exit:

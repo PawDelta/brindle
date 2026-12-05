@@ -7,15 +7,15 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
-const STEPS: [&str; 8] = [
-    "webview", "daemon", "meta", "snapshot", "sessions_feed",
+const STEPS: [&str; 10] = [
+    "webview", "engine_swap_started", "engine_swap", "daemon", "meta", "snapshot", "sessions_feed",
     "shell_painted", "panes_ready", "terminal_attached",
 ];
 
 struct Timing<W> {
     since: Instant,
     started: u128,
-    steps: [Option<u128>; 8],
+    steps: [Option<u128>; STEPS.len()],
     output: Option<(W, u64)>,
 }
 
@@ -24,7 +24,7 @@ impl<W: Write + Seek> Timing<W> {
         Self {
             since: Instant::now(),
             started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-            steps: [None; 8],
+            steps: [None; STEPS.len()],
             output: None,
         }
     }
@@ -54,6 +54,11 @@ impl<W: Write + Seek> Timing<W> {
     fn mark(&mut self, step: &str) {
         let Some(index) = STEPS.iter().position(|known| *known == step) else { return };
         if self.steps[index].is_some() { return; }
+        if matches!(step, "engine_swap_started" | "engine_swap")
+            && STEPS.iter().zip(self.steps).any(|(name, mark)| *name == "daemon" && mark.is_some())
+        {
+            return;
+        }
         self.steps[index] = Some(self.since.elapsed().as_millis());
         self.persist();
     }
@@ -235,5 +240,13 @@ mod tests {
             assert!(record["elapsed_ms"][step].is_number());
             assert!(!String::from_utf8_lossy(bytes).contains("secret"));
         }
+
+        let mut reused = Timing::<Cursor<Vec<u8>>>::new();
+        reused.mark("daemon");
+        reused.mark("engine_swap_started");
+        reused.mark("engine_swap");
+        let record: serde_json::Value = serde_json::from_str(&reused.line()).unwrap();
+        assert!(record["elapsed_ms"]["engine_swap_started"].is_null());
+        assert!(record["elapsed_ms"]["engine_swap"].is_null());
     }
 }
