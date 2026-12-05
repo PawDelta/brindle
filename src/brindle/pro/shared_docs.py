@@ -1338,6 +1338,9 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     if ad.firewall_refused(status, resp):
         with db.tx() as c:
             c.execute("UPDATE plan_shares SET firewall_rev=? WHERE plan_id=?", (rev, plan_id))
+        # The raise skips sync's own notice: an open reader shows the refusal now. A held
+        # revision (above) raises quietly, so later passes don't announce it again.
+        plan_docs._changed(db, head.p, head.p["rev"])
         raise ad.Refused.from_response(status, resp)
     if status != 200:
         raise RuntimeError(resp.get("error") or ad.why_refused(status, resp))

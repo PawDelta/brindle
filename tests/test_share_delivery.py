@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from brindle import plan_docs, plans, visual_offers
+from brindle import bus, plan_docs, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
@@ -90,21 +90,31 @@ def test_firewall_refusal_of_a_revision_is_shown_refused_and_not_sent_again(db, 
     revision stays here, and it isn't sent again until a newer one replaces it."""
     pid, _, net = parts
     sd.share(db, pid, TEAM, **net)
+    sd.sync(db, pid, **net)
     plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "<svg><rect/></svg>")
     route = f"POST {DESIGN}/revisions"
     passing = backend.routes[route]
     backend.routes[route] = _firewall(passing)
-    for _ in range(2):
-        with pytest.raises(RuntimeError, match="firewall"):
-            sd.sync(db, pid, **net)
+    before = bus.tail(db)[-1]["id"]
+    with pytest.raises(RuntimeError, match="firewall"):
+        sd.sync(db, pid, **net)
+    [event] = bus.tail(db, before, kinds=("visual.plan_changed",))     # an open reader shows the refusal now
+    with pytest.raises(RuntimeError, match="firewall"):
+        sd.sync(db, pid, **net)
+    assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))     # a held revision says nothing new
     assert len(sent(backend, route)) == 1
     refused, = sd.author_delivery(db, pid)
     assert (refused["state"], refused["code"], refused["body"]) == ("refused", ad.FIREWALL, {"rev": 2})
     assert plans.get(db, pid)["rev"] == 2 and sd.link(db, pid)["local_rev"] == 1
 
     plan_docs.edit(db, pid, 2, "summary", 0, "<svg><rect/></svg>", "Hosts")
+    comments = f"POST {DESIGN}/comments"
+    backend.routes[comments] = _firewall(backend.routes[comments])
+    tid = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "summary"}, "Like <b>this</b>?")
     assert sd.sync(db, pid, **net)["pushed"] is True
-    assert sd.author_delivery(db, pid) == []
+    # The revision landed; the owner's comment with markup is the firewall's refusal, not lost access.
+    refused, = sd.author_delivery(db, pid)
+    assert (refused["body"]["thread_item"], refused["state"], refused["code"]) == (tid, "refused", ad.FIREWALL)
 
 
 def test_a_share_the_library_has_no_document_for_can_be_stopped_and_approved(db, parts, backend, monkeypatch):
