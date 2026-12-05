@@ -264,13 +264,9 @@ def test_plan_offer_explains_current_paused_session(db, tmp_path, monkeypatch,
     assert (current.root_id, current.request_id) == ("r1", first.request_id)
 
 
-@pytest.mark.parametrize("action", [
-    pytest.param("held_approval", marks=pytest.mark.variant("the owner's approval is saved while reviewers sign off")),
-    pytest.param("revised", marks=pytest.mark.variant("old objections still gate the build without re-announcing them")),
-])
-def test_plan_notification_clears(db, tmp_path, monkeypatch, action):
-    from brindle import agents, plan_docs, plans, visual_offers, visuals
-    from brindle.approval_sources import PERSON_IN_APP
+@pytest.fixture
+def inbox_plan(db, tmp_path, monkeypatch):
+    from brindle import agents, plans, visual_offers
     from brindle.pro import shared_docs
 
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
@@ -285,7 +281,18 @@ def test_plan_notification_clears(db, tmp_path, monkeypatch, action):
     visual_offers.person_spoke(db, root, "Make a planning doc.")
     markdown = "# Rollout\n\n## Schedule\n\nStart with one team."
     plan_id = plans.propose(db, root, markdown)["id"]
+    return root, markdown, plan_id
 
+
+@pytest.mark.parametrize("action", [
+    pytest.param("held_approval", marks=pytest.mark.variant("the owner's approval is saved while reviewers sign off")),
+    pytest.param("revised", marks=pytest.mark.variant("old objections still gate the build without re-announcing them")),
+])
+def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
+    from brindle import plan_docs, plans, visuals
+    from brindle.approval_sources import PERSON_IN_APP
+
+    root, markdown, plan_id = inbox_plan
     review = {"rev": 1, "reviewers": [{"sub": "reviewer", "required": True}],
               "policy_reviewers": [], "sign_offs": []}
 
@@ -297,7 +304,8 @@ def test_plan_notification_clears(db, tmp_path, monkeypatch, action):
                       (plan_id, rev, rev, json.dumps(review)))
 
     def cards():
-        return {i.kind for i in inbox.items(db, repo, snapshot_rows=[]) if i.visual_id == plan_id or i.doc == "doc"}
+        return {i.kind for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
+                if i.visual_id == plan_id or i.doc == "doc"}
 
     sync_review(1)
     if action == "held_approval":
@@ -329,6 +337,70 @@ def test_plan_notification_clears(db, tmp_path, monkeypatch, action):
         assert cards() == {"changes_requested"}
         plans.cancel(db, plan_id, 2, person=False, caller=root)
         assert cards() == set()
+
+
+def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch, inbox_plan):
+    from brindle import inbox_team, plan_docs, plans
+    from brindle.approval_sources import PERSON_IN_APP
+
+    root, markdown, plan_id = inbox_plan
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
+
+    def objection(remote_id, rev):
+        local_id = plan_docs.comment(db, plan_id, rev, {"kind": "section", "section": "s1"},
+                                     "Add a rollback step.", author=plan_docs.TEAMMATE + "reviewer")
+        with db.tx() as c:
+            c.execute("INSERT INTO plan_share_threads (plan_id, remote_id, local_id, status) VALUES (?,?,?,'open')",
+                      (plan_id, remote_id, local_id))
+
+    def feed(*rows):
+        monkeypatch.setitem(inbox_team._seen, "owner", inbox_team._rows({"items": [
+            {"kind": inbox_team.CHANGES, "doc_id": doc, "item_key": f"{doc}:{thread_id}", "thread_id": thread_id}
+            for doc, thread_id in rows
+        ]}))
+
+    def cards():
+        return {(i.doc, i.thread_id) for i in inbox.items(db, None, snapshot_rows=[]) if i.kind == inbox_team.CHANGES}
+
+    unrelated = ("other-doc", 10)
+    old = ("doc", 10)
+    fresh = ("doc", 11)
+    objection(10, 1)
+    feed(old, unrelated)
+    assert cards() == {old, unrelated}
+    plans.decide(db, plan_id, 1, False, note="Add a rollback step.", approval=PERSON_IN_APP)
+    redirected = cards()
+    plans.propose(db, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
+    feed(old, fresh, unrelated)
+    before_sync = cards()
+    objection(11, 2)
+    revised = cards()
+    plans.cancel(db, plan_id, 2, person=False, caller=root)
+    assert (redirected, before_sync, revised, cards()) == (
+        {unrelated}, {fresh, unrelated}, {fresh, unrelated}, {unrelated},
+    )
+
+
+def test_plan_notification_clears_legacy_dismissal_on_same_title_revision(db, inbox_plan):
+    from brindle import plans
+    from brindle.approval_sources import PERSON_IN_APP
+
+    root, markdown, plan_id = inbox_plan
+
+    def cards():
+        return [i for i in inbox.items(db, None, snapshot_rows=[]) if i.visual_id == plan_id]
+
+    [original] = cards()
+    inbox.dismiss_item(db, original.model_copy(update={"request_id": None}).to_json())
+    plans.decide(db, plan_id, 1, False, note="Add rollback steps.", approval=PERSON_IN_APP)
+    plans.propose(db, root, markdown + "\n\nRestore the previous release.", plan_id=plan_id)
+    revised_cards = cards()
+    assert len(revised_cards) == 1
+    [revised] = revised_cards
+    assert revised.detail == original.detail
+    inbox.dismiss_item(db, revised.to_json())
+    assert cards() == []
 
 
 def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch):

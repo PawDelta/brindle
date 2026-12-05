@@ -375,14 +375,6 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
-def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
-    if _dismiss_key(item) in hidden:
-        return True
-    # A plan visual used to store its dismissal without a revision.
-    return (item.kind == "visual" and item.visual_kind == "plan" and item.request_id is not None
-            and _dismiss_key(item.model_copy(update={"request_id": None})) in hidden)
-
-
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification only; never answer its underlying request.
 
@@ -487,7 +479,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    team_items = inbox_team.items(_my_sub())
+    team_items = _team_items(db, _my_sub())
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
     review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
@@ -502,7 +494,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if not _is_dismissed(i, hidden) and (not i.agent_id
+    shown_items = [i for i in all_items if _dismiss_key(i) not in hidden and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
     # A choice visual is where the person answers the session. Fold in its
     # pane or blocked question and the generic card when the agent waits.
@@ -638,6 +630,7 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         visual_kind = "plan" if v["kind"] == "plan" else "visual"
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
+        # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
@@ -724,6 +717,39 @@ def _new_plan_objections(db: DB, plan_id: str, owner: str, gate: dict) -> bool:
         " AND rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
         " AND id NOT IN (SELECT local_id FROM plan_share_threads WHERE plan_id=? AND remote_id<0 AND status<>?)",
         (plan_id, plan_id, plan_id, SENDING)))
+
+
+def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
+    """Reconcile the cached feed with this account's handling of the exact objection."""
+    from brindle import plans
+
+    row = db.conn.execute(
+        "SELECT p.root_id, p.state, p.updated_at, a.dismissed_at, a.status AS session_status,"
+        " t.rev, t.status, t.created_at,"
+        " (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=p.id AND source='proposal') AS proposal_rev"
+        " FROM plan_shares s JOIN plans p ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
+        " LEFT JOIN plan_share_threads link ON link.plan_id=p.id AND link.remote_id=?"
+        " LEFT JOIN plan_threads t ON t.id=link.local_id"
+        " WHERE s.doc_id=? AND s.owner=?", (item.thread_id, item.doc, owner)).fetchone()
+    if row is None:
+        return db.conn.execute("SELECT 1 FROM plan_unshares WHERE doc_id=? AND owner=?",
+                               (item.doc, owner)).fetchone() is not None
+    if identity_lock.locked_by(row["root_id"]):
+        return False
+    if row["state"] not in plans.HOLDING or row["dismissed_at"] is not None or row["session_status"] == "done":
+        return True
+    # The feed can announce a new thread before the plan sync links it.
+    if row["rev"] is None:
+        return False
+    return (row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
+            or (row["state"] == "redirected" and row["created_at"] <= row["updated_at"]))
+
+
+def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+    if owner is None:
+        return []
+    return [item for item in inbox_team.items(owner)
+            if item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item)]
 
 
 def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
