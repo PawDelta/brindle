@@ -497,6 +497,9 @@ def test_resume_shared_catalog_coalesces_codex_discovery(db, tmp_path, monkeypat
     monkeypatch.setattr(agents, "load_profile", lambda name, repo_root=None: Profile(
         name, "", "codex", "Base prompt", model="gpt-6-sol",
     ))
+    # A recovery's launches read their profile through the shared preparation, not load_profile.
+    monkeypatch.setattr(agents, "_named_launch_profile", lambda agent, ws, name: agents.load_profile(
+        name, ws.repo_root if ws else None))
     monkeypatch.setattr(guardrails, "effective", lambda p: p)
     monkeypatch.setattr(company_identity, "launch_check", lambda *a, **kw: (None, None, None))
     monkeypatch.setattr(agents, "launch_blockers", lambda *a, **kw: [])
