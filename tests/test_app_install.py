@@ -507,15 +507,18 @@ def test_a_copy_that_arrives_as_its_vouch_ends_is_still_checked(monkeypatch):
     # cleanup used to take it from the new one too, so the daemon, finding
     # nothing settling, restarted before the new copy's mark came off.
     bundle = "/Applications/brindle.app"
+    lock = app_install._lock
 
     class Handing:
         """_lock, which hands the bundle on as the old thread lets it go."""
         handed = False
 
         def __enter__(self):
+            lock.acquire()
             return self
 
         def __exit__(self, *_):
+            lock.release()
             if not Handing.handed and bundle not in app_install._vouching:
                 Handing.handed = True
                 app_install.vouch_soon(bundle, again=True)

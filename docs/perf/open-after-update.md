@@ -16,6 +16,19 @@ Times are seconds from the app's start, except the two interval columns. `app-st
 
 The worktree predates #609, which added these swap marks. For their meaning, use `f724a8cef`'s `app/src-tauri/src/daemon/handover.rs::replace_with` and `app/src-tauri/src/startup.rs::Timing::mark`. The swap spans the request and wait for the old connection record to go away or to name a matching, listening replacement. In the record-removed path, the mark comes before starting the replacement. `app/src-tauri/src/engine.rs::bundled_engine` locates the engine and clears quarantine as needed before discovery. The swap marks do not time that work or any individual operation inside the old daemon's shutdown.
 
+### Release.368 restart at 13:17
+
+Observed on Dec 5, 2026, in the version 2 `app-startup.log` record (`elapsed_ms`):
+
+- **15.9 s** from `"engine_swap_restart_finished": 1890` to `"engine_swap_old_record_removed": 17762`.
+- **8.4 s** from `"replacement_start_listener_ready": 18526` to `"meta": 26956`. The same record has `"snapshot": 22284`.
+
+Possible contributors for the next real restart to measure:
+
+- The bundle vouch waits for a **2 s** quiet window and runs a deep `codesign` check. The old daemon watched for completion on a **5 s** cadence before shutting down. The explicit desktop restart now overlaps the vouch with the pause and waits for completion directly. Compare `daemon exit desktop restart total` with `drain server`, `wait for bundle vouch after pause`, and `close sockets and remove connection record`. The vouch span measures the remaining wait after the pause.
+- The pause itself includes stopping recovery, recording sessions, closing tmux windows, and dispatching the detached cull. Compare `pause sessions` with its `stop recovery`, `record pauses`, `close session windows`, and `dispatch cull` spans.
+- The webview's recovery meta waits behind SignInGate's `/account` call. A cold account read fetches identity and then orgs. Compare `daemon first meta listener_to_handler_ms` with `handler_ms` and the app's `meta` mark. The first span includes the time before the handler, which can include the account gate.
+
 ### The 02:07 recovery
 
 Elapsed seconds below are on the daemon's clock. The recovery timing records are buffered, so the log's printed timestamps are unsuitable for joining its clock to the app's.

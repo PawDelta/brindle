@@ -204,29 +204,54 @@ def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, 
                                          *(("back", r) for r in roots if r != "s3")])
 
 
-@pytest.mark.variant("chats recovering together must share one supervisor-choice computation, not one each")
-def test_chats_coming_back_together_work_out_the_supervisor_choice_once(monkeypatch):
-    """Each chat's launch worked out the owner's supervisor choice on its own
-    (profiles, policy, provider health probes): 2.3-2.7 s of a 4.4 s launch
-    with five chats coming back at once. Within a recovery it is shared per repo."""
-    calls, go = [], threading.Event()
+@pytest.mark.variant("chats recovering together share an in-flight supervisor account probe")
+def test_chats_coming_back_together_share_the_supervisor_account_probe(monkeypatch):
+    """Chats resolving the same account during recovery share the probe in progress."""
+    from types import SimpleNamespace
 
-    def choice(repo_root):
-        calls.append(repo_root)
+    calls, go, probing, peers_waiting = [], threading.Event(), threading.Event(), threading.Event()
+
+    def probe(provider, env):
+        calls.append(provider)
+        if len(calls) > 1:
+            peers_waiting.set()
+        probing.set()
         go.wait(5)
         return None
 
-    monkeypatch.setattr(agents, "supervisor_choice", choice)
+    monkeypatch.setattr(agents, "unusable", probe)
+    profile = SimpleNamespace(provider="claude", env={})
     with agents.shared_launch_checks():
+        shared = agents._shared_checks.get()
         threads = [threading.Thread(target=contextvars.copy_context().run,
-                                    args=(agents._with_supervisor_choice, "profile", "claude", "/repo"))
+                                    args=(agents._shared_supervisor_account, profile))
                    for _ in range(5)]
-        for thread in threads:
-            thread.start()
-        go.set()
-        for thread in threads:
-            thread.join(5)
-    assert calls == ["/repo"]
+        threads[0].start()
+        try:
+            assert probing.wait(5)
+            (key, (in_flight, result)), = shared._results.items()
+            blocked = threading.Barrier(len(threads) - 1, action=peers_waiting.set)
+
+            class ObservedLock:
+                def __enter__(self):
+                    if not in_flight.acquire(blocking=False):
+                        blocked.wait(5)
+                        in_flight.acquire()
+
+                def __exit__(self, *exc):
+                    in_flight.release()
+
+            shared._results[key] = (ObservedLock(), result)
+            for thread in threads[1:]:
+                thread.start()
+            assert peers_waiting.wait(5)
+        finally:
+            go.set()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(5)
+    assert calls == ["claude"]
+    assert all(not thread.is_alive() for thread in threads)
 
 
 @pytest.mark.variant("the managed-models read must happen during warm-up, not inside the first launch")

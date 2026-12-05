@@ -1144,17 +1144,20 @@ def _account_details(ent: license.Entitlement, generation: int | None,
     seen = team_seat.snapshot(account.store)      # what everything below is read for
     if not team_seat.holds(seen, ent):
         return stale
-    who = {}
-    try:
-        who = auth.me(account._client(None), account.store)
-    except Exception:  # noqa: BLE001 - identity is optional while offline
-        log.debug("brindle: daemon couldn't read the account's identity", exc_info=True)
-    try:
-        # For the app's org picker; the plan still shows when the org list can't be had.
-        orgs = account.orgs(None)
-    except Exception:  # noqa: BLE001 - offline, or the backend refused
-        log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
-        orgs = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        # The two reads can overlap. Keep the request's deadline on the worker.
+        org_read = pool.submit(contextvars.copy_context().run, account.orgs, None)
+        try:
+            who = auth.me(account._client(None), account.store)
+        except Exception:  # noqa: BLE001 - identity is optional while offline
+            log.debug("brindle: daemon couldn't read the account's identity", exc_info=True)
+            who = {}
+        try:
+            # For the app's org picker; the plan still shows when the org list can't be had.
+            orgs = org_read.result()
+        except Exception:  # noqa: BLE001 - offline, or the backend refused
+            log.debug("brindle: daemon couldn't list the account's orgs", exc_info=True)
+            orgs = []
     if not team_seat.still(account.store, seen):
         return stale
     offer: tuple[str, ...] = ()

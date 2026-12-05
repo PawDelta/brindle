@@ -1656,7 +1656,7 @@ def test_account_identity_is_cached_with_orgs_and_fails_soft_offline(brindle_hom
 
     def me(*args):
         reads.append("me")
-        if len(reads) > 1:
+        if reads.count("me") > 1:
             raise auth.AuthError("offline", code="transport")
         return {"name": "Sam Rivera", "email": "sam@example.com"}
 
@@ -1672,10 +1672,10 @@ def test_account_identity_is_cached_with_orgs_and_fails_soft_offline(brindle_hom
     for _ in range(2):
         code, body = _get("/v1/account", AUTH)
         assert code == 200 and (body["name"], body["email"]) == ("Sam Rivera", "sam@example.com")
-    assert reads == ["me", "orgs"]
+    assert sorted(reads) == ["me", "orgs"]
     license.clear_cache()
     for _ in range(2):
         code, body = _get("/v1/account", AUTH)
         assert code == 200 and body["signed_in"] and body["name"] is None and body["email"] is None
         assert body["subject"] == ent.sub
-    assert reads == ["me", "orgs", "me", "orgs"]
+    assert sorted(reads) == ["me", "me", "orgs", "orgs"]
