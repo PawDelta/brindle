@@ -1,10 +1,11 @@
 """The native loop leading a session (docs/native-supervisor.md).
 
-One test per part, each xfail until its worker fills the part in
-(brindle.native.supervisor): the worker drops the marker with the stub."""
+One test per part (brindle.native.supervisor), New session's start of a
+native lead, and one end to end: a scripted endpoint leading a session."""
 
 import time
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -18,8 +19,6 @@ from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
 from brindle.providers import DELIVERY_NOTE
 from brindle.service.dto import ChatMessageDTO
 from brindle.service.routing import RoutingPolicy
-
-STUB = dict(strict=True, raises=NotImplementedError)
 
 
 @pytest.fixture
@@ -111,7 +110,6 @@ def test_supervisor_may_call_every_brindle_tool_but_not_everything():
     assert (strict.decide("assign", {}), strict.decide("Write", {"path": "x"})) == ("allow", "deny")
 
 
-@pytest.mark.xfail(reason="launch part", **STUB)
 def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, root, repo, monkeypatch):
     key = {"MY_KEY": "k"}
     native = replace(load_profile("supervisor"), provider="native", base_url="https://h/v1", model="m",
@@ -192,3 +190,146 @@ def test_api_key_local_and_cloud_profiles_can_lead_but_not_a_subscription(db, ro
     creds = supervisor.launch_credentials(boss, root, led, None)
     assert creds.get("ORG_LLM_KEY") == "stored" and supervisor.supervisor_problem(led, creds) is None
     assert keystore.pane_keys(supervisor.credential_names(boss, str(repo))) == {"ORG_LLM_KEY": "stored"}
+
+
+def test_new_session_starts_a_native_lead_on_the_pick(db, repo, monkeypatch):
+    """POST /sessions as New session sends it (provider "native", model,
+    profile): the lead's recorded route is the pick, judged on the pick's own
+    credentials, not the base supervisor profile's; a subscription token is
+    refused before any lead exists; a model-only pick runs on the key alias
+    the pane will get, a stored one included."""
+    import json
+    import threading
+
+    from brindle import git
+    from brindle.daemon import routes_actions
+    from brindle.native import catalog
+    from brindle.service import sessions as svc
+    from brindle.service.errors import ServiceError
+
+    agents_dir = repo / ".brindle" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    for name, key_env in (("mine", "MY_KEY"), ("sub", SUBSCRIPTION_TOKEN), ("supervisor", "BASE_KEY")):
+        (agents_dir / f"{name}.md").write_text(       # the base supervisor is native too, keyless here
+            f"---\nname: {name}\ndescription: d\nprovider: native\napi: openai\nbase_url: https://h/v1\n"
+            f"model: m\napi_key_env: {key_env}\n---\nYou lead.\n")
+    monkeypatch.setenv("MY_KEY", "k")
+    monkeypatch.setenv(SUBSCRIPTION_TOKEN, "t")
+    monkeypatch.delenv("BASE_KEY", raising=False)
+    for alias in catalog.GOOGLE_KEY_ENVS:
+        monkeypatch.delenv(alias, raising=False)
+    monkeypatch.setattr(keystore, "get_key", lambda name: "g" if name == "GEMINI_API_KEY" else None)
+    monkeypatch.setattr(catalog, "refresh_async", lambda: None)
+    monkeypatch.setattr(catalog, "load", lambda: {"google": {
+        "env": ["GOOGLE_GENERATIVE_AI_API_KEY"], "npm": "@ai-sdk/google",
+        "models": {"gemini-x": {"limit": {"context": 100_000, "output": 1_000}}}}})
+    monkeypatch.setattr(git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(svc, "cull_detached", lambda root=None: None)
+    monkeypatch.setattr(agents, "_launch", lambda db, agent, ws, **kw: None)
+
+    def post(**pick) -> dict:
+        got = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "choice": "a",
+                                                  "session_id": "other", **pick})
+        for t in threading.enumerate():
+            if t.name.startswith("brindle-launch-"):
+                t.join()
+        return json.loads(db.mark(got["id"], supervisor.CHOICE_MARK))
+
+    with pytest.raises(ServiceError):
+        post(profile="sub", model="m")
+    assert not db.list_agents()
+    # Replacing a running session ("p") with a pick its launch would refuse
+    # (its key is gone since the picker loaded): the running one keeps running.
+    from brindle import sessions as sessions_mod
+
+    here = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("other", here.id, "supervisor", "claude", None, "interactive", "idle", "@1", None,
+                       time.time()))
+    monkeypatch.setattr(sessions_mod, "live", lambda db_, root_, *a, **kw: [
+        sessions_mod.LiveSession(db.get_agent("other"), here, "", 0)])
+    # No key anywhere: replacing the running session ("p") or cutting a new
+    # worktree ("n") is refused before anything is paused or created.
+    monkeypatch.delenv("MY_KEY")
+    checkouts = len(db.find_workspaces(here.repo_root))
+    for choice in ("p", "n"):
+        with pytest.raises(ServiceError):
+            post(profile="mine", model="m2", choice=choice, session_id="other")
+    assert db.get_agent("other").status == "idle" and len(db.find_workspaces(here.repo_root)) == checkouts
+    # Opening the running session ("o") launches nothing, so the same refused pick doesn't stop it.
+    opened = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native", "profile": "mine",
+                                                   "choice": "o", "session_id": "other"})
+    assert opened["opened"]["id"] == "other"
+    monkeypatch.setenv("MY_KEY", "k")
+    route = post(profile="mine", model="m2")
+    assert (route["base_url"], route["model"], route["api_key_env"]) == ("https://h/v1", "m2", "MY_KEY")
+    route = post(model="google/gemini-x")
+    assert (route["model"], route["api_key_env"]) == ("gemini-x", "GEMINI_API_KEY")
+
+    # `brindle start` with no -s, on the owner's configured supervisor choice (a native
+    # profile): its route is resolved, checked and recorded on the lead, as from the app.
+    from typer.testing import CliRunner
+
+    from brindle import cli
+
+    (repo / ".brindle" / "config.local.json").write_text(json.dumps({"supervisor_profile": "mine"}))
+    for helper in ("_check_updates", "_cull_detached", "_local_models_detached", "_settings_sync_detached"):
+        monkeypatch.setattr(cli, helper, lambda *a, **kw: None)
+    before = {a.id for a in db.list_agents()}
+    monkeypatch.chdir(repo)
+    result = CliRunner().invoke(cli.app, ["start", "--no-attach", "--yes", "--no-watch"])
+    [lead] = [a for a in db.list_agents() if a.id not in before]
+    recorded = json.loads(db.mark(lead.id, supervisor.CHOICE_MARK))
+    assert (lead.provider, recorded["api_key_env"], recorded["model"]) == ("native", "MY_KEY", "m"), result.output
+
+    # The key is in this checkout's tmux session alone, and pausing its lead closes
+    # that session: the replacement launches on the key as checked before the pause.
+    from brindle import tmux
+
+    monkeypatch.delenv("MY_KEY")
+    real_inherited = tmux.inherited_env
+    monkeypatch.setattr(tmux, "inherited_env", lambda session: {
+        **real_inherited(session),
+        **({"MY_KEY": "k"} if session == here.tmux_session and db.get_agent("other").status != "paused" else {})})
+    panes = []
+    monkeypatch.setattr(agents, "_launch", lambda db_, agent, ws, **kw: panes.append(
+        agents._effective_window_env(agent, ws).get("MY_KEY")))
+    post(profile="mine", model="m2", choice="p")
+    assert db.get_agent("other").status == "paused" and panes == ["k"]
+
+
+def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
+    """End to end: a scripted endpoint drives run_supervisor. The person's
+    message becomes a turn that calls brindle's assign over MCP; turn end's
+    nudge becomes the next turn."""
+    from brindle import mcp_server
+    from test_native_loop import FakeEndpoint, openai_reply
+
+    monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    monkeypatch.setattr(supervisor, "SupervisorTools", partial(supervisor.SupervisorTools, server=mcp_server.mcp))
+    monkeypatch.setattr(agents, "_launch", lambda db, agent, ws, **kw: None)   # the worker's CLI isn't started
+    nudges = iter([{"decision": "block", "reason": "Keep going on the goal."}])
+    monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: next(nudges, None))
+    ep = FakeEndpoint()
+    try:
+        supervisor.record_choice(db, "boss", replace(
+            load_profile("supervisor"), provider="native", api="openai", base_url=f"{ep.base_url}/v1",
+            model="tiny", api_key_env=None))
+        ep.replies = [openai_reply(calls=[("c1", "assign", {"task": "Build the settings page"})]),
+                      openai_reply("Assigned it."),
+                      openai_reply("Still on it.")]
+        supervisor.queue_person_message(db, "boss", "Add a settings page.")
+        assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
+    finally:
+        ep.close()
+
+    first, after_assign, nudged = ep.requests
+    assert supervisor.NATIVE_SUPERVISOR_NOTE in first["messages"][0]["content"]
+    assert {"assign", "set_goal", "Read"} <= {t["function"]["name"] for t in first["tools"]}
+    assert first["messages"][-1]["content"].endswith("Add a settings page.")
+    [worker] = [a for a in db.list_agents() if a.id != "boss"]
+    assert (worker.parent_id, worker.mode, worker.task) == ("boss", "assign", "Build the settings page")
+    tool_reply = after_assign["messages"][-1]
+    assert tool_reply["role"] == "tool" and worker.id in tool_reply["content"]   # the server's answer reached the model
+    assert nudged["messages"][-1]["content"].endswith("Keep going on the goal.")
+    assert db.pending_count("boss") == 0
