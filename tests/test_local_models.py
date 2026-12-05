@@ -52,6 +52,7 @@ def fake_ollama(monkeypatch):
     monkeypatch.setattr("brindle.knowledge.repo_key", lambda root: str(root))
     monkeypatch.setattr(serve, "warm", lambda server, model, timeout=0: state["warmed"].append((server.host, model)) or True)
     monkeypatch.setattr(serve.time, "sleep", lambda s: None)
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid: "born" if pid == FakePopen.pid else None)
     return state
 
 
@@ -151,6 +152,18 @@ def test_stop_unused_keeps_a_server_a_running_session_uses(db, monkeypatch, fake
     assert serve.started_servers() == {"http://localhost:11434": p.pid}
 
 
+def test_stop_unused_leaves_a_process_that_reused_the_recorded_pid(db, monkeypatch, fake_serve):
+    # Someone else's `ollama serve` has the pid now: only the birth tells it apart.
+    p = fake_serve()
+    with monkeypatch.context() as earlier:
+        earlier.setattr("brindle.procs.birth_of", lambda pid: "the server brindle started")
+        serve.record_started("http://localhost:11434", p.pid)
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert serve.stop_unused(db) == []
+    assert p.poll() is None
+    assert serve.started_servers() == {}
+
+
 def _root_ws(db, repo):
     import time
 
@@ -197,7 +210,7 @@ def test_closing_the_chat_stops_the_server_brindle_started(db, repo, fake_ollama
                        "idle", "", None, time.time() - 3600))
     monkeypatch.setattr(serve, "_is_ollama_serve", lambda pid: True)
     stopped = []
-    monkeypatch.setattr(serve, "_stop_group", lambda pid, grace: stopped.append(pid))
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid))
     monkeypatch.setattr("brindle.procs.stop", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "kill_session", lambda s: None)
     monkeypatch.setattr(agents.tmux, "windows", lambda s: [])
@@ -221,7 +234,7 @@ def test_a_server_someone_else_started_survives_the_last_session_closing(db, rep
     db.add_agent(Agent("root0003", ws.id, "supervisor", "claude", None, "interactive",
                        "idle", "", None, time.time() - 3600))
     stopped = []
-    monkeypatch.setattr(serve, "_stop_group", lambda pid, grace: stopped.append(pid))
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid))
     monkeypatch.setattr("brindle.procs.stop", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "kill_session", lambda s: None)
     monkeypatch.setattr(agents.tmux, "windows", lambda s: [])
