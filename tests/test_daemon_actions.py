@@ -3081,6 +3081,14 @@ def test_a_shell_opens_in_the_repo_each_call_and_closes(world, repo, tmp_path, m
     assert _send("POST", "/v1/terminals/shell", {"cwd": str(tmp_path)})[0] == 400
     assert _send("POST", "/v1/terminals/shell", {})[0] == 400
     assert len(opened) == count
+    # Windows has no login shell and no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
+    from brindle import pidctl
+    from brindle.daemon import terminal
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(terminal.shutil, "which", lambda name: {"powershell": r"C:\ps\powershell.exe"}.get(name))
+    _send("POST", "/v1/terminals/shell", {"cwd": str(repo)})
+    assert opened[-1][1] == [r"C:\ps\powershell.exe", "-NoLogo"]
 
 
 def test_deprecated_disable_preserves_goal_and_open_question(db, world):

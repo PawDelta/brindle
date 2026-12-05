@@ -10,12 +10,14 @@ terminals left behind: brindle windows set to ``window-size manual``."""
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
+import shutil
 import threading
 from pathlib import Path
 
-from brindle import tmux
+from brindle import pidctl, tmux
 from brindle.service.dto import ActionTerminalDTO
 
 log = logging.getLogger(__name__)
@@ -53,6 +55,16 @@ def open_action(kind: str, command: list[str], cwd: str | None = None,
         tmux.ensure_session(ACTION_SESSION, cwd, {})
         pane = tmux.new_window(ACTION_SESSION, kind, cwd, command, env or {}, tag=(ACTION_TAG, terminal_id))
         return _action(terminal_id, True, pane)
+
+
+def shell_command() -> list[str]:
+    """The person's own shell, as a command: their login shell (``$SHELL -l``). Windows has no login shell and
+    no /bin/sh: there it is PowerShell (7 when installed, else the one Windows ships), else cmd. ``$SHELL`` is
+    not read there: where it is set (Git Bash, OpenSSH) it is not a path Windows can start."""
+    if pidctl.WINDOWS:
+        powershell = shutil.which("pwsh") or shutil.which("powershell")
+        return [powershell, "-NoLogo"] if powershell else [os.environ.get("COMSPEC") or "cmd.exe"]
+    return [os.environ.get("SHELL") or "/bin/sh", "-l"]
 
 
 def _action(terminal_id: str, started: bool, pane: str) -> dict:
