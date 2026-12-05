@@ -8,7 +8,14 @@
   // Each rewritten media list's own text, so a later switch starts again from what the page wrote.
   const original = new WeakMap();
   const QUERY = /\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/gi;
-  const answer = (text) => text.replace(QUERY, (_, asked) => asked.toLowerCase() === scheme ? "(min-width: 0px)" : "(max-width: 0px)");
+  const SINGLE = /^\s*(?:(?:only\s+)?(all|screen)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*$/i;
+  const answer = (text, target = scheme) => text.split(",").map((part) => {
+    if (!/prefers-color-scheme/i.test(part)) return part;
+    const simple = SINGLE.exec(part);
+    if (simple) return simple[2].toLowerCase() === target ? (simple[1] ? simple[1].toLowerCase() : "all") : "not all";
+    const replaced = part.replace(QUERY, (_, asked) => asked.toLowerCase() === target ? "(min-width: 0px)" : "(min-width: 9999999px)");
+    return !/\b(?:not|or)\b/i.test(part) && replaced.includes("(min-width: 9999999px)") ? "not all" : replaced;
+  }).join(", ");
   const rewrite = (media) => {
     if (!media) return;
     const text = original.has(media) ? original.get(media) : media.mediaText;
@@ -34,7 +41,7 @@
         if (!scheme) return own;
         if (!answered[scheme]) {
           const forScheme = scheme;
-          answered[forScheme] = system(text.replace(QUERY, (_, wanted) => wanted.toLowerCase() === forScheme ? "(min-width: 0px)" : "(max-width: 0px)"));
+          answered[forScheme] = system(answer(text, forScheme));
           answered[forScheme].addEventListener?.("change", () => { if (scheme === forScheme) changed(); });
         }
         return answered[scheme];

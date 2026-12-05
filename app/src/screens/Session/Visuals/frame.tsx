@@ -118,14 +118,30 @@ export type ColorScheme = "light" | "dark";
 export type StyleReader = (element: Element, pseudo?: string) => { getPropertyValue(name: string): string };
 type Captured = Record<string, string>;
 
-/* Make the document's own prefers-color-scheme conditions answer `scheme`. Returns the undo. */
+const SCHEME_QUERY = /\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/gi;
+const SINGLE_SCHEME_QUERY = /^\s*(?:(?:only\s+)?(all|screen)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*$/i;
+
+/* Rewrite prefers-color-scheme conditions in a media query list so they answer `scheme`,
+   regardless of the OS scheme or viewport width (including width 0). */
+export function rewriteSchemeMedia(text: string, scheme: ColorScheme): string {
+  return text.split(",").map((part) => {
+    if (!/prefers-color-scheme/i.test(part)) return part;
+    const simple = SINGLE_SCHEME_QUERY.exec(part);
+    if (simple) return simple[2].toLowerCase() === scheme ? (simple[1]?.toLowerCase() || "all") : "not all";
+    const replaced = part.replace(SCHEME_QUERY, (_, wanted: string) =>
+      wanted.toLowerCase() === scheme ? "(min-width: 0px)" : "(min-width: 9999999px)");
+    return !/\b(?:not|or)\b/i.test(part) && replaced.includes("(min-width: 9999999px)") ? "not all" : replaced;
+  }).join(", ");
+}
+
+/* Make the document's own prefers-color-scheme conditions, data-theme and color-scheme answer
+   `scheme`. Returns the undo. */
 export function forceScheme(doc: Document, scheme: ColorScheme): () => void {
   const undo: (() => void)[] = [];
   const rewrite = (media: MediaList | null | undefined) => {
     const text = media?.mediaText ?? "";
     if (!media || !/prefers-color-scheme/i.test(text)) return;
-    media.mediaText = text.replace(/\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)/gi,
-      (_, wanted: string) => wanted.toLowerCase() === scheme ? "(min-width: 0px)" : "(max-width: 0px)");
+    media.mediaText = rewriteSchemeMedia(text, scheme);
     undo.push(() => { media.mediaText = text; });
   };
   const visit = (rules: CSSRuleList) => {
@@ -138,10 +154,23 @@ export function forceScheme(doc: Document, scheme: ColorScheme): () => void {
     rewrite(sheet.media);
     try { visit(sheet.cssRules); } catch { /* a sheet the frame can't read has nothing to rewrite */ }
   }
-  const root = (doc.documentElement as HTMLElement).style;
-  const prior = root?.getPropertyValue("color-scheme") ?? "";
-  root?.setProperty("color-scheme", scheme);
-  undo.push(() => prior ? root.setProperty("color-scheme", prior) : root.removeProperty("color-scheme"));
+  for (const el of Array.from(doc.querySelectorAll("source[media], link[media], style[media]"))) {
+    const text = el.getAttribute("media") ?? "";
+    if (!/prefers-color-scheme/i.test(text)) continue;
+    el.setAttribute("media", rewriteSchemeMedia(text, scheme));
+    undo.push(() => { el.setAttribute("media", text); });
+  }
+  const rootEl = doc.documentElement as HTMLElement | null;
+  if (rootEl) {
+    const priorTheme = rootEl.getAttribute("data-theme");
+    rootEl.setAttribute("data-theme", scheme);
+    undo.push(() => priorTheme === null ? rootEl.removeAttribute("data-theme") : rootEl.setAttribute("data-theme", priorTheme));
+    const root = rootEl.style;
+    const prior = root?.getPropertyValue("color-scheme") ?? "";
+    const priorPriority = root?.getPropertyPriority("color-scheme") ?? "";
+    root?.setProperty("color-scheme", scheme);
+    undo.push(() => prior ? root.setProperty("color-scheme", prior, priorPriority) : root.removeProperty("color-scheme"));
+  }
   return () => { for (const step of undo.reverse()) step(); };
 }
 
