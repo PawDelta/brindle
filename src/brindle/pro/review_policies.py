@@ -200,19 +200,18 @@ def ask(db: DB, p: dict, method: str, path: str, body: dict | None = None, *, do
     with a readable reason, after recording a refusal by an org rule.
     ``document``, ``design``: a read of the plan's document itself, and of
     its design (see :func:`refused`)."""
-    return checked(db, p, ad._call(method, path, body, client=client, store=store), body, document=document,
+    return checked(db, p, ad._call(method, path, body, client=client, store=store), document=document,
                    design=design)
 
 
-def checked(db: DB, p: dict, result: tuple[int, dict], body: dict | None = None, *, document: bool,
-            design: bool = False) -> dict:
+def checked(db: DB, p: dict, result: tuple[int, dict], *, document: bool, design: bool = False) -> dict:
     """Record a Library answer on the thread that owns the plan's database."""
     status, resp = result
     if status != 200:
         refused(db, p, resp, status, document=document, design=design)
         code = resp.get("error") if isinstance(resp.get("error"), str) else None
         reason = resp.get("error_description") if isinstance(resp.get("error_description"), str) else None
-        raise ad.Refused(reason or code or ad.why_refused(status, resp, body), status, code, reason)
+        raise ad.Refused(reason or code or ad.why_refused(status, resp), status, code, reason)
     seen(db, p, resp)
     return resp
 

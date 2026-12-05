@@ -7186,6 +7186,12 @@
             "code": {
               "anyOf": [
                 {
+                  "enum": [
+                    "forbidden",
+                    "stale",
+                    "invalid",
+                    "firewall"
+                  ],
                   "type": "string"
                 },
                 {
@@ -8706,6 +8712,12 @@
         "code": {
           "anyOf": [
             {
+              "enum": [
+                "forbidden",
+                "stale",
+                "invalid",
+                "firewall"
+              ],
               "type": "string"
             },
             {
@@ -14148,6 +14160,12 @@
             "code": {
               "anyOf": [
                 {
+                  "enum": [
+                    "forbidden",
+                    "stale",
+                    "invalid",
+                    "firewall"
+                  ],
                   "type": "string"
                 },
                 {
