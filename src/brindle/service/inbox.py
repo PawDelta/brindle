@@ -203,7 +203,9 @@ def _pr_generation(db: DB, source: str, state: str | None, *, failure_only: bool
     saved = db.conn.execute("SELECT state, generation FROM inbox_pr_states WHERE source = ?", (source,)).fetchone()
     if saved and (state is None or saved["state"] == state):
         return saved["generation"]
-    changed = db.conn.execute(
+    # The reader sees the saved verdict. A transition must be recorded on the
+    # writer so later Inbox reads can tell when a passed PR fails again.
+    changed = db.writer.conn.execute(
         "INSERT INTO inbox_pr_states (source, state, generation) VALUES (?, ?, 1)"
         " ON CONFLICT(source) DO UPDATE SET"
         " state = CASE WHEN excluded.state = 'unknown' THEN inbox_pr_states.state ELSE excluded.state END,"
@@ -332,7 +334,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     if generation == 1 or item.kind == "pr_opened":
         old_key = _dismiss_key(item.model_copy(update={"request_id": None}))
         if db.conn.execute("SELECT 1 FROM inbox_dismissed WHERE key = ?", (old_key,)).fetchone():
-            db.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
+            db.writer.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
     return [item.model_copy(update=_pr_facts(home, prep_sha or head, checks))]
 
 
