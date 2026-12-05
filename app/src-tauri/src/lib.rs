@@ -314,10 +314,9 @@ fn run_app() {
     startup::begin();
     #[cfg(unix)]
     raise_open_files();
-    let context = context();
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
-            println!("brindle {}", context.package_info().version);
+            println!("brindle {}", context().package_info().version);
             return;
         }
         Some("--headless-check") => std::process::exit(headless_check()),
@@ -339,10 +338,14 @@ fn run_app() {
     }
     // One brindle at a time: a second launch brings the running one to the front and ends here.
     let exe = std::env::current_exe().ok();
-    let _place = match instance::take_place(&daemon::brindle_home(), exe.as_deref()) {
+    let home = daemon::brindle_home();
+    let _place = match instance::take_place(&home, exe.as_deref()) {
         instance::Place::Ours(claim) => claim,
         instance::Place::Taken => return,
     };
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    startup::hold_room(&home);
+    let context = context();
     // The visual sandbox tells the main webview what visuals say and do; its
     // app handle exists only once the app is built (setup fills it).
     let visuals_app: std::sync::Arc<std::sync::OnceLock<AppHandle>> = Default::default();
@@ -401,6 +404,9 @@ fn run_app() {
     let app = builder
         .invoke_handler(invoke_handler())
         .setup(move |app| {
+            // The single-instance plugin has accepted this launch before setup.
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            startup::hold_room(&home);
             let _ = visuals_app.set(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 // The configured dark canvas also lets WebKit show the native
