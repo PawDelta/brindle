@@ -117,6 +117,13 @@ def test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes(re
         assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/override"
         assert len(config_reads) == 3
 
+        monkeypatch.delenv("GIT_CONFIG_COUNT")
+        git.out(["remote", "remove", "origin"], repo)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", "extra.gitconfig")
+        assert agents._shared_guidance_repo_key(str(repo)) == str(repo.resolve())
+        (repo / "extra.gitconfig").write_text('[remote "origin"]\n\turl = https://github.com/test/relative\n')
+        assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/relative"
+
 
 def test_recovery_repo_key_fallback_uses_the_rest_of_the_read_budget(repo, monkeypatch):
     clock = 0.0

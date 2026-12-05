@@ -594,11 +594,13 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path, *, read: bool = 
              common / "config", wt_gitdir / "config.worktree"]
     if not os.environ.get("GIT_ATTR_NOSYSTEM"):
         found += [p.with_name("gitattributes") for p in _system_configs()]
+    # Git reads relative overrides from its working directory, including files
+    # that do not exist yet and therefore will not appear in --show-origin.
     if not os.environ.get("GIT_CONFIG_NOSYSTEM"):
         system = os.environ.get("GIT_CONFIG_SYSTEM")
-        found += [Path(system)] if system else _system_configs()
+        found += [path / system] if system else _system_configs()
     glob = os.environ.get("GIT_CONFIG_GLOBAL")
-    found += [Path(glob)] if glob else [Path.home() / ".gitconfig", xdg / "config"]
+    found += [path / glob] if glob else [Path.home() / ".gitconfig", xdg / "config"]
     before_ns = time.time_ns()
     budget = None if deadline is None else deadline - time.monotonic()
     if budget is not None and budget <= 0:
