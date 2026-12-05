@@ -1,6 +1,8 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+
 from brindle import (
     agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, provider_homes, signin_pause,
     status_cache, wake,
@@ -125,6 +127,7 @@ def test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes(re
         assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/relative"
 
 
+@pytest.mark.variant("the fallback origin read must get only what is left of the git read budget, not a fresh full timeout")
 def test_recovery_repo_key_fallback_uses_the_rest_of_the_read_budget(repo, monkeypatch):
     clock = 0.0
 
