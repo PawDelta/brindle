@@ -43,6 +43,8 @@ from functools import lru_cache
 from brindle import agents, bus, conflicts, git, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
+CLAUDE_CONSENT_WAIT = "Claude Code consent"
+
 
 def new_id() -> str:
     return agents.new_id()
@@ -1293,6 +1295,8 @@ def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> l
         if not c.execute(f"UPDATE tasks SET state='cancelled' WHERE id=? AND state=?{spare}",
                          (t.id, t.state)).rowcount:
             return []
+        if t.waiting == CLAUDE_CONSENT_WAIT:
+            c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (t.id,))
     cancelled = [t.id]
     bus.publish(db, "task.cancelled", repo_root=t.repo_root, task_id=t.id, reason=reason)
     if t.caller_id:
@@ -1576,6 +1580,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     cancelled_by = db.cancelled_hold(t.id)
     if t.state != "pending" or (t.waiting is None and cancelled_by is None):
         raise ValueError(f"Task {task_id} is {t.state}, not waiting for room: nothing to force.")
+    if _consent_holds(db, t):
+        raise ValueError(f"Task {task_id} waits for Claude Code consent in the Inbox.")
     if session_sync.resolver_wait(db, t.id):
         raise ValueError(f"Task {task_id} waits for its session to be quiet.")
     caller_ws = db.get_workspace(t.caller_ws_id)
@@ -1614,6 +1620,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         db.set_cancelled_hold(t.id, cancelled_by)
         db.update_task(t.id, started_at=None)
         raise ValueError(f"It could not start: {e}") from e
+    if worker is None:
+        return f"Task {t.id} waits for Claude Code consent in the Inbox."
     text = f"Started {worker.id} for task {t.id} ({FORCED})."
     if t.caller_id and (caller is None or caller.id != t.caller_id):
         try:
@@ -1732,8 +1740,84 @@ def build_gate_refusal(db: DB, caller_id: str) -> str | None:
 
 
 def held(db: DB, t: Task) -> bool:
-    """Whether ``t``'s session holds it: paused, or waiting on its plan."""
-    return session_paused(db, t) or plan_holds(db, t)
+    """Whether ``t`` waits on provider consent, a paused session or its plan."""
+    return _consent_holds(db, t) or session_paused(db, t) or plan_holds(db, t)
+
+
+def _consent_holds(db: DB, t: Task) -> bool:
+    from brindle import preflight, providers
+
+    if t.waiting != CLAUDE_CONSENT_WAIT:
+        return False
+    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    return row is not None and (json.loads(row["item"])["id"] != preflight.CLAUDE_ONBOARDING
+                                or not providers.claude_onboarded())
+
+
+def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
+    """An approval can reach Claude Code before the worker saves its hold.
+    Recheck its identity before admitting it through the normal queue."""
+    from brindle import preflight, provider_homes
+    from brindle.profiles import compose
+
+    if t.waiting != CLAUDE_CONSENT_WAIT or t.state != "pending":
+        return
+    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    if row is None or (item := json.loads(row["item"]))["id"] != preflight.CLAUDE_API_KEY:
+        return
+    profile_name = item["action"]["body"]["profile"]
+    provider = item["provider"]
+    try:
+        ws = agents.delegation_workspace(db, caller_ws, bool(t.isolate), _queued_branch(t, profile_name)) or caller_ws
+        agent_name = task_agent(db, t.id)
+        home = provider_homes.decide(provider)
+        candidate = Agent("preflight", ws.id, profile_name, provider, t.caller_id, t.mode, "starting", "",
+                          None, 0.0, config_home=home, agent=agent_name)
+        load = (lambda: compose(agent_name, profile_name, ws.repo_root)) if agent_name else None
+        with provider_homes.using(provider, home):
+            profile = agents._guarded_profile(candidate, ws, load=load)
+            if profile is None:
+                return
+            env, _, _ = agents.launch_identity(candidate, ws, profile)
+            if preflight.claude_api_key_consent(env) is not None:
+                return
+    except (agents.AgentError, git.GitError, OSError):
+        return   # An unavailable identity cannot release a consent hold.
+    with db.tx() as c:
+        removed = c.execute("DELETE FROM task_worker_consents WHERE task_id=? AND item=?",
+                            (t.id, row["item"])).rowcount
+    if removed:
+        bus.publish(db, "inbox.changed", repo_root=t.repo_root, task_id=t.id)
+
+
+def worker_consents(db: DB, repo_root: str | None = None):
+    """The preflight actions of workers still queued for consent."""
+    return db.conn.execute(
+        "SELECT t.id, t.caller_id, c.item FROM task_worker_consents c JOIN tasks t ON t.id=c.task_id "
+        "WHERE t.state IN ('pending', 'held') AND (? IS NULL OR t.repo_root=?) ORDER BY t.created_at",
+        (repo_root, repo_root),
+    ).fetchall()
+
+
+def release_worker_consents(db: DB, item_id: str, key: str | None,
+                            *, stale_launch: dict[str, str | None] | None = None) -> list[str]:
+    """Release the matching cards after recording consent. A stale key
+    action may request a fresh preflight for its own launch only."""
+    matching = []
+    for row in worker_consents(db):
+        item = json.loads(row["item"])
+        body = item["action"]["body"]
+        if item["id"] != item_id or body.get("key") != key:
+            continue
+        if stale_launch is not None and any(body.get(k) != v for k, v in stale_launch.items()):
+            continue
+        matching.append(row)
+    if not matching:
+        return []
+    with db.tx() as c:
+        return [row["id"] for row in matching if c.execute(
+            "DELETE FROM task_worker_consents WHERE task_id=? AND item=?", (row["id"], row["item"]),
+        ).rowcount]
 
 
 def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
@@ -1749,7 +1833,7 @@ def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
         if _start_if_ready(db, t, ", ".join(deps) if deps else why):
             continue
         now = db.get_task(t.id)
-        if now is not None and now.state == "pending" and now.waiting is not None:
+        if now is not None and now.state == "pending" and now.waiting is not None and not _consent_holds(db, now):
             _wait_in_background(t.id)
 
 
@@ -1845,11 +1929,20 @@ def _holder_start(db: DB, caller_ws: Workspace, depends_on: list[str],
     return None
 
 
-def start_queued(db: DB, task: Task) -> Agent:
+def _queued_branch(task: Task, profile: str) -> str | None:
+    # Preflight runs in the worker's workspace. The same task takes it back after consent.
+    if task.isolate and not task.branch:
+        return agents._branch_from_task(profile, task.task_text, task.id)
+    return task.branch
+
+
+def start_queued(db: DB, task: Task) -> Agent | None:
     """Start a queued task now that its dependencies are met, cutting its
     branch from the caller workspace's current (updated) base, or from a
     merge commit of its own session's dependency that base lacks
-    (``_holder_start``); never from another session's branch."""
+    (``_holder_start``); never from another session's branch. Returns None
+    when the launch is held for Claude Code's first-run consent."""
+    from brindle import preflight
     from brindle.config import load_repo_config
 
     caller_ws = db.get_workspace(task.caller_ws_id)
@@ -1882,22 +1975,37 @@ def start_queued(db: DB, task: Task) -> Agent:
             else:
                 choose_profile(db, task.caller_id or "", caller_ws.repo_root, requested=profile, weight=None)
 
-    worker, _wws = agents.delegate(
-        db, caller, caller_ws, profile, task.task_text, task.mode,
-        isolate=bool(task.isolate), branch=task.branch, done_when=task.done_when,
-        plan_first=None if task.plan_first is None else bool(task.plan_first),
-        start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
-        weight=launch_weight, milestone=db.task_milestone(task.id),
-        **({"agent_name": agent_name} if agent_name else {}),
-        admit=False,   # every caller has just looked for room (_start_if_ready, requeue)
-        # Nobody waits on a queued handoff (its reply said "queued" long ago):
-        # detached from its first row, so even a result it reports before this
-        # returns is forwarded to its caller like an assign's.
-        **({"detached": True} if task.mode == "handoff" else {}),
-    )
+    branch = _queued_branch(task, profile)
+    try:
+        worker, _wws = agents.delegate(
+            db, caller, caller_ws, profile, task.task_text, task.mode,
+            isolate=bool(task.isolate), branch=branch, done_when=task.done_when,
+            plan_first=None if task.plan_first is None else bool(task.plan_first),
+            start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
+            weight=launch_weight, milestone=db.task_milestone(task.id),
+            **({"agent_name": agent_name} if agent_name else {}),
+            admit=False,   # every caller has just looked for room (_start_if_ready, requeue)
+            # A queued handoff starts detached so any early result is forwarded.
+            **({"detached": True} if task.mode == "handoff" else {}),
+        )
+    except agents.PreflightBlocked as e:
+        consent = next((item for item in e.items if item.action and item.kind == "consent"
+                        and item.id in (preflight.CLAUDE_ONBOARDING, preflight.CLAUDE_API_KEY)), None)
+        if consent is None:
+            raise
+        with db.tx() as c:
+            c.execute("INSERT OR REPLACE INTO task_worker_consents (task_id, item) VALUES (?, ?)",
+                      (task.id, json.dumps(consent.to_json())))
+            c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
+                      "WHERE id=?", (CLAUDE_CONSENT_WAIT, task.id))
+        bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
+        return None
     if task.pipeline:
         db.update_agent(worker.id, pipeline=task.pipeline, pipeline_rounds=0)
     db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
+    if task.waiting == CLAUDE_CONSENT_WAIT:
+        with db.tx() as c:
+            c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task.id,))
     bus.publish_agent(db, "task.started", worker.id, task_id=task.id)
     savings.attach_agent(db, task.id, worker.id)
     return worker
@@ -2065,7 +2173,7 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
     takes counts for the next start's decision."""
     with _launch_lock(t.repo_root):
         now = db.get_task(t.id)
-        if now is None or now.state != "pending":
+        if now is None or now.state != "pending" or _consent_holds(db, now):
             return False, None
         refused = _launch_refusal(db, now)
         if refused:
@@ -2161,9 +2269,12 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     if session_sync.resolver_wait(db, t.id):
         return False
     caller_ws = db.get_workspace(t.caller_ws_id)
-    if not caller_ws or held(db, t):
+    if not caller_ws or session_paused(db, t) or plan_holds(db, t):
         # A paused session's tasks stay queued, and so do those behind its
         # open plan: resuming it, or the person's approval, starts them (on_resumed).
+        return False
+    _reconcile_key_consent(db, t, caller_ws)
+    if _consent_holds(db, t):
         return False
     t = _release_cross_waits(db, t, caller_ws)
     try:
@@ -2201,10 +2312,14 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
         _cancel(db, t.id, f"couldn't start a worker on profile {t.profile!r}: {reason}")
         return False
+    if new_worker is None:
+        return False
     if t.caller_id and not _replying.get():
         try:
             new_ws = db.get_workspace(new_worker.workspace_id)
-            if t.waiting:
+            if t.waiting == CLAUDE_CONSENT_WAIT:
+                text = f"Started {new_worker.id} for task {t.id} after Claude Code consent."
+            elif t.waiting:
                 text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {t.waiting})."
             elif _loads(t.depends_on):
                 text = f"Started {new_worker.id} (was waiting on {dep_ref})."
@@ -2353,6 +2468,8 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         db.update_task(new.id, state="pending", started_at=None)   # so the cancel below applies
         _cancel(db, new.id, f"it could not start: {e}")
         raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
+    if worker is None:
+        return f"Requeued {label} as {new.id}, waiting for Claude Code consent in the Inbox."
     return f"Requeued {label} as {new.id}: nothing to wait on, started worker {worker.id}."
 
 
@@ -2442,7 +2559,8 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
         if review is not None:
             parts.append(f"agent={t.agent_id} ws={ws.id} review={review}")
         if t.state in QUEUED and t.waiting:
-            parts.append(f"waiting for room: {t.waiting}")
+            parts.append(f"waiting for {t.waiting}" if t.waiting == CLAUDE_CONSENT_WAIT
+                         else f"waiting for room: {t.waiting}")
         line = " ".join(parts)
         if full:
             line += f"\n  task_text: {t.task_text}"

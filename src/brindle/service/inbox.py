@@ -171,6 +171,20 @@ def _setup_items() -> list[InboxItemDTO]:
                          action=InboxActionDTO(method="POST", path="/v1/setup/codex-hook"))]
 
 
+def _worker_consents(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    from brindle import preflight, providers, tasks
+
+    out = {}
+    for row in tasks.worker_consents(db, repo_root):
+        item = json.loads(row["item"])
+        if item["id"] == preflight.CLAUDE_ONBOARDING and providers.claude_onboarded():
+            continue
+        root = autopilot.root_of(db, row["caller_id"]) if row["caller_id"] else None
+        key = (root, json.dumps(item["action"]["body"], sort_keys=True))
+        out[key] = InboxItemDTO(kind="setup", reason=item["title"], root_id=root, preflight=item)
+    return list(out.values())
+
+
 def _sign_in(provider: str) -> InboxActionDTO | None:
     """The provider CLI's own sign-in the app can start (routes_actions.provider_login)."""
     from brindle.pro.team_policy import CLI_NAMES
@@ -349,7 +363,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.root_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind"):
+              "visual_kind", "preflight"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -486,7 +500,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
-                 + _plan_offer_items(db, repo_root) + _setup_items()
+                 + _plan_offer_items(db, repo_root) + _setup_items() + _worker_consents(db, repo_root)
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask

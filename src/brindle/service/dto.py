@@ -331,6 +331,7 @@ class InboxItemDTO(_DTO):
     doc: int | str | None = None   # integer kb_docs id or opaque analysis-doc library id
     section: str | None = None     # a document request's heading in ``doc``
     fix: str | None = None        # a setup item's: what the app's fix button repairs (codex_hook_trust)
+    preflight: PreflightItemDTO | None = None  # a worker's first-run consent
     permission: PermissionDTO | None = None
     action: InboxActionDTO | None = None
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``

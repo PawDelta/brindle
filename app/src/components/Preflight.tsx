@@ -21,7 +21,7 @@ export interface PreflightProps {
   /* The items again, after one was settled (GET /providers/{p}/preflight). */
   onRefresh(next: PreflightDTO): void;
   /* Every item is done: launch again. */
-  onLaunch(): void;
+  onLaunch?(): void;
   /* What the launch is: "Start" or "Continue". */
   launchLabel?: string;
   /* The repo (a sign-in's check). */
@@ -216,9 +216,9 @@ export function Preflight({ preflight, onRefresh, onLaunch, launchLabel = "Start
         ))}
       </ul>
       <div className="flex items-center gap-s1">
-        <LoadingButton className={main} busy={launching} disabled={open.length > 0 || launching} onClick={onLaunch}>
+        {onLaunch && <LoadingButton className={main} busy={launching} disabled={open.length > 0 || launching} onClick={onLaunch}>
           {launchLabel}
-        </LoadingButton>
+        </LoadingButton>}
         {instead.map((p) => (
           <button key={p} type="button" className={button} disabled={launching} onClick={() => onUseInstead?.(p)}>
             {launchLabel} on {providerName(p)} instead

@@ -2672,6 +2672,85 @@ def _codex_trust(codex, repo, level):
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
 
 
+@pytest.mark.parametrize("session_key", [False, pytest.param(True, marks=pytest.mark.variant(
+    "the held worker needs a second consent for its session's API key"))])
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, session_key):
+    from brindle import tasks
+
+    _provider_setup(tmp_path, monkeypatch, onboarded=False)
+    db.update_agent("sup", provider="native")
+    racing = None
+    if session_key:
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
+    monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    monkeypatch.setattr(tasks, "_wait_in_background", lambda *a: pytest.fail("held task queued for room"))
+    opened = []
+    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **kw: opened.append(agent.id) or "%9")
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.processes, "start", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    task = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Fix the worker", "assign",
+                         isolate=True, branch=None, done_when=None, files=None, depends_on=None)
+
+    assert not tasks.start_with_room_now(db, task)
+    pending = db.get_task(task.id)
+    assert pending.state == "pending" and pending.agent_id is None
+    assert tasks.held(db, pending)
+    tasks.wait_for_room(db, task, "machine busy")  # a room check that predates the hold
+    workspace_ids = {ws.id for ws in db.find_workspaces(world.repo_root)}
+    assert not tasks.start_with_room_now(db, pending) and not opened
+    status, rows = _send("GET", "/v1/inbox")
+    assert status == 200
+    [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+
+    action = consent["action"]
+    assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    if session_key:
+        pending = db.get_task(task.id)
+        assert pending.state == "pending" and tasks.held(db, pending) and not opened
+        status, rows = _send("GET", "/v1/inbox")
+        assert status == 200 and SECRET not in json.dumps(rows)
+        [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        action = consent["action"]
+        body = {**action["body"], "accept": True}
+        assert body["session"] == "sup" and body["profile"] == task.profile and body["repo"] == world.repo_root
+        assert _send(action["method"], action["path"], {**body, "key": "0" * 16})[0] == 409
+        assert not opened and not providers.api_key_approved(SECRET)
+        rotated = "sk-ant-rotated-placeholder-0000000000abcd"
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", rotated)
+        assert _send(action["method"], action["path"], body)[0] == 409
+        assert not opened and not providers.api_key_approved(rotated)
+        [current] = [row["preflight"]["action"]["body"] for row in _send("GET", "/v1/inbox")[1]
+                     if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        racing = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Another worker", "assign",
+                               isolate=False, branch=None, done_when=None, files=None, depends_on=None)
+        launch_blockers = agents.launch_blockers
+
+        def approve_during_preflight(agent, ws, *args, **kwargs):
+            blockers = launch_blockers(agent, ws, *args, **kwargs)
+            if ws.id == world.id and any(item.id == "claude.api_key" for item in blockers):
+                # Confirm the first worker's card after the second checked the
+                # key and before it has saved its own hold.
+                assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+            return blockers
+
+        monkeypatch.setattr(agents, "launch_blockers", approve_during_preflight)
+        assert not tasks.start_with_room_now(db, racing)
+        assert db.get_task(racing.id).state == "pending"
+        assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
+    started = db.get_task(task.id)
+    assert started.state == "started" and opened == [started.agent_id]
+    if racing:
+        assert tasks.start_with_room(db) == 1
+        second = db.get_task(racing.id)
+        assert second.state == "started" and opened == [started.agent_id, second.agent_id]
+    assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids
+    assert not any(row.get("preflight") for row in _send("GET", "/v1/inbox")[1])
+
+
 @pytest.mark.parametrize("how,provider,setup,blocked", [
     # (A start signed out, or with nothing to answer: test_a_new_session_runs_on_a_usable_cli_or_starts_nothing.)
     pytest.param("/v1/sessions", "codex", "untrusted", ["trust"], marks=pytest.mark.variant("app launch cannot auto-trust Codex")),

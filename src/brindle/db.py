@@ -607,6 +607,12 @@ CREATE TABLE IF NOT EXISTS tasks (
     started_at REAL
 );
 CREATE INDEX IF NOT EXISTS tasks_repo_root ON tasks(repo_root);
+-- The next preflight consent presented for a queued worker. The payload
+-- contains the action's launch context and fingerprint, never its key.
+CREATE TABLE IF NOT EXISTS task_worker_consents (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    item TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS plan_tasks (
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     worker_id TEXT NOT NULL,
@@ -6580,12 +6586,12 @@ class DB:
     def set_task_waiting(self, task_id: str, why: str, since: float) -> bool:
         """Record why pending task ``task_id`` waits for room (and when it
         began, kept once set), only while it is still pending: False when it
-        was claimed, cancelled or started meanwhile, so a stale writer changes
-        nothing."""
+        was claimed, cancelled, started or held for consent meanwhile."""
         with self.tx() as c:
             return c.execute(
                 "UPDATE tasks SET waiting=?, waiting_since=COALESCE(waiting_since, ?) "
-                "WHERE id=? AND state='pending'", (why, since, task_id),
+                "WHERE id=? AND state='pending' AND NOT EXISTS "
+                "(SELECT 1 FROM task_worker_consents WHERE task_id=tasks.id)", (why, since, task_id),
             ).rowcount == 1
 
     def claim_wait_note(self, task_id: str, at: float) -> bool:
