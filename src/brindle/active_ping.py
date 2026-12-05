@@ -2667,7 +2667,7 @@ def note_supervisor_prompt(db, agent) -> None:
         workspace = db.get_workspace(agent.workspace_id)
         if not workspace or not _may_send(False) or not _prompt_repos_allow((workspace.path,)):
             return
-        with _locked(path):
+        with _locked(path, blocking=True, until=time.monotonic() + LOCK_WAIT):
             state = config._read_json(path)
             if (not _prompt_due(state, today) or not consented(state) or not config.active_ping_setting()
                     or state.get(ENV_OPT_OUT) or _opt_out_queued()):

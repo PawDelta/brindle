@@ -421,6 +421,44 @@ def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
     return SimpleNamespace(submit=submit, run_helper=run_helper)
 
 
+@pytest.mark.variant("a prompt submitted during a state write still dispatches once the lock is released")
+def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_supervisor_prompt, monkeypatch):
+    ping.clock.zone = None
+    blocked = threading.Event()
+    submitter = threading.Thread(target=cli_supervisor_prompt.submit)
+    flock = fcntl.flock
+
+    def observe_contention(fd, operation):
+        try:
+            return flock(fd, operation)
+        except BlockingIOError:
+            if threading.current_thread() is submitter:
+                blocked.set()
+            raise
+
+    monkeypatch.setattr(fcntl, "flock", observe_contention)
+    monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
+    monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
+    try:
+        with active_ping._locked(active_ping._state_path()):
+            submitter.start()
+            assert blocked.wait(WAIT)
+            _set_state(rolling_counted={BASE: (ping.clock.day - timedelta(days=1)).isoformat()})
+            assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
+    finally:
+        submitter.join(WAIT)
+    assert not submitter.is_alive()
+    assert db.mark("agent", active_ping._SUPERVISOR_PROMPT) == ping.clock.day.isoformat()
+    active_ping.sweep_supervisor_prompts(db)
+    sender = active_ping._prompt_scheduled
+    assert sender is not None
+    sender.join(WAIT)
+    assert not sender.is_alive()
+    active_ping.sweep_supervisor_prompts(db)
+    assert active_ping._prompt_scheduled is sender
+    assert [body["surface"] for body in _bodies(ping)] == ["cli"]
+
+
 def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
     old, current = "b" * 32, "a" * 32
     usage_events.count("session_started")
