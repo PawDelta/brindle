@@ -2,7 +2,8 @@
 xterm.js holding the pane's whole history, and each piece of it once?
 
 Usage (from the repo root there):
-    python scripts\\windows\\probe_scrollback.py <out.jsonl> [claude | drag | native] [seconds columns [lines]]
+    python scripts\\windows\\probe_scrollback.py <out.jsonl> [claude | drag | native | widen | widen-narrow
+        | native-widen | native-widen-narrow] [seconds columns [lines]]
 
 The view's own debug log (each resize it sent psmux, each redraw it looked for) goes to <out>.log.
 
@@ -23,6 +24,12 @@ recorded too ("raw"), as it came, before the view made anything of it.
 `native`: the baseline, no psmux: the same Claude Code on a ConPTY of its own (pywinpty,
 as Windows Terminal hosts a program), resized in the same steps, its bytes recorded for
 the replay to write into an xterm.js that reflows as Windows Terminal's buffer does.
+
+`widen`: as `drag`, but narrowed to 50 columns at once, then back to 100 and on to 150.
+`widen-narrow`: the answer printed while the pane is 50 columns, then 100, 150 and 160x45 at
+once; or, given `seconds columns` with columns over 1, dragged wider to 150 in such steps.
+`native-` before either: the same on the native baseline. The replay gives each mark the
+rows each answer line takes and the widest of them (a line wrapped narrower than the view).
 
 scripts/windows/replay_scrollback.mjs replays the recording into @xterm/headless 6, as
 PtyTerminal writes it, and compares xterm.js's buffer with each mark's capture, or counts
@@ -61,9 +68,7 @@ DRAG_STEP = 0.02
 DRAG_COLUMNS = 1
 
 
-# `widen` / `native-widen`: narrow at once, settle, then wider at once (no drag). `widen-narrow` /
-# `native-widen-narrow`: the answer comes while the pane is narrow, then wider at once, twice.
-WIDEN = ""
+WIDEN = ""      # "wide" (`widen`) or "narrow" (`widen-narrow`): the docstring says what each does
 NARROW = (50, 30)
 
 

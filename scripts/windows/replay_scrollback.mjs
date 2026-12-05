@@ -53,8 +53,9 @@ function tokens(rows, check) {
 }
 
 // How the answer's lines are wrapped in xterm.js's buffer at ``cols``: for each line (the rows holding its tokens,
-// L007...), the rows it takes and the widest of them. A line wrapped at an earlier, narrower width takes more rows
-// than its length needs at ``cols``. Each line's last occurrence counts (a redraw is below its earlier copy).
+// L007...), the rows it takes and the widest of them. A line is wrapped narrower than ``cols`` when a row and the
+// next one's first word would have fit in one row. Each line's last occurrence counts (a redraw is below its
+// earlier copy).
 function widths(buffer, cols) {
   const rows = new Map();      // line number -> [y, text] of its last copy's rows
   let last = null;
@@ -70,10 +71,9 @@ function widths(buffer, cols) {
   const narrow = [];
   const counts = {};
   for (const [n, list] of rows) {
-    const length = list.map(([, t]) => t.trim()).join(" ").length;
-    const need = Math.ceil(length / cols);
     counts[list.length] = (counts[list.length] ?? 0) + 1;
-    if (list.length > need) narrow.push(`L${String(n).padStart(3, "0")}:${list.length}rows/${need} widest ${Math.max(...list.map(([, t]) => t.length))}`);
+    const fits = list.slice(1).some(([, t], i) => list[i][1].length + 1 + t.trim().split(/\s+/)[0].length <= cols);
+    if (fits) narrow.push(`L${String(n).padStart(3, "0")}:${list.length} rows, widest ${Math.max(...list.map(([, t]) => t.length))}`);
   }
   return `widths at ${cols}: ${rows.size} lines, rows per line ${JSON.stringify(counts)}, ${narrow.length} wrapped narrower than ${cols} ${JSON.stringify(narrow.slice(0, 8))}`;
 }
