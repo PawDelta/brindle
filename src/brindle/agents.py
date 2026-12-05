@@ -2362,8 +2362,8 @@ def ready(db: DB, agent_id: str) -> None:
 # -- sessions: pause and continue ----------------------------------------------
 
 RESUME_NOTE = (
-    "\n\n(You were paused and have just been restarted. Before continuing, check "
-    "`git status` and `git log` in your working directory to see what you already did.)"
+    "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
+    "`git status` and `git log` in your working directory to see what you already did."
 )
 
 

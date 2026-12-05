@@ -3538,6 +3538,8 @@ class DB:
         return row["title"] if row else None
 
     def add_agent(self, a: Agent) -> None:
+        from brindle import active_ping
+
         if a.tmux_server is None:
             # An agent's window goes on the tmux server brindle is using when
             # its row is made (agents._open_window re-records it on launch,
@@ -3561,6 +3563,7 @@ class DB:
             )
             if a.agent is not None:
                 c.execute("INSERT INTO agent_roles (agent_id, agent) VALUES (?,?)", (a.id, a.agent))
+            active_ping.mark_app_session(c, a)
 
     def data_version(self) -> int:
         """Changes whenever another connection commits to the database: a

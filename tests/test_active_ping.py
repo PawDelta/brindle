@@ -21,7 +21,10 @@ from typer.testing import CliRunner
 import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
-from brindle import active_ping, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn, telemetry_region
+from brindle import (
+    active_ping, agents, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn,
+    telemetry_region, tmux, usage_events,
+)
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
@@ -49,9 +52,10 @@ class Clock:
 
     def __init__(self):
         self.day, self.seconds = date(2026, 11, 28), 0.0
+        self.zone = timezone.utc
 
     def now(self):
-        return datetime.combine(self.day, datetime.min.time(), timezone.utc).timestamp() + self.seconds
+        return datetime.combine(self.day, datetime.min.time(), self.zone).timestamp() + self.seconds
 
 
 def _identified(app):
@@ -196,11 +200,19 @@ def ping(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("profile, parent_id, prompt, daemon, counted, boundary", [
-    pytest.param("supervisor", None, "Take a look at the logs", True, True, None, id="person-daemon"),
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, None,
+                 marks=pytest.mark.variant("a running daemon counts today's prompts once without crossing midnight"),
+                 id="person-daemon"),
     pytest.param("supervisor", None, "Take a look at the logs", False, True, None,
                  marks=pytest.mark.variant("CLI-only use must count even without the app daemon"), id="person-cli-only"),
     pytest.param("supervisor", None, "Take a look at the logs", True, True, "sweep",
                  marks=pytest.mark.variant("a sweep after midnight still sees the last prompt"), id="midnight-sweep"),
+    pytest.param("supervisor", None, "Take a look at the logs", True, False, "stale",
+                 marks=pytest.mark.variant("opening the app later the next day must not count an old CLI prompt"),
+                 id="stale-prompt"),
+    pytest.param("supervisor", None, "Take a look at the logs" + agents.RESUME_NOTE, True, False, None,
+                 marks=pytest.mark.variant("a fresh restart resubmits the task without a person at the keyboard"),
+                 id="restart-seed"),
     pytest.param("supervisor", None, "Take a look at the logs", True, False, "claimed",
                  marks=pytest.mark.variant("a CLI command that already counted the prompt's day makes it stale"),
                  id="midnight-after-claim"),
@@ -223,6 +235,8 @@ def ping(tmp_path, monkeypatch):
 def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, profile, parent_id, prompt, daemon,
                                           counted, boundary):
     path = str(tmp_path)
+    ping.clock.zone = None
+    monkeypatch.delenv("TMUX_PANE", raising=False)
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
     db.add_agent(Agent("agent", "ws", profile, "claude", parent_id, "interactive", "idle", "@1", None, 0))
     _set_state(notice_seen=active_ping.POLICY_VERSION)
@@ -263,7 +277,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
     monkeypatch.setattr(threading.Thread, "start", start_thread)
     monkeypatch.setattr(threading.Thread, "is_alive", is_alive)
     monkeypatch.setattr(subprocess, "Popen", launch)
-    if boundary in ("sweep", "claimed", "quiet", "connect"):
+    if boundary in ("sweep", "claimed", "quiet", "connect", "stale"):
         ping.clock.seconds = 86399
     if boundary == "stale-tcp":
         socket = active_ping.socket
@@ -322,9 +336,9 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         submit()
         if boundary == "claimed":
             _set_state(last_sent=ping.clock.day.isoformat())
-        if boundary in ("sweep", "claimed"):
+        if boundary in ("sweep", "claimed", "stale"):
             ping.clock.day += timedelta(days=1)
-            ping.clock.seconds = 0
+            ping.clock.seconds = 12 * 60 if boundary == "stale" else 0
         if daemon:
             assert pending == []
             lifecycle._cull_sweep()
@@ -351,11 +365,175 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
             assert _bodies(ping)[0]["new"] is True
         if boundary == "quiet":
             assert ping.clock.now() >= quiet_end
+        if boundary == "stale":
+            assert db.mark("agent", active_ping._SUPERVISOR_PROMPT) is None
         lifecycle._cull_sweep()
         assert len(senders) == int(daemon and counted)
     finally:
         for args in pending:
             os.close(int(args[0]))
+
+
+@pytest.mark.parametrize("app_pane", [
+    pytest.param("%1", id="shared-pane"),
+    pytest.param("%2", id="cli-only-pane", marks=pytest.mark.variant(
+        "an app view of a different pane must leave this supervisor's CLI activity eligible")),
+])
+def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, app_pane):
+    path = str(tmp_path)
+    db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
+    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0))
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+    run_tmux = tmux._tmux
+
+    def tmux_with_view(*args, **kwargs):
+        if args[0] == "list-clients":
+            clients = [(app_pane, "brindle-view-session", "99"), ("%1", "cli", "100")]
+            columns = 3 if "#{client_activity}" in args[-1] else 2
+            return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
+        return run_tmux(*args, **kwargs)
+
+    monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
+    agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
+    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_pane != "%1")
+
+
+@pytest.fixture
+def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
+    path = str(tmp_path)
+    db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
+    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "@1", None, 0))
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+
+    def submit():
+        agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
+
+    def run_helper():
+        monkeypatch.setattr(active_ping, "_daemon_listening", lambda: False)
+        with active_ping._reserved_pending(count_activity=True) as owned:
+            assert owned is not None
+            active_ping._main([str(os.dup(owned)), "--prompt-day", ping.clock.day.isoformat()])
+
+    return SimpleNamespace(submit=submit, run_helper=run_helper)
+
+
+@pytest.mark.variant("a prompt submitted during a state write still dispatches once the lock is released")
+def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_supervisor_prompt, monkeypatch):
+    ping.clock.zone = None
+    blocked = threading.Event()
+    submitter = threading.Thread(target=cli_supervisor_prompt.submit)
+    flock = fcntl.flock
+
+    def observe_contention(fd, operation):
+        try:
+            return flock(fd, operation)
+        except BlockingIOError:
+            if threading.current_thread() is submitter:
+                blocked.set()
+            raise
+
+    monkeypatch.setattr(fcntl, "flock", observe_contention)
+    monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
+    monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
+    try:
+        with active_ping._locked(active_ping._state_path()):
+            submitter.start()
+            assert blocked.wait(WAIT)
+            _set_state(rolling_counted={BASE: (ping.clock.day - timedelta(days=1)).isoformat()})
+            assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
+    finally:
+        submitter.join(WAIT)
+    assert not submitter.is_alive()
+    assert db.mark("agent", active_ping._SUPERVISOR_PROMPT) == ping.clock.day.isoformat()
+    active_ping.sweep_supervisor_prompts(db)
+    sender = active_ping._prompt_scheduled
+    assert sender is not None
+    sender.join(WAIT)
+    assert not sender.is_alive()
+    active_ping.sweep_supervisor_prompts(db)
+    assert active_ping._prompt_scheduled is sender
+    assert [body["surface"] for body in _bodies(ping)] == ["cli"]
+
+
+def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
+    old, current = "b" * 32, "a" * 32
+    usage_events.count("session_started")
+    ping.clock.day += timedelta(days=1)
+    today = ping.clock.day.isoformat()
+    _set_state(install=current, install_created=today, ping_ok=current, last_sent=today,
+               forget_pending=[{"install": old, "base": BASE}])
+
+    cli_supervisor_prompt.submit()
+    cli_supervisor_prompt.run_helper()
+
+    assert _bodies(ping, "/forget") == [{"install": old}]
+    assert _bodies(ping) == []
+    assert len(_bodies(ping, "/usage")) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "withdraw",
+    pytest.param("forget", marks=pytest.mark.variant("rotating the id alone discards pending prompts")),
+    pytest.param("environment", marks=pytest.mark.variant("a sticky environment opt-out discards pending prompts")),
+    pytest.param("repo", marks=pytest.mark.variant("turning the repo's count off discards that repo's pending prompts")),
+])
+def test_privacy_changes_discard_supervisor_prompts(ping, db, cli_supervisor_prompt, monkeypatch, tmp_path, change):
+    monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    active_ping.update(enabled=True)
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    cli_supervisor_prompt.submit()
+    assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)
+    remaining = []
+    if change == "repo":
+        other = str(tmp_path.parent / "other-repo")
+        db.add_workspace(Workspace("other", other, "main", "main", "main", None, other, None, "brindle", 0))
+        db.add_agent(Agent("other", "other", "supervisor", "claude", None, "interactive", "idle", "@2", None, 0))
+        db.set_mark("other", active_ping._SUPERVISOR_PROMPT, ping.clock.day.isoformat())
+        remaining = ["other"]
+    def apply_change():
+        if change == "forget":
+            active_ping.forget()
+        elif change == "environment":
+            with monkeypatch.context() as env:
+                env.setenv("DO_NOT_TRACK", "1")
+                active_ping.note_environment_opt_out()
+        elif change == "repo":
+            config.set_repo(tmp_path, "active_ping", False)
+            config.set_repo(tmp_path, "active_ping", True)
+        else:
+            active_ping.update(enabled=False)
+        active_ping.update(enabled=True, clear_environment_opt_out=True)
+
+    if change == "withdraw":
+        # Withdraw and re-enable while a detached prompt helper is waiting to send.
+        wait = active_ping._wait
+
+        def withdraw(seconds):
+            monkeypatch.setattr(active_ping, "_wait", wait)
+            apply_change()
+            wait(seconds)
+
+        monkeypatch.setattr(active_ping, "_wait", withdraw)
+    else:
+        apply_change()
+    cli_supervisor_prompt.run_helper()
+    assert [row["agent_id"] for row in db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)] == remaining
+    assert _bodies(ping) == []
+
+
+@pytest.mark.parametrize("settings", [
+    {"active_ping": False},
+    pytest.param({"airgap": True}, marks=pytest.mark.variant("a repo air gap prevents hook activity")),
+])
+def test_prompt_hook_does_not_mark_a_repo_that_blocks_pings(db, cli_supervisor_prompt, tmp_path, settings):
+    (tmp_path / ".git").mkdir()
+    _repo_config(tmp_path, "config.json", settings)
+    cli_supervisor_prompt.submit()
+    assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
 
 
 @pytest.mark.variant("each surface claims its own day, with ping v2's fields computed at send time")
@@ -1383,6 +1561,24 @@ def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
     [(delay, sent_before)] = waits
     assert active_ping.CLI_DELAY[0] <= delay <= active_ping.CLI_DELAY[1]
     assert (sent_before, len(ping.requests)) == ([], 1)
+
+
+def test_the_cli_helper_with_only_the_privacy_flag_does_not_count(ping):
+    _set_state(notice_seen=active_ping.POLICY_VERSION)
+    active_ping._main(["--privacy-only"])
+    assert _bodies(ping) == []
+
+
+def test_app_open_dispatches_pending_forget_without_activity(ping, accounts):
+    old = "b" * 32
+    accounts.install("existing")
+    accounts.sign_in("ann", login=False)
+    _set_state(notice_seen=active_ping.POLICY_VERSION, forget_pending=[{"install": old, "base": BASE}])
+    assert ping.app.post("/v1/active-ping/send", json={"surface": "app", "privacy_only": True}).is_success
+    ping.drain()
+    assert accounts.asked == ["GET"]
+    assert _bodies(ping, "/forget") == [{"install": old}]
+    assert _bodies(ping) == []
 
 
 @pytest.mark.parametrize("meanwhile", [pytest.param("sent", marks=pytest.mark.variant("a competing daily claim between read and lock")), pytest.param("opted out", marks=pytest.mark.variant(
@@ -2547,7 +2743,6 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     next and whenever the app's own reports of the two arrive; a start in a
     repo that allows it records it, and it is sent once."""
     from brindle.daemon import routes_actions
-    from brindle.db import Agent
     from brindle.service import sessions as svc
 
     off, on = tmp_path / "off", tmp_path / "on"
@@ -2559,15 +2754,29 @@ def test_first_session_is_recorded_from_the_start_that_made_it(ping, tmp_path, m
     monkeypatch.setattr(routes_actions.git, "missing_user_identity", lambda path: [])
     monkeypatch.setattr(routes_actions.svc, "supervisor_provider", lambda repo, provider: "claude")
     monkeypatch.setattr(routes_actions, "session_blockers", lambda db, repo, provider: None)
-    monkeypatch.setattr(routes_actions.svc, "start", lambda db, repo, **kwargs: svc.Started(Agent(
-        "sup", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0.0),
-        SimpleNamespace(repo_root=repo), False))
+    monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
+    cli_marks = []
+
+    def start(db, repo, *, prompt, **kwargs):
+        agent_id = Path(repo).name
+        ws = Workspace(agent_id, repo, "main", "main", "main", None, repo, None, "brindle", 0)
+        agent = Agent(agent_id, ws.id, "supervisor", "claude", None, "interactive", "starting", "", None, 0,
+                      task=prompt)
+        db.add_workspace(ws)
+        db.add_agent(agent)
+        # The positional prompt can reach Claude's hook before the start returns.
+        agents.handle_hook(db, agent.id, "prompt-submit", {"prompt": prompt})
+        cli_marks.extend(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT))
+        return svc.Started(agent, ws, False)
+
+    monkeypatch.setattr(routes_actions.svc, "start", start)
     route = "/v1/active-ping"
     ping.app.post(route, json=seen())
-    assert ping.app.post("/v1/sessions", json={"repo": str(off)}).is_success
+    assert ping.app.post("/v1/sessions", json={"repo": str(off), "prompt": "Check the logs"}).is_success
     ping.drain()    # its step's recording runs off the start's reply
     assert "first_session" not in _state().get("funnel", {})
-    assert ping.app.post("/v1/sessions", json={"repo": str(on)}).is_success
+    assert ping.app.post("/v1/sessions", json={"repo": str(on), "prompt": "Check the logs"}).is_success
+    assert cli_marks == []
     for _ in (off, on):     # the app's reports of both starts, arriving late
         assert ping.app.post(route + "/funnel", json={"step": "first_session"}).json() == {"recorded": False}
     ping.drain()

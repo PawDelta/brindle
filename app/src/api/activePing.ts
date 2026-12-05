@@ -41,7 +41,7 @@ export async function saveActivePingSettings(client: DaemonClient, update: Activ
   return status;
 }
 export type FunnelStep = "opened" | "sign_in_shown" | "signed_in" | "first_session";
-type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string } | { step: FunnelStep };
+type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string; privacy_only?: true } | { step: FunnelStep };
 
 export function activePing(
   get: (path: string) => Promise<ActivePingStatus>,
@@ -52,6 +52,7 @@ export function activePing(
     /* The daemon's status after the change, which can differ from what was asked (an opt-out it keeps). */
     update: (body: ActivePingUpdate) => post<ActivePingStatus>("/active-ping", body),
     send: () => post<unknown>("/active-ping/send", { surface: "app", version }),
+    sendPrivacy: () => post<unknown>("/active-ping/send", { surface: "app", version, privacy_only: true }),
     funnel: (step: FunnelStep) => post<{ recorded: boolean }>("/active-ping/funnel", { step }),
   };
 }
@@ -77,6 +78,17 @@ export function reportFunnelStep(client: DaemonClient, step: FunnelStep): Promis
 const activeDay = () => new Date().toDateString();
 type DailyUse = { day: string; send?: Promise<void> };
 const uses = new WeakMap<DaemonClient, DailyUse>();
+const opened = new WeakMap<DaemonClient, Promise<void>>();
+
+export function sendActivePingOnOpen(client: DaemonClient): Promise<void> {
+  const pending = opened.get(client);
+  if (pending) return pending;
+  const send = client.activePing().sendPrivacy().then(() => undefined, () => {
+    opened.delete(client);
+  });
+  opened.set(client, send);
+  return send;
+}
 
 export function sendActivePingOnUse(client: DaemonClient): Promise<void> {
   const day = activeDay();
