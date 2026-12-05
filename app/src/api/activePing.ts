@@ -41,9 +41,7 @@ export async function saveActivePingSettings(client: DaemonClient, update: Activ
   return status;
 }
 export type FunnelStep = "opened" | "sign_in_shown" | "signed_in" | "first_session";
-type DesktopPrompt = { agent: string; pane: string; digest: string; expires_at: number };
-type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string; privacy_only?: true } |
-  { step: FunnelStep } | DesktopPrompt;
+type ActivePingBody = ActivePingUpdate | { surface: "app"; version: string; privacy_only?: true } | { step: FunnelStep };
 
 export function activePing(
   get: (path: string) => Promise<ActivePingStatus>,
@@ -55,16 +53,8 @@ export function activePing(
     update: (body: ActivePingUpdate) => post<ActivePingStatus>("/active-ping", body),
     send: () => post<unknown>("/active-ping/send", { surface: "app", version }),
     sendPrivacy: () => post<unknown>("/active-ping/send", { surface: "app", version, privacy_only: true }),
-    notePrompt: (prompt: DesktopPrompt) => post<unknown>("/active-ping/prompt", prompt),
     funnel: (step: FunnelStep) => post<{ recorded: boolean }>("/active-ping/funnel", { step }),
   };
-}
-
-export async function noteDesktopPrompt(client: DaemonClient, agent: string, pane: string, draft: string, expiresAt: number) {
-  const bytes = new TextEncoder().encode(draft.replace(/\r\n?/g, "\n").trim());
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  const digest = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  await client.activePing().notePrompt({ agent, pane, digest, expires_at: expiresAt });
 }
 
 // The daemon owns the persisted claims and checks whether collection is allowed.

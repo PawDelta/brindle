@@ -1,6 +1,5 @@
 import base64
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -237,6 +236,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
                                           counted, boundary):
     path = str(tmp_path)
     ping.clock.zone = None
+    monkeypatch.delenv("TMUX_PANE", raising=False)
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
     db.add_agent(Agent("agent", "ws", profile, "claude", parent_id, "interactive", "idle", "@1", None, 0))
     _set_state(notice_seen=active_ping.POLICY_VERSION)
@@ -374,12 +374,12 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
             os.close(int(args[0]))
 
 
-@pytest.mark.parametrize("source", [
-    "desktop",
-    pytest.param("cli", marks=pytest.mark.variant("a CLI Enter sharing the app's tmux activity second still counts")),
-    pytest.param("pasted", marks=pytest.mark.variant("Claude's added paste delimiters must not change the source")),
+@pytest.mark.parametrize("app_pane", [
+    pytest.param("%1", id="shared-pane"),
+    pytest.param("%2", id="cli-only-pane", marks=pytest.mark.variant(
+        "an app view of a different pane must leave this supervisor's CLI activity eligible")),
 ])
-def test_a_shared_pane_attributes_the_submitted_prompt(ping, db, tmp_path, monkeypatch, source):
+def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, app_pane):
     path = str(tmp_path)
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
     db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0))
@@ -390,26 +390,14 @@ def test_a_shared_pane_attributes_the_submitted_prompt(ping, db, tmp_path, monke
 
     def tmux_with_view(*args, **kwargs):
         if args[0] == "list-clients":
-            return SimpleNamespace(
-                returncode=0, stdout=f"%1\tbrindle-view-session\t100\n%1\tcli\t{100 if source == 'cli' else 101}\n",
-            )
+            clients = [(app_pane, "brindle-view-session", "99"), ("%1", "cli", "100")]
+            columns = 3 if "#{client_activity}" in args[-1] else 2
+            return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
         return run_tmux(*args, **kwargs)
 
     monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
-    desktop = "Look at the desktop logs"
-    response = ping.app.post("/v1/active-ping/prompt", json={
-        "agent": "agent", "pane": "%1", "digest": hashlib.sha256(desktop.encode()).hexdigest(),
-        "expires_at": ping.clock.now() + 1,
-    })
-    prompt = {"desktop": desktop, "cli": "Look at the CLI logs",
-              "pasted": f'<pasted_content id="1">\n{desktop}\n</pasted_content>'}[source]
-    agents.handle_hook(db, "agent", "prompt-submit", {"prompt": prompt})
-    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (source == "cli")
-    assert response.is_success
-    if source == "desktop":
-        # Matching desktop evidence is spent by its own submission.
-        agents.handle_hook(db, "agent", "prompt-submit", {"prompt": desktop})
-        assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)
+    agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
+    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_pane != "%1")
 
 
 @pytest.fixture
@@ -417,6 +405,7 @@ def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
     path = str(tmp_path)
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
     db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "@1", None, 0))
+    monkeypatch.delenv("TMUX_PANE", raising=False)
     _set_state(notice_seen=active_ping.POLICY_VERSION)
     monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
 
@@ -430,19 +419,6 @@ def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
             active_ping._main([str(os.dup(owned)), "--prompt-day", ping.clock.day.isoformat()])
 
     return SimpleNamespace(submit=submit, run_helper=run_helper)
-
-
-def test_chat_delivery_attributes_a_prompt_that_submits_during_the_write(db, cli_supervisor_prompt, monkeypatch):
-    from brindle.daemon import routes_actions
-
-    def paste(pane, text, **kwargs):
-        agents.handle_hook(db, "agent", "prompt-submit", {"prompt": text})
-
-    monkeypatch.setattr(tmux, "paste", paste)
-    monkeypatch.setattr(tmux, "pane_input", lambda *args, **kwargs: None)
-    result = routes_actions.chat_send(db, {"id": "agent"}, {"text": "Review this change"})
-    assert result["status"] == "delivered"
-    assert db.marks_of_kind(active_ping._SUPERVISOR_PROMPT) == []
 
 
 def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):

@@ -16536,10 +16536,6 @@
     },
     {
       "method": "POST",
-      "path": "/v1/active-ping/prompt"
-    },
-    {
-      "method": "POST",
       "path": "/v1/active-ping/send"
     },
     {

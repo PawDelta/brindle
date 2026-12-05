@@ -2561,9 +2561,6 @@ def _due(state: dict, today: str, surface: str = "cli") -> bool:
 
 _SUPERVISOR_PROMPT = "active-ping-supervisor-prompt"
 _APP_SESSION = "active-ping-app-session"
-_APP_PROMPT_PREFIX = "active-ping-app-prompt:"
-_APP_PROMPT_TTL = 15.0
-_PASTED_WRAPPER = re.compile(r'(?m)^</?pasted_content(?: id="[^"\n]+")?>\n?')
 _app_launch = ContextVar("active_ping_app_launch", default=False)
 
 
@@ -2585,49 +2582,18 @@ def mark_app_session(conn, agent) -> None:
                      (agent.id, _APP_SESSION, "1"))
 
 
-def desktop_prompt_digest(text: str) -> str:
-    return hashlib.sha256(text.replace("\r\n", "\n").replace("\r", "\n").strip().encode()).hexdigest()
+def _app_view_attached(agent) -> bool:
+    """Whether a desktop terminal view is attached to the supervisor's pane."""
+    from brindle import tmux
 
-
-def _desktop_prompt_key(agent, digest: str) -> str:
-    return f"{_APP_PROMPT_PREFIX}{agent.tmux_server}:{agent.tmux_window}:{digest}"
-
-
-def note_desktop_prompt(db, agent_id: str, pane: str, digest: str, expires_at: float | None = None) -> None:
-    """Keep a local fingerprint of the app's draft before it forwards Enter."""
-    try:
-        agent = db.get_agent(agent_id)
-        if (agent is None or agent.tmux_window != pane or agent.provider != "claude"
-                or agent.profile != "supervisor" or agent.parent_id is not None or agent.headless
-                or agent.mode != "interactive" or db.mark(agent_id, _APP_SESSION)):
-            return
-        workspace = db.get_workspace(agent.workspace_id)
-        if workspace is None or not _prompt_repos_allow((workspace.path,)):
-            return
-        path = _state_path()
-        with _locked(path):
-            now = _now()
-            state = config._read_json(path)
-            if ((expires_at is not None and now >= expires_at)
-                    or in_ci() or not _notice_current(state) or not consented(state) or not config.active_ping_setting()
-                    or state.get(ENV_OPT_OUT) or _opt_out_queued() or _environment_says_off()):
-                return
-            db.set_mark(agent_id, _desktop_prompt_key(agent, digest), str(now + _APP_PROMPT_TTL))
-    except Exception:  # noqa: BLE001 - telemetry must never stop a submit
-        pass
-
-
-def _claim_desktop_prompt(db, agent, prompt: str) -> bool:
-    # Claude sometimes surrounds expanded pasted text with its own markers.
-    plain = _PASTED_WRAPPER.sub("", prompt)
-    for text in (prompt,) if plain == prompt else (prompt, plain):
-        key = _desktop_prompt_key(agent, desktop_prompt_digest(text))
-        if db.mark(agent.id, key) is not None:
-            with db.tx() as conn:
-                if conn.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND CAST(value AS REAL)>=?",
-                                (agent.id, key, _now())).rowcount:
-                    return True
-    return False
+    pane = os.environ.get("TMUX_PANE") or agent.tmux_window
+    if not pane.startswith("%"):
+        return False
+    clients = tmux._tmux("list-clients", "-F", "#{pane_id}\t#{session_name}",
+                         check=False, server=agent.tmux_server)
+    return clients.returncode == 0 and any(
+        line.startswith(f"{pane}\t{tmux.VIEW_PREFIX}") for line in clients.stdout.splitlines()
+    )
 
 
 @dataclass(frozen=True)
@@ -2646,13 +2612,12 @@ def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
         return
     with closing(DB().conn) as conn:
         if repo_root is None:
-            conn.execute("DELETE FROM agent_marks WHERE kind=? OR kind GLOB ?",
-                         (_SUPERVISOR_PROMPT, _APP_PROMPT_PREFIX + "*"))
+            conn.execute("DELETE FROM agent_marks WHERE kind=?", (_SUPERVISOR_PROMPT,))
         else:
             conn.execute(
-                "DELETE FROM agent_marks WHERE (kind=? OR kind GLOB ?) AND agent_id IN "
+                "DELETE FROM agent_marks WHERE kind=? AND agent_id IN "
                 "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE w.repo_root=? OR w.path=?)",
-                (_SUPERVISOR_PROMPT, _APP_PROMPT_PREFIX + "*", repo_root, repo_root),
+                (_SUPERVISOR_PROMPT, repo_root, repo_root),
             )
 
 
@@ -2687,16 +2652,17 @@ def _prompt_due(state: dict, day: str) -> bool:
     )
 
 
-def note_supervisor_prompt(db, agent, prompt: str) -> None:
+def note_supervisor_prompt(db, agent) -> None:
     """Leave only the prompt's local day for the daemon or a detached helper."""
     try:
         if in_ci() or airgap.enabled() or any(says_off(os.environ.get(name), name) for name in OPT_OUTS):
             return
-        if db.mark(agent.id, _APP_SESSION) or _claim_desktop_prompt(db, agent, prompt):
-            return
         today = _today()
         path = _state_path()
         if not _prompt_due(config._read_json(path), today):
+            return
+        # A shared pane belongs to the app for counting, even when the person types in tmux.
+        if db.mark(agent.id, _APP_SESSION) or _app_view_attached(agent):
             return
         workspace = db.get_workspace(agent.workspace_id)
         if not workspace or not _may_send(False) or not _prompt_repos_allow((workspace.path,)):
@@ -2754,13 +2720,7 @@ def _daemon_listening() -> bool:
 def sweep_supervisor_prompts(db) -> None:
     """Schedule the CLI day's ping on the daemon's existing maintenance pass."""
     try:
-        timestamp = _now()
-        expired = "kind GLOB ? AND CAST(value AS REAL) < ?"
-        args = (_APP_PROMPT_PREFIX + "*", timestamp)
-        if db.conn.execute(f"SELECT 1 FROM agent_marks WHERE {expired} LIMIT 1", args).fetchone():
-            with db.tx() as conn:
-                conn.execute(f"DELETE FROM agent_marks WHERE {expired}", args)
-        now = _dt.datetime.fromtimestamp(timestamp)
+        now = _dt.datetime.fromtimestamp(_now())
         day = now.date()
         today = day.isoformat()
         # Allow the CLI delay and one maintenance pass for prompts across midnight.

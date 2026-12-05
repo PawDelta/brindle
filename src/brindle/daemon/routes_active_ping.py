@@ -1,9 +1,6 @@
 """The desktop app's privacy notice, daily active ping, usage counts' switch
 and funnel steps."""
 
-import re
-from contextlib import closing
-
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -195,30 +192,6 @@ async def send(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def observe_prompt(request: Request) -> JSONResponse:
-    prompt = await _body(request)
-    if (not isinstance(prompt, dict) or set(prompt) != {"agent", "pane", "digest", "expires_at"}
-            or not all(isinstance(prompt[key], str) for key in ("agent", "pane", "digest"))
-            or re.fullmatch(r"[0-9a-f]{64}", prompt["digest"]) is None
-            or type(prompt["expires_at"]) not in (int, float)
-            or not 0 < prompt["expires_at"] < float("inf")):
-        return JSONResponse({"error": "Expected a desktop prompt fingerprint and expiry"}, status_code=400)
-    refused = await _agent_refusal(request, identified_only=True)
-    if refused:
-        return JSONResponse({"error": f"refused: {refused}"}, status_code=403)
-    await run_in_threadpool(_note_desktop_prompt, prompt)
-    return JSONResponse({"ok": True})
-
-
-def _note_desktop_prompt(prompt: dict) -> None:
-    from brindle import active_ping
-    from brindle.db import DB
-
-    db = DB()
-    with closing(db.conn):
-        active_ping.note_desktop_prompt(db, prompt["agent"], prompt["pane"], prompt["digest"], prompt["expires_at"])
-
-
 def _funnel(step: str) -> bool:
     from brindle import active_ping
 
@@ -253,6 +226,5 @@ ROUTES = [
     Route("/v1/active-ping", get_status, methods=["GET"]),
     Route("/v1/active-ping", update, methods=["POST"]),
     Route("/v1/active-ping/send", send, methods=["POST"]),
-    Route("/v1/active-ping/prompt", observe_prompt, methods=["POST"]),
     Route("/v1/active-ping/funnel", funnel, methods=["POST"]),
 ]

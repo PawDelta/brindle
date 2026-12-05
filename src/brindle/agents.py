@@ -7474,7 +7474,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
                     and prompt.strip() and not prompt.lstrip().startswith("brindle delivered")):
                 from brindle import active_ping
 
-                active_ping.note_supervisor_prompt(db, agent, prompt)
+                active_ping.note_supervisor_prompt(db, agent)
             from brindle import autopilot as pilot
 
             pilot.user_spoke(db, agent)

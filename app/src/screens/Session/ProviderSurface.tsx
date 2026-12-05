@@ -37,7 +37,6 @@ import { RestartHistory } from "./RestartHistory";
 import { chatContrast, chatTheme } from "./Chat/ChatPane";
 import { claudePromptRegion, promptClipRows, type PromptRegion } from "./Chat/ChatPane";
 import { visualsGate, withTypedWords, withVisualInput } from "./Visuals/terminalInput";
-import { noteDesktopPrompt } from "../../api/activePing";
 
 export interface ProviderSurfaceProps {
   /* The session's repo (a preflight sign-in checks the provider there). */
@@ -227,15 +226,9 @@ export function ProviderSurface({ repo, root, agent: listedAgent, alive, session
   // Claude and OpenCode have authenticated prompt-submit hooks. The other
   // CLIs need the shell's input observed before their native PTY write. The
   // hooks can't say what was typed rather than pasted, so those two report that.
-  const observedOpen = useMemo(() => {
-    if (!ready || !client || !agent) return ready?.open;
-    const enabled = () => visualsGateRef.current?.enabled() ?? true;
-    if (!["claude", "opencode"].includes(agent.provider)) return withVisualInput(client, agent.id, ready.open, enabled);
-    const recordPrompt = agent.provider === "claude" && agent.id === root
-      ? (pane: string, draft: string, expiresAt: number) => noteDesktopPrompt(client, agent.id, pane, draft, expiresAt)
-      : undefined;
-    return withTypedWords(client, agent.id, ready.open, enabled, recordPrompt);
-  }, [ready?.open, client, agent?.id, agent?.provider, root]);
+  const observedOpen = useMemo(() => ready && client && agent
+    ? (["claude", "opencode"].includes(agent.provider) ? withTypedWords : withVisualInput)(client, agent.id, ready.open, () => visualsGateRef.current?.enabled() ?? true)
+    : ready?.open, [ready?.open, client, agent?.id, agent?.provider]);
   const target = agent?.window ?? null;
   const attachments = useMemo(() => client && agent ? {
     acceptsFiles: agent.accepts_files === true,

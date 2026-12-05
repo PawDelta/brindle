@@ -406,24 +406,6 @@ describe("visuals", () => {
     expect(reports).toEqual([[null, true], [null, true], [null, false], [null, false], ["render it", true]]);
   });
 
-  it("reports a known app draft before forwarding Enter with visuals off", async () => {
-    let observed!: () => void;
-    const reported: [string, string][] = [];
-    const writes: string[] = [];
-    const view = withTypedWords({ visualTypedWords: async () => ({ observed: true }) }, "claude",
-      () => ({ write: data => writes.push(data), resize() {}, focus() {}, close() {} }), () => false,
-      (pane, text) => {
-        reported.push([pane, text]);
-        return new Promise<void>(resolve => { observed = resolve; });
-      })({ server: null, target: "%1" }, { cols: 80, rows: 24 }, { onData() {}, onExit() {}, onError() {} });
-    for (const key of "inspect") view.write(key);
-    view.write("\r");
-    expect(reported).toEqual([["%1", "inspect"]]);
-    expect(writes.join("")).toBe("inspect");
-    await act(async () => observed());
-    expect(writes.join("")).toBe("inspect\r");
-  });
-
   it("test_typed_message_backs_a_visual: typing is reported while /meta fails, is pending or says off, and never as a tail", async () => {
     let clock = 0;
     const replies: ((v: { visuals: boolean }) => void)[] = [];
