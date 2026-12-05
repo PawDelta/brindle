@@ -6,10 +6,19 @@ export const PlanDelivery = createContext<readonly PlanChange[]>([]);
 export const ShowPlanChanges = createContext<() => void>(() => {});
 const DismissSent = createContext<(id: string) => void>(() => {});
 
+const FIREWALL_REFUSAL = "pawdelta.com's firewall refused this change's content before the Library read it: it refuses HTML or SVG markup.";
+
+// The queue can't tell why a change is waiting (offline, or held behind a refused revision), so it doesn't say.
 export function QueueCount({ items = [] }: { items?: PlanChange[] }) {
   const count = items.filter(item => item.state === "waiting" || item.state === "sending").length;
-  const label = `Offline · ${count} waiting to send`;
-  return count ? <span data-queue-count={count} title={label} className="truncate text-xs text-ink-3">{label}</span> : null;
+  const refused = items.find(item => item.tail === "/revisions" && item.state === "refused" && item.code === "firewall");
+  const label = `${count} waiting to send`;
+  return <>
+    {refused && <span data-state="refused" data-code={refused.code} title={FIREWALL_REFUSAL} className="truncate text-xs text-ink-2">
+      Revision {String(refused.body.rev)} not sent · the firewall refused its markup
+    </span>}
+    {count ? <span data-queue-count={count} title={label} className="truncate text-xs text-ink-3">{label}</span> : null}
+  </>;
 }
 
 export function UnattachedSentNotes() {
@@ -39,7 +48,8 @@ export function useQueuedPick(decision: string) {
 export function RefusalDetails({ code }: { code: PlanChange["code"] }) {
   const showChanges = useContext(ShowPlanChanges);
   return <>
-    <span>{code === "forbidden" ? "You no longer have access to make this change."
+    <span data-code={code ?? undefined}>{code === "forbidden" ? "You no longer have access to make this change."
+      : code === "firewall" ? FIREWALL_REFUSAL
       : code === "invalid" ? "The Library could not accept this change." : "The plan changed before this could be sent."}</span>
     <button type="button" className="justify-self-start underline" onClick={showChanges}>See what changed</button>
   </>;

@@ -62,7 +62,7 @@ def request(client, store, method: str, path: str, body: dict | None = None) -> 
     status, got = auth.authed(client, store, method, path,
                               auth.JSONBody(body) if body is not None else None)
     if status != 200:
-        raise Refused.from_response(status, got, body)
+        raise Refused.from_response(status, got)
     return got
 
 
