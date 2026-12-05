@@ -375,6 +375,14 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _is_dismissed(item: InboxItemDTO, hidden: set[str]) -> bool:
+    if _dismiss_key(item) in hidden:
+        return True
+    # A plan visual used to store its dismissal without a revision.
+    return (item.kind == "visual" and item.visual_kind == "plan" and item.request_id is not None
+            and _dismiss_key(item.model_copy(update={"request_id": None})) in hidden)
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification only; never answer its underlying request.
 
@@ -494,7 +502,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if _dismiss_key(i) not in hidden and (not i.agent_id
+    shown_items = [i for i in all_items if not _is_dismissed(i, hidden) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
     # A choice visual is where the person answers the session. Fold in its
     # pane or blocked question and the generic card when the agent waits.
@@ -620,7 +628,10 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     listed = {v["id"] for v in pending}
     pending += [v for v in (visuals.get(db, pid) for pid in refused.keys() - listed)
                 if not repo_root or v["repo_root"] == repo_root]
+    held = _held_plan_approvals(db) if any(v["kind"] == "plan" for v in pending) else set()
     for v in pending:
+        if v["id"] in held and v["id"] not in refused:
+            continue
         root = db.get_agent(v["root_id"])
         if root is None or identity_lock.locked_by(root.id):
             continue
@@ -628,6 +639,7 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
+                                request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
     return out
@@ -692,6 +704,28 @@ def _my_sub() -> str | None:
         return None
 
 
+def _held_plan_approvals(db: DB) -> set[str]:
+    return {r["plan_id"] for r in db.conn.execute(
+        "SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+        " WHERE p.state='open' AND json_extract(s.approve_wanted,'$.rev')=p.rev")}
+
+
+def _new_plan_objections(db: DB, plan_id: str, owner: str, gate: dict) -> bool:
+    """An old thread can still block the build after a new proposal addresses it."""
+    from brindle.plan_docs import PERSON, TEAMMATE
+    from brindle.plans import CHANGES
+    from brindle.pro.shared_docs import SENDING
+
+    objectors = {sub for r in gate["reviewers"] if r["required"] and r["status"] == CHANGES
+                 for sub in ([r["sub"]] if r["sub"] else r["changes_by"])}
+    authors = {PERSON if sub == owner else TEAMMATE + sub for sub in objectors}
+    return any(r["author"] in authors for r in db.conn.execute(
+        "SELECT author FROM plan_threads WHERE plan_id=? AND parent_id IS NULL AND status='open' AND question=0"
+        " AND rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
+        " AND id NOT IN (SELECT local_id FROM plan_share_threads WHERE plan_id=? AND remote_id<0 AND status<>?)",
+        (plan_id, plan_id, plan_id, SENDING)))
+
+
 def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
@@ -706,7 +740,7 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     out = []
     links: dict[str, dict] = {}     # a doc this machine has a live plan for: what enriches its queue card
     decision_counts: dict[str, int] = {}
-    for r in db.conn.execute("SELECT plan_id, doc_id, owner FROM plan_shares WHERE doc_id IS NOT NULL"):
+    for r in db.conn.execute("SELECT plan_id, doc_id, owner, approve_wanted FROM plan_shares WHERE doc_id IS NOT NULL"):
         try:
             p = plans._row(db, r["plan_id"])
         except Exception:  # noqa: BLE001 - a plan that went away or a bad row is skipped, not shown raw
@@ -721,14 +755,14 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
                 "workspace_id": ws.id if ws else None, "root_id": root.id if root else None}
         links[r["doc_id"]] = {**link, "title": plans._title(p["markdown"])}
         decision_counts[r["doc_id"]] = len(p["decisions"])
-        # A redirected plan's gate reports changes while the supervisor revises it.
+        # A redirected plan's gate stays closed while the supervisor revises it.
         if r["owner"] == me and p["state"] == "open":
             found = plans.gate(db, p)
             state = found and found["state"]
-            if state == plans.CHANGES:
+            if state == plans.CHANGES and _new_plan_objections(db, p["id"], me, found):
                 out.append(InboxItemDTO(kind="changes_requested", reason="Changes requested",
                                         detail=links[r["doc_id"]]["title"], **link))
-            elif state == "ready" and found["has_sign_off"]:
+            elif state == "ready" and found["has_sign_off"] and json.loads(r["approve_wanted"] or "{}").get("rev") != p["rev"]:
                 out.append(InboxItemDTO(kind="signed_off", reason="Signed off",
                                         detail=links[r["doc_id"]]["title"], **link))
     # Who is asked to review is the Library's per-person queue, for every doc

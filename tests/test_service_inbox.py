@@ -264,6 +264,73 @@ def test_plan_offer_explains_current_paused_session(db, tmp_path, monkeypatch,
     assert (current.root_id, current.request_id) == ("r1", first.request_id)
 
 
+@pytest.mark.parametrize("action", [
+    pytest.param("held_approval", marks=pytest.mark.variant("the owner's approval is saved while reviewers sign off")),
+    pytest.param("revised", marks=pytest.mark.variant("old objections still gate the build without re-announcing them")),
+])
+def test_plan_notification_clears(db, tmp_path, monkeypatch, action):
+    from brindle import agents, plan_docs, plans, visual_offers, visuals
+    from brindle.approval_sources import PERSON_IN_APP
+    from brindle.pro import shared_docs
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr("brindle.daemon.holds.app_connected", lambda: True)
+    monkeypatch.setattr(agents, "flush", lambda *args: None)
+    monkeypatch.setattr(shared_docs, "sync", lambda *args, **kwargs: {})
+    monkeypatch.setattr(inbox, "_my_sub", lambda: "owner")
+    repo = str(tmp_path)
+    db.add_workspace(Workspace("ws", repo, "project", "root", "main", None, repo, None, "", 0))
+    root = Agent("r1", "ws", "supervisor", "claude", None, "interactive", "idle", "", None, 0)
+    db.add_agent(root)
+    visual_offers.person_spoke(db, root, "Make a planning doc.")
+    markdown = "# Rollout\n\n## Schedule\n\nStart with one team."
+    plan_id = plans.propose(db, root, markdown)["id"]
+
+    review = {"rev": 1, "reviewers": [{"sub": "reviewer", "required": True}],
+              "policy_reviewers": [], "sign_offs": []}
+
+    def sync_review(rev):
+        with db.tx() as c:
+            c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev, review)"
+                      " VALUES (?, 'doc', 'owner', ?, ?, ?) ON CONFLICT(plan_id) DO UPDATE"
+                      " SET local_rev=excluded.local_rev, remote_rev=excluded.remote_rev, review=excluded.review",
+                      (plan_id, rev, rev, json.dumps(review)))
+
+    def cards():
+        return {i.kind for i in inbox.items(db, repo, snapshot_rows=[]) if i.visual_id == plan_id or i.doc == "doc"}
+
+    sync_review(1)
+    if action == "held_approval":
+        assert cards() == {"visual"}
+        plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP)
+        assert plans.gate(db, plans.get(db, plan_id))["approval_held"]
+        assert cards() == set()
+        review["sign_offs"] = [{"sub": "reviewer", "rev": 1, "at": 1}]
+        sync_review(1)
+        assert cards() == set()
+        plans.settle_held_approval(db, plan_id, signoffs_only=True)
+        assert plans.get(db, plan_id)["state"] == "approved"
+        assert cards() == set()
+    else:
+        plan_docs.comment(db, plan_id, 1, {"kind": "section", "section": "s1"}, "Add rollback steps.",
+                          author=plan_docs.TEAMMATE + "reviewer")
+        assert cards() == {"visual", "changes_requested"}
+        plans.decide(db, plan_id, 1, False, note="Add rollback steps.", approval=PERSON_IN_APP)
+        assert cards() == set()
+        plans.propose(db, root, markdown + "\n\nRevert the deployment to roll back.", plan_id=plan_id)
+        review["rev"] = 2
+        sync_review(2)
+        assert plans.gate(db, plans.get(db, plan_id))["state"] == plans.CHANGES
+        assert cards() == {"visual"}
+        visuals.mark_read(db, plan_id, visuals.get(db, plan_id)["rev"])
+        assert cards() == set()
+        plan_docs.comment(db, plan_id, 2, {"kind": "section", "section": "s1"}, "Name the rollback owner.",
+                          author=plan_docs.TEAMMATE + "reviewer")
+        assert cards() == {"changes_requested"}
+        plans.cancel(db, plan_id, 2, person=False, caller=root)
+        assert cards() == set()
+
+
 def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch):
     from brindle import git
     from brindle.daemon import session_review
