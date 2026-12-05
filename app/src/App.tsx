@@ -115,6 +115,30 @@ const NO_CLIENT: EngineStatus = {
   message: "this page has no engine. Open the app, or set VITE_BRINDLE_DAEMON_URL and _TOKEN for npm run dev.",
 };
 
+interface EngineCheck {
+  engine: EngineStatus;
+  check: () => void;
+}
+
+function useEngineCheck(client: DaemonClient | null): EngineCheck {
+  const connection = useAppState((s) => s.connection);
+  const [engine, setEngine] = useState<EngineStatus>(client ? { state: "connecting" } : NO_CLIENT);
+  const request = useRef(0);
+  const check = useCallback(() => {
+    if (!client) return;
+    const began = ++request.current;
+    void checkEngine(client).then((status) => {
+      if (request.current === began) setEngine(status);
+    });
+  }, [client]);
+  useEffect(() => () => { request.current++; }, [client]);
+  // Sign-in checks at launch. Check again when the stream opens on a daemon.
+  useEffect(() => {
+    if (connection === "open") check();
+  }, [check, connection]);
+  return { engine: client ? engine : NO_CLIENT, check };
+}
+
 /* What the banner shows: the engine check's verdict, or, when the engine
    answers but its event stream is down, that (the store is then stale). */
 export function bannerStatus(engine: EngineStatus, connection: AppState["connection"]): EngineStatus {
@@ -284,7 +308,7 @@ function Banner({ status, connection, onRetry, client, store }: { status: Engine
 }
 
 /* `firstRun`: the app opens right after the first launch's setup, so the walkthrough offers itself. */
-function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false }: AppProps & { firstRun?: boolean }) {
+function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, pickFolder = nativePicker, installCli, appUpdater, appUpdates, releaseBuildUpdater, readAbout, deepLinks, firstRun = false, engine, check }: AppProps & EngineCheck & { firstRun?: boolean }) {
   useEffect(() => {
     // The second frame runs after the browser has had a paint opportunity.
     let painted = 0;
@@ -384,18 +408,6 @@ function Shell({ store, client, refresh, initialRoute, openUrl = openExternal, p
 
   const error = useAppState((s) => s.error);
   const connection = useAppState((s) => s.connection);
-
-  const [engine, setEngine] = useState<EngineStatus>(client ? { state: "connecting" } : NO_CLIENT);
-  const check = useCallback(() => {
-    if (client) void checkEngine(client).then(setEngine);
-  }, [client]);
-  // On start (whatever the stream is doing: an unreachable engine never opens
-  // it), and again whenever the stream (re)opens: an upgraded engine comes
-  // back as a new daemon.
-  useEffect(check, [check]);
-  useEffect(() => {
-    if (connection === "open") check();
-  }, [check, connection]);
 
   const noop = useCallback(() => Promise.resolve(), []);
   // The engine answered before and now doesn't (a restart): the last screen stays, under the reconnect overlay.
@@ -497,7 +509,7 @@ type Gate =
   /* `fresh`: reached through the first launch's setup just now (the walkthrough offers itself). */
   | { kind: "app"; route?: Route; fresh?: boolean };
 
-function FirstLaunch(props: AppProps) {
+function FirstLaunch(props: AppProps & EngineCheck) {
   const { client, openUrl = openExternal, pickFolder = nativePicker } = props;
   // A first launch done on this Mac before (api/providers.ts): straight in, nothing to ask.
   const [gate, setGate] = useState<Gate>(client && !readOnboarded() ? { kind: "checking" } : { kind: "app" });
@@ -1286,10 +1298,11 @@ function PanesGate({ client, refresh, children }: { client: DaemonClient | null;
    account to ask about: it goes on to say so. */
 type Signed = { kind: "checking" } | { kind: "error"; error: string } | { kind: "refused" } | { kind: "out" } | { kind: "in" };
 
-function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }: {
+function SignInGate({ client, openUrl = openExternal, onAgentRefused, onCheckEngine, children }: {
   client: DaemonClient | null;
   openUrl?: OpenUrl;
   onAgentRefused?: () => void;
+  onCheckEngine: () => void;
   children: ReactNode;
 }) {
   const store = useStore();
@@ -1299,6 +1312,7 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
   const checking = signed.kind === "checking";
   useEffect(() => {
     if (!client || !checking) return;
+    onCheckEngine();
     let live = true;
     const began = accountTicket();
     client.account().then(
@@ -1324,7 +1338,7 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, asked]);
+  }, [client, asked, onCheckEngine]);
   const ask = useCallback(() => {
     setSigned({ kind: "checking" });
     setAsked((n) => n + 1);
@@ -1362,24 +1376,31 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
   );
 }
 
-export default function App(props: AppProps) {
+function AppEntry(props: AppProps) {
   const { client } = props;
+  const engineCheck = useEngineCheck(client);
   useEffect(() => {
     if (!client) return;
     void reportFunnelStep(client, "opened");
     void sendActivePingOnOpen(client);
   }, [client]);
   return (
+    <DaemonContext.Provider value={client}>
+      <SignInGate client={client} openUrl={props.openUrl} onAgentRefused={props.onAgentRefused} onCheckEngine={engineCheck.check}>
+        <SessionsProvider client={client}>
+          <UsageProvider client={client}>
+            <FirstLaunch {...props} {...engineCheck} />
+          </UsageProvider>
+        </SessionsProvider>
+      </SignInGate>
+    </DaemonContext.Provider>
+  );
+}
+
+export default function App(props: AppProps) {
+  return (
     <StoreContext.Provider value={props.store}>
-      <DaemonContext.Provider value={props.client}>
-        <SignInGate client={props.client} openUrl={props.openUrl} onAgentRefused={props.onAgentRefused}>
-          <SessionsProvider client={props.client}>
-            <UsageProvider client={props.client}>
-              <FirstLaunch {...props} />
-            </UsageProvider>
-          </SessionsProvider>
-        </SignInGate>
-      </DaemonContext.Provider>
+      <AppEntry {...props} />
     </StoreContext.Provider>
   );
 }
