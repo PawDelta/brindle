@@ -256,26 +256,13 @@ mod win {
 mod tests {
     use super::*;
 
+    // What a click resolves to: tests/notification_click.rs.
     #[test]
-    fn a_notification_click_opens_its_pr_else_its_sessions_inbox_once() {
-        let shown = Notifications::default();
-        let pr = shown.remember(About { link: Some("https://github.com/o/r/pull/408".into()), session: Some("sup1".into()) });
-        let item = shown.remember(About { link: None, session: Some("sup1".into()) });
-        let plain = shown.remember(About::default());
-        let odd = shown.remember(About { link: Some("file:///c:/x".into()), session: Some("../x".into()) });
-        assert_eq!(shown.click(&pr), Click::Open("https://github.com/o/r/pull/408".into()));
-        assert_eq!(shown.click(&item), Click::Inbox(Some("sup1".into())));
-        assert_eq!(shown.click(&plain), Click::Inbox(None));
-        assert_eq!(shown.click(&odd), Click::Inbox(None));
-        // The toast's own event and its launched link are one click: the second only brings the window forward.
-        assert_eq!(shown.click(&pr), Click::Focus);
-        // A toast of an earlier run, or a token made up outside.
-        assert_eq!(shown.click("0000000000000000"), Click::Focus);
-        let other = Notifications::default().remember(About::default());
-        assert_eq!(shown.click(&other), Click::Focus);
+    fn a_notification_toast_launches_its_token_and_a_session_opens_its_inbox() {
         // The page's deep link for a session's Inbox (deeplink.ts parseInboxLink).
         assert_eq!(inbox_link(Some("sup1")), "brindle://inbox?session=sup1");
         // The click launches the token's link from the toast and its button, its text kept as text.
+        let pr = Notifications::default().remember(About::default());
         let xml = toast_xml("A <b> & \"c\"", "body", &pr, true);
         assert_eq!(xml.matches(&format!("\"{LINK_PREFIX}{pr}\"")).count(), 2, "{xml}");
         assert!(xml.contains("<text>A &lt;b&gt; &amp; &quot;c&quot;</text>"), "{xml}");

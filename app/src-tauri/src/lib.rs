@@ -29,7 +29,9 @@ mod deep_links;
 mod engine;
 mod instance;
 mod native_engine;
-mod notifications;
+/// Notifications a click on brings the app forward (Windows); public for
+/// tests/notification_click.rs.
+pub mod notifications;
 mod oauth;
 mod pty_bridge;
 /// Every pane the webview shows, through a real tmux client on a pty.
