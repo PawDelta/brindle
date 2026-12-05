@@ -81,9 +81,10 @@ def test_permission_mode_and_model_map_onto_opencode(brindle_home, tmp_path, mod
         directory.mkdir(parents=True, exist_ok=True)
     escaped = target.parent / "escaped"
     escaped.symlink_to(tmp_path / "outside", target_is_directory=True)
-    replacements = {"/worktree": str(cwd), "/otherworktree": str(target),
-                    "/shared/cache": str(tmp_path / "cache"), "/read only": str(tmp_path / "read only"),
-                    "/escaped": str(escaped)}
+    # As a shell command spells them: C:/x on Windows, where bash drops an unquoted C:\x's backslashes.
+    replacements = {"/worktree": cwd.as_posix(), "/otherworktree": target.as_posix(),
+                    "/shared/cache": (tmp_path / "cache").as_posix(), "/read only": (tmp_path / "read only").as_posix(),
+                    "/escaped": escaped.as_posix()}
     for original, replacement in replacements.items():
         patterns = [command.replace(original, replacement) for command in patterns]
         requested = requested.replace(original, replacement)

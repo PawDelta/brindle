@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
 from brindle import permissions, spawn
+from brindle import paths as pathkeys
 from brindle.permissions import (
     LEVELS,
     PUSH_ARROW,
@@ -299,8 +300,17 @@ def _runs_in(cwd: str, roots: list[str]) -> bool:
 
 def _holds_root(path: str, roots: list[str]) -> bool:
     """``path`` is one of ``roots`` or a folder holding one, as written or resolved."""
-    return any(f(r) == f(path) or f(r).startswith(f(path).rstrip(os.sep) + os.sep)
+    return any(_key(f(r)) == _key(f(path)) or _key(f(r)).startswith(_key(f(path)).rstrip(_sep()) + _sep())
                for f in (os.path.normpath, os.path.realpath) for r in roots)
+
+
+def _key(path: str) -> str:
+    """A folder as compared: on Windows one folder has many spellings (paths.match_key)."""
+    return pathkeys.match_key(path)
+
+
+def _sep() -> str:
+    return "/" if pathkeys.windows() else os.sep
 
 
 def _changeable(path: str, roots: list[str]) -> bool:
@@ -312,7 +322,7 @@ def _changeable(path: str, roots: list[str]) -> bool:
     protected = {d.casefold() for d in permissions.AGY_PROTECTED_DIRS}
     for f in (os.path.normpath, os.path.realpath):
         p, rs = f(path), [f(r) for r in roots]
-        inside = [r for r in rs if p.startswith(r + os.sep)]
+        inside = [r for r in rs if _key(p).startswith(_key(r) + _sep())]
         if not inside:
             return False
         if protected & {part.casefold() for part in os.path.relpath(p, max(inside, key=len)).split(os.sep)}:

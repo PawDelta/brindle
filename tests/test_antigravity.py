@@ -503,6 +503,7 @@ def test_interactive_supervisor_on_autonomous_needs_no_grants(db, ws, monkeypatc
 
 def test_strict_allows_reading_agy_instructions(db, ws, monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))    # agy's home on Windows, as Python's
     instructions = tmp_path / ".gemini" / "antigravity-cli" / "mcp" / "brindle" / "instructions.md"
     instructions.parent.mkdir(parents=True)
     instructions.write_text("brindle runs other coding agents for you")

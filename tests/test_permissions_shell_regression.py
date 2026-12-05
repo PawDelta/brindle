@@ -157,7 +157,7 @@ def test_replayed_shell_constructs_keep_restrictions(tmp_path, command, protecte
         (tmp_path / "web" / "content" / "private.json").touch()
     (tmp_path / "web" / "package.json").touch()
     here = str(tmp_path)
-    command = command.replace("{root}", here)
+    command = command.replace("{root}", tmp_path.as_posix())    # C:/x on Windows, as bash takes it
     req = permissions.Request("claude", "bash", "Bash", here, here, here, command=command)
     rules = [*permissions.preset_rules("autonomous"), permissions.Rule("bash", "gh api blocked", "exact", "deny"),
              permissions.Rule("read", str(tmp_path / "web" / "content" / "private.json"), "exact", "deny"),

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ntpath
 import os
+import re
 import sys
 
 
@@ -56,6 +57,39 @@ def slashed(path: str) -> str:
     """``path`` with forward slashes on Windows, for text that goes by
     prefixes and names split on ``/``; elsewhere unchanged."""
     return path.replace("\\", "/") if windows() else path
+
+
+def match_key(path: str) -> str:
+    """``path``, or a pattern of paths, as path rules compare it. On Windows
+    one file has many spellings, and each must meet the same rule: either
+    slash, any case, a ``\\\\?\\`` or ``\\\\.\\`` prefix (``\\\\?\\UNC\\`` is a
+    UNC path's ``//``), a doubled slash, a dot or space at a name's end and
+    the file's default stream (``::$DATA``) change nothing, so the key has
+    forward slashes, folded case and none of those. A UNC path keeps its
+    leading ``//``. A stream (``x.py:s``) is its file's. Elsewhere it is the
+    text as given."""
+    if not windows():
+        return path
+    text = path.replace("\\", "/")
+    text = re.sub(r"^//[?.]/(?:(unc)/)?", lambda m: "//" if m.group(1) else "", text, flags=re.IGNORECASE)
+    drive = text[:2] if re.match(r"[A-Za-z]:", text) else ""
+    text = re.sub(r":[^/]*", "", text[len(drive):])
+    lead = "//" if text.startswith("//") and not drive else ""
+    text = lead + re.sub(r"/{2,}", "/", text[len(lead):])
+    text = re.sub(r"(?<=[^./])[. ]+(?=/|$)", "", text)
+    return (drive + text).casefold()
+
+
+def drive_form(path: str) -> str | None:
+    """On Windows, the drive path a POSIX-style spelling of one stands for:
+    Git Bash's ``/c/x``, Cygwin's ``/cygdrive/c/x`` and WSL's ``/mnt/c/x``
+    are ``c:/x``. None for any other path, and anywhere but Windows."""
+    if not windows():
+        return None
+    found = re.match(r"^[\\/]+(?:cygdrive[\\/]+|mnt[\\/]+)?([A-Za-z])(?=[\\/]|$)", path)
+    if not found:
+        return None
+    return f"{found.group(1)}:/" + path[found.end():].lstrip("\\/")
 
 
 def _long(text: str) -> str:

@@ -49,7 +49,10 @@ from __future__ import annotations
 import fnmatch
 import logging
 import os
+import re
 from dataclasses import replace
+
+from brindle import paths
 
 log = logging.getLogger(__name__)
 
@@ -97,14 +100,14 @@ def _norm(glob: str) -> str:
 def in_scope(path: str, globs: list[str]) -> bool:
     """Whether ``path`` (relative to the worktree, ``/``-separated) matches
     one of ``globs``: as a glob, or as a directory it lies under."""
-    path = path.replace(os.sep, "/")
+    path = paths.match_key(path.replace(os.sep, "/"))
     if path.startswith("./"):
         path = path[2:]
-    for g in map(_norm, globs):
+    for g in (paths.match_key(g) for g in map(_norm, globs)):
         # A relative glob is about the worktree: ``*`` crosses ``/``, so
         # ``*.md`` would otherwise match /etc/x.md. Only an absolute glob
-        # matches a path outside it (see ``relative``).
-        if not g or g.startswith("/") != path.startswith("/"):
+        # matches a path outside it (see ``relative``), C:/x on Windows too.
+        if not g or _absolute(g) != _absolute(path):
             continue
         if fnmatch.fnmatchcase(path, g) or path.startswith(g.rstrip("/") + "/"):
             return True
@@ -125,15 +128,16 @@ def dir_covered(path: str, globs: list[str]) -> bool:
     the worktree) is in scope. Claude Code's Glob and Grep search a whole
     directory, so allowing one that merely holds something in scope would
     let the search read the rest of it too."""
-    path = path.replace(os.sep, "/")
-    absolute = path.startswith("/")
-    path = "/" + path.strip("/") if absolute else path.strip("/")
+    path = paths.match_key(path.replace(os.sep, "/"))
+    absolute = _absolute(path)
+    lead = "//" if paths.windows() and path.startswith("//") else "/" if path.startswith("/") else ""   # UNC
+    path = lead + path.strip("/") if absolute else path.strip("/")
     if path == ".":
         path = ""
     d = path.rstrip("/") + "/" if path else ""
-    for g in map(_norm, globs):
+    for g in (paths.match_key(g) for g in map(_norm, globs)):
         # As in in_scope: relative globs for the worktree, absolute ones outside it.
-        if not g or g.startswith("/") != absolute:
+        if not g or _absolute(g) != absolute:
             continue
         prefix = _literal_prefix(g)
         rest = g[len(prefix):]
@@ -150,11 +154,19 @@ def relative(path: str, root: str) -> str:
     else the absolute path (which only an absolute glob matches)."""
     full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
     base = os.path.realpath(root)
-    if full == base:
+    key, base_key = paths.match_key(full), paths.match_key(base)    # one folder, any case, on Windows
+    if key == base_key:
         return ""
-    if full.startswith(base + os.sep):
+    if key.startswith(base_key + ("/" if paths.windows() else os.sep)):
         return os.path.relpath(full, base).replace(os.sep, "/")
     return full
+
+
+def _absolute(path: str) -> bool:
+    """Whether ``path`` (``/``-separated) is outside the worktree's terms:
+    rooted, and on Windows also a drive's (``C:x`` too: another drive's
+    folder) or a UNC share's (``//server``)."""
+    return path.startswith("/") or paths.windows() and bool(re.match(r"[A-Za-z]:", path))
 
 
 # -- the prompt -------------------------------------------------------------------------
@@ -223,7 +235,9 @@ def tool_denial(profile, tool: str, tool_input: dict, root: str) -> str | None:
             # directory checked below (``../..``, an absolute or ``~`` path).
             for key in ("pattern", "glob") if tool == "Glob" else ("glob",):
                 pat = str(tool_input.get(key) or "")
-                if pat.startswith(("/", "~")) or ".." in pat.replace("\\", "/").split("/"):
+                slashed = pat.replace("\\", "/")
+                if (pat.startswith(("/", "~")) or ".." in slashed.split("/")
+                        or paths.windows() and _absolute(slashed)):
                     return (f"brindle: the {key} {pat!r} reaches outside the directory searched; "
                             f"search inside your read scope ({_globs(profile.read_scope)}) with a "
                             "relative pattern.")
