@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import { DaemonError, type DaemonClient, type LocalPlanDraft, type VisualDTO } from "../../../api/client";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
-import { BackButton, message } from "./chrome";
+import { BackButton, message, useMarkVisualRead } from "./chrome";
 import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -35,6 +35,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   const [loaded, setLoaded] = useState<{ id: string; whose: Whose } | null>(null);
   // The first render for another doc precedes its effect: never hand the previous plan to it.
   const whose: Whose = loaded?.id === docId ? loaded.whose : { kind: "asking" };
+  useMarkVisualRead(client, whose.kind === "author" ? whose.visual : null);
   useEffect(() => {
     let live = true;
     setLoaded(null);

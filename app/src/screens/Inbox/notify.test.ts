@@ -5,6 +5,25 @@ import { READY_TITLE, watchInbox } from "./notify";
 
 beforeEach(() => localStorage.clear());
 
+it.each<InboxItemDTO>([
+  { kind: "visual", visual_kind: "plan", visual_id: "v_plan", reason: "plan is ready" },
+  { kind: "plan_offer", reason: "Plan first?" },
+])("announces a replacement $kind even when the previous card was never absent", (item) => {
+  const store = createAppStore();
+  const notify = vi.fn();
+  const count = vi.fn();
+  const stop = watchInbox(store, { notify, count });
+  const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+  const original = { ...item, agent_id: "sup1", workspace_id: "proj", request_id: "first" };
+  snapshot(original);
+  snapshot({ ...original, request_id: "next" });
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(count).toHaveBeenLastCalledWith(1);
+  snapshot();
+  expect(count).toHaveBeenLastCalledWith(0);
+  stop();
+});
+
 it("announces only a PR's opening and its new failure through CI, dismissal, and a push", () => {
   let store = createAppStore();
   const notify = vi.fn();

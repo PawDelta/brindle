@@ -126,7 +126,9 @@ def test_a_session_is_back_once_its_pane_runs_before_claude_draws_its_prompt(db,
     try:
         assert worker_up.wait(5)
         # The chat runs and its worker is still launching: shown back, though kept on the record.
-        assert not recovery.resuming() and recovery.progress()["pending"] == []
+        progress = recovery.progress()
+        assert (not recovery.resuming() and progress["pending"] == []
+                and progress["roots"] == {"s": "released"} and progress["finished"] == [])
         assert lifecycle._read_resume() == [{"id": "s", "server": here, "tries": 1}]
         assert not flushed.is_set()     # nothing typed before the prompt is up
         drawn.set()
@@ -301,6 +303,8 @@ class FakeTmux:
     def __init__(self, rejects: tuple[str, ...] = ()):
         self.rejects, self.runs = rejects, []
         self.sessions: dict[str, dict[str, str]] = {}
+        self.windows: dict[str, list[str]] = {}
+        self._lock = threading.Lock()
 
     def one(self, args: list[str]) -> tuple[int, str]:
         if any(r in args for r in self.rejects):
@@ -312,23 +316,26 @@ class FakeTmux:
         elif args[0] == "set-environment":
             self.sessions[args[2].lstrip("=")][args[3]] = args[4]
         elif args[0] == "new-window":
-            return 0, f"%{len(self.runs)}\n"
+            target = f"%{len(self.windows) + 1}"
+            self.windows[target] = list(args)
+            return 0, f"{target}\n"
         elif args[0] == "show-environment":
             return 0, "HOME=/h\n-UNSET\n"
         return 0, ""
 
     def start(self, base, args, input=None, **kw):
-        self.runs.append(args)
-        out, cmd = "", []
-        for a in [*args, ";"]:
-            if a != ";":
-                cmd.append(a)
-                continue
-            rc, printed = self.one(cmd)
-            out, cmd = out + printed, []
-            if rc:
-                return subprocess.CompletedProcess([*base, *args], rc, out, "")
-        return subprocess.CompletedProcess([*base, *args], 0, out, "")
+        with self._lock:
+            self.runs.append(args)
+            out, cmd = "", []
+            for a in [*args, ";"]:
+                if a != ";":
+                    cmd.append(a)
+                    continue
+                rc, printed = self.one(cmd)
+                out, cmd = out + printed, []
+                if rc:
+                    return subprocess.CompletedProcess([*base, *args], rc, out, "")
+            return subprocess.CompletedProcess([*base, *args], 0, out, "")
 
 
 @pytest.mark.variant("Recovery must batch each window's environment into a few tmux calls: a per-variable "
@@ -432,3 +439,147 @@ def test_launches_side_by_side_ask_the_cli_once(monkeypatch, ask, answer, runs):
         thread.join()
     assert len(asked) == runs
     assert len(answers) == width and len(set(answers)) == 1
+
+
+def _window_command_text(args: list[str]) -> str:
+    """The real command text opened in a FakeTmux new-window call, reading the
+    private launch script when tmux._short wrapped it."""
+    from pathlib import Path
+
+    if len(args) >= 2 and args[-2] == "/bin/sh" and Path(args[-1]).is_file():
+        return Path(args[-1]).read_text(encoding="utf-8")
+    return " ".join(args)
+
+
+def test_resume_shared_catalog_coalesces_codex_discovery(db, tmp_path, monkeypatch):
+    """Concurrent Codex workers entering _with_newest_model with matching catalog
+    identity must share one in-flight discovery, while a worker with a different
+    project catalog context runs its own discovery and is rejected when its
+    catalog excludes both the pinned model and its upgrade candidates."""
+    from brindle import (guardrails, keystore, model_availability, preflight,
+                         provider_homes, upgrade)
+    from brindle.profiles import Profile
+
+    here = tmux.current_server()
+    _add(db, tmp_path, "s", None, here)
+    db.update_agent("s", status="idle", tmux_window="%0")
+    worker_tasks = {"w1": "worker-one-prompt", "w2": "worker-two-prompt", "w3": "worker-three-prompt"}
+    for wid, task_text in worker_tasks.items():
+        path = tmp_path / wid
+        path.mkdir()
+        if wid == "w3":
+            (path / ".codex").mkdir()
+            (path / ".codex" / "config.toml").write_text('model_provider = "other"\n', encoding="utf-8")
+        db.add_workspace(Workspace(
+            id=f"ws-{wid}", repo_root=str(tmp_path), name=wid, kind="worktree", branch=wid,
+            base_branch="main", path=str(path), port_base=None, tmux_session=f"t-{wid}",
+            created_at=time.time(),
+        ))
+        db.add_agent(Agent(
+            wid, f"ws-{wid}", "developer", "codex", "s", "assign", "paused",
+            "", None, time.time(), time.time(), task_text, tmux_server=here, config_home="",
+        ))
+
+    lifecycle._record_resume([{"id": "s", "server": here}])
+    fake_tmux = FakeTmux()
+    monkeypatch.setattr(tmux, "_start", fake_tmux.start)
+    monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
+    monkeypatch.setattr(spawn, "wait_for_room", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "settle_panes", lambda db_, candidates, **kw: {"s"})
+    monkeypatch.setattr(agents, "is_alive", lambda a: a.id == "s")
+    monkeypatch.setattr(agents, "panes_match", lambda *a, **kw: True)
+    monkeypatch.setattr(pipeline, "on_resumed", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "on_resumed", lambda *a, **kw: None)
+    monkeypatch.setattr(upgrade, "check_launch", lambda: None)
+    monkeypatch.setattr(preflight, "turned_off", lambda provider: None)
+    monkeypatch.setattr(provider_homes, "decide", lambda provider: "")
+    monkeypatch.setattr(agents, "managed", lambda repo_root: None)
+    monkeypatch.setattr(agents, "load_profile", lambda name, repo_root=None: Profile(
+        name, "", "codex", "Base prompt", model="gpt-6-sol",
+    ))
+    # A recovery's launches read their profile through the shared preparation, not load_profile.
+    monkeypatch.setattr(agents, "_named_launch_profile", lambda agent, ws, name: agents.load_profile(
+        name, ws.repo_root if ws else None))
+    monkeypatch.setattr(guardrails, "effective", lambda p: p)
+    monkeypatch.setattr(company_identity, "launch_check", lambda *a, **kw: (None, None, None))
+    monkeypatch.setattr(agents, "launch_blockers", lambda *a, **kw: [])
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(spawn, "start", lambda *a, **kw: None)
+    monkeypatch.setattr(keystore, "known_among", lambda *a, **kw: [])
+    monkeypatch.setattr(keystore, "pane_keys", lambda *a, **kw: {})
+    monkeypatch.setattr(providers, "codex_binary", lambda: str(tmp_path / "fake-codex"))
+
+    now = [100.0]
+    cond = threading.Condition()
+    release = threading.Event()
+    matching_discoveries: list[str] = []
+    other_discoveries: list[str] = []
+    matching_joined: list[int] = []
+    other_cwd = str(tmp_path / "w3")
+
+    def fake_discover(request, timeout):
+        if request.cwd == other_cwd:
+            with cond:
+                other_discoveries.append(request.cwd)
+                cond.notify_all()
+            return model_availability.Catalog(
+                frozenset({"gpt-5.4"}), "codex", complete=True, authoritative=True,
+            )
+        with cond:
+            matching_discoveries.append(request.cwd)
+            cond.notify_all()
+        assert release.wait(5)
+        return model_availability.Catalog(
+            frozenset({"gpt-6.2-sol", "gpt-6-sol"}), "codex", complete=True, authoritative=True,
+        )
+
+    checker = model_availability.ModelAvailabilityChecker(discover=fake_discover, clock=lambda: now[0])
+    monkeypatch.setattr(agents, "_model_checker", checker)
+
+    real_result = Future.result
+
+    def traced_result(self, *a, **kw):
+        in_flight = getattr(checker, "_in_flight", None)
+        if isinstance(in_flight, dict):
+            with checker._lock:
+                matched = self in in_flight.values()
+            if matched:
+                with cond:
+                    matching_joined.append(1)
+                    cond.notify_all()
+        return real_result(self, *a, **kw)
+
+    monkeypatch.setattr(Future, "result", traced_result)
+
+    resumed: list[str] = []
+    runner = threading.Thread(target=lambda: resumed.extend(lifecycle.resume_after_start()), daemon=True)
+    runner.start()
+    try:
+        with cond:
+            assert cond.wait_for(lambda: len(matching_discoveries) + len(matching_joined) >= 2, 5)
+        now[0] += 5.0
+        release.set()
+        runner.join(5)
+        assert not runner.is_alive()
+    finally:
+        release.set()
+        runner.join(5)
+
+    assert resumed == ["s"]
+    assert len(matching_discoveries) == 1
+    assert len(other_discoveries) == 1
+    assert len(fake_tmux.windows) == 2
+
+    a1, a2, a3 = db.get_agent("w1"), db.get_agent("w2"), db.get_agent("w3")
+    assert a1 is not None and a2 is not None and a3 is not None
+    assert a1.tmux_window in fake_tmux.windows
+    assert a2.tmux_window in fake_tmux.windows
+    assert a1.tmux_window != a2.tmux_window
+    assert not a3.tmux_window
+    assert a3.status == "failed"
+
+    cmd1 = _window_command_text(fake_tmux.windows[a1.tmux_window])
+    cmd2 = _window_command_text(fake_tmux.windows[a2.tmux_window])
+    assert "worker-one-prompt" in cmd1 and "worker-two-prompt" not in cmd1
+    assert "worker-two-prompt" in cmd2 and "worker-one-prompt" not in cmd2
+    assert "gpt-6.2-sol" in cmd1 and "gpt-6.2-sol" in cmd2
