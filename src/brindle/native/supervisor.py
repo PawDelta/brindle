@@ -139,7 +139,7 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
     None for the person, "brindle" for its own notices, else the agent."""
     if sender_id == PERSON_SENDER:
         return None
-    if not sender_id:
+    if not sender_id or sender_id == "brindle":
         return "brindle"
     sender = db.get_agent(sender_id)
     return f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"

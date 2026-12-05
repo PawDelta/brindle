@@ -804,10 +804,16 @@ def spawn(
                                unfinished[0] if unfinished else None)
             if current:
                 db.set_agent_milestone(agent_id, current)
+    prompt_sender = parent_id if provider.name == "native" and mode in REPORTING_MODES else None
     if person_prompt and raw_task and parent_id is None and mode == "interactive":
-        from brindle import visual_offers
+        if provider.name == "native":
+            from brindle.native.supervisor import PERSON_SENDER
 
-        visual_offers.person_spoke(db, agent, raw_task)
+            prompt_sender = PERSON_SENDER
+        else:
+            from brindle import visual_offers
+
+            visual_offers.person_spoke(db, agent, raw_task)
     if agent.weight:
         db.update_agent(agent_id, weight=agent.weight)
     if plan_first and provider.launches_process and mode in ("handoff", "assign"):
@@ -827,11 +833,12 @@ def spawn(
         with processes.after_response():
             ctx = copy_context()
         threading.Thread(target=ctx.run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
-            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched)).start()
+            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched),
+            kwargs={"prompt_sender": prompt_sender}).start()
         return agent
     try:
         _launch(db, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                background_setup=background_setup, model_checked=True)
+                background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
     except LaunchPaneUnconfirmed:
         # The pane can still claim its agent row through its launch tag.
         raise
@@ -843,7 +850,8 @@ def spawn(
 
 
 def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None, watch_pane: bool,
-                     background_setup: bool, launched: Callable[[], None] | None = None) -> None:
+                     background_setup: bool, launched: Callable[[], None] | None = None,
+                     *, prompt_sender: str | None = None) -> None:
     """Launch ``agent``'s CLI after its start has answered, on this thread's
     own connection; ``launched`` runs once its window exists. A failure leaves
     the session in view, failed, with ``failed_why`` "launch: <why>" (the session view shows it)."""
@@ -851,7 +859,7 @@ def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None,
     try:
         try:
             _launch(own, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                    background_setup=background_setup, model_checked=True)
+                    background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
             # The status may have been published before the window was registered.
             # Wake snapshot readers once they can see the pane, even if status is unchanged.
             # The pane itself rides along, with its workspace's row: the app shows it from this
@@ -1986,7 +1994,7 @@ def _model_check_key(agent: Agent, ws: Workspace, profile, m) -> tuple:
 
 def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             resume: str | None, watch_pane: bool, background_setup: bool = False,
-            model_checked: bool = False) -> None:
+            model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Serialize reviewer launches with death recovery before running preflight."""
     _gate_check()
     try:
@@ -2005,14 +2013,16 @@ def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     or (resume is not None and alive_or_starting(current))):
                 raise LaunchTaken(f"Reviewer {agent.id}'s launch has already been handled.")
             return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                                   background_setup=background_setup, model_checked=model_checked)
+                                   background_setup=background_setup, model_checked=model_checked,
+                                   prompt_sender=prompt_sender)
     return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                           background_setup=background_setup, model_checked=model_checked)
+                           background_setup=background_setup, model_checked=model_checked,
+                           prompt_sender=prompt_sender)
 
 
 def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     resume: str | None, watch_pane: bool, background_setup: bool = False,
-                    model_checked: bool = False) -> None:
+                    model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Start (or restart) ``agent``'s CLI in a new tmux window of ``ws``.
     In air-gap mode (``brindle.airgap``) only a local profile is launched,
     whatever the mode: a worker, a reviewer, a subagent or the chat itself.
@@ -2039,12 +2049,14 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             db.update_agent(agent.id, config_home=agent.config_home)
     with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                         background_setup=background_setup, model_checked=model_checked, hold=hold)
+                         background_setup=background_setup, model_checked=model_checked, hold=hold,
+                         prompt_sender=prompt_sender)
 
 
 def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
-                     model_checked: bool = False, hold: ExitStack | None = None) -> None:
+                     model_checked: bool = False, hold: ExitStack | None = None,
+                     prompt_sender: str | None = None) -> None:
     with _launch_step("profile_s"):
         m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
@@ -2110,7 +2122,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
     if agent.headless:
-        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m)
+        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
+                         prompt_sender=prompt_sender)
         return
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
@@ -2284,11 +2297,12 @@ HEADLESS_CONTINUE = (
 
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
-                     resume: str | None, watch_pane: bool, m=_UNREAD) -> None:
+                     resume: str | None, watch_pane: bool, m=_UNREAD,
+                     prompt_sender: str | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, None)
+        db.enqueue(agent.id, prompt, prompt_sender)
     elif (resume and agent.mode in REPORTING_MODES and agent.result is None
           and (agent.provider != "native"
                or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):

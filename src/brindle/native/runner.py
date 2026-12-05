@@ -564,6 +564,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             msg = got and _Input(got.source.id, got.source.text, got.source.prefix, got.source.sender)
         else:
             msg = db.pop_pending(agent_id)
+            if msg is not None and msg.sender_id:
+                msg = _Input(msg.id, msg.body, "", supervisor._sender(db, msg.sender_id))
         if msg is None:
             if exit_when_idle:
                 return 0
@@ -627,7 +629,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
 
 @dataclasses.dataclass
 class _Input:
-    """A supervisor's claimed turn input, shaped as the queued message it came from."""
+    """A claimed turn input with its display sender and optional delivery line."""
     id: int
     body: str
     prefix: str     # who sent it (supervisor._lead), for the model, kept apart from the text
