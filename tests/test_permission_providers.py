@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -1187,6 +1188,58 @@ def test_codex_hook_ignores_a_relocated_console_scripts_missing_interpreter(tmp_
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
     monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(script)])
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
+
+
+def test_windows_hook_keeps_every_install_under_one_command(tmp_path, monkeypatch):
+    monkeypatch.setattr("brindle.paths.windows", lambda: True)
+    commands, exes = [], []
+    for name in ("app", "cli"):
+        exe = tmp_path / name / "brindle"
+        exe.parent.mkdir()
+        exe.write_text("")
+        exe.chmod(0o755)
+        exes.append([str(exe)])
+        monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: exes[-1])
+        commands.append(codex_hook.hook_command())
+    assert commands[0] == commands[1]
+    listed = (brindle_home() / "bin" / "codex-hook").read_text(encoding="utf-8")
+    assert [argv for argv, _ in codex_hook._installs(listed)] == exes[::-1]
+    # The PreToolUse hook denies in its own event's shape, not PermissionRequest's.
+    pre = codex_hook.pre_tool_command(commands[0])
+    assert "PreToolUse" in pre and "PermissionRequest" not in pre
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook is run by PowerShell")
+@pytest.mark.slow("starts PowerShell once per answer")
+@pytest.mark.parametrize("shell", ["cmd", "powershell"])
+def test_windows_codex_hook_answers_and_denies_when_it_cannot_run(tmp_path, monkeypatch, shell):
+    """The command as Codex runs it on Windows (cmd.exe /C, or PowerShell -Command)."""
+    from brindle import spawn
+
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "it's a home & more"))
+    engine = tmp_path / "an engine.py"
+    engine.write_text("import json, sys\n"
+                      "print(json.dumps([sys.argv[1:], sys.stdin.read()]))\n", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: [sys.executable, str(engine)])
+    command = codex_hook.pre_tool_command(codex_hook.hook_command())
+
+    def answer():
+        line = f'cmd.exe /C "{command}"' if shell == "cmd" else ["powershell.exe", "-NoProfile", "-Command", command]
+        ran = spawn.action(line, input='{"command": "café"}'.encode(), text=False)
+        assert ran.returncode == 0, ran.stderr
+        return json.loads(ran.stdout)
+
+    def denied():
+        return answer()["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    assert answer() == [["_hook", "codex-pre-tool"], '{"command": "café"}']
+    engine.write_text("print('{}')\nraise SystemExit(1)\n", encoding="utf-8")
+    assert denied()     # it failed, whatever it printed first
+    engine.unlink()
+    (brindle_home() / "bin" / "codex-hook").write_text("", encoding="utf-8")
+    assert denied()     # no install left to run
+    (brindle_home() / "bin" / "codex-hook.ps1").unlink()
+    assert denied()     # not even the script
 
 
 def test_codex_hook_trust_is_per_codex_home(ws, monkeypatch, tmp_path):
