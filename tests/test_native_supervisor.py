@@ -138,7 +138,7 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", None]
     # What the model reads still carries the delivery line, unchanged.
     assert [r["messages"][-1]["content"] for r in ep.requests] == [
-        f"{supervisor._lead(db, s)}\n{body}" for s, body in
+        f"{supervisor._lead(supervisor._sender(db, s))}\n{body}" for s, body in
         [(None, "Started worker w1."), ("w1", "w1 reported."), (supervisor.PERSON_SENDER, "How is it going?")]]
 
 

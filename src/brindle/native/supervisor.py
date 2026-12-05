@@ -145,13 +145,13 @@ def _sender(db: DB, sender_id: str | None) -> str | None:
     return f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
 
 
-def _lead(db: DB, sender_id: str | None) -> str:
-    # The line DELIVERY_NOTE tells the model to look for, naming the sender.
-    if sender_id == PERSON_SENDER:
+def _lead(sender: str | None) -> str:
+    # The line DELIVERY_NOTE tells the model to look for, naming ``sender`` as _sender resolved it.
+    if sender is None:
         return "brindle delivered this message from the person running brindle:"
-    if not sender_id:
+    if sender == "brindle":
         return "brindle delivered this message:"
-    return f"brindle delivered this message from {_sender(db, sender_id)}:"
+    return f"brindle delivered this message from {sender}:"
 
 
 def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInput | None:
@@ -172,8 +172,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
 
             autopilot.user_spoke(db, agent)
             visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
-    return TurnInput(InboxInput(msg.id, msg.body, f"{_lead(db, msg.sender_id)}\n",
-                                _sender(db, msg.sender_id)), person)
+    sender = _sender(db, msg.sender_id)   # resolved once: the model's line and the view's label
+    return TurnInput(InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender), person)
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
