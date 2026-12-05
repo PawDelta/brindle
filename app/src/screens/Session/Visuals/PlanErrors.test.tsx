@@ -1,9 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { SharedDesign } from "../../../api/client";
+import { QueueCount } from "./PlanDelivery";
 import { SharedDesignReader } from "./SharedDesignReader";
 
 afterEach(cleanup);
+
+it("names a firewall refusal of the owner's revision beside the changes waiting behind it", () => {
+  const { container } = render(<QueueCount items={[
+    { client_id: "rev-2", tail: "/revisions", state: "refused", code: "firewall", body: { rev: 2 } },
+    { client_id: "local-1", tail: "/comments", state: "waiting", body: { thread_item: 1 } },
+  ]} />);
+  expect(container.querySelector('[data-state="refused"][data-code="firewall"]')).toBeTruthy();
+  expect(container.querySelector('[data-queue-count="1"]')).toBeTruthy();
+});
 
 async function open(state: "waiting" | "refused", { failFirstAcknowledgment = false, designDoc = false } = {}) {
   const section = designDoc ? "context" : "s";

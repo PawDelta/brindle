@@ -1380,7 +1380,7 @@ export interface PlanDeliveryItemDTO {
     [k: string]: unknown;
   };
   client_id: string;
-  code?: string | null;
+  code?: ("forbidden" | "stale" | "invalid" | "firewall") | null;
   state: "waiting" | "sending" | "refused" | "unconfirmed" | "sent";
   tail: string;
 }
