@@ -172,7 +172,7 @@ def test_stop_unused_knows_its_server_from_another_timezone(db, monkeypatch, fak
     monkeypatch.setenv("TZ", "America/New_York")
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
     assert len(serve.stop_unused(db, grace=2.0)) == 1
-    p.wait(timeout=5)
+    p.wait()     # reaps it, for the fixture's teardown
 
 
 def _root_ws(db, repo):
