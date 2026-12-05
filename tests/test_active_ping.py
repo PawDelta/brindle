@@ -649,6 +649,7 @@ def test_a_command_that_takes_the_screen_never_uses_up_the_notice(ping, args, sh
     (("start", "--help"), False),
     (("status",), False),
     pytest.param(("goal",), False, marks=pytest.mark.variant("viewing goal progress leaves activity unchanged")),
+    pytest.param(("autopilot",), False, marks=pytest.mark.variant("the hidden autopilot alias shows progress like goal")),
     (("sessions",), False),
     (("stats",), False),
     (("login",), False),

@@ -74,7 +74,8 @@ class _WorkCommand(typer.core.TyperCommand):
         name = ctx.info_name
         if _person_command(name):
             takes_screen = name in _TAKES_SCREEN or (name == "new" and ctx.params["attach"])
-            count_activity = name != "goal" or ctx.params["action"] == "check"
+            # `goal` (and its hidden alias `autopilot`) only shows progress unless asked to `check`.
+            count_activity = name not in ("goal", "autopilot") or ctx.params["action"] == "check"
             _active_ping_command(takes_screen=takes_screen, count_activity=count_activity)
         return super().invoke(ctx)
 
