@@ -1236,11 +1236,15 @@ def _own_answer(a: dict, teammates: dict[str, str]) -> str:
     return f"{whose}, \"{a['text']}\""
 
 
+SENT_BACK_BLANK = "sent it back without comments"
+
+
 def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: str | None, titles: dict,
              doc: list[str] = (), files: list[str] = (), drafting: bool = False, answers: dict | None = None,
              teammates: dict[str, str] | None = None) -> str:
     verb = "approved" if approved else "redirected"
-    lines = [f"The person {verb} plan {p['id']} (r{p['rev']})."]
+    header = f"The person {verb} plan {p['id']} (r{p['rev']})."
+    lines = [header]
     for d in p["decisions"]:
         pick = picks.get(d["id"])
         if pick and (answers or {}).get(d["id"]):
@@ -1256,6 +1260,9 @@ def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: s
         lines.append(f"Their note: {note}")
     if files:
         lines.append(" ".join(["Attached to their note:", *files]))
+    if not approved and lines == [header]:
+        lines.append(f"They {SENT_BACK_BLANK}: nothing was written and no pick was changed. Ask them what "
+                     "they want changed before you revise it; don't guess.")
     if approved:
         lines.append("The tasks you assigned behind the plan start now; assign the rest as planned.")
     elif drafting:
@@ -1553,9 +1560,6 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     comments = _comments(comments, set(titles))
     note = visuals._text(note, "note", visuals.MAX_NOTE)
     doc, doc_record, threads = plan_docs.pending(db, p)
-    if not approved and not comments and not note and not doc and not any(
-            picks.get(d["id"]) not in (None, d["mine"]) for d in p["decisions"]):
-        raise ServiceError("invalid", "say what to change: a comment, a note or a different pick", 400)
     visuals._refuse_secrets([("your note", note), *((f"your comment on {titles[c['section']]}", c["text"])
                                                     for c in comments)])
     if unconfirmed is not None:

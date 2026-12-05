@@ -1553,7 +1553,7 @@ describe("visuals", () => {
     expect(document.querySelector("img, iframe")).toBeNull();
     const footer = within(screen.getByTestId("plan-verdict"));
     const redirect = footer.getAllByRole<HTMLButtonElement>("button").find((control) => control !== footer.getByTestId("plan-build"))!;
-    expect(redirect.disabled).toBe(true);
+    expect(redirect.disabled).toBe(false);
     expect(footer.queryByTestId("footer-feedback")).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("radio", { name: "A file in each repo" })));
     expect(footer.getByTestId("footer-feedback").dataset.count).toBe("1");

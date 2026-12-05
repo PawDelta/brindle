@@ -1508,7 +1508,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   </>;
   const sendBack = (
     <>
-      <LoadingButton className={button} busy={sending === "changes"} disabled={!builds || !!historical || busy || feedbackCount === 0}
+      <LoadingButton className={button} busy={sending === "changes"} disabled={!builds || !!historical || busy}
         data-testid="plan-send-back" data-again="changes" onClick={() => decide(false)}>
         Send back
       </LoadingButton>
