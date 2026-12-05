@@ -50,6 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping, TYPE_CHECKING
@@ -125,6 +126,7 @@ class ModelAvailabilityChecker:
         self._timeout, self._ttl, self._clock = timeout, ttl, clock
         self._salt = os.urandom(32)
         self._cache: dict[bytes, tuple[float, Catalog | Availability]] = {}
+        self._in_flight: dict[bytes, Future[Catalog | Availability]] = {}
         self._lock = threading.Lock()
         self._generation = 0
 
@@ -132,6 +134,7 @@ class ModelAvailabilityChecker:
         with self._lock:
             self._generation += 1
             self._cache.clear()
+            self._in_flight.clear()
 
     def check(self, profile: Profile, *, effective_env: Mapping[str, str],
               cwd: str | None = None, account_identity: str | None = None,
@@ -172,7 +175,10 @@ class ModelAvailabilityChecker:
     def _catalog(self, profile: Profile, effective_env: Mapping[str, str], cwd: str | None,
                  account_identity: str | None, catalog_context: str | None,
                  timeout: float | None) -> Catalog | Availability:
+        from brindle import spawn
+
         discovery_timeout = self._timeout if timeout is None else min(self._timeout, timeout)
+        wait_budget = spawn.left(discovery_timeout)
         request = Request(profile.provider, profile.base_url, profile.api,
                           profile.api_key_env, dict(effective_env), os.path.abspath(cwd or os.getcwd()))
         # Hash the WHOLE effective environment: provider plugins may choose
@@ -189,26 +195,52 @@ class ModelAvailabilityChecker:
         cacheable = bool(self._ttl and (request.provider == "native" or account_identity is not None
                                        or catalog_context is not None))
         now = self._clock()
+        future: Future[Catalog | Availability] | None = None
+        mine = False
         with self._lock:
             generation = self._generation
             self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
-            if cacheable and key in self._cache:
-                return self._cache[key][1]
+            if cacheable:
+                if key in self._cache:
+                    return self._cache[key][1]
+                future = self._in_flight.get(key)
+                if future is None:
+                    future = self._in_flight[key] = Future()
+                    mine = True
+        if future is not None and not mine:
+            remaining = max(0.0, wait_budget - max(0.0, self._clock() - now))
+            try:
+                return future.result(remaining)
+            except FutureTimeout:
+                return Availability("unverified", _FAILURES["timeout"])
         try:
-            result = self._discover(request, discovery_timeout)
-        except (TimeoutError, subprocess.TimeoutExpired):
-            result = Availability("unverified", _FAILURES["timeout"])
-        except _DiscoveryError as exc:
-            result = Availability("unverified", _FAILURES.get(str(exc), _FAILURES["failed"]))
-        except Exception:  # Discovery must not break provisioning, nor echo secrets from errors.
-            result = Availability("unverified", _FAILURES["failed"])
-        if cacheable:
-            with self._lock:
-                if generation == self._generation:
-                    if len(self._cache) >= 128:
-                        self._cache.pop(next(iter(self._cache)))
-                    self._cache[key] = (self._clock() + self._ttl, result)
-        return result
+            try:
+                result = self._discover(request, discovery_timeout)
+            except (TimeoutError, subprocess.TimeoutExpired):
+                result = Availability("unverified", _FAILURES["timeout"])
+            except _DiscoveryError as exc:
+                result = Availability("unverified", _FAILURES.get(str(exc), _FAILURES["failed"]))
+            except Exception:  # Discovery must not break provisioning, nor echo secrets from errors.
+                result = Availability("unverified", _FAILURES["failed"])
+            if cacheable:
+                with self._lock:
+                    if self._in_flight.get(key) is future:
+                        del self._in_flight[key]
+                    if generation == self._generation:
+                        if len(self._cache) >= 128:
+                            self._cache.pop(next(iter(self._cache)))
+                        self._cache[key] = (self._clock() + self._ttl, result)
+            if future is not None:
+                future.set_result(result)
+            return result
+        except BaseException as exc:
+            if cacheable:
+                with self._lock:
+                    if self._in_flight.get(key) is future:
+                        del self._in_flight[key]
+            if future is not None and not future.done():
+                future.set_exception(exc)
+            raise
 
 
 def reportable_models(signed_in: list[str]) -> dict[str, list[str]] | None:

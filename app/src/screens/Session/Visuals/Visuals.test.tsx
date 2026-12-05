@@ -1665,7 +1665,7 @@ describe("export snapshot", () => {
     const rehearsing = () => !Array.from(doc.querySelectorAll("style")).some((style) => style.textContent?.includes("data-grid"));
     // The page's colour-scheme rule is what decides the scheme here, as it does in a browser.
     const values = (element: Element, pseudo?: string): Record<string, string> => {
-      const dark = !media.mediaText.includes("min-width");
+      const dark = /^\s*not\s+all\s*$/i.test(media.mediaText) || /max-width:\s*0px/i.test(media.mediaText);
       const tag = element.localName;
       if (pseudo === "::before" && tag === "p") return { content: '"0.6.3"', color: dark ? "rgb(9, 9, 9)" : "rgb(8, 8, 8)" };
       // A pseudo-element only one scheme has: dark's "new" after the pill, light's "old" before the cell.
@@ -1865,9 +1865,11 @@ describe("visual theme", () => {
   };
   // The root's --canvas as a browser cascades it (jsdom doesn't evaluate @media): later wins, and
   // prefers-color-scheme answers the system's scheme unless the page rewrote it.
-  const canvas = (doc: Document, system: "light" | "dark") => {
+  const canvas = (doc: Document, system: "light" | "dark", width = 900) => {
     let value = "";
-    const media = (text: string) => !/max-width:\s*0px/.test(text)
+    const media = (text: string) => !/^\s*not\s+all\s*$/i.test(text)
+      && Array.from(text.matchAll(/min-width:\s*(\d+)px/gi)).every((m) => width >= Number(m[1]))
+      && Array.from(text.matchAll(/max-width:\s*(\d+)px/gi)).every((m) => width <= Number(m[1]))
       && Array.from(text.matchAll(/prefers-color-scheme\s*:\s*(light|dark)/gi)).every((m) => m[1] === system);
     const visit = (rules: CSSRuleList) => {
       for (const rule of Array.from(rules)) {
@@ -1892,7 +1894,9 @@ describe("visual theme", () => {
     let widthNow = 900;
     const live: (() => void)[] = [];
     page.matchMedia = ((query: string) => {
-      const answer = () => Array.from(query.matchAll(/max-width:\s*(\d+)px/gi)).every((m) => widthNow <= Number(m[1]))
+      const answer = () => !/^\s*not\s+all\s*$/i.test(query)
+        && Array.from(query.matchAll(/min-width:\s*(\d+)px/gi)).every((m) => widthNow >= Number(m[1]))
+        && Array.from(query.matchAll(/max-width:\s*(\d+)px/gi)).every((m) => widthNow <= Number(m[1]))
         && Array.from(query.matchAll(/prefers-color-scheme\s*:\s*(light|dark)/gi)).every((m) => m[1] === systemNow);
       const listeners: ((event: { matches: boolean }) => void)[] = [];
       let last = answer();
@@ -1919,6 +1923,7 @@ describe("visual theme", () => {
       expect(heard.at(-1)).toBe(app === "dark");
       expect(doc.documentElement.dataset.theme).toBe(app);
       expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(app);
+      expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
     }
     // With the app's scheme set, the rest of a compound query still changes it, and says so.
     const narrowLight = page.matchMedia("(prefers-color-scheme: light) and (max-width: 600px)");
@@ -1927,6 +1932,10 @@ describe("visual theme", () => {
     resize(500);
     expect(narrowed).toEqual([true]);
     expect(narrowLight.matches).toBe(true);
+    // A parked or covered webview (width 0) still answers the app's scheme, never matching the disabled branch.
+    resize(0);
+    expect(canvas(doc, "dark", 0)).toBe("#f4f6f6");
+    expect(darkQuery.matches).toBe(false);
     resize(900);
     delete document.documentElement.dataset.theme;
     frame.remove();

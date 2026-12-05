@@ -444,7 +444,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = load_profile(agent.profile, ws.repo_root).env
+            profile_env = _named_launch_profile(agent, ws, agent.profile).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -488,7 +488,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
                                     m, org_managed)
         no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
 
-        creds = set() if org else secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+        creds = set() if org else _launch_credentials(agent, ws, agent.profile)
         recovery_keys = {}
         for k in creds:
             if k in no_stored:
@@ -906,7 +906,7 @@ def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else load_profile(agent.profile, ws.repo_root if ws else None))
+        return guardrails.effective(load() if load else _named_launch_profile(agent, ws, agent.profile))
     except (KeyError, ProfileError):
         return None
 
@@ -1009,6 +1009,71 @@ def _with_overrides(profile, kind: str | None, repo_root: str):
     return profile
 
 
+def _profile_inputs(agent: Agent, ws: Workspace):
+    return ws.repo_root, agent.mode, agent.agent, agent.profile, agent.provider, agent.config_home
+
+
+def _base_launch_profile(agent: Agent, ws: Workspace):
+    from brindle import profiles
+
+    if not agent.agent:
+        return _named_launch_profile(agent, ws, agent.profile)
+    if _shared_checks.get() is None:
+        with _launch_step("profile_compose_s"):
+            return profiles.compose(agent.agent, agent.profile, ws.repo_root)
+    return _resolve_launch_profile(
+        "profile_compose", _profile_inputs(agent, ws),
+        lambda: profiles.compose_sources(agent.agent, agent.profile, ws.repo_root),
+    )
+
+
+def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
+    from brindle import profiles
+
+    if ws is None or _shared_checks.get() is None:
+        with _launch_step("profile_named_s"):
+            return load_profile(name, ws.repo_root if ws else None)
+    # Environment policy comes from the recorded profile, including for
+    # agents that compose a separate role onto it for their launch prompt.
+    key = ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
+    return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
+
+
+def _resolve_launch_profile(span: str, key: tuple, prepare):
+    from copy import deepcopy
+
+    from brindle.profiles import launch_profile
+
+    source = _shared_profile_input(span, key, prepare)
+    with _launch_step("profile_settings_s"):
+        return launch_profile(deepcopy(source), key[0])
+
+
+def _launch_credentials(agent: Agent, ws: Workspace, name: str) -> frozenset[str]:
+    if _shared_checks.get() is None:
+        return secrets.agent_credentials(agent.provider, name, ws.repo_root)
+    try:
+        key_env = _named_launch_profile(agent, ws, name).api_key_env
+    except (KeyError, ValueError):
+        key_env = None
+    return secrets.provider_credentials(agent.provider, key_env)
+
+
+def _launch_rule_prompt(profile, agent: Agent, ws: Workspace) -> str:
+    from brindle import profiles
+
+    if _shared_checks.get() is None:
+        with _launch_step("profile_rules_s"):
+            return profiles.rules_prompt(profiles.load_rule_packs(profile, ws.repo_root))
+    with _launch_step("profile_required_rules_s"):
+        required = profiles.required_rule_packs(ws.repo_root)
+    key = (*_profile_inputs(agent, ws), tuple(profile.rules), required)
+    return _shared_profile_input(
+        "profile_rules", key,
+        lambda: profiles.rules_prompt(profiles.load_rule_packs(profile, ws.repo_root, required=required)),
+    )
+
+
 def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     """``agent``'s profile as launched: autopilot sessions add their guide, a
     supervisor gets the rules for acting on findings, the person's standing
@@ -1021,10 +1086,7 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.config import load_repo_config
 
     from brindle import guardrails
-    from brindle.profiles import compose, load_rule_packs, rules_prompt
-
-    profile = (compose(agent.agent, agent.profile, ws.repo_root) if agent.agent
-               else load_profile(agent.profile, ws.repo_root))
+    profile = _base_launch_profile(agent, ws)
     profile = guardrails.effective(profile)
     if agent.mode == "doc_question":
         return replace(profile, provider=agent.provider, permission_mode="plan", headless=False,
@@ -1032,9 +1094,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    if agent.profile == SUPERVISOR and agent.mode == "interactive":
-        profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
-    profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
+    with _launch_step("profile_overrides_s"):
+        if agent.profile == SUPERVISOR and agent.mode == "interactive":
+            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+        profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
 
     if visuals.enabled():
@@ -1069,49 +1132,54 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     # The profile's rule packs: their text joins the prompt here, for every
     # provider; their mechanical rules are checked by brindle.rule_checks.
     # So do its guardrails (write and read scope), which that check enforces.
-    rules = assemble([Block(TASK_AND_RULES, rules_prompt(load_rule_packs(profile, ws.repo_root))),
+    rules = assemble([Block(TASK_AND_RULES, _launch_rule_prompt(profile, agent, ws)),
                       Block(TASK_AND_RULES, guardrails.scope_prompt(profile))])
     if rules:
         profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{rules}".strip())
-    cfg = load_repo_config(ws.repo_root)
-    if brief_in_profile(ws, agent.provider, cfg.prompt_cache_prefix) and \
-            (agent.mode in _WORKER_MODES or agent.mode == "review"):
-        # Role prompt, rule packs, then the repo brief: the same for every
-        # agent of this profile. decorate_worker_prompt, spawn and
-        # _request_review leave it out of the task.
-        brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
-                 else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
-        profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
-    keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
-    if keep is not None:
-        try:
-            hidden = _hidden_brindle_tools(keep)
-        except Exception:  # noqa: BLE001 - a smaller tool list is only a saving
-            log.warning("could not list brindle's tools; %s keeps them all", agent.id, exc_info=True)
-            hidden = None
-        # agy's tool list is the checkout's: agy_tools_to_hide checks its
-        # neighbours again as the launch writes it.
-        profile = replace(profile, hidden_brindle_tools=hidden, short_cache=True)
-    autopilot_on = db.get_autopilot(agent.id) is not None
-    if autopilot_on:
-        profile = replace(profile, prompt=profile.prompt + pilot.guide(cfg, ws.repo_root))
-    if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
-        profile = replace(profile, prompt="\n\n".join(
-            p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
+    with _launch_step("profile_repo_guidance_s"):
+        cfg = load_repo_config(ws.repo_root)
+        if brief_in_profile(ws, agent.provider, cfg.prompt_cache_prefix) and \
+                (agent.mode in _WORKER_MODES or agent.mode == "review"):
+            # Role prompt, rule packs, then the repo brief: the same for every
+            # agent of this profile. decorate_worker_prompt, spawn and
+            # _request_review leave it out of the task.
+            brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
+                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
+            profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
+        keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
+        if keep is not None:
+            try:
+                hidden = _hidden_brindle_tools(keep)
+            except Exception:  # noqa: BLE001 - a smaller tool list is only a saving
+                log.warning("could not list brindle's tools; %s keeps them all", agent.id, exc_info=True)
+                hidden = None
+            # agy's tool list is the checkout's: agy_tools_to_hide checks its
+            # neighbours again as the launch writes it.
+            profile = replace(profile, hidden_brindle_tools=hidden, short_cache=True)
+    with _launch_step("profile_session_guidance_s"):
+        autopilot_on = db.get_autopilot(agent.id) is not None
+        if autopilot_on:
+            profile = replace(profile, prompt=profile.prompt + pilot.guide(cfg, ws.repo_root))
+        if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
+            profile = replace(profile, prompt="\n\n".join(
+                p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
     if agent.mode == "interactive":
         from brindle import codemap, repos
 
-        repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
-        # Other sessions is read for each launch, never shared within a recovery's
-        # shared_launch_checks like the repo map: it says which sessions' panes are live
-        # and which workers run, and a recovery is what brings those back, one launch
-        # after another. A snapshot from its first launch would leave them out of every
-        # later chat's prompt. It is in the launch command, so it can't wait for the pane.
-        extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
-            codemap.guidance(ws), repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
-            + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
-        if extra:
-            profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
+        with _launch_step("profile_repo_guidance_s"):
+            repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
+            map_guidance = codemap.guidance(ws)
+        with _launch_step("profile_session_guidance_s"):
+            # Other sessions is read for each launch, never shared within a recovery's
+            # shared_launch_checks like the repo map: it says which sessions' panes are live
+            # and which workers run, and a recovery is what brings those back, one launch
+            # after another. A snapshot from its first launch would leave them out of every
+            # later chat's prompt. It is in the launch command, so it can't wait for the pane.
+            extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
+                map_guidance, repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
+                + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
+            if extra:
+                profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
     if agent.headless:
         profile = replace(profile, headless=True)
     # An org's managed models (Enterprise): a profile pointing elsewhere is
@@ -1124,11 +1192,14 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         why = managed_models.refusal(m, profile)
         if why:
             raise AgentError(f"managed models: {why}")
-        profile = managed_models.apply_profile(m, profile)
+        with _launch_step("profile_env_s"):
+            profile = managed_models.apply_profile(m, profile)
     if review_launch := getattr(agent, "_review_launch", None):
         return replace(profile, model=review_launch.model)
-    profile = _with_newest_model(profile, ws, agent=agent, m=m)
-    return _with_default_model(profile, ws, agent, m)
+    with _launch_step("profile_newest_model_s"):
+        profile = _with_newest_model(profile, ws, agent=agent, m=m)
+    with _launch_step("profile_default_model_s"):
+        return _with_default_model(profile, ws, agent, m)
 
 
 def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str],
@@ -1284,7 +1355,7 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # reach the pane, kept or not.
     env = (agent_env(ws, agent.id, agent, m, identity=False) if _reading_environment.get() is not None
            else agent_env(ws, agent.id, agent, m))
-    credentials = secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+    credentials = _launch_credentials(agent, ws, agent.profile)
     # Keys stored with `brindle keys` reach this window's env only (never the
     # tmux server's), unless the environment already has the name or an org's
     # deny_personal_keys keeps it out. deny/allow strip it as they do an exported key.
@@ -1389,7 +1460,8 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
         if agent is None:
             agent = Agent("preflight", ws.id, profile.name, provider, None,
                           "assign", "starting", "", None, time.time())
-        effective = _effective_window_env(agent, ws, m)
+        with _launch_step("profile_env_s"):
+            effective = _effective_window_env(agent, ws, m)
     model = _model_checker.first_listed(
         profile, candidates, effective_env=effective, cwd=ws.path,
         account_identity=account_revision(provider, effective),
@@ -1414,7 +1486,9 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     if profile.model or not default_model(agent.provider):
         return profile
     profile = replace(profile, provider=agent.provider)
-    model = providers.default_launch_model(profile, ws.path, env=_effective_window_env(agent, ws, m))
+    with _launch_step("profile_env_s"):
+        effective = _effective_window_env(agent, ws, m)
+    model = providers.default_launch_model(profile, ws.path, env=effective)
     return replace(profile, model=model)
 
 
@@ -1710,7 +1784,7 @@ def launch_identity(agent: Agent, ws: Workspace, profile=None, m=_UNREAD) -> tup
     deny = pane_auth.deny_names(agent.provider, profile.auth, m,
                                 agent.provider == "claude" and bool(providers.claude_org_managed()))
     org_key = managed_models.has_org_key(m, agent.provider)
-    prov_creds = set() if org_key else secrets.agent_credentials(agent.provider, profile.name, ws.repo_root)
+    prov_creds = set() if org_key else _launch_credentials(agent, ws, profile.name)
     eff_env = _window_environment(agent, ws, m)[0]
     names = prov_creds | (cloud_login.IDENTITY_ENV if agent.provider in ("claude", "opencode") else frozenset())
     probe_env = {**launch_env, **{k: eff_env[k] for k in names if k in eff_env}}
@@ -1810,9 +1884,29 @@ class _SharedChecks:
         self._lock = threading.Lock()
         self._results: dict[tuple, tuple] = {}     # key: (its lock, [its result once known])
 
-    def get(self, key: tuple, check):
+    def get(self, key: tuple, check, *, span: str | None = None):
         with self._lock:
             lock, box = self._results.setdefault(key, (threading.Lock(), []))
+        if span is not None:
+            # The preparation returns its source validator alongside its value.
+            if not lock.acquire(blocking=False):
+                with _launch_step(f"{span}_wait_s"):
+                    lock.acquire()
+            try:
+                valid = False
+                if box:
+                    with _launch_step(f"{span}_validate_s"):
+                        valid = box[0][1]()
+                if valid:
+                    steps = _launch_steps.get()
+                    if steps is not None:
+                        steps[f"{span}_hits"] = steps.get(f"{span}_hits", 0) + 1
+                else:
+                    with _launch_step(f"{span}_s"):
+                        box[:] = [check()]
+                return box[0][0]
+            finally:
+                lock.release()
         with lock:
             if not box:
                 box.append(check())
@@ -1820,6 +1914,16 @@ class _SharedChecks:
 
 
 _shared_checks: ContextVar[_SharedChecks | None] = ContextVar("brindle_shared_checks", default=None)
+
+
+def _shared_profile_input(span: str, key: tuple, prepare):
+    from brindle.profiles import source_reads
+
+    def compute():
+        with source_reads(key[0]) as unchanged:
+            return prepare(), unchanged
+
+    return _shared_checks.get().get((span, *key), compute, span=span)
 
 
 @contextmanager
@@ -2000,13 +2104,15 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
                      model_checked: bool = False, hold: ExitStack | None = None) -> None:
     with _launch_step("profile_s"):
-        m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
+        with _launch_step("profile_managed_s"):
+            m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
         model = (company_login.claude_model(profile.model, ws.path)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
-            _check_launch_model(ws.repo_root, agent.provider, model)
+            with _launch_step("profile_check_launch_model_s"):
+                _check_launch_model(ws.repo_root, agent.provider, model)
     provider = get_provider(agent.provider)
     if not model_checked:
         with _launch_step("model_check_s"):

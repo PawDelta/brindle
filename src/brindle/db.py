@@ -859,6 +859,13 @@ CREATE TABLE IF NOT EXISTS session_pr_prep (
 CREATE TABLE IF NOT EXISTS inbox_dismissed (
     key TEXT PRIMARY KEY
 );
+-- Observed team objections, including before their Library doc is linked to a local plan.
+CREATE TABLE IF NOT EXISTS inbox_team_changes (
+    owner TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    thread_id INTEGER NOT NULL,
+    PRIMARY KEY (owner, doc_id, thread_id)
+);
 -- Recurring requests whose Inbox presentation alone has no occurrence id.
 CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,

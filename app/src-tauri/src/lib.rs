@@ -302,16 +302,18 @@ pub fn run() {
     {
         let args: Vec<String> = std::env::args().collect();
         let open = |mut open: std::process::Command| i32::from(!open.status().is_ok_and(|status| status.success()));
-        if let Some(code) = instance::start(&args, instance::wait_for_exit, open, run_app) {
+        if let Some(code) = instance::start(&args, instance::wait_for_relaunch, open, || {
+            run_app(instance::relaunch_wait_ms(&args));
+        }) {
             std::process::exit(code);
         }
     }
     #[cfg(not(target_os = "macos"))]
-    run_app();
+    run_app(None);
 }
 
-fn run_app() {
-    startup::begin();
+fn run_app(relaunch_wait_ms: Option<u64>) {
+    startup::begin(relaunch_wait_ms);
     #[cfg(unix)]
     raise_open_files();
     match std::env::args().nth(1).as_deref() {
@@ -325,7 +327,9 @@ fn run_app() {
         #[cfg(target_os = "macos")]
         Some(instance::AFTER_EXIT_FLAG) => {
             if let Some(pid) = std::env::args().nth(2).and_then(|pid| pid.parse().ok()) {
+                startup::mark("instance_wait_started");
                 instance::wait_for_exit(pid);
+                startup::mark("instance_wait_finished");
             }
         }
         _ => {}
@@ -333,13 +337,17 @@ fn run_app() {
     // One brindle at a time: a second launch brings the running one to the front and ends here.
     let exe = std::env::current_exe().ok();
     let home = daemon::brindle_home();
-    let _place = match instance::take_place(&home, exe.as_deref()) {
+    startup::mark("instance_claim_started");
+    let place = instance::take_place(&home, exe.as_deref());
+    startup::mark("instance_claim_finished");
+    let _place = match place {
         instance::Place::Ours(claim) => claim,
         instance::Place::Taken => return,
     };
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     startup::hold_room(&home);
     let context = context();
+    startup::mark("tauri_context_created");
     // The installer's Start Menu shortcut's AppUserModelID, before any window exists: the
     // window, a pinned button and the taskbar jump list (taskbar) are then one app.
     #[cfg(target_os = "windows")]
@@ -391,9 +399,14 @@ fn run_app() {
         // that died and came back): the streams the last page opened go with it.
         .on_page_load(|webview, payload| {
             // Only the app's page: a visual's child webview loads its own.
-            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                webview.state::<daemon::Engine>().close_all_streams();
-                webview.state::<pty_view::PtyViews>().close_all();
+            if webview.label() != "main" { return; }
+            match payload.event() {
+                tauri::webview::PageLoadEvent::Started => {
+                    startup::mark("page_load_started");
+                    webview.state::<daemon::Engine>().close_all_streams();
+                    webview.state::<pty_view::PtyViews>().close_all();
+                }
+                tauri::webview::PageLoadEvent::Finished => startup::mark("page_load_finished"),
             }
         });
     // A visual's page comes from the daemon's revision route, with the shell's token.
@@ -401,9 +414,10 @@ fn run_app() {
         let (status, body) = app.state::<daemon::Engine>().get(&visual.daemon_route())?;
         Ok(visual_scheme::Upstream { status, body: body.into_bytes() })
     });
-    let app = builder
+    let builder = builder
         .invoke_handler(invoke_handler())
         .setup(move |app| {
+            startup::mark("tauri_setup_started");
             // The single-instance plugin has accepted this launch before setup.
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             startup::hold_room(&home);
@@ -474,10 +488,12 @@ fn run_app() {
                 }
                 Err(e) => eprintln!("brindle: couldn't add Quit to the taskbar button's menu: no executable path: {e}"),
             }
+            startup::mark("tauri_setup_finished");
             Ok(())
-        })
-        .build(context)
-        .expect("error while building the brindle app");
+        });
+    startup::mark("tauri_build_started");
+    let app = builder.build(context).expect("error while building the brindle app");
+    startup::mark("tauri_build_finished");
     // Started by the taskbar's "Quit brindle" task with no brindle running (one that runs got
     // the arguments from the single-instance plugin, and this launch ended there): nothing to
     // quit, so no window either. Tauri makes the window only once the app runs.

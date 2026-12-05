@@ -15,7 +15,7 @@ import { clipboardAttachments, listenForDrops, type Attachment } from "../../../
 import { LoadingButton } from "../../../components/LoadingButton";
 import { button, field, main, mono } from "../../../components/ui";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
-import { BackButton, KeepButton, VisualAuthor, fileAttachment, fileName, message, useEscBack } from "./chrome";
+import { BackButton, KeepButton, VisualAuthor, fileAttachment, fileName, message, useEscBack, useMarkVisualRead } from "./chrome";
 import { PlanReader } from "./PlanReader";
 import { VisualFrame, ZoomControls, frameMessage, sameSource, useZoom, zoomKey, zoomWheel, type VisualFrameProps, type VisualSource } from "./frame";
 import { ExportButton } from "./ExportButton";
@@ -144,15 +144,7 @@ export function VisualReader({ client, visual, loading, onBack, asking, onAnswer
   onAnswered(visual: VisualDTO): void;
   Frame?: ComponentType<VisualFrameProps>;
 }) {
-  const id = visual?.id;
-  const rev = visual?.rev ?? 0;
-  const unread = !!visual?.unread;
-  const readRef = useRef(onRead);
-  readRef.current = onRead;
-  useEffect(() => {
-    // Update the list locally for this revision; the read event refreshes the Inbox too.
-    if (id && unread) client.markVisualRead(id, rev).then(() => readRef.current?.(id, rev), () => undefined);
-  }, [client, id, rev, unread]);
+  useMarkVisualRead(client, visual, onRead);
   const [picked, setPicked] = useState<{ key: string; option: string } | null>(null);
   const key = visual ? `${visual.id}:${visual.rev}` : "";
   const [groupPicks, setGroupPicks] = useState<{ key: string; picks: Record<string, string> }>({ key: "", picks: {} });
