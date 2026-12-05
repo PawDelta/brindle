@@ -613,6 +613,16 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
     assert started == ["build the preset schema"]
 
 
+def test_an_empty_redirect_lands_and_says_nothing_was_written(db, session):
+    visual_offers.person_spoke(db, session[0], "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN, DECISIONS).split()[2]
+    before = messages(db)
+
+    assert plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)["state"] == "redirected"
+    [said] = messages(db)[len(before):]
+    assert plans.SENT_BACK_BLANK in said
+
+
 def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
     from brindle import plan_docs
 

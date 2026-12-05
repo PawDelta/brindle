@@ -117,7 +117,7 @@ it("limits the author footer to two buttons", async () => {
   read({ gate });
   const footer = within(await screen.findByTestId("plan-verdict"));
   expect(footer.getAllByRole("button")).toHaveLength(2);
-  expect(footer.getByTestId("plan-send-back")).toHaveProperty("disabled", true);
+  expect(footer.getByTestId("plan-send-back")).toHaveProperty("disabled", false);
 });
 
 it("limits the reviewer footer to two buttons, including while requesting changes", async () => {
