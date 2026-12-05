@@ -440,10 +440,13 @@ def no_room(repo_root: str | None = None) -> str | None:
     is room (after ``room_wait_max`` its supervisor is told once), or until
     it is cancelled (a supervisor can start a waiting worker anyway:
     ``tasks.start_now``), unless the repo's ``wait_for_room`` is false.
-    Low free disk (``disk.low_disk``, "waiting for disk: N GB free") holds it
-    the same way, whatever ``wait_for_room`` says."""
+    Desktop startup and low free disk also hold starts regardless of
+    ``wait_for_room``."""
     from brindle import disk
+    from brindle.launch_room import opening_reason
 
+    if (opening := opening_reason()) is not None:
+        return opening
     if (low := disk.low_disk(repo_root)) is not None:
         return low
     if room() >= 1:
@@ -462,9 +465,13 @@ def check_no_room(repo_root: str | None = None) -> str | None:
     already bound check load, so unlike :func:`no_room` this waits only when
     the machine is in real trouble: memory pressure, or a load above
     ``CHECK_LOAD_FACTOR`` times its cores. ``wait_for_room`` false skips it.
-    Low free disk holds it too (``disk.low_disk``)."""
+    Desktop startup and low free disk also hold starts regardless of
+    ``wait_for_room``."""
     from brindle import disk
+    from brindle.launch_room import opening_reason
 
+    if (opening := opening_reason()) is not None:
+        return opening
     if (low := disk.low_disk(repo_root)) is not None:
         return low
     # Level 2 (warn) alone is not "no room" for a run already holding a slot.

@@ -8,8 +8,9 @@ import os
 import shutil
 
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -115,7 +116,15 @@ async def session_attached(request: Request) -> JSONResponse:
     return JSONResponse({"followed": await asyncio.to_thread(attached)})
 
 
-ROUTES = [Route("/v1/meta", meta), Route("/v1/recovery/prioritize", prioritize_recovery, methods=["POST"]),
+async def restart_engine(request: Request) -> Response:
+    restart = getattr(request.app.state, "restart_for_update", None)
+    if restart is None:
+        return Response(status_code=404)
+    return Response(status_code=202, background=BackgroundTask(restart))
+
+
+ROUTES = [Route("/v1/meta", meta), Route("/v1/engine/restart", restart_engine, methods=["POST"]),
+          Route("/v1/recovery/prioritize", prioritize_recovery, methods=["POST"]),
           Route("/v1/recovery/viewed", viewed_session, methods=["POST"]),
           Route("/v1/sessions/attached", session_attached, methods=["POST"]),
           *routes_read.ROUTES, *ACTIVE_PING_ROUTES, *JOB_ROUTES,
