@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
 import shutil
+import time
 
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
@@ -15,7 +17,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import brindle
-from brindle import airgap, chat, library_timing, spawn, sweep_timing, visuals
+from brindle import airgap, chat, debuglog, library_timing, spawn, sweep_timing, visuals
 from brindle.config import db_path
 from brindle.daemon import routes_read
 from brindle.daemon.auth import Guard
@@ -34,12 +36,15 @@ from brindle.pro.local_library import KeptFolders
 
 API_VERSION = "1.0"
 REQUEST_DEADLINE = 50.0   # seconds a read request's processes get (the app waits 60)
+log = logging.getLogger(__name__)
 
 
 async def meta(request: Request) -> JSONResponse:
     """What the app checks before anything else: which engine and API this is."""
+    listening = getattr(request.app.state, "first_meta_listening_at", None)
+    began = time.monotonic()
     recovery = getattr(request.app.state, "recovery", None)
-    return JSONResponse({
+    response = JSONResponse({
         "engine_version": brindle.__version__,
         "api_version": API_VERSION,
         "pid": os.getpid(),
@@ -56,6 +61,12 @@ async def meta(request: Request) -> JSONResponse:
         "recovery_sessions": recovery.brought() if recovery else [],
         "sweep_timings": sweep_timing.snapshot(),  # recent local daemon totals, in milliseconds
     })
+    if listening is not None:
+        request.app.state.first_meta_listening_at = None
+        with debuglog.recovery_timings():
+            debuglog.recovery_timing(log, "daemon first meta listener_to_handler_ms=%.1f handler_ms=%.1f",
+                                     (began - listening) * 1000, (time.monotonic() - began) * 1000)
+    return response
 
 
 async def prioritize_recovery(request: Request) -> JSONResponse:
