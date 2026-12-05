@@ -3,6 +3,7 @@ payloads as brindle Requests, their answers, the one-time Codex hook trust, and
 the copy of brindle's rules kept in agy's own settings."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -554,6 +555,20 @@ def hook_command_of(flag):
     return json.loads(re.search(r'command=("(?:[^"\\]|\\.)*")', flag).group(1))
 
 
+def hook_script_of(command):
+    """The script inside a Windows hook command."""
+    return base64.b64decode(command.split()[-1]).decode("utf-16-le")
+
+
+def hook_event_of(command):
+    """The event a hook command runs ``brindle _hook`` with."""
+    import re
+
+    if " -EncodedCommand " in command:
+        return re.search(r"\$brindleEvent = '([^']+)'", hook_script_of(command))[1]
+    return command.rsplit(" ", 1)[1]
+
+
 class FakeAppServer:
     """Stands in for `codex app-server`: lists brindle's hook, and stores trust
     the way Codex does (config.toml hooks.state)."""
@@ -732,7 +747,7 @@ def test_codex_pre_tool_hook_denies_what_codex_runs_without_asking(db, ws, monke
     hook = hook_command_of(flag)
     assert codex_hook.status() == codex_hook.TRUSTED   # trusted with the PermissionRequest hook
     payload = {**codex_payload("Bash", {"command": command}, ws.path), "hook_event_name": "PreToolUse"}
-    out = agents.hook_main(db, a.id, hook.rsplit(" ", 1)[1], json.dumps(payload), trusted=False)
+    out = agents.hook_main(db, a.id, hook_event_of(hook), json.dumps(payload), trusted=False)
     assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
 
 
@@ -955,7 +970,7 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     venv = tmp_path / "tool" / "bin"
     venv.mkdir(parents=True)
     script = venv / "brindle"
-    script.write_text("#!/bin/sh\n")
+    script.write_text("")   # no shebang: Windows has no interpreter at the path one would name
     script.chmod(0o755)
     shim = tmp_path / "local-bin"
     shim.mkdir()
@@ -1204,21 +1219,24 @@ def test_windows_hook_keeps_every_install_under_one_command(tmp_path, monkeypatc
     assert commands[0] == commands[1]
     listed = (brindle_home() / "bin" / "codex-hook").read_text(encoding="utf-8")
     assert [argv for argv, _ in codex_hook._installs(listed)] == exes[::-1]
-    # The PreToolUse hook denies in its own event's shape, not PermissionRequest's.
+    # The PreToolUse hook runs its own event and denies in that event's shape.
     pre = codex_hook.pre_tool_command(commands[0])
-    assert "PreToolUse" in pre and "PermissionRequest" not in pre
+    assert (hook_event_of(commands[0]), hook_event_of(pre)) == (codex_hook.EVENT, codex_hook.PRE_TOOL_EVENT)
+    assert "PreToolUse" in hook_script_of(pre) and "PermissionRequest" not in hook_script_of(pre)
 
 
-@pytest.mark.variant("runs the real command under each shell Codex may use, so a quoting error or a failure "
-                     "answered as allow shows here; the coverage run isn't on Windows and can't measure it")
+@pytest.mark.variant("runs the real command under each shell Codex may use, so a command that shell mangles or a "
+                     "failure answered as allow shows here; the coverage run isn't on Windows and can't measure it")
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook is run by PowerShell")
 @pytest.mark.slow("starts PowerShell once per answer")
 @pytest.mark.parametrize("shell", ["cmd", "powershell"])
 def test_windows_codex_hook_answers_and_denies_when_it_cannot_run(tmp_path, monkeypatch, shell):
-    """The command as Codex runs it on Windows (cmd.exe /C, or PowerShell -Command)."""
+    """The command as Codex runs it on Windows (codex-rs/hooks/src/engine/command_runner.rs,
+    build_command): ``cmd.exe /C``, or PowerShell ``-Command`` with its exit-code lines."""
     from brindle import spawn
 
-    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "it's a home & more"))
+    # Everything a shell would expand or end a string at, in the path the command carries.
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "it's a ’home’ $x `n %TEMP% & more"))
     engine = tmp_path / "an engine.py"
     engine.write_text("import json, sys\n"
                       "print(json.dumps([sys.argv[1:], sys.stdin.read()]))\n", encoding="utf-8")
@@ -1226,7 +1244,8 @@ def test_windows_codex_hook_answers_and_denies_when_it_cannot_run(tmp_path, monk
     command = codex_hook.pre_tool_command(codex_hook.hook_command())
 
     def answer():
-        line = f'cmd.exe /C "{command}"' if shell == "cmd" else ["powershell.exe", "-NoProfile", "-Command", command]
+        wrapped = f"{command}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+        line = ["cmd.exe", "/C", command] if shell == "cmd" else ["powershell.exe", "-NoProfile", "-Command", wrapped]
         ran = spawn.action(line, input='{"command": "café"}'.encode(), text=False)
         assert ran.returncode == 0, ran.stderr
         return json.loads(ran.stdout)
