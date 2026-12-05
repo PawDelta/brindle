@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>brindle · Team chat, design concept</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Tokens: app/src/styles.css, same names, both themes. */
+:root, .th-dark {
+  --canvas:#080d0b; --canvas-2:#0a100d; --surface-2:#121a16;
+  --line:rgba(120,150,135,.16); --line-strong:rgba(130,160,145,.28);
+  --ink:#e8f0eb; --ink-2:#afbfb6; --ink-3:#889a90;
+  --sap:#e8875a; --sap-soft:rgba(232,135,90,.12); --on-sap:#1a0f08;
+  --pass:#34d399; --pass-soft:rgba(52,211,153,.12);
+  --branch:#a99be0; --branch-soft:rgba(169,155,224,.12);
+  --fail:#f08c88;
+  --thread-in:#d7af87; --thread-top:#e8875a; --thread-mid:#a99be0; --thread-out:#34d399;
+  --sans:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --r:4px; --page:#050807; --shadow:0 40px 90px -20px rgba(0,0,0,.7);
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+  --canvas:#f4f6f6; --canvas-2:#eef1f1; --surface-2:#e9eded;
+  --line:rgba(20,40,36,.11); --line-strong:rgba(20,40,36,.22);
+  --ink:#0e1716; --ink-2:#3a4d4a; --ink-3:#4c615e;
+  --sap:#9b4724; --sap-soft:rgba(155,71,36,.1); --on-sap:#fff;
+  --pass:#066f4c; --pass-soft:rgba(6,111,76,.1);
+  --branch:#6350b3; --branch-soft:rgba(99,80,179,.1); --fail:#a63e3a;
+  --thread-in:#86572a; --thread-top:#9b4724; --thread-mid:#6350b3; --thread-out:#06744f;
+  --page:#e4e9e8; --shadow:0 40px 80px -30px rgba(14,23,22,.28); color-scheme:light; } }
+:root[data-theme="light"] {
+  --canvas:#f4f6f6; --canvas-2:#eef1f1; --surface-2:#e9eded;
+  --line:rgba(20,40,36,.11); --line-strong:rgba(20,40,36,.22);
+  --ink:#0e1716; --ink-2:#3a4d4a; --ink-3:#4c615e;
+  --sap:#9b4724; --sap-soft:rgba(155,71,36,.1); --on-sap:#fff;
+  --pass:#066f4c; --pass-soft:rgba(6,111,76,.1);
+  --branch:#6350b3; --branch-soft:rgba(99,80,179,.1); --fail:#a63e3a;
+  --page:#e4e9e8; --shadow:0 40px 80px -30px rgba(14,23,22,.28); color-scheme:light;
+}
+*{box-sizing:border-box} html,body{margin:0}
+body{background:var(--page);color:var(--ink);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--branch);outline-offset:2px}
+.mono{font-family:var(--mono)} .t2{color:var(--ink-2)} .t3{color:var(--ink-3)}
+.page{max-width:1280px;margin:0 auto;padding:40px 24px 120px}
+.eyebrow{font:12px var(--mono);color:var(--ink-3)}
+h1{margin:6px 0 8px;font-size:30px;letter-spacing:-.025em;line-height:1.15}
+h2{margin:44px 0 6px;font-size:20px;letter-spacing:-.015em}
+h3{margin:0 0 4px;font-size:14px}
+.lede{max-width:820px;color:var(--ink-2);font-size:15px;margin:0}
+.grid{display:grid;gap:12px}.g3{grid-template-columns:repeat(3,1fr)}.g4{grid-template-columns:repeat(4,1fr)}
+.card{border:1px solid var(--line);background:var(--canvas);border-radius:8px;padding:14px 16px;font-size:13px;color:var(--ink-2)}
+.card b{color:var(--ink)}
+@media(max-width:900px){.g3,.g4{grid-template-columns:1fr}}
+/* tabs */
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0 14px}
+@media(max-width:900px){.tabs{grid-template-columns:1fr 1fr}}
+.tab{text-align:left;border:1px solid var(--line);background:var(--canvas);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;color:var(--ink-2)}
+.tab[aria-selected="true"]{border-color:color-mix(in srgb,var(--branch) 55%,transparent);box-shadow:0 0 0 3px var(--branch-soft);color:var(--ink)}
+.tab .k{font:11px var(--mono);color:var(--ink-3)} .tab b{color:var(--ink);font-size:14px} .tab span{font-size:12.5px}
+.scen{display:flex;gap:6px;margin:0 0 14px;flex-wrap:wrap}
+.scen button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:3px 12px;font-size:12px;color:var(--ink-3)}
+.scen button[aria-pressed="true"]{background:var(--surface-2);color:var(--ink);border-color:var(--line-strong)}
+.frames{overflow-x:auto;padding-bottom:20px}
+/* window */
+.win{width:1180px;margin:0 auto;border-radius:12px;overflow:hidden;background:var(--canvas);border:1px solid var(--line-strong);box-shadow:var(--shadow)}
+.bar{height:32px;display:flex;align-items:center;gap:8px;padding:0 14px;background:var(--canvas-2);border-bottom:1px solid var(--line);position:relative}
+.bar i{width:11px;height:11px;border-radius:50%;background:#ff5f57}.bar i:nth-child(2){background:#febc2e}.bar i:nth-child(3){background:#28c840}
+.bar .ttl{position:absolute;inset:0;text-align:center;font-size:12px;line-height:32px;color:var(--ink-3)}
+.body{display:flex;height:620px}
+.side{width:260px;flex:none;background:var(--canvas-2);border-right:1px solid var(--line);padding:12px 10px;font-size:13px;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.rail{width:300px;flex:none;border-left:1px solid var(--line);background:var(--canvas-2);display:flex;flex-direction:column}
+.logo{display:flex;align-items:center;gap:8px;font-weight:600;padding:0 6px 8px}
+.logo svg{width:28px;height:20px;fill:none;stroke-width:2.2;stroke-linecap:round}
+.sh{font:11px var(--mono);color:var(--ink-3);padding:10px 8px 3px;display:flex;justify-content:space-between;letter-spacing:.02em}
+.row{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:var(--r);color:var(--ink-2);white-space:nowrap}
+.row.on{background:var(--surface-2);color:var(--ink)} .row span.n{flex:1;overflow:hidden;text-overflow:ellipsis}
+.row.unread{color:var(--ink);font-weight:600}
+.badge{background:var(--sap);color:var(--on-sap);border-radius:999px;min-width:18px;padding:0 5px;text-align:center;font:700 10.5px/18px var(--mono)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--pass);flex:none}.dot.idle{background:var(--ink-3)}.dot.need{background:var(--sap)}
+/* avatars: person = circle, agent = square with thread mark */
+.av{flex:none;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font:600 10px var(--sans);color:var(--ink);background:var(--surface-2);border:1px solid var(--line-strong);position:relative}
+.av.ag{border-radius:var(--r);border-color:color-mix(in srgb,var(--branch) 50%,transparent);background:var(--branch-soft);color:var(--branch);font:600 10px var(--mono)}
+.av.lg{width:30px;height:30px;font-size:12px}
+.av .st{position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;background:var(--pass);border:2px solid var(--canvas-2)}
+.av.me{background:color-mix(in srgb,var(--pass) 14%,transparent);border-color:color-mix(in srgb,var(--pass) 45%,transparent)}
+/* conversation */
+.ch{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--line);font-size:13px}
+.ch b{font-size:14px}.ch .sp{flex:1}
+.chip{font:11px var(--mono);border:1px solid var(--line-strong);border-radius:999px;padding:1px 8px;color:var(--ink-2)}
+.chip.br{color:var(--branch);border-color:color-mix(in srgb,var(--branch) 40%,transparent);background:var(--branch-soft)}
+.chip.sap{color:var(--sap);border-color:color-mix(in srgb,var(--sap) 40%,transparent);background:var(--sap-soft)}
+.chip.ok{color:var(--pass);border-color:color-mix(in srgb,var(--pass) 40%,transparent);background:var(--pass-soft)}
+.feed{flex:1;overflow:hidden;padding:14px 18px;display:flex;flex-direction:column;gap:12px}
+.day{text-align:center;font:11px var(--mono);color:var(--ink-3);display:flex;align-items:center;gap:10px}
+.day::before,.day::after{content:"";flex:1;height:1px;background:var(--line)}
+.msg{display:flex;gap:10px}.msg .c{min-width:0;flex:1}
+.who{font-size:12.5px;display:flex;align-items:baseline;gap:8px}.who b{font-weight:600}.who small{font:11px var(--mono);color:var(--ink-3)}
+.txt{color:var(--ink);font-size:13.5px}
+.msg.ag .txt{border-left:2px solid color-mix(in srgb,var(--branch) 55%,transparent);padding-left:10px}
+.ref{display:flex;align-items:center;gap:8px;margin-top:6px;border:1px solid var(--line);border-radius:var(--r);padding:6px 10px;font-size:12px;color:var(--ink-2);background:var(--canvas-2)}
+.ref .mono{color:var(--ink)}
+.ask{margin-top:6px;border:1px solid color-mix(in srgb,var(--sap) 40%,transparent);background:var(--sap-soft);border-radius:var(--r);padding:10px 12px;font-size:13px}
+.ask .hd{font:11px var(--mono);color:var(--sap);margin-bottom:3px}
+.btns{display:flex;gap:6px;margin-top:8px}
+.b{height:26px;padding:0 11px;border-radius:var(--r);border:1px solid var(--line-strong);background:transparent;font:500 12px var(--sans)}
+.b.p{background:var(--pass-soft);border-color:color-mix(in srgb,var(--pass) 40%,transparent);color:var(--pass)}
+.b.q{border-color:transparent;color:var(--ink-2)}
+/* agent-to-agent relay: quiet, mono, collapsible */
+.relay{border:1px dashed var(--line-strong);border-radius:var(--r);margin-left:32px;font-size:12px;background:transparent}
+.relay summary{list-style:none;display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;color:var(--ink-2)}
+.relay summary::-webkit-details-marker{display:none}
+.relay .tr{padding:2px 12px 10px;font:11.5px/1.6 var(--mono);color:var(--ink-2);border-top:1px dashed var(--line)}
+.relay .tr em{font-style:normal;color:var(--branch)}
+.relay .tr u{text-decoration:none;color:var(--ink-3)}
+.comp{margin:0 18px 14px;border:1px solid var(--line-strong);border-radius:8px;padding:9px 12px;display:flex;gap:10px;align-items:center;color:var(--ink-3);font-size:13px}
+.comp .sp{flex:1}
+kbd{font:11px var(--mono);border:1px solid var(--line-strong);border-radius:4px;padding:0 5px}
+.pane{display:none}.pane.on{display:block}
+.note{max-width:900px;margin:14px auto 0;font-size:13px;color:var(--ink-2)}
+.note b{color:var(--ink)}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:11px var(--mono);color:var(--ink-3);font-weight:500}
+td:first-child{color:var(--ink);font-weight:600;white-space:nowrap}
+.legend{display:flex;gap:22px;flex-wrap:wrap;font-size:13px;color:var(--ink-2);margin-top:14px;align-items:center}
+.legend span{display:inline-flex;gap:8px;align-items:center}
+.pick{border:1px solid color-mix(in srgb,var(--pass) 40%,transparent);background:var(--pass-soft);border-radius:8px;padding:12px 16px;margin-top:14px;font-size:13.5px;color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="page">
+<div class="eyebrow">brindle · design concept · team chat</div>
+<h1>Chat between teammates, with agents in the room</h1>
+<p class="lede">Three kinds of conversation share one thread model: <b>person ↔ person</b>, <b>agent ↔ person</b>, and <b>agent ↔ agent</b>. Every thread can be about something (a session, a branch, a PR, a library doc), and anything that needs a human decision lands in the Inbox the same way permission cards do today. The look is the app's: near-monochrome, <span style="color:var(--sap)">sap</span> for "needs you", <span style="color:var(--branch)">branch</span> for agents, <span style="color:var(--pass)">pass</span> for you and done.</p>
+
+<div class="legend" aria-label="Participant legend">
+  <span><i class="av">DL</i> Person: circle, initials, sans-serif name</span>
+  <span><i class="av ag">fx</i> Agent: square, branch tint, mono name</span>
+  <span><i class="av me">me</i> You: pass tint</span>
+  <span><span class="dot"></span> online <span class="dot idle"></span> away <span class="dot need"></span> needs someone</span>
+</div>
+
+<h2>Four places chat could live</h2>
+<p class="lede" style="font-size:14px">Same message components in each; they differ in where the thread is found and how loudly it interrupts. Pick one to see it drawn, then flip the scenario.</p>
+
+<div class="tabs" role="tablist" id="tabs">
+  <button class="tab" role="tab" aria-selected="true" data-d="a"><span class="k">A</span><b>Team section in the sidebar</b><span>Channels and DMs as a sidebar group; the thread fills the main pane.</span></button>
+  <button class="tab" role="tab" aria-selected="false" data-d="b"><span class="k">B</span><b>Chat rail on every session</b><span>A right-hand rail beside the session, scoped to that work.</span></button>
+  <button class="tab" role="tab" aria-selected="false" data-d="c"><span class="k">C</span><b>Chat inside the Inbox</b><span>Conversations and needs-you cards in one ranked list.</span></button>
+  <button class="tab" role="tab" aria-selected="false" data-d="d"><span class="k">D</span><b>@mentions in the session</b><span>No chat surface; mention a teammate inside the conversation.</span></button>
+</div>
+<div class="scen" id="scen">
+  <button aria-pressed="true" data-s="pp">Person ↔ person</button>
+  <button aria-pressed="false" data-s="ap">Agent → person</button>
+  <button aria-pressed="false" data-s="aa">Agent ↔ agent</button>
+</div>
+
+<div class="frames">
+<!-- ===================== A ===================== -->
+<div class="pane on" id="pa">
+<div class="win"><div class="bar"><i></i><i></i><i></i><div class="ttl">brindle · Team</div></div>
+<div class="body">
+  <div class="side">
+    <div class="logo"><svg viewBox="0 0 28 20"><path stroke="var(--thread-in)" d="M1 10h6"/><path stroke="var(--thread-top)" d="M7 10C12 10 12 3 18 3h9"/><path stroke="var(--thread-mid)" d="M7 10h20"/><path stroke="var(--thread-out)" d="M7 10c5 0 5 7 11 7h9"/></svg>brindle</div>
+    <div class="row"><span class="n"><b>Inbox</b></span><span class="badge">2</span></div>
+    <div class="sh"><span>SESSIONS</span><span>+</span></div>
+    <div class="row"><span class="dot"></span><span class="n">Fix billing retry</span></div>
+    <div class="row"><span class="dot need"></span><span class="n">Search index rewrite</span></div>
+    <div class="sh"><span>TEAM</span><span>+</span></div>
+    <div class="row unread" data-hl="ch"><i class="av" style="width:18px;height:18px;font-size:9px">#</i><span class="n">backend</span><span class="badge">3</span></div>
+    <div class="row"><i class="av" style="width:18px;height:18px;font-size:9px">#</i><span class="n">releases</span></div>
+    <div class="row on" data-hl="dm"><i class="av" style="width:18px;height:18px;font-size:9px">MR<b class="st"></b></i><span class="n">Maya Reyes</span></div>
+    <div class="row"><i class="av" style="width:18px;height:18px;font-size:9px">JO</i><span class="n">Jon Okafor</span><span class="dot idle"></span></div>
+    <div class="row" data-hl="ag"><i class="av ag" style="width:18px;height:18px;font-size:9px">fx</i><span class="n mono" style="font-size:12px">fixer-2</span><span class="chip br">agent</span></div>
+    <div class="row"><i class="av ag" style="width:18px;height:18px;font-size:9px">rv</i><span class="n mono" style="font-size:12px">reviewer</span><span class="chip br">agent</span></div>
+  </div>
+  <div class="main">
+    <div class="ch"><i class="av lg">MR<b class="st"></b></i><div><b>Maya Reyes</b><div class="t3" style="font-size:11.5px">online · working in <span class="mono">Search index rewrite</span></div></div><span class="sp"></span><button class="b q">Share session</button><button class="b q">⋯</button></div>
+    <div class="feed" id="feedA"></div>
+    <div class="comp"><span>Message Maya…</span><span class="sp"></span><span class="chip br">@ add an agent</span><kbd>↵</kbd></div>
+  </div>
+</div></div>
+<p class="note"><b>Fit with today's UI:</b> reuses the sidebar's section pattern (SESSIONS, TEAM), unread uses the same sap badge as Inbox. Agents appear as members of the list so you can DM <span class="mono">fixer-2</span> directly. <b>Cost:</b> the chat pulls attention away from the work and is a new destination to learn.</p>
+</div>
+
+<!-- ===================== B ===================== -->
+<div class="pane" id="pb">
+<div class="win"><div class="bar"><i></i><i></i><i></i><div class="ttl">brindle · Search index rewrite</div></div>
+<div class="body">
+  <div class="side">
+    <div class="logo"><svg viewBox="0 0 28 20"><path stroke="var(--thread-in)" d="M1 10h6"/><path stroke="var(--thread-top)" d="M7 10C12 10 12 3 18 3h9"/><path stroke="var(--thread-mid)" d="M7 10h20"/><path stroke="var(--thread-out)" d="M7 10c5 0 5 7 11 7h9"/></svg>brindle</div>
+    <div class="row"><span class="n"><b>Inbox</b></span><span class="badge">2</span></div>
+    <div class="sh"><span>SESSIONS</span><span>+</span></div>
+    <div class="row"><span class="dot"></span><span class="n">Fix billing retry</span></div>
+    <div class="row on"><span class="dot need"></span><span class="n">Search index rewrite</span><span class="chip">3 here</span></div>
+  </div>
+  <div class="main">
+    <div class="ch"><b>Search index rewrite</b><span class="chip ok">3 agents</span><span class="sp"></span><span class="chip">Maya · you · fixer-2 in rail →</span></div>
+    <div class="feed">
+      <div class="msg"><i class="av me">me</i><div class="c"><div class="who"><b>You</b><small>10:02</small></div><div class="txt">Rewrite the indexer to stream segments instead of loading the corpus.</div></div></div>
+      <div class="msg ag"><i class="av ag">fx</i><div class="c"><div class="who"><b class="mono" style="font-size:12px">fixer-2</b><small>10:14</small></div><div class="txt">Streaming reader is in; running the benchmark. Peak memory dropped 61%.</div><div class="ref"><span class="mono">bench/index.py</span><span>+142 −38</span></div></div></div>
+      <div class="day">session conversation, unchanged</div>
+    </div>
+    <div class="comp"><span>Reply to the session…</span><span class="sp"></span><kbd>↵</kbd></div>
+  </div>
+  <div class="rail">
+    <div class="ch" style="padding:10px 14px"><b style="font-size:13px">Chat</b><span class="chip">this session</span><span class="sp"></span><span class="t3">⤢</span></div>
+    <div class="feed" id="feedB" style="padding:12px 14px;gap:10px;font-size:12.5px"></div>
+    <div class="comp" style="margin:0 12px 12px;font-size:12px"><span>Message the room…</span><span class="sp"></span><kbd>↵</kbd></div>
+  </div>
+</div></div>
+<p class="note"><b>Fit:</b> keeps the session conversation (the agent's work log) separate from side talk, so teammates can discuss without polluting the agent's context. Threads are born attached to a session, branch or PR. <b>Cost:</b> no home for chat that is not about a piece of work; narrow windows lose the rail.</p>
+</div>
+
+<!-- ===================== C ===================== -->
+<div class="pane" id="pc">
+<div class="win"><div class="bar"><i></i><i></i><i></i><div class="ttl">brindle · Inbox</div></div>
+<div class="body">
+  <div class="side">
+    <div class="logo"><svg viewBox="0 0 28 20"><path stroke="var(--thread-in)" d="M1 10h6"/><path stroke="var(--thread-top)" d="M7 10C12 10 12 3 18 3h9"/><path stroke="var(--thread-mid)" d="M7 10h20"/><path stroke="var(--thread-out)" d="M7 10c5 0 5 7 11 7h9"/></svg>brindle</div>
+    <div class="row on"><span class="n"><b>Inbox</b></span><span class="badge">5</span></div>
+    <div class="sh"><span>SESSIONS</span><span>+</span></div>
+    <div class="row"><span class="dot"></span><span class="n">Fix billing retry</span></div>
+    <div class="row"><span class="dot need"></span><span class="n">Search index rewrite</span></div>
+  </div>
+  <div class="main" style="flex-direction:row">
+    <div style="width:380px;border-right:1px solid var(--line);display:flex;flex-direction:column">
+      <div class="ch"><b>Inbox</b><span class="sp"></span><span class="chip">All</span><span class="chip">Needs me</span><span class="chip">Chat</span></div>
+      <div style="overflow:hidden;font-size:13px">
+        <div class="row" style="padding:10px 16px;align-items:flex-start;border-bottom:1px solid var(--line);background:var(--sap-soft)"><span class="dot need" style="margin-top:7px"></span><div style="flex:1;min-width:0"><div><b>Permission: run migrations</b></div><div class="t3 mono" style="font-size:11px">fixer-2 · Search index rewrite · 2m</div></div></div>
+        <div class="row on" style="padding:10px 16px;align-items:flex-start;border-bottom:1px solid var(--line)"><i class="av">MR</i><div style="flex:1;min-width:0"><div><b>Maya Reyes</b> <span class="t3">· #backend</span></div><div class="t2" style="white-space:normal">Can fixer-2 take the cache layer too?</div></div><span class="badge">3</span></div>
+        <div class="row" style="padding:10px 16px;align-items:flex-start;border-bottom:1px solid var(--line)"><i class="av ag">rv</i><div style="flex:1"><div><b class="mono" style="font-size:12px">reviewer</b> <span class="chip br">to you</span></div><div class="t2" style="white-space:normal">Two blockers on PR #412, want me to ask Jon?</div></div></div>
+        <div class="row" style="padding:10px 16px;align-items:flex-start;border-bottom:1px solid var(--line)"><i class="av">JO</i><div style="flex:1"><div>Jon Okafor</div><div class="t3">Thanks, merged.</div></div><span class="t3 mono" style="font-size:11px">1h</span></div>
+      </div>
+    </div>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div class="ch"><i class="av lg">MR</i><b>Maya Reyes</b><span class="chip">#backend</span><span class="sp"></span></div>
+      <div class="feed" id="feedC"></div>
+      <div class="comp"><span>Reply…</span><span class="sp"></span><kbd>↵</kbd></div>
+    </div>
+  </div>
+</div></div>
+<p class="note"><b>Fit:</b> the Inbox already ranks what needs you; chat becomes one more row type, so there is a single place to look and no new destination. Needs-you rows stay sap-tinted and sort first. <b>Cost:</b> Inbox gets busy; people who want an always-visible channel list lose it.</p>
+</div>
+
+<!-- ===================== D ===================== -->
+<div class="pane" id="pd">
+<div class="win"><div class="bar"><i></i><i></i><i></i><div class="ttl">brindle · Search index rewrite</div></div>
+<div class="body">
+  <div class="side">
+    <div class="logo"><svg viewBox="0 0 28 20"><path stroke="var(--thread-in)" d="M1 10h6"/><path stroke="var(--thread-top)" d="M7 10C12 10 12 3 18 3h9"/><path stroke="var(--thread-mid)" d="M7 10h20"/><path stroke="var(--thread-out)" d="M7 10c5 0 5 7 11 7h9"/></svg>brindle</div>
+    <div class="row"><span class="n"><b>Inbox</b></span><span class="badge">1</span></div>
+    <div class="sh"><span>SESSIONS</span><span>+</span></div>
+    <div class="row on"><span class="dot need"></span><span class="n">Search index rewrite</span></div>
+  </div>
+  <div class="main">
+    <div class="ch"><b>Search index rewrite</b><span class="chip">Maya joined</span><span class="sp"></span></div>
+    <div class="feed" id="feedD"></div>
+    <div class="comp"><span>Reply, or type <span class="mono">@</span> to bring in a teammate or agent…</span><span class="sp"></span><kbd>↵</kbd></div>
+  </div>
+</div></div>
+<p class="note"><b>Fit:</b> smallest build. One conversation, teammates are invited in with @. Their lines are tagged so the agent knows who said what. <b>Cost:</b> no private DMs, no channels, and side talk lands in the agent's context.</p>
+</div>
+</div>
+
+<h2>Message anatomy, shared by all four</h2>
+<div class="grid g3">
+  <div class="card"><h3>Person ↔ person</h3>Plain text, reactions, and a <b>reference chip</b> that links a session, branch, PR or library doc (<span class="mono">Search index rewrite</span>). No agent sees it unless someone adds one with <span class="mono">@</span>.</div>
+  <div class="card"><h3>Agent → person</h3>Agent lines carry a <b>branch-tinted left rule</b> and a mono name. When the agent needs a decision the message becomes an <b style="color:var(--sap)">ask card</b> with actions, and a copy goes to the Inbox. Answering in either place resolves both.</div>
+  <div class="card"><h3>Agent ↔ agent</h3>Collapsed by default into one dashed <b>relay</b> line ("fixer-2 asked reviewer, 4 turns"). Expand for the transcript; <b>Step in</b> posts as you. Nothing pings a human unless an agent escalates.</div>
+</div>
+
+<h2>Rules that make it safe</h2>
+<div class="grid g4">
+  <div class="card"><b>Agents never talk to humans by default.</b> An agent posts to a thread only when invited or when it escalates through an ask card.</div>
+  <div class="card"><b>Permission follows the person.</b> An agent acting for Maya cannot approve for you; approvals show whose agent asked.</div>
+  <div class="card"><b>Relays are auditable.</b> Agent-to-agent transcripts are stored with the session and visible to its owner.</div>
+  <div class="card"><b>Presence is honest.</b> Away means away; "needs someone" (sap dot) only when a card is waiting on that person.</div>
+</div>
+
+<h2>Comparison</h2>
+<table>
+<tr><th>OPTION</th><th>FINDABILITY</th><th>INTERRUPTION</th><th>AGENT-TO-AGENT</th><th>BUILD SIZE</th></tr>
+<tr><td>A · Team section</td><td>High, always visible</td><td>Medium, badges</td><td>Via DM with agent, relay lines</td><td>Medium: new screen + list</td></tr>
+<tr><td>B · Session rail</td><td>Tied to work, no standalone chat</td><td>Low, contained</td><td>Best: rail shows the room</td><td>Medium: new panel</td></tr>
+<tr><td>C · Inbox</td><td>One place, can get crowded</td><td>Low, ranked with cards</td><td>Surfaced only on escalation</td><td>Small–medium: new row type</td></tr>
+<tr><td>D · @mentions</td><td>Only inside a session</td><td>Lowest</td><td>Weak</td><td>Small</td></tr>
+</table>
+<div class="pick"><b>Recommendation: C first, grow into A.</b> Chat as an Inbox row type needs no new navigation and reuses the ask card. Add B's session-scoped rail when teams ask for side-talk next to the work, and a TEAM sidebar group (A) once channels are wanted. D is a subset of the same message model and comes free.</div>
+
+<h2>Open questions</h2>
+<div class="grid g3">
+  <div class="card"><b>Does an agent read side chat?</b> Default no; only messages that @mention it enter its context.</div>
+  <div class="card"><b>Retention and privacy.</b> Chat is team-visible data; the privacy notice and org admin settings need a line on it.</div>
+  <div class="card"><b>Where does it sync?</b> The Library already knows teammates by account; presence and threads likely ride the same service.</div>
+</div>
+</div>
+
+<script>
+const av=(i,c='')=>`<i class="av ${c}">${i}</i>`;
+const m=(a,name,t,body,ag)=>`<div class="msg ${ag?'ag':''}">${a}<div class="c"><div class="who"><b ${ag?'class="mono" style="font-size:12px"':''}>${name}</b><small>${t}</small></div>${body}</div></div>`;
+const tx=s=>`<div class="txt">${s}</div>`;
+const ref=(a,b)=>`<div class="ref"><span class="mono">${a}</span><span>${b}</span></div>`;
+const relay=`<details class="relay"><summary><span class="chip br">relay</span><span class="mono">fixer-2 ⇄ reviewer · 4 turns · 10:21</span><span style="flex:1"></span><span class="t3">expand</span></summary><div class="tr"><em>fixer-2</em> <u>10:19</u> Segment reader done. Does the merge step need a lock?<br><em>reviewer</em> <u>10:20</u> Yes, two writers can race on manifest.json.<br><em>fixer-2</em> <u>10:20</u> Added a file lock; tests green.<br><em>reviewer</em> <u>10:21</u> Approved. <u style="margin-left:6px"><button class="b q" style="height:20px">Step in</button></u></div></details>`;
+const S={
+ pp:(rail)=>[
+  `<div class="day">Today</div>`,
+  m(av('MR'),'Maya Reyes','10:02',tx('Can you look at the index rewrite before standup?')+ref('Search index rewrite','session · 3 agents')),
+  m(av('me','me'),'You','10:04',tx('Yes. Memory is down 61%, one lock question left.')),
+  m(av('MR'),'Maya Reyes','10:05',tx('Nice. Should <span class="mono" style="color:var(--branch)">@fixer-2</span> take the cache layer too?'))
+ ],
+ ap:()=>[
+  `<div class="day">Today</div>`,
+  m(av('fx','ag'),'fixer-2','10:18',tx('Migrations need to run against staging before I can finish. Maya owns that environment.')+`<div class="ask"><div class="hd">NEEDS MAYA · permission</div>Run <span class="mono">migrate --env staging</span>?<div class="btns"><button class="b p">Approve</button><button class="b">Ask me later</button><button class="b q">Deny</button></div></div>`,1),
+  m(av('MR'),'Maya Reyes','10:19',tx('Approved. Hold off on prod though.')),
+  m(av('fx','ag'),'fixer-2','10:19',tx('Running on staging only. Will report back.'),1)
+ ],
+ aa:()=>[
+  `<div class="day">Today</div>`,
+  m(av('fx','ag'),'fixer-2','10:17',tx('Asking <span class="mono" style="color:var(--branch)">reviewer</span> about the merge lock. You will only hear back if we disagree.'),1),
+  relay,
+  m(av('fx','ag'),'fixer-2','10:22',tx('Lock added, reviewer approved. Ready for your read when you are.')+ref('PR #412','all checks passing'),1)
+ ]
+};
+let d='a',s='pp';
+function paint(){
+  const mk=S[s]();
+  document.getElementById('feedA').innerHTML=mk.join('');
+  document.getElementById('feedC').innerHTML=mk.join('');
+  document.getElementById('feedD').innerHTML=(s==='pp'?[
+    m(av('me','me'),'You','10:04',tx('Memory is down 61%, one lock question left.')),
+    m(av('MR'),'Maya Reyes','10:05',tx('Joined from the team. <span class="mono" style="color:var(--branch)">@fixer-2</span> take the cache layer too?'))
+  ]:mk).join('');
+  document.getElementById('feedB').innerHTML=mk.join('');
+}
+function show(){
+  ['a','b','c','d'].forEach(k=>document.getElementById('p'+k).classList.toggle('on',k===d));
+  document.querySelectorAll('#tabs .tab').forEach(t=>t.setAttribute('aria-selected',t.dataset.d===d));
+  document.querySelectorAll('#scen button').forEach(t=>t.setAttribute('aria-pressed',t.dataset.s===s));
+  paint();
+}
+document.getElementById('tabs').onclick=e=>{const t=e.target.closest('.tab');if(t){d=t.dataset.d;show()}};
+document.getElementById('scen').onclick=e=>{const t=e.target.closest('button');if(t){s=t.dataset.s;show()}};
+show();
+</script>
+</body>
+</html>
