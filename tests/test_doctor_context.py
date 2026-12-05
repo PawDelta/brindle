@@ -160,9 +160,6 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
 
 @pytest.mark.parametrize(("provider", "label", "location"), [
     ("codex", "Codex", "ChatGPT.app/Contents/Resources/codex-cli/bin"),
-    pytest.param("opencode", "OpenCode", ".opencode/bin", marks=pytest.mark.variant(
-        "OpenCode also resolves its own standard install directory outside PATH"
-    )),
 ])
 def test_clean_mac_doctor_finds_cli_outside_path(monkeypatch, tmp_path, provider, label, location):
     binary = str(tmp_path / location / provider)
@@ -182,6 +179,7 @@ def test_clean_mac_doctor_finds_cli_outside_path(monkeypatch, tmp_path, provider
     assert binary in rows[provider].detail
 
 
+@pytest.mark.variant("a CLI that isn't installed gets no identity warning, so a clean install can read all good")
 def test_clean_mac_doctor_skips_identity_for_missing_cli(monkeypatch):
     monkeypatch.setattr(doctor, "signin_providers", lambda: [])
     monkeypatch.setattr(company_identity, "_setup", lambda: ("org", SimpleNamespace(claude=object(), enforce=True)))

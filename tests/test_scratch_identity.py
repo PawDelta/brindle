@@ -4,7 +4,10 @@ from brindle import git, scratch
 from brindle.cli import _here_or_scratch
 
 
-@pytest.mark.parametrize("reuse", [False, True], ids=["create", "reuse"])
+@pytest.mark.parametrize("reuse", [
+    pytest.param(False, marks=pytest.mark.variant("a newly created scratch repo gets the fallback identity, not only a reused one")),
+    True,
+], ids=["create", "reuse"])
 def test_scratch_no_git_identity(db, tmp_path, monkeypatch, reuse):
     home = tmp_path / "home"
     home.mkdir()
