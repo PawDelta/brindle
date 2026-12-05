@@ -1,8 +1,29 @@
+import { createHash, webcrypto } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { BASE_URL, FakeDaemon } from "../test/fakeDaemon";
 import { REPO } from "../test/fixtures";
-import { sendActivePingOnUse } from "./activePing";
+import { noteDesktopPrompt, sendActivePingOnUse } from "./activePing";
 import { DaemonClient } from "./client";
+
+it("reports the desktop draft fingerprint without sending the draft text", async () => {
+  const received: unknown[] = [];
+  const client = new DaemonClient({
+    baseUrl: BASE_URL, token: "test",
+    fetch: async (input, init) => {
+      received.push({ path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)) });
+      return Response.json({ ok: true });
+    },
+  });
+  vi.stubGlobal("crypto", webcrypto);
+  try {
+    await noteDesktopPrompt(client, "agent", "%1", "inspect\r\nlogs", 10);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(received).toEqual([{ path: "/v1/active-ping/prompt", body: {
+    agent: "agent", pane: "%1", digest: createHash("sha256").update("inspect\nlogs").digest("hex"), expires_at: 10,
+  } }]);
+});
 
 it.each([
   ["starting a session", (client: DaemonClient) => client.startSession({ repo: REPO })],

@@ -1,5 +1,5 @@
 import type { DaemonClient } from "../../../api/client";
-import type { PtyViewOpener } from "../../../api/ptyView";
+import type { PtyViewOpener, PtyViewTarget } from "../../../api/ptyView";
 import { logDebug } from "../../../api/debug";
 
 const RECORD_WINDOW = 250;
@@ -28,11 +28,11 @@ type Recorder = (messages: Submission[], at: { submittedAt: number; expiresAt: n
    The native and WSL PTYs share this opener. Unknown editor operations (history,
    completion, etc.) are not treated as chat submissions or guessed consent.
    An Enter that submits something `matters` waits for `recorder` (at most RECORD_WINDOW). */
-function observed(open: PtyViewOpener, enabled: () => boolean, recorder: () => Recorder,
+function observed(open: PtyViewOpener, enabled: () => boolean, recorder: (at: PtyViewTarget) => Recorder,
                   matters: (message: Submission) => boolean): PtyViewOpener {
   return (at, size, handlers) => {
     const view = open(at, size, handlers);
-    const record = recorder();
+    const record = recorder(at);
     let draft = "", pending = "", cursor = 0;
     let valid = true, paste = false, closed = false, pasted = false;
     let held: { release(): void } | null = null;
@@ -183,16 +183,23 @@ export function withVisualInput(client: Pick<DaemonClient, "visualInput" | "begi
    quotable: a report that fails or comes late leaves nothing, and the engine refuses a late one.
    Every Enter is reported: one whose words aren't known as typed but unseen (the hook fills them in),
    a pasted one as not typed, so an earlier unseen Enter can't stand for it. */
-export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, agent: string, open: PtyViewOpener, enabled: () => boolean = () => true): PtyViewOpener {
-  return observed(open, enabled, () => async (messages, { submittedAt, expiresAt, signal }) => {
+export function withTypedWords(client: Pick<DaemonClient, "visualTypedWords">, agent: string, open: PtyViewOpener,
+                               enabled: () => boolean = () => true,
+                               notePrompt?: (pane: string, draft: string, expiresAt: number) => Promise<void>): PtyViewOpener {
+  return observed(open, () => !!notePrompt || enabled(), (at) => async (messages, { submittedAt, expiresAt, signal }) => {
     try {
       for (const message of messages) {
         if (signal.aborted) break;
-        await client.visualTypedWords(agent, message.typed && message.known ? message.text : null, expiresAt, submittedAt, signal, message.typed);
+        const observedPrompt = message.known ? notePrompt?.(at.target, message.text, expiresAt) : undefined;
+        const visual = enabled()
+          ? client.visualTypedWords(agent, message.typed && message.known ? message.text : null, expiresAt, submittedAt, signal, message.typed)
+          : undefined;
+        const [words] = await Promise.allSettled([visual, observedPrompt]);
+        if (words.status === "rejected") throw words.reason;
       }
     } catch (error) {
       // Not vouched for: the Enter still goes through. Why, never the words, to the debug log while it's on.
       logDebug("visuals", "warning", "typed words not vouched for", { agent, why: error instanceof Error ? error.message : String(error) });
     }
-  }, () => true);
+  }, message => enabled() || (!!notePrompt && message.known));
 }

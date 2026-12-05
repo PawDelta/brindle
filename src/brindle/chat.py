@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
 
-from brindle import agents, attachments as files, identity_lock, providers, tmux
+from brindle import active_ping, agents, attachments as files, identity_lock, providers, tmux
 from brindle.db import DB, Agent
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO
 from brindle.service.errors import ServiceError
@@ -158,6 +158,7 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
     # Record before transport: even a process exit or an ambiguous write
     # failure between paste-buffer and its progress callback must hold Send.
     progress("prepared")
+    active_ping.note_desktop_prompt(db, agent.id, agent.tmux_window, active_ping.desktop_prompt_digest(text))
     try:
         tmux.paste(agent.tmux_window, text, submit=True, server=agent.tmux_server or None,
                    authorize=authorize, progress=progress)
