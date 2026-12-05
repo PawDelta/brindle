@@ -1324,15 +1324,15 @@ def _cull_sweep() -> None:
     its CLI's own prompt was never marked waiting nor its supervisor told.
     Claimed on the stamp the sidebars share (cull.claim), so one sweep runs a
     minute between them all; a failure is only logged."""
-    from brindle import cull
+    from brindle import active_ping, cull
     from brindle.db import DB
 
     try:
-        if not cull.claim(time.time()):
-            return
         db = DB()
         try:
-            cull.sweep_quietly(db)
+            active_ping.sweep_supervisor_prompts(db)
+            if cull.claim(time.time()):
+                cull.sweep_quietly(db)
         finally:
             db.conn.close()
     except Exception:  # noqa: BLE001 - a sweep must never stop the watch

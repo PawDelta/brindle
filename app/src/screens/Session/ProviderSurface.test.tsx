@@ -16,6 +16,7 @@ it("typed_words_reach_the_engine", async () => {
   const agent = { id: "sup1", provider: "claude", status: "idle", window: "s:@1", tmux_server: "brindle" } as AgentDTO;
   const vouched: [string | null, boolean][] = [], written: string[] = [], attached: string[] = [];
   const client = { meta: async () => ({ visuals: true }), agent: async () => agent, sessionAttached: (id: string) => attached.push(id),
+    activePing: () => ({ send: async () => ({ ok: true }) }),
     transcript: async () => ({ cursor: "history:3", reset: true, messages: [
       { role: "user", text: "Keep my earlier request", history: true },
       { role: "restart", text: "", history: true },

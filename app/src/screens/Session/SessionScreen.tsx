@@ -415,6 +415,7 @@ export function SessionScreen({ client, root, repo, launched, refresh, store, ag
               <ChatBox
                 key={chatAgent.id}
                 client={client}
+                activityClient={chatAgent.id === root ? client : undefined}
                 agentId={chatAgent.id}
                 busy={chatAgent.status === "processing"}
                 queue={chatAgent.chat_queue ?? NO_QUEUE}
