@@ -118,7 +118,9 @@ CALLER_GUARD = ("""
 
 
 @pytest.mark.parametrize("source,flagged", [
-    UNGUARDED, WINDOWS_IF, PLATFORM_TESTS, EARLY_EXIT, EXPRESSIONS, SKIPIF, HASATTR, TRY_IMPORT, MARKER,
+    UNGUARDED,
+    pytest.param(*WINDOWS_IF, marks=pytest.mark.variant("the Windows branch of a guard is still flagged")),
+    PLATFORM_TESTS, EARLY_EXIT, EXPRESSIONS, SKIPIF, HASATTR, TRY_IMPORT, MARKER,
     pytest.param(*CALLER_GUARD, marks=pytest.mark.variant("a guard at the call site must not cover the callee")),
 ], ids=["unguarded", "windows-if", "platform-tests", "early-exit", "expressions", "skipif", "hasattr",
         "try-import", "marker", "caller-guard"])
