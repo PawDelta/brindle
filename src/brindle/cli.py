@@ -1041,7 +1041,7 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 # reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
-# a person using brindle at a prompt. This includes `ci run` in CI jobs.
+# a person using brindle at a prompt. `ci run` never counts, wherever it runs.
 _NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
