@@ -3426,6 +3426,28 @@ def provider_trust(db: DB, params: dict, body: Body) -> Any:
     return {"provider": params["provider"], "repo": repo, "trusted": True}
 
 
+def _resume_worker_consents(db: DB, item: str, key: str | None,
+                            *, stale_launch: dict[str, str | None] | None = None) -> None:
+    from brindle import tasks
+
+    task_ids = tasks.release_worker_consents(db, item, key, stale_launch=stale_launch)
+    if not task_ids:
+        return
+    bus.publish(db, "inbox.changed")
+
+    def start_workers() -> None:
+        own = DB(db.path)
+        try:
+            for task_id in task_ids:
+                task = own.get_task(task_id)
+                if task is not None and task.state == "pending":
+                    tasks.start_with_room_now(own, task)
+        finally:
+            own.conn.close()
+
+    _spawn(start_workers)
+
+
 def provider_consent(db: DB, params: dict, body: Body) -> Any:
     """The person accepted a preflight ``consent`` item (``id``) in the app:
     brindle records it as the CLI does. Only this route, on the person's own
@@ -3433,28 +3455,16 @@ def provider_consent(db: DB, params: dict, body: Body) -> Any:
     if _get(body, "accept", bool) is not True:
         raise ServiceError("invalid", "accept must be true: only the person's confirmation records a consent")
     item, repo, profile = _get(body, "id", required=True), _get(body, "repo"), _get(body, "profile")
+    key, session = _get(body, "key"), _get(body, "session")
     env = None
     if repo and profile:    # the launch it was asked for (the item's action names it): the same identity
-        env = agents.consent_identity(db, repo, profile, params["provider"], _get(body, "session"))
+        env = agents.consent_identity(db, repo, profile, params["provider"], session)
     try:
-        preflight.record_consent(params["provider"], item, env, _get(body, "key"))
+        preflight.record_consent(params["provider"], item, env, key)
     except preflight.StaleConsent as e:
+        _resume_worker_consents(db, item, key, stale_launch={"repo": repo, "profile": profile, "session": session})
         raise ServiceError("conflict", str(e), 409) from None
-    if item == preflight.CLAUDE_ONBOARDING:
-        from brindle import tasks
-
-        if tasks.waiting_for_claude_onboarding(db):
-            bus.publish(db, "inbox.changed")
-
-            def start_workers() -> None:
-                own = DB(db.path)
-                try:
-                    for task in tasks.waiting_for_claude_onboarding(own):
-                        tasks.start_with_room_now(own, task)
-                finally:
-                    own.conn.close()
-
-            _spawn(start_workers)
+    _resume_worker_consents(db, item, key if item == preflight.CLAUDE_API_KEY else None)
     return {"provider": params["provider"], "id": item, "recorded": True}
 
 

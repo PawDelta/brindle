@@ -43,7 +43,7 @@ from functools import lru_cache
 from brindle import agents, bus, conflicts, git, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
-CLAUDE_ONBOARDING_WAIT = "Claude Code onboarding consent"
+CLAUDE_CONSENT_WAIT = "Claude Code consent"
 
 
 def new_id() -> str:
@@ -1295,6 +1295,8 @@ def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> l
         if not c.execute(f"UPDATE tasks SET state='cancelled' WHERE id=? AND state=?{spare}",
                          (t.id, t.state)).rowcount:
             return []
+        if t.waiting == CLAUDE_CONSENT_WAIT:
+            c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (t.id,))
     cancelled = [t.id]
     bus.publish(db, "task.cancelled", repo_root=t.repo_root, task_id=t.id, reason=reason)
     if t.caller_id:
@@ -1578,8 +1580,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     cancelled_by = db.cancelled_hold(t.id)
     if t.state != "pending" or (t.waiting is None and cancelled_by is None):
         raise ValueError(f"Task {task_id} is {t.state}, not waiting for room: nothing to force.")
-    if onboarding_holds(t):
-        raise ValueError(f"Task {task_id} waits for Claude Code onboarding in the Inbox.")
+    if _consent_holds(db, t):
+        raise ValueError(f"Task {task_id} waits for Claude Code consent in the Inbox.")
     if session_sync.resolver_wait(db, t.id):
         raise ValueError(f"Task {task_id} waits for its session to be quiet.")
     caller_ws = db.get_workspace(t.caller_ws_id)
@@ -1619,7 +1621,7 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         db.update_task(t.id, started_at=None)
         raise ValueError(f"It could not start: {e}") from e
     if worker is None:
-        return f"Task {t.id} waits for Claude Code onboarding in the Inbox."
+        return f"Task {t.id} waits for Claude Code consent in the Inbox."
     text = f"Started {worker.id} for task {t.id} ({FORCED})."
     if t.caller_id and (caller is None or caller.id != t.caller_id):
         try:
@@ -1646,16 +1648,9 @@ def wait_for_room(db: DB, t: Task, why: str) -> None:
     starts it then."""
     first = t.waiting_since is None
     # Only while it is still pending: a task claimed meanwhile (started, forced) is left as it is.
-    if _set_room_wait(db, t, why) and first:
+    if db.set_task_waiting(t.id, why, time.time()) and first:
         _wait_in_background(t.id)
     _note_long_wait(db, t, why)
-
-
-def _set_room_wait(db: DB, t: Task, why: str) -> bool:
-    # A room check that began before the hold cannot erase it. After consent,
-    # a fresh room check can replace the old reason if the machine is busy.
-    preserve = None if t.waiting == CLAUDE_ONBOARDING_WAIT else CLAUDE_ONBOARDING_WAIT
-    return db.set_task_waiting(t.id, why, time.time(), preserve=preserve)
 
 
 def _wait_in_background(task_id: str) -> None:
@@ -1683,7 +1678,7 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
             # Unless a dependency added since holds it: merging that starts it.
             return _start_if_ready(db, t, "room on the machine", check_room=False)
         if why != t.waiting:
-            _set_room_wait(db, t, why)   # list_tasks shows the machine as it is now
+            db.set_task_waiting(t.id, why, time.time())   # list_tasks shows the machine as it is now
         _note_long_wait(db, t, why)
         pause.wait(poll)
 
@@ -1745,18 +1740,48 @@ def build_gate_refusal(db: DB, caller_id: str) -> str | None:
 
 
 def held(db: DB, t: Task) -> bool:
-    """Whether ``t`` waits on onboarding, a paused session or its plan."""
-    return onboarding_holds(t) or session_paused(db, t) or plan_holds(db, t)
+    """Whether ``t`` waits on provider consent, a paused session or its plan."""
+    return _consent_holds(db, t) or session_paused(db, t) or plan_holds(db, t)
 
 
-def onboarding_holds(t: Task) -> bool:
-    from brindle import providers
+def _consent_holds(db: DB, t: Task) -> bool:
+    from brindle import preflight, providers
 
-    return t.waiting == CLAUDE_ONBOARDING_WAIT and not providers.claude_onboarded()
+    if t.waiting != CLAUDE_CONSENT_WAIT:
+        return False
+    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    return row is not None and (json.loads(row["item"])["id"] != preflight.CLAUDE_ONBOARDING
+                                or not providers.claude_onboarded())
 
 
-def waiting_for_claude_onboarding(db: DB, repo_root: str | None = None) -> list[Task]:
-    return [t for t in db.list_tasks(repo_root, state="pending") if t.waiting == CLAUDE_ONBOARDING_WAIT]
+def worker_consents(db: DB, repo_root: str | None = None):
+    """The preflight actions of workers still queued for consent."""
+    return db.conn.execute(
+        "SELECT t.id, t.caller_id, c.item FROM task_worker_consents c JOIN tasks t ON t.id=c.task_id "
+        "WHERE t.state IN ('pending', 'held') AND (? IS NULL OR t.repo_root=?) ORDER BY t.created_at",
+        (repo_root, repo_root),
+    ).fetchall()
+
+
+def release_worker_consents(db: DB, item_id: str, key: str | None,
+                            *, stale_launch: dict[str, str | None] | None = None) -> list[str]:
+    """Release the matching cards after recording consent. A stale key
+    action may request a fresh preflight for its own launch only."""
+    matching = []
+    for row in worker_consents(db):
+        item = json.loads(row["item"])
+        body = item["action"]["body"]
+        if item["id"] != item_id or body.get("key") != key:
+            continue
+        if stale_launch is not None and any(body.get(k) != v for k, v in stale_launch.items()):
+            continue
+        matching.append(row)
+    if not matching:
+        return []
+    with db.tx() as c:
+        return [row["id"] for row in matching if c.execute(
+            "DELETE FROM task_worker_consents WHERE task_id=? AND item=?", (row["id"], row["item"]),
+        ).rowcount]
 
 
 def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
@@ -1772,7 +1797,7 @@ def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
         if _start_if_ready(db, t, ", ".join(deps) if deps else why):
             continue
         now = db.get_task(t.id)
-        if now is not None and now.state == "pending" and now.waiting is not None and not onboarding_holds(now):
+        if now is not None and now.state == "pending" and now.waiting is not None and not _consent_holds(db, now):
             _wait_in_background(t.id)
 
 
@@ -1925,15 +1950,23 @@ def start_queued(db: DB, task: Task) -> Agent | None:
             **({"detached": True} if task.mode == "handoff" else {}),
         )
     except agents.PreflightBlocked as e:
-        if not any(item.id == preflight.CLAUDE_ONBOARDING for item in e.items):
+        consent = next((item for item in e.items if item.action and item.kind == "consent"
+                        and item.id in (preflight.CLAUDE_ONBOARDING, preflight.CLAUDE_API_KEY)), None)
+        if consent is None:
             raise
-        db.update_task(task.id, state="pending", started_at=None, forced=None,
-                       waiting=CLAUDE_ONBOARDING_WAIT, waiting_since=None)
+        with db.tx() as c:
+            c.execute("INSERT OR REPLACE INTO task_worker_consents (task_id, item) VALUES (?, ?)",
+                      (task.id, json.dumps(consent.to_json())))
+            c.execute("UPDATE tasks SET state='pending', started_at=NULL, forced=NULL, waiting=?, waiting_since=NULL "
+                      "WHERE id=?", (CLAUDE_CONSENT_WAIT, task.id))
         bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
         return None
     if task.pipeline:
         db.update_agent(worker.id, pipeline=task.pipeline, pipeline_rounds=0)
     db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
+    if task.waiting == CLAUDE_CONSENT_WAIT:
+        with db.tx() as c:
+            c.execute("DELETE FROM task_worker_consents WHERE task_id=?", (task.id,))
     bus.publish_agent(db, "task.started", worker.id, task_id=task.id)
     savings.attach_agent(db, task.id, worker.id)
     return worker
@@ -2101,7 +2134,7 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
     takes counts for the next start's decision."""
     with _launch_lock(t.repo_root):
         now = db.get_task(t.id)
-        if now is None or now.state != "pending" or onboarding_holds(now):
+        if now is None or now.state != "pending" or _consent_holds(db, now):
             return False, None
         refused = _launch_refusal(db, now)
         if refused:
@@ -2242,8 +2275,8 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     if t.caller_id and not _replying.get():
         try:
             new_ws = db.get_workspace(new_worker.workspace_id)
-            if t.waiting == CLAUDE_ONBOARDING_WAIT:
-                text = f"Started {new_worker.id} for task {t.id} after Claude Code onboarding."
+            if t.waiting == CLAUDE_CONSENT_WAIT:
+                text = f"Started {new_worker.id} for task {t.id} after Claude Code consent."
             elif t.waiting:
                 text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {t.waiting})."
             elif _loads(t.depends_on):
@@ -2394,7 +2427,7 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         _cancel(db, new.id, f"it could not start: {e}")
         raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
     if worker is None:
-        return f"Requeued {label} as {new.id}, waiting for Claude Code onboarding in the Inbox."
+        return f"Requeued {label} as {new.id}, waiting for Claude Code consent in the Inbox."
     return f"Requeued {label} as {new.id}: nothing to wait on, started worker {worker.id}."
 
 
@@ -2484,7 +2517,7 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
         if review is not None:
             parts.append(f"agent={t.agent_id} ws={ws.id} review={review}")
         if t.state in QUEUED and t.waiting:
-            parts.append(f"waiting for {t.waiting}" if t.waiting == CLAUDE_ONBOARDING_WAIT
+            parts.append(f"waiting for {t.waiting}" if t.waiting == CLAUDE_CONSENT_WAIT
                          else f"waiting for room: {t.waiting}")
         line = " ".join(parts)
         if full:

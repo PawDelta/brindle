@@ -34,6 +34,8 @@ from typing import Any
 PROVIDERS = ("claude", "codex", "antigravity", "opencode", "native")
 
 CLAUDE_SECURITY_URL = "https://docs.claude.com/en/docs/claude-code/security"
+CLAUDE_ONBOARDING = "claude.onboarding"
+CLAUDE_API_KEY = "claude.api_key"
 
 
 @dataclass(frozen=True)
@@ -193,34 +195,24 @@ def bind_launch(items: list[Item], launch: dict[str, str] | None) -> list[Item]:
     for item in items:
         action = item.action
         if action is not None and (item.id == f"{item.provider}.cloud" or
-                                   (item.id == "claude.api_key" and action.name == "consent")):
+                                   (item.id == CLAUDE_API_KEY and action.name == "consent")):
             item = dataclasses.replace(item, action=dataclasses.replace(action, body={**action.body, **launch}))
         out.append(item)
     return out
 
 
-CLAUDE_ONBOARDING = "claude.onboarding"
-
-
-def claude_onboarding() -> Item | None:
-    from brindle import providers
-
-    if providers.claude_onboarded():
-        return None
-    return Item(
-        "consent", CLAUDE_ONBOARDING, "claude", "Claude Code's security notes",
-        "Before its first session Claude Code shows its security notes: Claude can make mistakes, "
-        "so review what it does, and code or content it reads can try to steer it (prompt "
-        "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
-        "brindle records it as Claude Code does.",
-        _consent("claude", CLAUDE_ONBOARDING), CLAUDE_SECURITY_URL)
-
-
 def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list[Item]:
     from brindle import providers
 
-    onboarding = claude_onboarding()
-    out = [onboarding] if onboarding else []
+    out = []
+    if not providers.claude_onboarded():
+        out.append(Item(
+            "consent", CLAUDE_ONBOARDING, "claude", "Claude Code's security notes",
+            "Before its first session Claude Code shows its security notes: Claude can make mistakes, "
+            "so review what it does, and code or content it reads can try to steer it (prompt "
+            "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
+            "brindle records it as Claude Code does.",
+            _consent("claude", CLAUDE_ONBOARDING), CLAUDE_SECURITY_URL))
     # Claude Code asks about a key only when it would use one: not under its
     # managed settings, a cloud backend or a token, which come first.
     first = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -229,10 +221,10 @@ def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list
     if value and not providers.claude_org_managed() and not any(_key_value(k, env) for k in first) \
             and not providers.api_key_approved(value):
         out.append(Item(
-            "consent", "claude.api_key", "claude", "Use ANTHROPIC_API_KEY in Claude Code?",
+            "consent", CLAUDE_API_KEY, "claude", "Use ANTHROPIC_API_KEY in Claude Code?",
             f"Claude Code asks once whether to use the key ending {value[-4:]}; with it, usage "
             "is billed to that key, not a subscription login.",
-            _consent("claude", "claude.api_key", **launch, key=key_fingerprint(value))))
+            _consent("claude", CLAUDE_API_KEY, **launch, key=key_fingerprint(value))))
     return out
 
 
@@ -296,7 +288,7 @@ def _record_onboarding(env: dict[str, str] | None, key: str | None) -> None:
 
 # Consents a CLI keeps a record of, by item id. Each runs only on the
 # person's confirmation in the app (POST /v1/providers/{p}/consent).
-RECORDERS = {CLAUDE_ONBOARDING: _record_onboarding, "claude.api_key": _record_api_key}
+RECORDERS = {CLAUDE_ONBOARDING: _record_onboarding, CLAUDE_API_KEY: _record_api_key}
 
 
 def record_consent(provider: str, item_id: str, env: dict[str, str] | None = None, key: str | None = None) -> None:

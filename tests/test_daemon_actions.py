@@ -2672,11 +2672,15 @@ def _codex_trust(codex, repo, level):
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
 
 
-def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch):
+@pytest.mark.parametrize("session_key", [False, pytest.param(True, marks=pytest.mark.variant(
+    "the held worker needs a second consent for its session's API key"))])
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, session_key):
     from brindle import tasks
 
     _provider_setup(tmp_path, monkeypatch, onboarded=False)
     db.update_agent("sup", provider="native")
+    if session_key:
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
     monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
@@ -2703,6 +2707,25 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch):
 
     action = consent["action"]
     assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    if session_key:
+        pending = db.get_task(task.id)
+        assert pending.state == "pending" and tasks.held(db, pending) and not opened
+        status, rows = _send("GET", "/v1/inbox")
+        assert status == 200 and SECRET not in json.dumps(rows)
+        [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        action = consent["action"]
+        body = {**action["body"], "accept": True}
+        assert body["session"] == "sup" and body["profile"] == task.profile and body["repo"] == world.repo_root
+        assert _send(action["method"], action["path"], {**body, "key": "0" * 16})[0] == 409
+        assert not opened and not providers.api_key_approved(SECRET)
+        rotated = "sk-ant-rotated-placeholder-0000000000abcd"
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", rotated)
+        assert _send(action["method"], action["path"], body)[0] == 409
+        assert not opened and not providers.api_key_approved(rotated)
+        [current] = [row["preflight"]["action"]["body"] for row in _send("GET", "/v1/inbox")[1]
+                     if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+        assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
     started = db.get_task(task.id)
     assert started.state == "started" and opened == [started.agent_id]
     assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids

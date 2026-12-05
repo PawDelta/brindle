@@ -172,14 +172,17 @@ def _setup_items() -> list[InboxItemDTO]:
 
 
 def _worker_consents(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
-    from brindle import preflight, tasks
+    from brindle import preflight, providers, tasks
 
-    waiting = tasks.waiting_for_claude_onboarding(db, repo_root)
-    if not waiting or (item := preflight.claude_onboarding()) is None:
-        return []
-    roots = dict.fromkeys(autopilot.root_of(db, t.caller_id) if t.caller_id else None for t in waiting)
-    return [InboxItemDTO(kind="setup", reason=item.title, root_id=root, preflight=item.to_json())
-            for root in roots]
+    out = {}
+    for row in tasks.worker_consents(db, repo_root):
+        item = json.loads(row["item"])
+        if item["id"] == preflight.CLAUDE_ONBOARDING and providers.claude_onboarded():
+            continue
+        root = autopilot.root_of(db, row["caller_id"]) if row["caller_id"] else None
+        key = (root, json.dumps(item["action"]["body"], sort_keys=True))
+        out[key] = InboxItemDTO(kind="setup", reason=item["title"], root_id=root, preflight=item)
+    return list(out.values())
 
 
 def _sign_in(provider: str) -> InboxActionDTO | None:
