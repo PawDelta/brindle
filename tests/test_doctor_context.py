@@ -1,6 +1,7 @@
 """Diagnostics for local models, the daemon, and first-run setup."""
 
 import json
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -127,7 +128,8 @@ def _clean_mac_checks(monkeypatch, *names, cwd=None):
 def test_clean_mac_doctor_guides_missing_tmux(monkeypatch):
     monkeypatch.setattr(doctor.sys, "platform", "darwin")
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    tmux = _clean_mac_checks(monkeypatch, "tmux")["tmux"]
+    mux = doctor.mux_name()     # the step is named for the multiplexer of the machine the test runs on
+    tmux = _clean_mac_checks(monkeypatch, mux)[mux]
     assert tmux.level == doctor.FAIL
     assert all(hint in tmux.detail for hint in ("brew.sh", "brew install tmux", "Mac app"))
 
@@ -146,10 +148,11 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
             if not git_usable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="unusable Git")
             return SimpleNamespace(returncode=0, stdout="git version 2.50.0", stderr="")
+        empty = b"" if kwargs.get("text") is False else ""     # git is read as bytes on Windows (git.run_env)
         if args[:2] == ["git", "rev-parse"]:
-            return SimpleNamespace(returncode=128, stdout="", stderr="not a git repository")
+            return SimpleNamespace(returncode=128, stdout=empty, stderr=empty or "not a git repository")
         if args[:3] == ["git", "config", "--get-regexp"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout=empty, stderr=empty)
         pytest.fail(f"unexpected git read: {args}")
 
     monkeypatch.setattr(doctor.spawn, "read", read)
@@ -192,6 +195,9 @@ def test_clean_mac_doctor_skips_identity_for_missing_cli(monkeypatch):
 
 @pytest.fixture
 def clean_mac_install(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1")
+
     def run(*, git_installed=True, doctor_exit=0):
         tools = {
             "uname": "echo Darwin",
