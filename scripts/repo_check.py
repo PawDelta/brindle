@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""This repo's own app checks and setup (.brindle/config.json), one plain
-command each, so cmd.exe on native Windows runs them as /bin/sh does elsewhere:
+"""This repo's own app checks (.brindle/config.json), one plain command each,
+so cmd.exe on native Windows runs them as /bin/sh does elsewhere:
 ``uv run python scripts/repo_check.py <name>``.
 
 * ``app-unit``: the app's dependencies, then ``npx vitest run`` and ``npx tsc -b``;
 * ``api-schema``: regenerates the daemon's API schema and the app's types from it
   and fails when either differs from what is committed;
-* ``app-e2e``: the app's dependencies, then the chromium Playwright flows (CI=1);
-* ``setup``: ``npm ci`` in app/.
+* ``app-e2e``: the app's dependencies, then the chromium Playwright flows (CI=1).
+
+Setup stays ``cd app && npm ci --no-audit --no-fund``: both shells read it the
+same way, and brindle recognises that form to clone a base checkout's
+node_modules instead of installing (brindle.build_caches).
 
 A check about some paths (app/; src/brindle and app/src/api for the schema) is
 skipped when BRINDLE_BASE_BRANCH is set and the branch leaves those paths as the
@@ -46,8 +49,8 @@ def _run(argv: list[str], cwd: Path, env: dict[str, str] | None = None, stdout=N
     program = shutil.which(argv[0]) or argv[0]
     try:
         return subprocess.run([program, *argv[1:]], cwd=cwd, env=env, stdout=stdout, stderr=stderr).returncode
-    except FileNotFoundError:
-        print(f"repo_check: {argv[0]} is not on PATH", file=sys.stderr)
+    except FileNotFoundError as e:   # the program, or the directory to run it in
+        print(f"repo_check: could not start {argv[0]} in {cwd}: {e}", file=sys.stderr)
         return 127
 
 
@@ -99,11 +102,7 @@ def app_e2e() -> int:
                   lambda: _run(["npx", "playwright", "test", "--project=chromium", "e2e/flows.e2e.ts"], APP, env=env))
 
 
-def setup() -> int:
-    return _run(["npm", "ci", "--no-audit", "--no-fund"], APP)
-
-
-COMMANDS = {"app-unit": app_unit, "api-schema": api_schema, "app-e2e": app_e2e, "setup": setup}
+COMMANDS = {"app-unit": app_unit, "api-schema": api_schema, "app-e2e": app_e2e}
 
 
 def main(argv: list[str] | None = None) -> int:

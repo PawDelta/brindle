@@ -8,7 +8,7 @@ Off Windows nothing here narrows anything. On Windows:
   scripts/check_new_tests.py to judge only them;
 * as a pytest plugin (``python -m pytest -p scripts.windows_allowlist``, as this
   repo's own pytest checks in .brindle/config.json run) it leaves every other test
-  file uncollected, says so in pytest's header, and passes a run that selects none
+  file uncollected, says so in pytest's summary, and passes a run that selects none
   of the allowlisted tests (pytest's exit 5): nothing of it can run on Windows.
 """
 from __future__ import annotations
@@ -65,11 +65,12 @@ def pytest_configure(config):
     config.args[:] = [a for a in config.args if not _unlisted(here / a.split("::", 1)[0], listed)]
 
 
-def pytest_report_header(config):
+def pytest_terminal_summary(terminalreporter, config):
+    """Said at the end, where ``-q`` still shows it (it hides the header)."""
     listed = config.stash.get(_LISTED, None)
     if listed is not None:
-        return f"Windows: only the {len(listed)} test files {LIST} lists are collected; the rest don't run here"
-    return None
+        terminalreporter.write_line(
+            f"Windows: only the {len(listed)} test files {LIST} lists were collected; the rest don't run here")
 
 
 def pytest_ignore_collect(collection_path: Path, config):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import git, pidctl, spawn
+from brindle import build_caches, git, pidctl, spawn
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -72,8 +72,24 @@ def _sh_specials(line: str) -> list[str]:
     return [t for t in lex if set(t) <= set("();<>|&")] + [c for c in "$`" if c in line]
 
 
+def _and_chain(line: str) -> list[str]:
+    """``line``'s commands, split at each ``&&`` outside double quotes: the one
+    operator cmd.exe and /bin/sh both read as "then, if that passed"."""
+    parts, cur, quoted, i = [], "", False, 0
+    while i < len(line):
+        if line[i] == '"':
+            quoted = not quoted
+        elif not quoted and line.startswith("&&", i):
+            parts.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += line[i]
+        i += 1
+    return [*parts, cur]
+
+
 @pytest.mark.variant("a config edit, not code, is what breaks this: a check written for /bin/sh alone")
-def test_every_config_line_is_one_plain_command_for_cmd_and_sh(monkeypatch):
+def test_every_config_line_means_the_same_to_cmd_and_sh(monkeypatch):
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
     cfg = json.loads((ROOT / ".brindle" / "config.json").read_text(encoding="utf-8"))
@@ -83,10 +99,13 @@ def test_every_config_line_is_one_plain_command_for_cmd_and_sh(monkeypatch):
         assert flags and _windows_argv(program) == [r"C:\Windows\System32\cmd.exe"], started
         assert rest.startswith('"') and rest.endswith('"'), started
         inner = rest[1:-1]   # what /s leaves cmd to read
-        assert _cmd_specials(inner) == [], line
-        assert _sh_specials(inner) == [], line
-        # one simple command, given the same words by cmd.exe's program and by /bin/sh
-        assert _windows_argv(inner) == shlex.split(inner), line
+        for command in _and_chain(inner):
+            assert _cmd_specials(command) == [], line
+            assert _sh_specials(command) == [], line
+            # a simple command, given the same words by cmd.exe's program and by /bin/sh
+            assert _windows_argv(command) == shlex.split(command), line
+    # and setup stays a form brindle clones node_modules for instead of installing
+    assert all(build_caches._install_dir(line, ROOT) for line in cfg["setup"])
 
 
 def test_app_checks_skip_only_when_the_base_leaves_their_paths_unchanged(tmp_path):

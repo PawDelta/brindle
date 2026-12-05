@@ -13,7 +13,7 @@
     "Full coverage is not a goal. Features need a main-path test, plus a failure path only when it matters; bug fixes need one regression test that fails on base and passes after. Refactors, renames, docs, config, wording and pure glue need no new tests. Extend existing tests or tables first. Never test wording, constants, defaults or mock arguments. Missing feature or regression tests and added tests catching no distinct bug are blockers."
   ],
   "setup": [
-    "uv run python scripts/repo_check.py setup"
+    "cd app && npm ci --no-audit --no-fund"
   ],
   "auto_merge_session_prs": false
 }

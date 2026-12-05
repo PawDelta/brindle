@@ -13,6 +13,13 @@ quality = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(quality)
 
 
+@pytest.fixture(autouse=True)
+def judged_as_off_windows(monkeypatch):
+    """These tests build their own tests/ with no windows_allowlist.txt: the
+    check reads them as off Windows, on any platform, unless a test says otherwise."""
+    monkeypatch.setattr(quality.windows_allowlist, "WINDOWS", False)
+
+
 def test_stacked_marks_use_product_and_allow_twelve():
     collection = quality.Collection()
 
