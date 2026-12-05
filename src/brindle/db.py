@@ -6577,15 +6577,16 @@ class DB:
         """How many workers a supervisor started despite the load."""
         return self.conn.execute("SELECT COUNT(*) FROM tasks WHERE forced=1").fetchone()[0]
 
-    def set_task_waiting(self, task_id: str, why: str, since: float) -> bool:
+    def set_task_waiting(self, task_id: str, why: str, since: float, *, preserve: str | None = None) -> bool:
         """Record why pending task ``task_id`` waits for room (and when it
         began, kept once set), only while it is still pending: False when it
         was claimed, cancelled or started meanwhile, so a stale writer changes
-        nothing."""
+        nothing. ``preserve`` protects a hold the caller did not see."""
         with self.tx() as c:
             return c.execute(
                 "UPDATE tasks SET waiting=?, waiting_since=COALESCE(waiting_since, ?) "
-                "WHERE id=? AND state='pending'", (why, since, task_id),
+                "WHERE id=? AND state='pending' AND (? IS NULL OR waiting IS NOT ?)",
+                (why, since, task_id, preserve, preserve),
             ).rowcount == 1
 
     def claim_wait_note(self, task_id: str, at: float) -> bool:

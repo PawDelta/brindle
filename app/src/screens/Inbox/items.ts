@@ -233,7 +233,7 @@ export const itemKey = (item: InboxItemDTO) => {
     // One session can have several independent notices and questions.
     id = item.visual_id ?? "";
   } else if (item.kind === "setup") {
-    id = item.fix ?? "";
+    id = item.preflight ? `${item.preflight.id}:${item.root_id ?? ""}` : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
   } else if (["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested"].includes(item.kind) && item.item_key) {

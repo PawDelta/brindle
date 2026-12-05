@@ -3440,6 +3440,21 @@ def provider_consent(db: DB, params: dict, body: Body) -> Any:
         preflight.record_consent(params["provider"], item, env, _get(body, "key"))
     except preflight.StaleConsent as e:
         raise ServiceError("conflict", str(e), 409) from None
+    if item == preflight.CLAUDE_ONBOARDING:
+        from brindle import tasks
+
+        if tasks.waiting_for_claude_onboarding(db):
+            bus.publish(db, "inbox.changed")
+
+            def start_workers() -> None:
+                own = DB(db.path)
+                try:
+                    for task in tasks.waiting_for_claude_onboarding(own):
+                        tasks.start_with_room_now(own, task)
+                finally:
+                    own.conn.close()
+
+            _spawn(start_workers)
     return {"provider": params["provider"], "id": item, "recorded": True}
 
 

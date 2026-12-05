@@ -708,6 +708,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "login":
       return btn("Sign in", onToggle);
     case "setup":
+      if (item.preflight) return btn("Review", onToggle);
       return item.fix ? btn("Fix", onToggle) : null;
     case "org_blocked":
       return null;

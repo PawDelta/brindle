@@ -199,18 +199,28 @@ def bind_launch(items: list[Item], launch: dict[str, str] | None) -> list[Item]:
     return out
 
 
+CLAUDE_ONBOARDING = "claude.onboarding"
+
+
+def claude_onboarding() -> Item | None:
+    from brindle import providers
+
+    if providers.claude_onboarded():
+        return None
+    return Item(
+        "consent", CLAUDE_ONBOARDING, "claude", "Claude Code's security notes",
+        "Before its first session Claude Code shows its security notes: Claude can make mistakes, "
+        "so review what it does, and code or content it reads can try to steer it (prompt "
+        "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
+        "brindle records it as Claude Code does.",
+        _consent("claude", CLAUDE_ONBOARDING), CLAUDE_SECURITY_URL)
+
+
 def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list[Item]:
     from brindle import providers
 
-    out = []
-    if not providers.claude_onboarded():
-        out.append(Item(
-            "consent", "claude.onboarding", "claude", "Claude Code's security notes",
-            "Before its first session Claude Code shows its security notes: Claude can make mistakes, "
-            "so review what it does, and code or content it reads can try to steer it (prompt "
-            "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
-            "brindle records it as Claude Code does.",
-            _consent("claude", "claude.onboarding"), CLAUDE_SECURITY_URL))
+    onboarding = claude_onboarding()
+    out = [onboarding] if onboarding else []
     # Claude Code asks about a key only when it would use one: not under its
     # managed settings, a cloud backend or a token, which come first.
     first = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -286,7 +296,7 @@ def _record_onboarding(env: dict[str, str] | None, key: str | None) -> None:
 
 # Consents a CLI keeps a record of, by item id. Each runs only on the
 # person's confirmation in the app (POST /v1/providers/{p}/consent).
-RECORDERS = {"claude.onboarding": _record_onboarding, "claude.api_key": _record_api_key}
+RECORDERS = {CLAUDE_ONBOARDING: _record_onboarding, "claude.api_key": _record_api_key}
 
 
 def record_consent(provider: str, item_id: str, env: dict[str, str] | None = None, key: str | None = None) -> None:

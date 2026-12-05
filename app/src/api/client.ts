@@ -294,7 +294,7 @@ export interface PreflightDTO {
 
 /* The engine sends only unresolved items. The desktop's original contract
    grouped items with done flags; keep both shapes at the API boundary. */
-function preflightResult(value: PreflightDTO | PreflightItemDTO[], provider = ""): PreflightDTO {
+export function preflightResult(value: PreflightDTO | PreflightItemDTO[], provider = ""): PreflightDTO {
   if (!Array.isArray(value)) return value;
   return {
     provider: provider || value[0]?.provider || "",

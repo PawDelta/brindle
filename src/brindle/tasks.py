@@ -43,6 +43,8 @@ from functools import lru_cache
 from brindle import agents, bus, conflicts, git, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
+CLAUDE_ONBOARDING_WAIT = "Claude Code onboarding consent"
+
 
 def new_id() -> str:
     return agents.new_id()
@@ -1576,6 +1578,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
     cancelled_by = db.cancelled_hold(t.id)
     if t.state != "pending" or (t.waiting is None and cancelled_by is None):
         raise ValueError(f"Task {task_id} is {t.state}, not waiting for room: nothing to force.")
+    if onboarding_holds(t):
+        raise ValueError(f"Task {task_id} waits for Claude Code onboarding in the Inbox.")
     if session_sync.resolver_wait(db, t.id):
         raise ValueError(f"Task {task_id} waits for its session to be quiet.")
     caller_ws = db.get_workspace(t.caller_ws_id)
@@ -1614,6 +1618,8 @@ def start_now(db: DB, caller: Agent | None, task_id: str) -> str:
         db.set_cancelled_hold(t.id, cancelled_by)
         db.update_task(t.id, started_at=None)
         raise ValueError(f"It could not start: {e}") from e
+    if worker is None:
+        return f"Task {t.id} waits for Claude Code onboarding in the Inbox."
     text = f"Started {worker.id} for task {t.id} ({FORCED})."
     if t.caller_id and (caller is None or caller.id != t.caller_id):
         try:
@@ -1640,9 +1646,16 @@ def wait_for_room(db: DB, t: Task, why: str) -> None:
     starts it then."""
     first = t.waiting_since is None
     # Only while it is still pending: a task claimed meanwhile (started, forced) is left as it is.
-    if db.set_task_waiting(t.id, why, time.time()) and first:
+    if _set_room_wait(db, t, why) and first:
         _wait_in_background(t.id)
     _note_long_wait(db, t, why)
+
+
+def _set_room_wait(db: DB, t: Task, why: str) -> bool:
+    # A room check that began before the hold cannot erase it. After consent,
+    # a fresh room check can replace the old reason if the machine is busy.
+    preserve = None if t.waiting == CLAUDE_ONBOARDING_WAIT else CLAUDE_ONBOARDING_WAIT
+    return db.set_task_waiting(t.id, why, time.time(), preserve=preserve)
 
 
 def _wait_in_background(task_id: str) -> None:
@@ -1670,7 +1683,7 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
             # Unless a dependency added since holds it: merging that starts it.
             return _start_if_ready(db, t, "room on the machine", check_room=False)
         if why != t.waiting:
-            db.set_task_waiting(t.id, why, time.time())   # list_tasks shows the machine as it is now
+            _set_room_wait(db, t, why)   # list_tasks shows the machine as it is now
         _note_long_wait(db, t, why)
         pause.wait(poll)
 
@@ -1732,8 +1745,18 @@ def build_gate_refusal(db: DB, caller_id: str) -> str | None:
 
 
 def held(db: DB, t: Task) -> bool:
-    """Whether ``t``'s session holds it: paused, or waiting on its plan."""
-    return session_paused(db, t) or plan_holds(db, t)
+    """Whether ``t`` waits on onboarding, a paused session or its plan."""
+    return onboarding_holds(t) or session_paused(db, t) or plan_holds(db, t)
+
+
+def onboarding_holds(t: Task) -> bool:
+    from brindle import providers
+
+    return t.waiting == CLAUDE_ONBOARDING_WAIT and not providers.claude_onboarded()
+
+
+def waiting_for_claude_onboarding(db: DB, repo_root: str | None = None) -> list[Task]:
+    return [t for t in db.list_tasks(repo_root, state="pending") if t.waiting == CLAUDE_ONBOARDING_WAIT]
 
 
 def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
@@ -1749,7 +1772,7 @@ def on_resumed(db: DB, root_id: str, why: str = "the session's resume") -> None:
         if _start_if_ready(db, t, ", ".join(deps) if deps else why):
             continue
         now = db.get_task(t.id)
-        if now is not None and now.state == "pending" and now.waiting is not None:
+        if now is not None and now.state == "pending" and now.waiting is not None and not onboarding_holds(now):
             _wait_in_background(t.id)
 
 
@@ -1845,11 +1868,13 @@ def _holder_start(db: DB, caller_ws: Workspace, depends_on: list[str],
     return None
 
 
-def start_queued(db: DB, task: Task) -> Agent:
+def start_queued(db: DB, task: Task) -> Agent | None:
     """Start a queued task now that its dependencies are met, cutting its
     branch from the caller workspace's current (updated) base, or from a
     merge commit of its own session's dependency that base lacks
-    (``_holder_start``); never from another session's branch."""
+    (``_holder_start``); never from another session's branch. Returns None
+    when the launch is held for Claude Code's first-run consent."""
+    from brindle import preflight
     from brindle.config import load_repo_config
 
     caller_ws = db.get_workspace(task.caller_ws_id)
@@ -1882,19 +1907,30 @@ def start_queued(db: DB, task: Task) -> Agent:
             else:
                 choose_profile(db, task.caller_id or "", caller_ws.repo_root, requested=profile, weight=None)
 
-    worker, _wws = agents.delegate(
-        db, caller, caller_ws, profile, task.task_text, task.mode,
-        isolate=bool(task.isolate), branch=task.branch, done_when=task.done_when,
-        plan_first=None if task.plan_first is None else bool(task.plan_first),
-        start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
-        weight=launch_weight, milestone=db.task_milestone(task.id),
-        **({"agent_name": agent_name} if agent_name else {}),
-        admit=False,   # every caller has just looked for room (_start_if_ready, requeue)
-        # Nobody waits on a queued handoff (its reply said "queued" long ago):
-        # detached from its first row, so even a result it reports before this
-        # returns is forwarded to its caller like an assign's.
-        **({"detached": True} if task.mode == "handoff" else {}),
-    )
+    branch = task.branch
+    if task.isolate and not branch:
+        # Preflight runs in the worker's workspace. Keep its branch stable
+        # across the consent hold so the same task takes it back on launch.
+        branch = agents._branch_from_task(profile, task.task_text, task.id)
+    try:
+        worker, _wws = agents.delegate(
+            db, caller, caller_ws, profile, task.task_text, task.mode,
+            isolate=bool(task.isolate), branch=branch, done_when=task.done_when,
+            plan_first=None if task.plan_first is None else bool(task.plan_first),
+            start=_holder_start(db, caller_ws, _loads(task.depends_on), task.caller_id), files=_loads(task.files),
+            weight=launch_weight, milestone=db.task_milestone(task.id),
+            **({"agent_name": agent_name} if agent_name else {}),
+            admit=False,   # every caller has just looked for room (_start_if_ready, requeue)
+            # A queued handoff starts detached so any early result is forwarded.
+            **({"detached": True} if task.mode == "handoff" else {}),
+        )
+    except agents.PreflightBlocked as e:
+        if not any(item.id == preflight.CLAUDE_ONBOARDING for item in e.items):
+            raise
+        db.update_task(task.id, state="pending", started_at=None, forced=None,
+                       waiting=CLAUDE_ONBOARDING_WAIT, waiting_since=None)
+        bus.publish(db, "inbox.changed", repo_root=task.repo_root, task_id=task.id)
+        return None
     if task.pipeline:
         db.update_agent(worker.id, pipeline=task.pipeline, pipeline_rounds=0)
     db.update_task(task.id, agent_id=worker.id, state="started", started_at=time.time())
@@ -2065,7 +2101,7 @@ def _claim_admitted(db: DB, t: Task, claim) -> tuple[bool, str | None]:
     takes counts for the next start's decision."""
     with _launch_lock(t.repo_root):
         now = db.get_task(t.id)
-        if now is None or now.state != "pending":
+        if now is None or now.state != "pending" or onboarding_holds(now):
             return False, None
         refused = _launch_refusal(db, now)
         if refused:
@@ -2201,10 +2237,14 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
             reason = f"{type(e).__name__}: {reason}" if reason else type(e).__name__
         _cancel(db, t.id, f"couldn't start a worker on profile {t.profile!r}: {reason}")
         return False
+    if new_worker is None:
+        return False
     if t.caller_id and not _replying.get():
         try:
             new_ws = db.get_workspace(new_worker.workspace_id)
-            if t.waiting:
+            if t.waiting == CLAUDE_ONBOARDING_WAIT:
+                text = f"Started {new_worker.id} for task {t.id} after Claude Code onboarding."
+            elif t.waiting:
                 text = f"Started {new_worker.id} for task {t.id} (was waiting for room: {t.waiting})."
             elif _loads(t.depends_on):
                 text = f"Started {new_worker.id} (was waiting on {dep_ref})."
@@ -2353,6 +2393,8 @@ def start_requeued(db: DB, new: Task, label: str) -> str:
         db.update_task(new.id, state="pending", started_at=None)   # so the cancel below applies
         _cancel(db, new.id, f"it could not start: {e}")
         raise ValueError(f"Nothing left to wait on, but the worker could not start: {e}") from e
+    if worker is None:
+        return f"Requeued {label} as {new.id}, waiting for Claude Code onboarding in the Inbox."
     return f"Requeued {label} as {new.id}: nothing to wait on, started worker {worker.id}."
 
 
@@ -2442,7 +2484,8 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
         if review is not None:
             parts.append(f"agent={t.agent_id} ws={ws.id} review={review}")
         if t.state in QUEUED and t.waiting:
-            parts.append(f"waiting for room: {t.waiting}")
+            parts.append(f"waiting for {t.waiting}" if t.waiting == CLAUDE_ONBOARDING_WAIT
+                         else f"waiting for room: {t.waiting}")
         line = " ".join(parts)
         if full:
             line += f"\n  task_text: {t.task_text}"

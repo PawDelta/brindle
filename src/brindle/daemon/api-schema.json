@@ -3677,6 +3677,92 @@
           "title": "PlanOfferMilestoneDTO",
           "type": "object"
         },
+        "PreflightActionDTO": {
+          "properties": {
+            "body": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "Body",
+              "type": "object"
+            },
+            "method": {
+              "title": "Method",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "path": {
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "path"
+          ],
+          "title": "PreflightActionDTO",
+          "type": "object"
+        },
+        "PreflightItemDTO": {
+          "description": "One thing a provider's CLI would stop on before a session (brindle.preflight).",
+          "properties": {
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PreflightActionDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "detail": {
+              "title": "Detail",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "link": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Link"
+            },
+            "provider": {
+              "title": "Provider",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "provider",
+            "title",
+            "detail"
+          ],
+          "title": "PreflightItemDTO",
+          "type": "object"
+        },
         "SignoffDTO": {
           "description": "A design's sign-off progress, as of its newest sign-off: ``signed`` of\n``required`` required reviewers on revision ``rev``, and who is still to sign.",
           "properties": {
@@ -3953,6 +4039,17 @@
           ],
           "default": null,
           "title": "Pr Head Sha"
+        },
+        "preflight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreflightItemDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "read": {
           "anyOf": [

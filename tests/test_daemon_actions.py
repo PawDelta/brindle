@@ -2672,6 +2672,43 @@ def _codex_trust(codex, repo, level):
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
 
 
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch):
+    from brindle import tasks
+
+    _provider_setup(tmp_path, monkeypatch, onboarded=False)
+    db.update_agent("sup", provider="native")
+    monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    monkeypatch.setattr(tasks, "_wait_in_background", lambda *a: pytest.fail("held task queued for room"))
+    opened = []
+    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **kw: opened.append(agent.id) or "%9")
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.processes, "start", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    task = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Fix the worker", "assign",
+                         isolate=True, branch=None, done_when=None, files=None, depends_on=None)
+
+    assert not tasks.start_with_room_now(db, task)
+    pending = db.get_task(task.id)
+    assert pending.state == "pending" and pending.agent_id is None
+    assert tasks.held(db, pending)
+    tasks.wait_for_room(db, task, "machine busy")  # a room check that predates the hold
+    workspace_ids = {ws.id for ws in db.find_workspaces(world.repo_root)}
+    assert not tasks.start_with_room_now(db, pending) and not opened
+    status, rows = _send("GET", "/v1/inbox")
+    assert status == 200
+    [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+
+    action = consent["action"]
+    assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    started = db.get_task(task.id)
+    assert started.state == "started" and opened == [started.agent_id]
+    assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids
+    assert not any(row.get("preflight") for row in _send("GET", "/v1/inbox")[1])
+
+
 @pytest.mark.parametrize("how,provider,setup,blocked", [
     # (A start signed out, or with nothing to answer: test_a_new_session_runs_on_a_usable_cli_or_starts_nothing.)
     pytest.param("/v1/sessions", "codex", "untrusted", ["trust"], marks=pytest.mark.variant("app launch cannot auto-trust Codex")),
