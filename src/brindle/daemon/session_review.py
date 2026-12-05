@@ -1477,7 +1477,10 @@ def _forget() -> None:
 
 def diff(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     """The session branch against its PR base, attributed."""
-    base = workspaces.require_base(ws)
+    base = ws.base_branch
+    if not base:
+        return {"root_id": root.id, "branch": ws.branch, "base": "", "base_sha": "",
+                "head": "", "files": [], "workers": []}
     facts = _session_facts(root.id, ws, base)
     owner, people = _owners(db, root, ws, facts)
     by_file = _file_authors(facts, owner)
