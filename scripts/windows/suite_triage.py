@@ -1,12 +1,13 @@
 """Run the whole Python suite on Windows, one pytest process per test file, and triage the failures.
 
 Usage, on the Windows machine in a checkout (a development aid for the native Windows port):
-  suite_triage.py run <results folder> [--jobs N] [--again] [--ci-like] [file ...]
+  suite_triage.py run <results folder> [--jobs N] [--stall SECONDS] [--again] [--ci-like] [file ...]
   suite_triage.py report <results folder> <suite-triage.json>
 
 `run` writes <results folder>/<file>.json for each test file. Files that already have one are
 skipped, so an interrupted run carries on where it stopped; --again runs the named files anew.
-A test that makes no progress before the stall deadline is recorded as hung, its process tree is
+A test that makes no progress before the stall deadline (--stall: 180 seconds, for the emulated VM;
+the CI job gives 60) is recorded as hung, its process tree is
 stopped, and the file is run again without it and the tests already finished. --ci-like hides
 psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI runner. --unmask
 takes away two obstacles that are the tests' own, to see what they hide: a test file that imports
@@ -143,9 +144,9 @@ def _stop_tree(pid: int) -> None:
     subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
 
 
-def _wait(proc: subprocess.Popen, events: Path) -> bool:
+def _wait(proc: subprocess.Popen, events: Path, stall: float) -> bool:
     """True once the process ended, False when nothing was recorded before the stall deadline."""
-    seen, deadline = -1, time.monotonic() + STALL
+    seen, deadline = -1, time.monotonic() + stall
     while True:
         try:
             proc.wait(1)
@@ -153,7 +154,7 @@ def _wait(proc: subprocess.Popen, events: Path) -> bool:
         except subprocess.TimeoutExpired:
             size = events.stat().st_size if events.exists() else 0
             if size != seen:
-                seen, deadline = size, time.monotonic() + STALL
+                seen, deadline = size, time.monotonic() + stall
             elif time.monotonic() > deadline:
                 return False
 
@@ -190,7 +191,7 @@ def run_file(file: str, out: Path, args) -> dict:
         with log.open("ab") as output:
             proc = subprocess.Popen(base, env={**env, SKIPS: str(skips)},
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
-            ended = _wait(proc, events)
+            ended = _wait(proc, events, args.stall)
             if not ended:
                 _stop_tree(proc.pid)
                 proc.wait()
@@ -325,6 +326,7 @@ def main() -> int:
     running.add_argument("results")
     running.add_argument("files", nargs="*")
     running.add_argument("--jobs", type=int, default=2)
+    running.add_argument("--stall", type=float, default=STALL, help="seconds a test may go without finishing")
     running.add_argument("--again", action="store_true")
     running.add_argument("--ci-like", action="store_true")
     running.add_argument("--unmask", action="store_true")
