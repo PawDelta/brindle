@@ -1857,7 +1857,10 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
 
 
 @pytest.mark.parametrize("answer", [
-    {},                         # as pawdelta.com's firewall did: the 403 names no error
+    # As pawdelta.com's firewall did: the 403 names no error.
+    pytest.param({}, marks=pytest.mark.variant(
+        "the reported bug (plan v_a2dc46db3d0f): the background pass alone must record the refusal, tell the "
+        "person and still send the comment made after it")),
     {"error": "forbidden"},     # the Library's own: this account may not write here, not a refusal of the text
 ])
 def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch, answer):
@@ -1919,6 +1922,7 @@ def test_no_review_required_builds_with_library_behind(db, parts, backend, monke
     assert sd.link(db, pid)["local_rev"] == 1
 
 
+@pytest.mark.variant("pressing again while a send is in flight must not post the revision a second time")
 def test_refused_gate_offers_resend(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
