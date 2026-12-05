@@ -99,6 +99,8 @@ fn request_restart(info: &DaemonInfo) -> Result<Restart, String> {
 }
 
 fn process_birth(pid: libc::pid_t) -> Option<(u64, u64)> {
+    #[cfg(test)]
+    if let Some(birth) = tests::process_birth(pid) { return Some(birth); }
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of_val(&info) as libc::c_int;
     // SAFETY: proc_pidinfo can fill only the supplied buffer.
@@ -106,7 +108,29 @@ fn process_birth(pid: libc::pid_t) -> Option<(u64, u64)> {
     (read == size && info.pbi_start_tvsec != 0).then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
+unsafe extern "C" {
+    fn brindle_owns_tcp_listener(pid: libc::pid_t, port: u16) -> bool;
+}
+
+fn owns_tcp_listener(pid: libc::pid_t, port: u16) -> bool {
+    #[cfg(test)]
+    if let Some(owns) = tests::owns_tcp_listener(pid, port) { return owns; }
+    // SAFETY: the native probe accepts these values by copy and only reads process metadata.
+    unsafe { brindle_owns_tcp_listener(pid, port) }
+}
+
+fn answers_tcp_meta(port: u16, token: &str) -> bool {
+    #[cfg(test)]
+    if let Some(answers) = tests::answers_tcp_meta(port, token) { return answers; }
+    super::answers_meta(port, token)
+}
+
 fn legacy_answers(info: &DaemonInfo, pid: libc::pid_t) -> io::Result<bool> {
+    if info.socket.is_none() {
+        return Ok(info.port.is_some_and(|port| {
+            owns_tcp_listener(pid, port) && answers_tcp_meta(port, &info.token) && owns_tcp_listener(pid, port)
+        }));
+    }
     let mut conn = Conn::open(info)?;
     let Conn::Unix(stream) = &conn else { return Ok(false) };
     let mut peer: libc::pid_t = 0;
@@ -120,9 +144,6 @@ fn legacy_answers(info: &DaemonInfo, pid: libc::pid_t) -> io::Result<bool> {
 }
 
 fn stop_legacy(home: &Path, engine: &Path, info: &DaemonInfo) -> Result<(), String> {
-    #[cfg(test)]
-    if tests::stop_legacy(info) { return Ok(()); }
-
     let pid = libc::pid_t::try_from(info.pid).ok().filter(|&pid| pid > 0).ok_or("invalid previous engine PID")?;
     let Some(birth) = process_birth(pid) else { return Ok(()) };
     let verified = legacy_answers(info, pid).unwrap_or(false)
@@ -134,7 +155,9 @@ fn stop_legacy(home: &Path, engine: &Path, info: &DaemonInfo) -> Result<(), Stri
     if !verified {
         return Err("couldn't verify ownership of the previous engine for shutdown".into());
     }
-    // SAFETY: the authenticated Unix peer, current record and process birth identify this PID.
+    #[cfg(test)]
+    if tests::signal_legacy(info) { return Ok(()); }
+    // SAFETY: the authenticated endpoint, socket ownership, current record and process birth identify this PID.
     if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
@@ -206,11 +229,14 @@ mod tests {
 
     const OLD_PID: u32 = 101;
     const NEW_PID: u32 = 102;
+    const LEGACY_PORT: u16 = 37731;
 
     struct LegacyEngine {
         command: String,
         record: std::path::PathBuf,
         status: Option<u16>,
+        owns_tcp_listener: bool,
+        answers_tcp_meta: bool,
     }
 
     thread_local! {
@@ -239,7 +265,15 @@ mod tests {
         })
     }
 
-    pub(super) fn stop_legacy(info: &DaemonInfo) -> bool {
+    pub(super) fn process_birth(pid: libc::pid_t) -> Option<(u64, u64)> {
+        LEGACY.with(|legacy| {
+            legacy.borrow().as_ref()?;
+            assert_eq!(pid as u32, OLD_PID);
+            Some((1, 0))
+        })
+    }
+
+    pub(super) fn signal_legacy(info: &DaemonInfo) -> bool {
         LEGACY.with(|legacy| {
             let legacy = legacy.borrow();
             let Some(engine) = legacy.as_ref() else { return false };
@@ -247,6 +281,22 @@ mod tests {
             assert_eq!(&parse_info(&published).unwrap(), info);
             fs::remove_file(&engine.record).unwrap();
             true
+        })
+    }
+
+    pub(super) fn owns_tcp_listener(pid: libc::pid_t, port: u16) -> Option<bool> {
+        LEGACY.with(|legacy| {
+            let legacy = legacy.borrow();
+            let engine = legacy.as_ref()?;
+            Some(engine.owns_tcp_listener && (pid as u32, port) == (OLD_PID, LEGACY_PORT))
+        })
+    }
+
+    pub(super) fn answers_tcp_meta(port: u16, token: &str) -> Option<bool> {
+        LEGACY.with(|legacy| {
+            let legacy = legacy.borrow();
+            let engine = legacy.as_ref()?;
+            Some(engine.answers_tcp_meta && (port, token) == (LEGACY_PORT, "old"))
         })
     }
 
@@ -271,6 +321,8 @@ mod tests {
             command: format!("{} -X {} -m brindle daemon", crate::engine::python_command(&home), crate::engine::build_option("00b2")),
             record: path.clone(),
             status: None,
+            owns_tcp_listener: false,
+            answers_tcp_meta: false,
         })));
         let adopt = || ensure_in(&home, Some(&home), false, reuse_running, || panic!("started over a running engine")).unwrap();
         assert_eq!(adopt(), previous);
@@ -295,6 +347,8 @@ mod tests {
         record.as_object_mut().unwrap().remove("install_stamp");
         fs::write(&path, record.to_string()).unwrap();
         assert_eq!(adopt(), DaemonInfo { install_stamp: None, ..previous.clone() });
+        let tcp_record = serde_json::json!({"port": LEGACY_PORT, "pid": OLD_PID, "token": "old"});
+        fs::write(&path, tcp_record.to_string()).unwrap();
         LEGACY.with(|legacy| {
             legacy.borrow_mut().as_mut().unwrap().command = format!(
                 "{} -X {} -m brindle daemon",
@@ -303,12 +357,26 @@ mod tests {
             );
         });
         // The legacy engine has no restart route and keeps running until asked to stop.
-        restart_status(Some(404));
-        let after_legacy = ensure_in(&home, Some(&home), false, reuse_running, || {
+        let replace_legacy = || ensure_in(&home, Some(&home), false, reuse_running, || {
             assert!(!path.exists(), "started over the unstamped engine");
             Ok(replacement.clone())
-        }).unwrap();
-        assert_eq!(after_legacy, replacement);
+        });
+        for (owns, authenticates) in [(false, true), (true, false), (true, true)] {
+            LEGACY.with(|legacy| {
+                let mut legacy = legacy.borrow_mut();
+                let engine = legacy.as_mut().unwrap();
+                engine.owns_tcp_listener = owns;
+                engine.answers_tcp_meta = authenticates;
+            });
+            restart_status(Some(404));
+            let adopted = replace_legacy();
+            if owns && authenticates {
+                assert_eq!(adopted.unwrap(), replacement);
+            } else {
+                assert!(adopted.is_err());
+                assert!(path.exists());
+            }
+        }
 
         for invalid in [
             DaemonInfo { token: previous.token.clone(), ..new.clone() },
