@@ -9,8 +9,20 @@
 
 import { createContext } from "react";
 
+export interface VerifiedWorkerTarget {
+  window: string;
+  server: string | null;
+}
+
 export interface PanesReady {
+  /* Full recovery has ended (workers reconciled too); stays false while workers may still be coming back. */
   ready: boolean;
+  /* All expected root chats resolved with fresh rows, while workers may still be returning. */
+  chatsReady?: boolean;
+  /* Session roots whose full recovery turn (workers included) finished and was confirmed by a fresh snapshot. */
+  workersReady?: string[];
+  /* Individual worker ids mapped to their verified current-daemon target (window + server) while their turn is still open. */
+  freshWorkers?: Record<string, VerifiedWorkerTarget>;
   epoch: number;
   /* How far the engine's recovery has come, while it is under way. */
   recovery?: { done: number; total: number } | null;
@@ -38,9 +50,22 @@ export interface PanesReady {
   recovered?: string[];
 }
 
-/* Whether this session's panes may show: all of them are ready, or this one is back. */
+/* Whether this session's chat may show: full recovery is ready, all expected chats are back, or this root is back. */
 export const panesReadyFor = (panes: PanesReady, root: string | undefined) =>
-  panes.ready || (!!root && !!panes.back?.includes(root));
+  panes.ready || !!panes.chatsReady || (!!root && !!panes.back?.includes(root));
+
+/* Whether this worker pane may leave the returning card: full recovery is done, its session's turn finished
+   and was confirmed fresh, or this worker's own current-daemon target is verified fresh and usable (not paused). */
+export const workersReadyFor = (
+  panes: PanesReady,
+  root: string | undefined,
+  agent?: { id: string; status: string; window?: string | null; tmux_server?: string | null } | null,
+) => {
+  if (panes.ready || (!!root && !!panes.workersReady?.includes(root))) return true;
+  if (panes.unsure || !agent || agent.status === "paused" || !agent.window) return false;
+  const verified = panes.freshWorkers?.[agent.id];
+  return !!verified && verified.window === agent.window && verified.server === (agent.tmux_server ?? null);
+};
 
 export const PanesReadyContext = createContext<PanesReady>({ ready: true, epoch: 0 });
 

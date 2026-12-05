@@ -126,7 +126,9 @@ def test_a_session_is_back_once_its_pane_runs_before_claude_draws_its_prompt(db,
     try:
         assert worker_up.wait(5)
         # The chat runs and its worker is still launching: shown back, though kept on the record.
-        assert not recovery.resuming() and recovery.progress()["pending"] == []
+        progress = recovery.progress()
+        assert (not recovery.resuming() and progress["pending"] == []
+                and progress["roots"] == {"s": "released"} and progress["finished"] == [])
         assert lifecycle._read_resume() == [{"id": "s", "server": here, "tries": 1}]
         assert not flushed.is_set()     # nothing typed before the prompt is up
         drawn.set()
@@ -495,6 +497,9 @@ def test_resume_shared_catalog_coalesces_codex_discovery(db, tmp_path, monkeypat
     monkeypatch.setattr(agents, "load_profile", lambda name, repo_root=None: Profile(
         name, "", "codex", "Base prompt", model="gpt-6-sol",
     ))
+    # A recovery's launches read their profile through the shared preparation, not load_profile.
+    monkeypatch.setattr(agents, "_named_launch_profile", lambda agent, ws, name: agents.load_profile(
+        name, ws.repo_root if ws else None))
     monkeypatch.setattr(guardrails, "effective", lambda p: p)
     monkeypatch.setattr(company_identity, "launch_check", lambda *a, **kw: (None, None, None))
     monkeypatch.setattr(agents, "launch_blockers", lambda *a, **kw: [])

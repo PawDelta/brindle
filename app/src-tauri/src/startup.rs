@@ -7,9 +7,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
-const STEPS: [&str; 10] = [
+const RECORD_VERSION: u32 = 2;
+const STEPS: [&str; 11] = [
     "webview", "engine_swap_started", "engine_swap", "daemon", "meta", "snapshot", "sessions_feed",
-    "shell_painted", "panes_ready", "terminal_attached",
+    "shell_painted", "panes_ready", "recovery_complete", "terminal_attached",
 ];
 
 struct Timing<W> {
@@ -32,7 +33,7 @@ impl<W: Write + Seek> Timing<W> {
     }
 
     fn line(&self) -> String {
-        let mut line = format!("{{\"started_unix_ms\":{},\"elapsed_ms\":{{", self.started);
+        let mut line = format!("{{\"version\":{},\"started_unix_ms\":{},\"elapsed_ms\":{{", RECORD_VERSION, self.started);
         for (i, step) in STEPS.iter().enumerate() {
             if i > 0 { line.push(','); }
             let value = self.steps[i].map(|ms| ms.to_string()).unwrap_or_else(|| "null".into());
@@ -161,7 +162,7 @@ pub fn mark(step: &str) {
 #[tauri::command]
 pub fn app_startup_step(app: tauri::AppHandle, step: String) {
     mark(&step);
-    if step == "panes_ready" { open(&app); }
+    if matches!(step.as_str(), "panes_ready" | "recovery_complete") { open(&app); }
 }
 
 #[tauri::command]
@@ -274,6 +275,8 @@ mod tests {
         timing.persist();
         let size = timing.output.as_ref().unwrap().0.get_ref().len();
         let partial: serde_json::Value = serde_json::from_slice(&timing.output.as_ref().unwrap().0.get_ref()[previous.len()..]).unwrap();
+        assert_eq!(partial["version"], RECORD_VERSION);
+        assert!(partial["elapsed_ms"]["recovery_complete"].is_null());
         assert!(partial["elapsed_ms"]["terminal_attached"].is_null());
         timing.mark("not a milestone: secret");
         for step in STEPS {
