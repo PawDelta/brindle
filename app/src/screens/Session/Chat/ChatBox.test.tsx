@@ -3,7 +3,7 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { DaemonError } from "../../../api/client";
+import { DaemonClient, DaemonError } from "../../../api/client";
 import type { ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO } from "../../../api/schema";
 import { ChatBox, clearChatDrafts } from "./ChatBox";
 
@@ -42,8 +42,8 @@ class ChatServer {
   }
 }
 
-function mount(server = new ChatServer()) {
-  const props = () => ({ client: server, agentId: "a", busy: server.busy, queue: [...server.queue], onChanged: refresh });
+function mount(server = new ChatServer(), activityClient?: DaemonClient) {
+  const props = () => ({ client: server, activityClient, agentId: "a", busy: server.busy, queue: [...server.queue], onChanged: refresh });
   const view = render(<ChatBox {...props()} />);
   function refresh() { view.rerender(<ChatBox {...props()} />); }
   return { server, view };
@@ -52,6 +52,26 @@ const editor = () => screen.getByRole("textbox") as HTMLTextAreaElement;
 const type = (text: string) => fireEvent.change(editor(), { target: { value: text } });
 const send = () => fireEvent.click(screen.getByRole("button", { name: /^send$/i }));
 const paste = (text: string) => fireEvent.paste(editor(), { clipboardData: { getData: () => text, files: [] } });
+
+it.each([false, true])("counts app activity after a supervisor message is accepted (busy: %s)", async (busy) => {
+  const requests: string[] = [];
+  const activityClient = new DaemonClient({
+    baseUrl: "http://daemon.test", token: "test",
+    fetch: async (input) => {
+      requests.push(new URL(String(input)).pathname);
+      return Response.json({ ok: true });
+    },
+  });
+  const server = new ChatServer();
+  server.busy = busy;
+  mount(server, activityClient);
+  type("Check the logs");
+  expect(requests).toEqual([]);
+  send();
+  await waitFor(() => expect(editor().value).toBe(""));
+  expect((busy ? server.queue : server.delivered).map((message) => message.text)).toEqual(["Check the logs"]);
+  expect(requests).toEqual(["/v1/active-ping/send"]);
+});
 
 describe("ChatBox send owner", () => {
   it("send submits a multiline draft once and clears it after success", async () => {

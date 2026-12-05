@@ -232,6 +232,8 @@ def lookup(model: str | None) -> Model | None:
 
 
 _VERSION = re.compile(r"(?<=-)v?(\d{1,4}(?:[.-]\d{1,4})*)(?=-|$)")
+# A successor whose change of model name cannot be inferred from the version number.
+_SUCCESSORS = {"gemini-4-argon": "gemini-4-neon"}
 
 
 def _versioned_line(model: str) -> tuple[tuple[str, str, str], tuple[int, ...]] | None:
@@ -248,9 +250,11 @@ def _versioned_line(model: str) -> tuple[tuple[str, str, str], tuple[int, ...]] 
 
 
 def newer_versions(model: str) -> list[str]:
-    """Known higher versions of an explicit pin in descending version order."""
+    """Known upgrades of an explicit pin, newest first."""
     key, effort = split_effort(model)
-    current = _versioned_line(ALIASES.get(key, key))
+    canonical = ALIASES.get(key, key)
+    successor = _SUCCESSORS.get(canonical)
+    current = _versioned_line(successor or canonical)
     if current is None or not _VERSION.search(key):
         return []
     line, version = current
@@ -259,6 +263,8 @@ def newer_versions(model: str) -> list[str]:
         candidate = _versioned_line(name)
         if candidate is not None and candidate[0] == line and candidate[1] > version:
             newer.append((candidate[1], name))
+    if successor:
+        newer.append((version, successor))
     prefix = _PREFIXES.match(model.strip().lower())
     return [
         (prefix[0] if prefix else "") + name + (f"-{effort}" if effort else "")
