@@ -859,7 +859,7 @@ CREATE TABLE IF NOT EXISTS session_pr_prep (
 CREATE TABLE IF NOT EXISTS inbox_dismissed (
     key TEXT PRIMARY KEY
 );
--- Observed team objections that a local shared plan has yet to handle.
+-- Observed team objections, including before their Library doc is linked to a local plan.
 CREATE TABLE IF NOT EXISTS inbox_team_changes (
     owner TEXT NOT NULL,
     doc_id TEXT NOT NULL,

@@ -344,7 +344,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
 
     from brindle import inbox_team, plan_docs, plans
     from brindle.approval_sources import PERSON_IN_APP
-    from brindle.pro import review_queue
+    from brindle.pro import review_queue, shared_docs
 
     root, markdown, plan_id = inbox_plan
     second = int(time.time()) + 1
@@ -355,7 +355,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     client = SimpleNamespace(call=lambda *args, **kwargs: (200, library))
     monkeypatch.setattr(review_queue, "account", lambda *args: (client, "owner", None))
     with db.tx() as c:
-        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner) VALUES (?, 'doc', 'owner')", (plan_id,))
+        c.execute("INSERT INTO plan_shares (plan_id, owner) VALUES (?, 'owner')", (plan_id,))
 
     def objection(remote_id, rev, created_at=None):
         local_id = plan_docs.comment(db, plan_id, rev, {"kind": "section", "section": "s1"},
@@ -383,9 +383,13 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     during_revision = ("doc", 13)
     unlinked_during_revision = ("doc", 14)
     fresh = ("doc", 11)
-    objection(10, 1)
     feed(old, unlinked, unrelated)
     assert cards() == {old, unlinked, unrelated}
+    claim = shared_docs.link(db, plan_id)
+    shared_docs._linked(db, claim, "doc", remote_rev=1, local_rev=1)
+    feed(old, unlinked, unrelated)
+    assert cards() == {old, unlinked, unrelated}
+    objection(10, 1)
     feed(old, unrelated)
     assert cards() == {old, unrelated}
     clock += 0.1

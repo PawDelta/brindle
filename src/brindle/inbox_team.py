@@ -139,18 +139,12 @@ def poll(db: DB, *, client=None, store=None) -> bool:
             return False
         previous = _seen.get(sub)
         threads = _change_threads(rows)
-        if previous is None or threads != _change_threads(previous):
+        if threads and (previous is None or threads != _change_threads(previous)):
             with db.tx() as c:
-                # Feed omissions do not erase objections already seen before a plan action.
-                c.execute("DELETE FROM inbox_team_changes AS f WHERE f.owner=? AND NOT EXISTS ("
-                          " SELECT 1 FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                          " WHERE s.owner=f.owner AND s.doc_id=f.doc_id AND p.state IN ('open','redirected','writing'))",
-                          (sub,))
+                # A recovered share can be linked after its objections have reached the feed.
                 c.executemany("INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
-                              " SELECT s.owner, s.doc_id, ? FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                              " WHERE s.owner=? AND s.doc_id=? AND p.state IN ('open','redirected','writing')"
-                              " AND NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
-                              ((thread, sub, doc, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
+                              " SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
+                              ((sub, doc, thread, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
         changed = previous != rows
         _seen[sub] = rows
     if changed:
