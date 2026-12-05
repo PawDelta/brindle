@@ -2672,6 +2672,156 @@ def _codex_trust(codex, repo, level):
     codex.write_text(f"model = \"x\"\n\n[projects.'{os.path.realpath(repo)}'] # mine\ntrust_level = \"{level}\"\n")
 
 
+@pytest.mark.parametrize("key_source", [None, pytest.param("session", marks=pytest.mark.variant(
+    "the held worker needs a second consent for its session's API key")), pytest.param(
+    "role", marks=pytest.mark.variant("consent must approve the role's key instead of the model profile's key")),
+    pytest.param("onboarding-profile-removed", marks=pytest.mark.variant(
+        "onboarding acknowledgment survives removal of the worker's profile")),
+    pytest.param("key-profile-removed", marks=pytest.mark.variant(
+        "a stale API-key card lets the queue report the removed profile")),
+    pytest.param("key-provider-changed", marks=pytest.mark.variant(
+        "the old provider's key cannot be approved after a provider change retains it")),
+    pytest.param("key-provider-edited-during-consent", marks=pytest.mark.variant(
+        "provider validation and key resolution must use one profile revision"))])
+def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
+    from brindle import tasks
+
+    _provider_setup(tmp_path, monkeypatch, onboarded=False)
+    db.update_agent("sup", provider="native")
+    racing = None
+    profile, role = "developer", None
+    if key_source == "session":
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
+    if key_source not in (None, "session"):
+        profile = "key-model"
+        profiles = config.user_profiles_dir()
+        profiles.mkdir(parents=True, exist_ok=True)
+        model_key = "sk-ant-model-placeholder-0000000000abcd"
+        model_path = profiles / f"{profile}.md"
+        model_path.write_text(
+            f"---\nextends: developer\nmodel: sonnet\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+    if key_source == "role":
+        role = "key-role"
+        (profiles / f"{role}.md").write_text(
+            f"---\nextends: developer\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
+    monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
+    monkeypatch.setattr(tasks, "task_wait", lambda *a: None)
+    monkeypatch.setattr(tasks, "_wait_in_background", lambda *a: pytest.fail("held task queued for room"))
+    opened = []
+    monkeypatch.setattr(agents, "_open_window", lambda db, agent, *a, **kw: opened.append(agent.id) or "%9")
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.processes, "start", lambda *a, **kw: None)
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
+    task = tasks.enqueue(db, db.get_agent("sup"), world, profile, "Fix the worker", "assign",
+                         isolate=True, branch=None, done_when=None, files=None, depends_on=None, agent=role)
+
+    assert not tasks.start_with_room_now(db, task)
+    pending = db.get_task(task.id)
+    assert pending.state == "pending" and pending.agent_id is None
+    assert tasks.held(db, pending)
+    tasks.wait_for_room(db, task, "machine busy")  # a room check that predates the hold
+    workspace_ids = {ws.id for ws in db.find_workspaces(world.repo_root)}
+    assert not tasks.start_with_room_now(db, pending) and not opened
+    status, rows = _send("GET", "/v1/inbox")
+    assert status == 200
+    [card] = [row for row in rows if (row.get("preflight") or {}).get("id") == "claude.onboarding"]
+    if key_source is None:
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": card})[0] == 409
+        # A dismissal made by an older client must also leave the card actionable.
+        assert _send("POST", "/v1/inbox/x/dismiss", {"item": {**card, "preflight": None}})[0] == 200
+        assert card in _send("GET", "/v1/inbox")[1] and tasks.held(db, pending)
+
+    action = card["preflight"]["action"]
+    if key_source == "onboarding-profile-removed":
+        model_path.unlink()
+    assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+    if key_source in ("key-profile-removed", "key-provider-changed"):
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        if key_source == "key-profile-removed":
+            model_path.unlink()
+        else:
+            model_path.write_text(f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {model_key}\n---\n")
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 409
+        assert not providers.api_key_approved(model_key)
+    if key_source == "key-provider-edited-during-consent":
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        load_profile = agents._load_agent_profile
+        edited = False
+
+        def edit_after_validation(agent, repo_root):
+            nonlocal edited
+            result = load_profile(agent, repo_root)
+            if not edited and agent.profile == profile:
+                edited = True
+                replacement = model_path.with_suffix(".new")
+                replacement.write_text(
+                    f"---\nextends: developer\nprovider: codex\nenv.ANTHROPIC_API_KEY: {SECRET}\n---\n")
+                replacement.replace(model_path)
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(agents, "_load_agent_profile", edit_after_validation)
+            assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert edited and providers.api_key_approved(model_key) and not providers.api_key_approved(SECRET)
+    if key_source == "role":
+        assert tasks.held(db, db.get_task(task.id)) and not opened
+        [action] = [row["preflight"]["action"] for row in _send("GET", "/v1/inbox")[1]
+                    if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        assert _send(action["method"], action["path"], {**action["body"], "accept": True})[0] == 200
+        assert providers.api_key_approved(SECRET) and not providers.api_key_approved(model_key)
+    if key_source == "session":
+        pending = db.get_task(task.id)
+        assert pending.state == "pending" and tasks.held(db, pending) and not opened
+        status, rows = _send("GET", "/v1/inbox")
+        assert status == 200 and SECRET not in json.dumps(rows)
+        [consent] = [row["preflight"] for row in rows if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        action = consent["action"]
+        body = {**action["body"], "accept": True}
+        assert body["session"] == "sup" and body["profile"] == task.profile and body["repo"] == world.repo_root
+        assert _send(action["method"], action["path"], {**body, "key": "0" * 16})[0] == 409
+        assert not opened and not providers.api_key_approved(SECRET)
+        rotated = "sk-ant-rotated-placeholder-0000000000abcd"
+        db.set_session_credential("sup", "ANTHROPIC_API_KEY", rotated)
+        assert _send(action["method"], action["path"], body)[0] == 409
+        assert not opened and not providers.api_key_approved(rotated)
+        [current] = [row["preflight"]["action"]["body"] for row in _send("GET", "/v1/inbox")[1]
+                     if (row.get("preflight") or {}).get("id") == "claude.api_key"]
+        racing = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Another worker", "assign",
+                               isolate=False, branch=None, done_when=None, files=None, depends_on=None)
+        launch_blockers = agents.launch_blockers
+
+        def approve_during_preflight(agent, ws, *args, **kwargs):
+            blockers = launch_blockers(agent, ws, *args, **kwargs)
+            if ws.id == world.id and any(item.id == "claude.api_key" for item in blockers):
+                # Confirm the first worker's card after the second checked the
+                # key and before it has saved its own hold.
+                assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+            return blockers
+
+        monkeypatch.setattr(agents, "launch_blockers", approve_during_preflight)
+        assert not tasks.start_with_room_now(db, racing)
+        assert db.get_task(racing.id).state == "pending"
+        assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
+    started = db.get_task(task.id)
+    if key_source in ("onboarding-profile-removed", "key-profile-removed"):
+        assert providers.claude_onboarded()
+        assert started.state == "cancelled" and not opened
+    else:
+        assert started.state == "started" and opened == [started.agent_id]
+    if key_source in ("key-provider-changed", "key-provider-edited-during-consent"):
+        assert db.get_agent(started.agent_id).provider == "codex"
+    if racing:
+        assert tasks.start_with_room(db) == 1
+        second = db.get_task(racing.id)
+        assert second.state == "started" and opened == [started.agent_id, second.agent_id]
+    assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids
+    assert not any(row.get("preflight") for row in _send("GET", "/v1/inbox")[1])
+
+
 @pytest.mark.parametrize("how,provider,setup,blocked", [
     # (A start signed out, or with nothing to answer: test_a_new_session_runs_on_a_usable_cli_or_starts_nothing.)
     pytest.param("/v1/sessions", "codex", "untrusted", ["trust"], marks=pytest.mark.variant("app launch cannot auto-trust Codex")),

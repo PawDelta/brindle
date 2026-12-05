@@ -7,7 +7,8 @@ Three sources, each read from what brindle already keeps:
   lead models the Models.dev catalog lists for that maker, each one only
   where native/catalog.py resolves it to an endpoint, as the launcher will:
   the models brindle knows (model_catalog, the newest of each line) and
-  brindle's own key-billed picks (worker_models);
+  brindle's own key-billed picks (worker_models), or the provider's catalog
+  models that support tools when there are no such picks;
 - the person's native profiles (a cloud account, a custom endpoint): where
   the runner accepts the profile, its key is at hand and, for Bedrock or
   Vertex, a credential the native loop signs with is good;
@@ -30,15 +31,8 @@ from dataclasses import asdict, dataclass, replace
 from typing import Callable
 
 from brindle import keystore, model_availability, model_catalog, model_names, profiles
-from brindle.native import route
+from brindle.native import catalog, route
 
-# A maker's API key: its variables, what pays, and its Models.dev provider.
-KEYS: tuple[tuple[tuple[str, ...], str, str], ...] = (
-    (("ANTHROPIC_API_KEY",), "Anthropic key", "anthropic"),
-    (("OPENAI_API_KEY",), "OpenAI key", "openai"),
-    (("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"), "Gemini key", "google"),
-    (("OPENROUTER_API_KEY",), "OpenRouter key", "openrouter"),
-)
 CLOUD = {"bedrock": "Bedrock", "vertex": "Vertex", "azure": "Azure"}
 LOCAL_LOOK = 1.0    # seconds to wait on a local model server's list: New session waits on it
 
@@ -78,9 +72,9 @@ def _maker_models(maker: str, data: dict) -> list[str]:
     """The lead models Models.dev lists for ``maker`` that the launcher can
     resolve: the models brindle knows (model_catalog, newest of each line
     among those that resolve, in its order), then brindle's own key-billed
-    picks (worker_models, such as OpenRouter's Qwen3 Coder)."""
+    picks (worker_models, such as OpenRouter's Qwen3 Coder). When there are no
+    curated picks, offer resolvable models that aren't marked as tool-less."""
     from brindle import worker_models
-    from brindle.native import catalog
 
     provider = data.get(maker)
     listed = provider.get("models") if isinstance(provider, dict) else None
@@ -108,7 +102,8 @@ def _maker_models(maker: str, data: dict) -> list[str]:
     for pick in worker_models.CATALOG:
         if pick.how == worker_models.KEY and pick.model in listed and pick.model not in out and runs(pick.model):
             out.append(pick.model)
-    return out
+    return out or [mid for mid, model in listed.items()
+                   if isinstance(model, dict) and model.get("tool_call") is not False and runs(mid)]
 
 
 def _bedrock_ready() -> bool:
@@ -183,8 +178,6 @@ def lead_models(repo_root: str | None, *, catalog_data: dict | None = None,
     """The "In brindle" rows for a new session in ``repo_root``, keys first,
     then profiles; one row per model and payer. ``catalog_data``: the
     Models.dev catalog (default: native/catalog.load())."""
-    from brindle.native import catalog
-
     rows: list[Lead] = []
     seen: set[tuple[str, str]] = set()
 
@@ -193,16 +186,17 @@ def lead_models(repo_root: str | None, *, catalog_data: dict | None = None,
             seen.add((lead.label, lead.pays))
             rows.append(lead)
 
-    with keystore.reading():
-        makers = [(pays, maker) for names, pays, maker in KEYS if any(_has_key(n) for n in names)]
+    with keystore.reading(), keystore.listed_reads():
+        makers = [(maker, provider.name) for maker, provider in catalog.KEY_PROVIDERS.items()
+                  if any(_has_key(name) for name in provider.key_envs)]
         if makers and catalog_data is None:
             try:
                 catalog_data = catalog.load()
             except catalog.CatalogError:
                 catalog_data = {}
-        for pays, maker in makers:
+        for maker, name in makers:
             for m in _maker_models(maker, catalog_data or {}):
-                add(Lead(f"{maker}/{m}", model_names.model_name(m, "native").display, pays))
+                add(Lead(f"{maker}/{m}", model_names.model_name(m, "native").display, f"{name} key"))
         try:
             every = profiles.list_profiles(repo_root)
         except Exception:  # noqa: BLE001 - a broken profile library must not hide the keys' models

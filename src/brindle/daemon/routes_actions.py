@@ -3426,20 +3426,62 @@ def provider_trust(db: DB, params: dict, body: Body) -> Any:
     return {"provider": params["provider"], "repo": repo, "trusted": True}
 
 
+def _resume_worker_consents(db: DB, item: str, key: str | None,
+                            *, task_id: str | None = None, stale_launch: dict[str, str | None] | None = None) -> None:
+    from brindle import tasks
+
+    task_ids = tasks.release_worker_consents(db, item, key, task_id=task_id, stale_launch=stale_launch)
+    if not task_ids:
+        return
+    bus.publish(db, "inbox.changed")
+
+    def start_workers() -> None:
+        own = DB(db.path)
+        try:
+            for task_id in task_ids:
+                task = own.get_task(task_id)
+                if task is not None and task.state == "pending":
+                    tasks.start_with_room_now(own, task)
+        finally:
+            own.conn.close()
+
+    _spawn(start_workers)
+
+
 def provider_consent(db: DB, params: dict, body: Body) -> Any:
     """The person accepted a preflight ``consent`` item (``id``) in the app:
     brindle records it as the CLI does. Only this route, on the person's own
     confirmation, ever records one."""
+    from brindle import provider_homes, tasks
+
     if _get(body, "accept", bool) is not True:
         raise ServiceError("invalid", "accept must be true: only the person's confirmation records a consent")
     item, repo, profile = _get(body, "id", required=True), _get(body, "repo"), _get(body, "profile")
-    env = None
-    if repo and profile:    # the launch it was asked for (the item's action names it): the same identity
-        env = agents.consent_identity(db, repo, profile, params["provider"], _get(body, "session"))
+    key, session = _get(body, "key"), _get(body, "session")
+    provider, task_id = params["provider"], _get(body, "task_id")
     try:
-        preflight.record_consent(params["provider"], item, env, _get(body, "key"))
+        if task_id is not None:
+            rows = tasks.worker_consents(db, task_id=task_id)
+            consent = json.loads(rows[0]["item"]) if rows else None
+            task = db.get_task(task_id) if consent else None
+            ws = db.get_workspace(task.caller_ws_id) if task else None
+            if (ws is None or consent["provider"] != provider or consent["id"] != item
+                    or consent["action"]["body"].get("key") != key):
+                raise ServiceError("conflict", "This worker consent has changed. Check the Inbox again.", 409)
+            if item == preflight.CLAUDE_ONBOARDING:
+                with provider_homes.using(provider, provider_homes.decide(provider)):
+                    preflight.record_consent(provider, item, None, key)
+            else:
+                with tasks.worker_consent_environment(db, task, ws, consent) as env:
+                    preflight.record_consent(provider, item, env, key)
+        else:
+            env = agents.consent_identity(db, repo, profile, provider, session) if repo and profile else None
+            preflight.record_consent(provider, item, env, key)
     except preflight.StaleConsent as e:
+        stale_launch = None if task_id is not None else {"repo": repo, "profile": profile, "session": session}
+        _resume_worker_consents(db, item, key, task_id=task_id, stale_launch=stale_launch)
         raise ServiceError("conflict", str(e), 409) from None
+    _resume_worker_consents(db, item, key if item == preflight.CLAUDE_API_KEY else None)
     return {"provider": params["provider"], "id": item, "recorded": True}
 
 
