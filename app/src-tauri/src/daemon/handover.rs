@@ -199,6 +199,7 @@ fn replace_with(
                 // Cleanup removes this record after closing the old sockets and pausing sessions.
                 crate::startup::mark("engine_swap_old_record_removed");
                 crate::startup::mark("engine_swap");
+                crate::startup::mark("replacement_start_entered");
                 let new = start()?;
                 if new.token != previous.token && new.install_stamp == Some(expected) { return Ok(new); }
                 return Err("the replacement engine does not match this app's install".into());

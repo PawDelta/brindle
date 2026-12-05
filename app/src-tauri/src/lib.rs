@@ -267,16 +267,18 @@ pub fn run() {
     {
         let args: Vec<String> = std::env::args().collect();
         let open = |mut open: std::process::Command| i32::from(!open.status().is_ok_and(|status| status.success()));
-        if let Some(code) = instance::start(&args, instance::wait_for_exit, open, run_app) {
+        if let Some(code) = instance::start(&args, instance::wait_for_relaunch, open, || {
+            run_app(instance::relaunch_wait_ms(&args));
+        }) {
             std::process::exit(code);
         }
     }
     #[cfg(not(target_os = "macos"))]
-    run_app();
+    run_app(None);
 }
 
-fn run_app() {
-    startup::begin();
+fn run_app(relaunch_wait_ms: Option<u64>) {
+    startup::begin(relaunch_wait_ms);
     #[cfg(unix)]
     raise_open_files();
     match std::env::args().nth(1).as_deref() {

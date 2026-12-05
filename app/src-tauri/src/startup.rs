@@ -15,7 +15,9 @@ const STEPS: &[&str] = &[
     "engine_swap_started", "engine_swap_restart_started", "engine_swap_restart_finished",
     "engine_swap_old_record_removed", "engine_swap_replacement_published", "engine_swap_replacement_connected",
     "engine_swap", "daemon_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
-    "daemon_start_listener_ready", "daemon", "meta", "snapshot", "sessions_feed",
+    "daemon_start_listener_ready", "replacement_start_entered", "replacement_start_in_entered",
+    "replacement_start_child_acquired", "replacement_start_listener_ready",
+    "daemon", "meta", "snapshot", "sessions_feed",
     "shell_painted", "panes_ready", "recovery_complete", "terminal_attached",
 ];
 
@@ -24,6 +26,7 @@ struct Timing<W> {
     started: u128,
     steps: [Option<u128>; STEPS.len()],
     webview_inline_to_module_ms: Option<u64>,
+    relaunch_wait_ms: Option<u64>,
     output: Option<(W, u64)>,
     opening_marker: Option<PathBuf>,
 }
@@ -35,6 +38,7 @@ impl<W: Write + Seek> Timing<W> {
             started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             steps: [None; STEPS.len()],
             webview_inline_to_module_ms: None,
+            relaunch_wait_ms: None,
             output: None,
             opening_marker: None,
         }
@@ -48,10 +52,11 @@ impl<W: Write + Seek> Timing<W> {
             // u128 has at most 39 digits: the record never changes length.
             line.push_str(&format!("\"{step}\":{value:>39}"));
         }
-        // The page's clock has its own origin. Keep its duration outside the
-        // native elapsed marks, with the same fixed width for in-place updates.
+        // The webview and relaunch helper have their own clocks, so their
+        // durations sit outside the app's elapsed marks.
         let boot = self.webview_inline_to_module_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "null".into());
-        line.push_str(&format!("}},\"webview_inline_to_module_ms\":{boot:>39}}}\n"));
+        let wait = self.relaunch_wait_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "null".into());
+        line.push_str(&format!("}},\"webview_inline_to_module_ms\":{boot:>39},\"relaunch_wait_ms\":{wait:>39}}}\n"));
         line
     }
 
@@ -71,10 +76,24 @@ impl<W: Write + Seek> Timing<W> {
     }
 
     fn mark_at(&mut self, step: &str, elapsed_ms: u128, inline_to_module_ms: Option<f64>) {
+        let daemon_start = step.starts_with("daemon_start_");
+        let step = if daemon_start && self.has_mark("engine_swap_old_record_removed") {
+            // An initial start may have adopted the old child and entered
+            // handover. Preserve those timestamps and track the new child.
+            match step {
+                "daemon_start_entered" => "replacement_start_entered",
+                "daemon_start_in_entered" => "replacement_start_in_entered",
+                "daemon_start_child_acquired" => "replacement_start_child_acquired",
+                "daemon_start_listener_ready" => "replacement_start_listener_ready",
+                _ => return,
+            }
+        } else {
+            step
+        };
         let Some(index) = STEPS.iter().position(|known| *known == step) else { return };
         if self.steps[index].is_some() { return; }
-        if (step.starts_with("engine_swap") || step.starts_with("daemon_start_"))
-            && STEPS.iter().zip(self.steps).any(|(name, mark)| *name == "daemon" && mark.is_some())
+        if (step.starts_with("engine_swap") || daemon_start || step.starts_with("replacement_start_"))
+            && self.has_mark("daemon")
         {
             return;
         }
@@ -91,13 +110,17 @@ impl<W: Write + Seek> Timing<W> {
         }
         self.persist();
     }
+
+    fn has_mark(&self, step: &str) -> bool {
+        STEPS.iter().zip(&self.steps).any(|(name, mark)| *name == step && mark.is_some())
+    }
 }
 
 static TIMING: OnceLock<Mutex<Timing<File>>> = OnceLock::new();
 static AUTHORIZING: OnceLock<()> = OnceLock::new();
 
-pub fn begin() {
-    let _ = TIMING.set(Mutex::new(Timing::new()));
+pub fn begin(relaunch_wait_ms: Option<u64>) {
+    let _ = TIMING.set(Mutex::new(Timing { relaunch_wait_ms, ..Timing::new() }));
 }
 
 pub fn hold_room(home: &Path) {
@@ -231,7 +254,7 @@ mod tests {
     #[test]
     fn deadline_during_recovery_keeps_startup_authorization_pending() {
         let dir = std::env::current_dir().unwrap().join(format!("target/startup-deadline-{}", std::process::id()));
-        let mut timing = Timing::<File>::new();
+        let mut timing = Timing::<File> { relaunch_wait_ms: Some(137), ..Timing::new() };
         timing.mark("panes_ready", None); // the launch page's deadline settles while the engine is still resuming
         let resuming = std::cell::Cell::new(true);
         let observations = std::cell::Cell::new(0);
@@ -253,6 +276,7 @@ mod tests {
         drop(timing);
         let record: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("app-startup.log")).unwrap()).unwrap();
         assert!(record["elapsed_ms"]["panes_ready"].is_number());
+        assert_eq!(record["relaunch_wait_ms"], 137);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -306,9 +330,9 @@ mod tests {
             "engine_swap", "daemon",
         ];
         let removed = [
-            "engine_swap_old_record_removed", "engine_swap", "daemon_start_entered",
-            "daemon_start_in_entered", "daemon_start_child_acquired",
-            "daemon_start_listener_ready", "daemon",
+            "engine_swap_old_record_removed", "engine_swap", "replacement_start_entered",
+            "replacement_start_in_entered", "replacement_start_child_acquired",
+            "replacement_start_listener_ready", "daemon",
         ];
         for (handover, other_path) in [
             (published.as_slice(), removed.as_slice()),
@@ -336,6 +360,27 @@ mod tests {
                 assert!(record["elapsed_ms"].get(step).unwrap().is_null());
             }
         }
+
+        // start_in can adopt the old child and enter handover from inside its
+        // readiness loop. The second start belongs to the replacement.
+        let mut timing = Timing::<Cursor<Vec<u8>>>::new();
+        for (i, step) in [
+            "daemon_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
+            "engine_swap_started", "engine_swap_old_record_removed", "engine_swap",
+            "replacement_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
+            "daemon_start_listener_ready", "daemon",
+        ].into_iter().enumerate() {
+            timing.mark_at(step, (i + 1) as u128, None);
+        }
+        let record: serde_json::Value = serde_json::from_str(&timing.line()).unwrap();
+        let elapsed = &record["elapsed_ms"];
+        assert_eq!(elapsed["daemon_start_child_acquired"], 3);
+        assert_eq!(elapsed["engine_swap_old_record_removed"], 5);
+        assert_eq!(elapsed["replacement_start_entered"], 7);
+        assert_eq!(elapsed["replacement_start_in_entered"], 8);
+        assert_eq!(elapsed["replacement_start_child_acquired"], 9);
+        assert_eq!(elapsed["replacement_start_listener_ready"], 10);
+        assert!(elapsed["daemon_start_listener_ready"].is_null());
     }
 
     #[test]
@@ -350,7 +395,11 @@ mod tests {
         assert!(partial["elapsed_ms"]["recovery_complete"].is_null());
         assert!(partial["elapsed_ms"]["terminal_attached"].is_null());
         timing.mark("not a milestone: secret", None);
-        for &step in STEPS {
+        // Exercise the initial start marks before record removal routes them
+        // to the replacement marks.
+        let (initial_start, other_steps): (Vec<_>, Vec<_>) = STEPS.iter().copied()
+            .partition(|step| step.starts_with("daemon_start_"));
+        for step in initial_start.into_iter().chain(other_steps) {
             timing.mark(step, (step == "webview").then_some(25.0));
             let first = timing.steps;
             timing.mark(step, None);
