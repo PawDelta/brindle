@@ -518,9 +518,13 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
       else write();
     };
     // xterm marks keys and composition here immediately before onData. Its public onData also carries replies.
-    const { coreService } = (term as unknown as { _core: { coreService: { onUserInput(listener: () => void): IDisposable } } })._core;
+    const coreService = (term as unknown as {
+      _core?: { coreService?: { onUserInput?(listener: () => void): IDisposable } };
+    })._core?.coreService;
     let userInput = false;
-    const inputSource = coreService.onUserInput(() => { userInput = true; });
+    const inputSource = typeof coreService?.onUserInput === "function"
+      ? coreService.onUserInput(() => { userInput = true; })
+      : undefined;
     let wheelEvent: WheelEvent | undefined;
     term.attachCustomWheelEventHandler((event) => {
       wheelEvent = event;
@@ -943,7 +947,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
       window.removeEventListener("mouseup", letGo);
       observer?.disconnect();
       parsed.dispose();
-      inputSource.dispose();
+      inputSource?.dispose();
       typed.dispose();
       completedKey.dispose();
       binary.dispose();

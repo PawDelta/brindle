@@ -33,12 +33,20 @@ vi.mock("../api/debug", () => ({ logDebug: (...args: unknown[]) => void logs.pus
 
 /* The real xterm.js, recorded to read its buffer (as Terminal.test.tsx). */
 const xterms = vi.hoisted(() => [] as import("@xterm/xterm").Terminal[]);
+const xtermApi = vi.hoisted(() => ({ userInput: true }));
 vi.mock("@xterm/xterm", async (original) => {
   const real = await original<typeof import("@xterm/xterm")>();
   class Recorded extends real.Terminal {
     constructor(...args: ConstructorParameters<typeof real.Terminal>) {
       super(...args);
       xterms.push(this);
+    }
+    override open(parent: HTMLElement) {
+      super.open(parent);
+      if (!xtermApi.userInput) {
+        const term = this as unknown as { _core: { coreService: { onUserInput?: unknown } } };
+        term._core.coreService.onUserInput = undefined;
+      }
     }
   }
   return { ...real, Terminal: Recorded };
@@ -53,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   native.enabled = false;
   cleanup();
+  xtermApi.userInput = true;
   xterms.length = 0;
   logs.length = 0;
   vi.unstubAllGlobals();
@@ -82,7 +91,8 @@ const dropped = (x: number, y: number, ...paths: string[]) => ({ type: "drop", x
 
 const parsed = (term: import("@xterm/xterm").Terminal) => act(() => new Promise<void>((r) => term.write("", r)));
 
-it("asks for a daily ping on an arrow key but still forwards wheel input and terminal replies", async () => {
+it.each([true, false])("forwards terminal input with xterm's user input event available: %s", async (userInput) => {
+  xtermApi.userInput = userInput;
   const requests: string[] = [];
   const client = new DaemonClient({
     baseUrl: "http://daemon.test",
@@ -109,7 +119,7 @@ it("asks for a daily ping on an arrow key but still forwards wheel input and ter
 
   act(() => void term.textarea!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", keyCode: 38, bubbles: true, cancelable: true })));
   expect(written).toEqual(["\x1b[1;1R", "\x1b[A", "\x1b[A"]);
-  expect(requests).toEqual(["/v1/active-ping/send"]);
+  expect(requests).toEqual(userInput ? ["/v1/active-ping/send"] : []);
 });
 
 it("hears the webview's own file drops at the pointer as they land, their bytes read on asking, and ignores drags of anything else", async () => {

@@ -24,6 +24,7 @@ import time
 import urllib.parse
 import urllib.request
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -2539,6 +2540,45 @@ def _due(state: dict, today: str, surface: str = "cli") -> bool:
 
 
 _SUPERVISOR_PROMPT = "active-ping-supervisor-prompt"
+_APP_SESSION = "active-ping-app-session"
+_app_launch = ContextVar("active_ping_app_launch", default=False)
+
+
+@contextmanager
+def app_session_launch():
+    """Identify a desktop start before its CLI can submit the positional prompt."""
+    token = _app_launch.set(True)
+    try:
+        yield
+    finally:
+        _app_launch.reset(token)
+
+
+def mark_app_session(conn, agent) -> None:
+    """Record the launch source in the transaction that creates the agent."""
+    if (_app_launch.get() and agent.provider == "claude" and agent.profile == "supervisor"
+            and agent.mode == "interactive" and agent.parent_id is None and not agent.headless):
+        conn.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
+                     (agent.id, _APP_SESSION, "1"))
+
+
+def _app_terminal_input(agent) -> bool:
+    """For CLI-started sessions, check which client last used the pane."""
+    from brindle import tmux
+
+    pane = os.environ.get("TMUX_PANE") or agent.tmux_window
+    if not pane.startswith("%"):
+        return False
+    clients = tmux._tmux("list-clients", "-F", "#{pane_id}\t#{session_name}\t#{client_activity}",
+                         check=False, server=agent.tmux_server)
+    if clients.returncode != 0:
+        return False
+    rows = (line.split("\t") for line in clients.stdout.splitlines())
+    # When tmux reports the same second for both clients, prefer the app.
+    _, app = max(((int(row[2]), row[1].startswith(tmux.VIEW_PREFIX))
+                  for row in rows if len(row) == 3 and row[0] == pane and row[2].isdigit()),
+                 default=(0, False))
+    return app
 
 
 @dataclass(frozen=True)
@@ -2557,6 +2597,8 @@ def note_supervisor_prompt(db, agent) -> None:
         today = _today()
         state = config._read_json(_state_path())
         if not (_due(state, today) and consented(state) and config.active_ping_setting()) or state.get(ENV_OPT_OUT):
+            return
+        if db.mark(agent.id, _APP_SESSION) or _app_terminal_input(agent):
             return
         if db.mark(agent.id, _SUPERVISOR_PROMPT) != today:
             db.set_mark(agent.id, _SUPERVISOR_PROMPT, today)
@@ -2606,16 +2648,25 @@ def _daemon_listening() -> bool:
 def sweep_supervisor_prompts(db) -> None:
     """Schedule the CLI day's ping on the daemon's existing maintenance pass."""
     try:
-        day = date.today()
-        today, yesterday = day.isoformat(), (day - _dt.timedelta(days=1)).isoformat()
+        now = _dt.datetime.fromtimestamp(_now())
+        day = now.date()
+        today = day.isoformat()
+        # Allow the CLI delay and one maintenance pass for prompts across midnight.
+        midnight = _dt.datetime.combine(day, _dt.time.min)
+        oldest = ((day - _dt.timedelta(days=1)).isoformat()
+                  if (now - midnight).total_seconds() <= max(CLI_DELAY) + 60 else today)
+        rows = db.marks_of_kind(_SUPERVISOR_PROMPT)
+        if any(row["value"] < oldest for row in rows):
+            with db.tx() as conn:
+                conn.execute("DELETE FROM agent_marks WHERE kind=? AND value<?", (_SUPERVISOR_PROMPT, oldest))
         state = config._read_json(_state_path())
         if not _due(state, today):
             return
         repos = set()
         latest = ""
-        for row in db.marks_of_kind(_SUPERVISOR_PROMPT):
+        for row in rows:
             recorded = row["value"]
-            if recorded in (today, yesterday) and _due(state, recorded) and (agent := db.get_agent(row["agent_id"])):
+            if recorded in (oldest, today) and _due(state, recorded) and (agent := db.get_agent(row["agent_id"])):
                 if workspace := db.get_workspace(agent.workspace_id):
                     repos.add(workspace.path)
                     latest = max(latest, recorded)
@@ -3587,14 +3638,15 @@ def _send_funnel_steps() -> None:
 
 def _main(args: list[str]) -> None:
     owned = int(args[0]) if args and args[0].isdigit() else None
-    if owned is not None and len(args) == 3 and args[1] == "--prompt-day":
+    count_activity = "--privacy-only" not in args
+    if count_activity and owned is not None and len(args) == 3 and args[1] == "--prompt-day":
         try:
             if not _daemon_listening():
                 _send_prompt_later(_PromptActivity(args[2]))
         finally:
             os.close(owned)
         return
-    send_pending(owned, count_activity="--privacy-only" not in args[1:])
+    send_pending(owned, count_activity=count_activity)
 
 
 if __name__ == "__main__":
