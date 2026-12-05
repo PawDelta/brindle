@@ -70,9 +70,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal as XTerm, type ITheme } from "@xterm/xterm";
+import { Terminal as XTerm, type IDisposable, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useContext, useEffect, useRef, useState } from "react";
+import { sendActivePingOnUse } from "../api/activePing";
+import type { DaemonClient } from "../api/client";
 import { logDebug } from "../api/debug";
 import { clipboardAttachments, listenForDrops, type Attachment } from "../api/attachments";
 import { startupStep } from "../api/startup";
@@ -152,6 +154,8 @@ export function loadRenderer(term: XTerm, onChange?: (r: Renderer) => void, retr
 export interface PtyTerminalProps {
   at: PtyViewTarget;
   open: PtyViewOpener;
+  /* Session panes report activity when the person types into them. */
+  activityClient?: DaemonClient | null;
   /* Where what tmux copies goes (the app's clipboard): settled once the clipboard holds it, failed where it couldn't
      be written. */
   copy?(text: string): Promise<void>;
@@ -273,7 +277,9 @@ export function linkOpener(openUrl: () => OpenUrl, mac: boolean, openVisual?: ()
   };
 }
 
-export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+export function PtyTerminal({ at, open, activityClient, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+  const activity = useRef(activityClient);
+  activity.current = activityClient;
   const attachedNow = useRef(onAttached);
   attachedNow.current = onAttached;
   const footFrom = useRef(cropFrom);
@@ -502,8 +508,32 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
         .catch(() => {})
         .finally(() => void waiting--);
     };
-    const send = (data: string) => (waiting ? queued(() => void (gone || pty.write(data))) : pty.write(data));
-    const typed = term.onData(send);
+    const send = (data: string, typing = false) => {
+      const write = () => {
+        if (gone) return;
+        pty.write(data);
+        if (typing && !ended && activity.current) void sendActivePingOnUse(activity.current);
+      };
+      if (waiting) queued(write);
+      else write();
+    };
+    // xterm marks keys and composition here immediately before onData. Its public onData also carries replies.
+    const { coreService } = (term as unknown as { _core: { coreService: { onUserInput(listener: () => void): IDisposable } } })._core;
+    let userInput = false;
+    const inputSource = coreService.onUserInput(() => { userInput = true; });
+    let wheelEvent: WheelEvent | undefined;
+    term.attachCustomWheelEventHandler((event) => {
+      wheelEvent = event;
+      return true;
+    });
+    const typed = term.onData((data) => {
+      // In the alternate buffer, xterm can emit arrow sequences during wheel dispatch.
+      // SGR mouse reports also carry the user-input marker. Legacy reports use onBinary.
+      const fromWheel = wheelEvent !== undefined && wheelEvent.eventPhase !== Event.NONE;
+      const typing = userInput && !fromWheel && !data.startsWith("\x1b[<");
+      userInput = false;
+      send(data, typing);
+    });
     // onData includes protocol replies, which cannot complete a dead key.
     // Retain it across keyup until xterm handles a key or input completes.
     let deadKey = false;
@@ -533,7 +563,7 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       away(e.data);
     };
     el.addEventListener("input", inserted, true);
-    const binary = term.onBinary(send);
+    const binary = term.onBinary((data) => send(data));
     // The wheel's reports as a native terminal sends them (terminalScroll.ts), not xterm.js's one an event.
     const wheel = scrollByWheel(term, send);
     const resized = term.onResize(({ cols, rows }) => {
@@ -913,6 +943,7 @@ export function PtyTerminal({ at, open, copy, paste, attachments, openUrl, onVie
       window.removeEventListener("mouseup", letGo);
       observer?.disconnect();
       parsed.dispose();
+      inputSource.dispose();
       typed.dispose();
       completedKey.dispose();
       binary.dispose();
