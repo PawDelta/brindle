@@ -1,6 +1,7 @@
 """Diagnostics for local models, the daemon, and first-run setup."""
 
 import json
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -148,11 +149,12 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
             if not git_usable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="unusable Git")
             return SimpleNamespace(returncode=0, stdout="git version 2.50.0", stderr="")
-        empty = b"" if kwargs.get("text") is False else ""     # git is read as bytes on Windows (git.run_env)
+        # git is read as bytes on Windows, and its result rebuilt from the process's own (git.run_env).
+        empty = b"" if kwargs.get("text") is False else ""
         if args[:2] == ["git", "rev-parse"]:
-            return SimpleNamespace(returncode=128, stdout=empty, stderr=empty or "not a git repository")
+            return subprocess.CompletedProcess(args, 128, empty, empty or "not a git repository")
         if args[:3] == ["git", "config", "--get-regexp"]:
-            return SimpleNamespace(returncode=1, stdout=empty, stderr=empty)
+            return subprocess.CompletedProcess(args, 1, empty, empty)
         pytest.fail(f"unexpected git read: {args}")
 
     monkeypatch.setattr(doctor.spawn, "read", read)
