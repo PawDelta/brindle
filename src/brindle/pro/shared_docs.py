@@ -106,6 +106,8 @@ REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy
 STATUSES = ("open", "resolved", "accepted", "rejected")
 REVIEWER_GRANT = {"can_suggest": True, "can_comment": True}   # a reviewer must be able to answer
 SENDING = "sending"          # plan_share_threads.status of a write sent, its answer not yet back (remote_id: -local)
+# plan_share_threads.status of a refused write, and the outbox code it shows as (author_delivery).
+REFUSED_CODES = {"refused_access": "forbidden", "refused_stale": "stale", "refused_firewall": ad.FIREWALL}
 # What the person's change to a thread is called in the Library. Not an accept:
 # that is sent only on the text it was made on (_send_revisions), or, on a
 # live draft, as DRAFT_ACCEPT, whose text went with the draft's updates.
@@ -560,7 +562,7 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
         with db.tx() as c:
             c.execute("DELETE FROM plan_shares WHERE plan_id=? AND doc_id IS NULL", (p["id"],))
     # A Refused (still a RuntimeError) so a share in the background can tell a refusal from no answer.
-    raise ad.Refused.from_response(status, made, body)
+    raise ad.Refused.from_response(status, made)
 
 
 def _file_in_repo(doc_id: str, folder: dict | None, client, store) -> None:
@@ -1205,18 +1207,21 @@ def author_delivery(db: DB, plan_id: str) -> list[dict]:
     for row in db.conn.execute(
             "SELECT t.id,t.kind,t.parent_id,s.status,s.remote_id FROM plan_share_threads s "
             "JOIN plan_threads t ON t.id=s.local_id WHERE s.plan_id=? AND t.author=? AND "
-            "(s.delivered_at>? OR s.status IN ('sending','refused_access','refused_stale'))",
+            "(s.delivered_at>? OR s.status IN ('sending','refused_access','refused_stale','refused_firewall'))",
             (plan_id, plan_docs.PERSON, now - 3)):
         state, code = "sent", None
         if row["status"] == SENDING:
             state = "sending" if sending else "waiting"
         elif row["status"].startswith("refused_"):
-            state, code = "refused", "forbidden" if row["status"] == "refused_access" else "stale"
+            state, code = "refused", REFUSED_CODES[row["status"]]
         items[row["id"]] = (row, state, code)
-    return [{"client_id": f"local-{i}", "state": state, "code": code,
-             "tail": "/suggestions" if row["kind"] == "suggestion" else "/comments",
-             "body": {"thread_item": i, **({"parent": row["parent_id"]} if row["parent_id"] is not None else {})}}
-            for i, (row, state, code) in items.items()]
+    revision = [{"client_id": f"rev-{share['firewall_rev']}", "state": "refused", "code": ad.FIREWALL,
+                 "tail": "/revisions", "body": {"rev": share["firewall_rev"]}}] if share["firewall_rev"] else []
+    return revision + [{"client_id": f"local-{i}", "state": state, "code": code,
+                        "tail": "/suggestions" if row["kind"] == "suggestion" else "/comments",
+                        "body": {"thread_item": i, **({"parent": row["parent_id"]} if row["parent_id"] is not None
+                                                      else {})}}
+                       for i, (row, state, code) in items.items()]
 
 
 def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict, replica=None) -> None:
@@ -1256,8 +1261,10 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         if status == 200:
             _link_own(c, plan_id, owner, _known(c, plan_id), head.view.get("threads"))
         elif status in (403, 409):
+            why = ("refused_firewall" if ad.firewall_refused(status, resp)
+                   else "refused_access" if status == 403 else "refused_stale")
             c.execute("UPDATE plan_share_threads SET status=? WHERE plan_id=? AND remote_id=?",
-                      ("refused_access" if status == 403 else "refused_stale", plan_id, -t["id"]))
+                      (why, plan_id, -t["id"]))
         elif status < 500:      # refused outright. After a server error it may have landed: the next pull will say
             c.execute("DELETE FROM plan_share_threads WHERE plan_id=? AND remote_id=?", (plan_id, -t["id"]))
     if status != 200:
@@ -1301,13 +1308,12 @@ def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int |
             raise ServiceError("not_in_library", f"r{from_rev} was never sent to the Library, so it can't be restored "
                                "into its live draft. Choose a revision the Library holds.", 409)
         status, result = head.write("/restore", {"from_rev": theirs})
-        sent = {"from_rev": theirs}
     else:
-        status, result, sent = _write_revision(head.write, old, client)
+        status, result, _ = _write_revision(head.write, old, client)
     if status == 409 and result.get("error") in ("frozen", "live_draft"):
         plan_docs.require_revision_write({"frozen": result["error"] == "frozen"})
     if status != 200:
-        raise ad.Refused.from_response(status, result, {"rev": view["rev"], **sent})
+        raise ad.Refused.from_response(status, result)
     return result
 
 
@@ -1319,16 +1325,25 @@ def record_restore(db: DB, c, plan_id: str, share: dict, view: dict, rev: int) -
 
 
 def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
-    """Put local revision ``rev`` on the Library's head. False if it moved since the read."""
+    """Put local revision ``rev`` on the Library's head. False if it moved since the read.
+    A revision the firewall refused (its content: markup) would be refused again, so it
+    isn't sent again: it stays here, and the outbox names the refusal (author_delivery)."""
+    if link(db, plan_id)["firewall_rev"] == rev:
+        raise ad.Refused.from_response(403, {})
     content = plan_docs.revision(db, plan_id, rev)
-    status, resp, sent = _write_revision(head.write, content, head.client)
+    status, resp, _ = _write_revision(head.write, content, head.client)
     if status == 409 and resp.get("error") == "stale":
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
+    if ad.firewall_refused(status, resp):
+        with db.tx() as c:
+            c.execute("UPDATE plan_shares SET firewall_rev=? WHERE plan_id=?", (rev, plan_id))
+        raise ad.Refused.from_response(status, resp)
     if status != 200:
-        raise RuntimeError(resp.get("error") or ad.why_refused(status, resp, {"rev": head.rev, **sent}))
+        raise RuntimeError(resp.get("error") or ad.why_refused(status, resp))
     with db.tx() as c:
         _set_head(c, plan_id, head.rev, rev)
+        c.execute("UPDATE plan_shares SET firewall_rev=NULL WHERE plan_id=?", (plan_id,))
     return True
 
 
