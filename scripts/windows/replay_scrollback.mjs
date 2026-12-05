@@ -5,12 +5,12 @@
 // answer's tokens (L07w12) in xterm.js's buffer and in psmux's capture: each once, and no row
 // holding a piece of one (a word tail left by a cut row).
 //
-// Usage: node replay_scrollback.mjs <recording.jsonl>, run from a folder where
+// Usage: node replay_scrollback.mjs <recording.jsonl> [folder], run from (or naming) a folder where
 // `npm install @xterm/headless@6 @xterm/addon-unicode11` has been run (neither is the app's).
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire(`${process.cwd()}/`);
+const require = createRequire(`${process.argv[3] ?? process.cwd()}/`);   // [modules folder]
 const { Terminal } = require("@xterm/headless");
 const { Unicode11Addon } = require("@xterm/addon-unicode11");
 
@@ -52,6 +52,32 @@ function tokens(rows, check) {
   return { once, all: lines * 19, most, twice, missing, pieces };
 }
 
+// How the answer's lines are wrapped in xterm.js's buffer at ``cols``: for each line (the rows holding its tokens,
+// L007...), the rows it takes and the widest of them. A line is wrapped narrower than ``cols`` when a row and the
+// next one's first word would have fit in one row. Each line's last occurrence counts (a redraw is below its
+// earlier copy).
+function widths(buffer, cols) {
+  const rows = new Map();      // line number -> [y, text] of its last copy's rows
+  let last = null;
+  for (let y = 0; y < buffer.length; y++) {
+    const text = buffer.getLine(y).translateToString(true).trimEnd();
+    const m = text.match(/\bL(\d{3})(w\d{2})?\b/);
+    if (!m) { last = null; continue; }
+    const n = Number(m[1]);
+    if (last !== n) rows.set(n, []);
+    rows.get(n).push([y, text]);
+    last = n;
+  }
+  const narrow = [];
+  const counts = {};
+  for (const [n, list] of rows) {
+    counts[list.length] = (counts[list.length] ?? 0) + 1;
+    const fits = list.slice(1).some(([, t], i) => list[i][1].length + 1 + t.trim().split(/\s+/)[0].length <= cols);
+    if (fits) narrow.push(`L${String(n).padStart(3, "0")}:${list.length} rows, widest ${Math.max(...list.map(([, t]) => t.length))}`);
+  }
+  return `widths at ${cols}: ${rows.size} lines, rows per line ${JSON.stringify(counts)}, ${narrow.length} wrapped narrower than ${cols} ${JSON.stringify(narrow.slice(0, 8))}`;
+}
+
 const say = (what, r) =>
   `${what}: ${r.once}/${r.all} once, at most ${r.most} times, ${r.twice.length} more than once ${JSON.stringify(r.twice.slice(0, 6))}, ` +
   `${r.missing.length} missing ${JSON.stringify(r.missing.slice(0, 6))}, ${r.pieces.length} fragment rows ${JSON.stringify(r.pieces.slice(0, 8))}`;
@@ -90,6 +116,7 @@ for (const r of records) {
       console.log(`${r.name} (${r.size.join("x")}): ${ok ? "CLEAN" : "BAD"} xterm ${lines.length} lines (${buffer.type})`);
       console.log("   " + say("xterm", seen));
       if (r.capture.length) console.log("   " + say(`psmux (${r.psmux.join(" ")})`, tokens(r.capture, r.check)));
+      console.log("   " + widths(buffer, r.size[0]));
       continue;
     }
     const want = r.capture.map((l) => l.trimEnd());
