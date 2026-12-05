@@ -1771,7 +1771,11 @@ def launch_blockers(agent: Agent, ws: Workspace, profile=None, m=_UNREAD, *, ide
     if profile is None:
         return []
     if agent.provider == "native":
-        return preflight.check("native", ws.repo_root, profile=profile)
+        # The worker pane can inherit its key from tmux even when the lead's
+        # MCP subprocess has a filtered environment. Respect the pane's scrub.
+        name = profile.api_key_env
+        env = {name: _effective_window_env(agent, ws, m).get(name, "")} if name else None
+        return preflight.check("native", ws.repo_root, profile=profile, env=env)
     env, org_key, _ = identity or launch_identity(agent, ws, profile, m)
     if keys_only:
         # brindle's own list of the CLI's credentials: never names a repo declares.

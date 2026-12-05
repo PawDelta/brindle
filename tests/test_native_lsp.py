@@ -200,7 +200,7 @@ def test_server_failure_preserves_write_and_reaps_process(tmp_path, server, fail
     "normal idle exit must shut down the LSP server reused across two turns")), "error", "signal"])
 def test_runner_owns_servers_across_turns(tmp_path, server, monkeypatch, stop):
     (tmp_path / "a.py").write_text("good")
-    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer")
+    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer", provider="native", headless=True)
     workspace = SimpleNamespace(path=str(tmp_path), repo_root=str(tmp_path))
     profile = SimpleNamespace(write_scope=None, read_scope=None, permission_mode="plan",
                               allowed_tools=[], prompt="", context_tokens=None)

@@ -157,7 +157,18 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
   if (e.type === "backoff") {
     return { ...base, backoff: { id: e.id ?? null, attempt: e.attempt, of: e.of, wait: e.wait_seconds, reason: e.reason, at: e.ts } };
   }
-  if (e.type === "turn_start") return { ...base, turns: [...state.turns, newTurn(e.seq, e.ts, parseMessage(e.content, e.ts))] };
+  if (e.type === "turn_start") {
+    // Continue re-sending a stopped turn's message: its bubble moves to this turn, which goes on
+    // with it, so it shows once and stays with the live turn even when the stopped one folds away.
+    const turns = state.turns.slice();
+    const prev = turns[turns.length - 1];
+    let prompt = parseMessage(e.content, e.ts);
+    if (e.resumed && prev) {
+      prompt = prev.prompt ?? prompt;
+      turns[turns.length - 1] = { ...prev, prompt: null };
+    }
+    return { ...base, turns: [...turns, newTurn(e.seq, e.ts, prompt)] };
+  }
   if (e.type === "usage") return { ...base, live: state.live, dseq: state.dseq };
   const [turns, turn] = lastTurn(state.turns, e);
   switch (e.type) {
