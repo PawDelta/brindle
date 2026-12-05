@@ -320,12 +320,16 @@ def estimates(candidates: list[str], tier: str, repo_root: str, pri: dict | None
     ``first_try`` and ``p`` (it merges at all). A profile's own entry first,
     else its list price times the tier's tokens and the tier's defaults; a $
     brindle can't price is the median of those it can (no evidence either way)."""
+    from brindle.cascade import profiles_by_identity
+    from brindle.model_names import canonical
+
     pri = pri or priors()
     t = pri["tiers"][tier]
     mix = pri["token_mix"]
+    profiles = profiles_by_identity(pri["profiles"])
     out = {}
     for c in candidates:
-        mine = pri["profiles"].get(c, {})
+        mine = profiles.get(canonical(c), {})
         own = {**mine.get("*", {}), **mine.get(tier, {})}
         usd = own.get("usd")
         if usd is None and (price := _price(c, repo_root)) is not None:
