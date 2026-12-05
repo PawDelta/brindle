@@ -3,15 +3,18 @@
 One test per part (brindle.native.supervisor), New session's start of a
 native lead, and one end to end: a scripted endpoint leading a session."""
 
+import json
 import time
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 import pytest
 
 from brindle import agents, autopilot, chat, config, keystore, visual_offers, workspaces
 from brindle.db import Agent
 from brindle.native import runner, supervisor
+from brindle.native.client import Reply
 from brindle.pro import managed_models
 from brindle.pro.managed_models import Managed
 from brindle.pro.team_policy import Access, ProviderConfig
@@ -60,8 +63,11 @@ def test_lead_tools_see_brindle_key(db, root, repo, monkeypatch):
     # Model stdio's filtered environment and the environment inherited by the worker pane.
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(tmux, "inherited_env", lambda session: {"ANTHROPIC_API_KEY": "test-key"})
-    launched = []
-    monkeypatch.setattr(agents, "_launch_headless", lambda db, agent, ws, **kw: launched.append(agent.id))
+    monkeypatch.setattr(agents, "_open_window", lambda *a, **kw: "%1")
+    monkeypatch.setattr(agents, "_detach", lambda *a, **kw: None)
+    monkeypatch.setattr(tmux, "mark_launched", lambda pane: None)
+    monkeypatch.setattr(runner, "ollama_kind", lambda *a: False)
+    monkeypatch.setattr(runner.Client, "complete", lambda *a, **kw: Reply("ok", [], "stop"))
 
     with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
         assign = next(tool for tool in st.tools() if tool.name == "assign")
@@ -69,7 +75,14 @@ def test_lead_tools_see_brindle_key(db, root, repo, monkeypatch):
 
     [task] = db.list_tasks(root.repo_root)
     assert task.state == "started", result.content
-    assert launched == [task.agent_id]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")  # the worker runner inherits the pane environment
+    db.set_result(task.agent_id, "Done")
+    assert runner.run_native(db, task.agent_id, exit_when_idle=True) == 0
+
+    transcript = Path(db.get_agent(task.agent_id).transcript_path)
+    [turn] = [e for e in map(json.loads, transcript.read_text().splitlines()) if e["type"] == "turn_start"]
+    assert "Build the settings page" in turn["content"]
+    assert turn.get("sender") == "supervisor agent boss"
 
 
 def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch):
@@ -109,8 +122,6 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch)
 def test_lead_notice_records_sender(db, root, monkeypatch):
     """Bug 8: a lead's turn_start names who sent a notice or a worker's mail,
     so the drawn view doesn't draw it as the person's; the person's has none."""
-    import json
-
     from test_native_loop import FakeEndpoint, openai_reply
 
     monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
@@ -385,7 +396,7 @@ def test_new_session_lead_is_drawn(db, repo, monkeypatch):
     config.user_config_path().write_text('{"native_view": "on"}')
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(git, "missing_user_identity", lambda path: [])
-    monkeypatch.setattr(agents, "_launch_deferred", lambda *args: None)
+    monkeypatch.setattr(agents, "_launch_deferred", lambda *args, **kwargs: None)
 
     started = routes_actions.start_session(db, {}, {"repo": str(repo), "provider": "native",
                                                    "profile": "picked", "model": model})
@@ -396,6 +407,41 @@ def test_new_session_lead_is_drawn(db, repo, monkeypatch):
 
     assert (entry["surface"], entry["model"]) == ("native", model)
     assert entry["model_display"] == model_names.model_name(model, "native", api="openai").display
+
+
+def test_new_session_goal_is_the_persons(db, repo, monkeypatch):
+    import threading
+
+    from brindle.service import sessions
+
+    ws = workspaces.adopt_root(db, str(repo))
+    route = replace(load_profile("supervisor"), provider="native", api="openai",
+                    base_url="https://example.invalid/v1", model="tiny", api_key_env=None)
+    model_inputs = []
+
+    def complete(client, system, messages, tools, **kw):
+        model_inputs.append(messages[-1]["content"])
+        return Reply("ok", [], "stop")
+
+    monkeypatch.setattr(agents, "_open_window", lambda *a, **kw: "%1")
+    monkeypatch.setattr(agents.tmux, "mark_launched", lambda pane: None)
+    monkeypatch.setattr(runner, "ollama_kind", lambda *a: False)
+    monkeypatch.setattr(runner.Client, "complete", complete)
+    monkeypatch.setattr(supervisor, "SupervisorTools", lambda *a: _NoTools())
+    monkeypatch.setattr(autopilot, "on_stop", lambda *a: None)
+
+    goal = "Build the settings page."
+    started = sessions.launch(db, ws, provider="native", prompt=goal, route=route, watch=False, defer=lambda: None)
+    for thread in threading.enumerate():
+        if thread.name == f"brindle-launch-{started.agent.id[:4]}":
+            thread.join()
+    assert supervisor.run_supervisor(db, started.agent.id, exit_when_idle=True) == 0
+
+    transcript = Path(db.get_agent(started.agent.id).transcript_path)
+    [turn] = [e for e in map(json.loads, transcript.read_text().splitlines()) if e["type"] == "turn_start"]
+    assert turn["content"] == goal
+    assert turn.get("sender") is None
+    assert model_inputs == [f"{supervisor._lead(None)}\n{goal}"]
 
 
 def test_native_supervisor_leads_through_an_assign_and_a_nudge(db, root, monkeypatch):
