@@ -4,7 +4,9 @@
 //!
 //! The shell's own parts: the engine connection (finding or starting the
 //! daemon and carrying the front end's requests to it, see `daemon`), system
-//! notifications (the notification plugin, sent from the front end) and a
+//! notifications (the notification plugin, sent from the front end; on Windows
+//! the app's own toasts, which a click brings it forward from, see
+//! `notifications`) and a
 //! tray / menu-bar icon showing the "needs you" count, which the front end
 //! sets with `set_inbox_count`. Windows has no tray icon: the taskbar button
 //! is the app's one icon, its menu carrying Quit (see `taskbar`). The macOS app carries its own engine, brindle
@@ -27,6 +29,9 @@ mod deep_links;
 mod engine;
 mod instance;
 mod native_engine;
+/// Notifications a click on brings the app forward (Windows); public for
+/// tests/notification_click.rs.
+pub mod notifications;
 mod oauth;
 mod pty_bridge;
 /// Every pane the webview shows, through a real tmux client on a pty.
@@ -235,6 +240,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
     only_main(tauri::generate_handler![
         set_inbox_count,
         open_url,
+        notifications::notification_show,
         oauth::oauth_listen,
         oauth::oauth_wait,
         oauth::oauth_cancel,
@@ -361,6 +367,10 @@ fn run_app() {
             app.exit(0);
             return;
         }
+        // A click on one of the app's toasts (notifications), from the screen or the notification centre.
+        if notifications::from_args(app, &argv) {
+            return;
+        }
         if !deep_links::from_args(app, argv) {
             show_main_window(app);
         }
@@ -381,6 +391,7 @@ fn run_app() {
         .manage(updates::Installs::default())
         .manage(updates::Seen::default())
         .manage(deep_links::DeepLinks::default())
+        .manage(notifications::Notifications::default())
         // The app's one webview starts a page (a reload, a web content process
         // that died and came back): the streams the last page opened go with it.
         .on_page_load(|webview, payload| {
@@ -440,7 +451,10 @@ fn run_app() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 deep_links::register(app);
-                deep_links::from_args(app.handle(), std::env::args());
+                // Started by a click on a toast of an earlier run: the window opens as at any start.
+                if !notifications::from_args(app.handle(), std::env::args()) {
+                    deep_links::from_args(app.handle(), std::env::args());
+                }
             }
             // The taskbar button's "Quit brindle" task. Never in the way of starting: a list
             // that can't be written leaves the button's own menu as it is.

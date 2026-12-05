@@ -10,6 +10,8 @@
                                                  welcome page): Settings › Account switches to it when
                                                  that's safe, else offers it (brindle.pro.team_seat)
      brindle://doc/<doc id>[?org=<org id>]       a Library design, with an explicit switch if needed
+     brindle://inbox[?session=<root id>]         the Inbox, only that session's items with one (a
+                                                 click on a Windows notification, src-tauri notifications.rs)
 
    As on the web, the token alone opens the plan: the other segments are slugs for people to read
    and are never sent anywhere. The plan is read through the link as the account signed in
@@ -92,6 +94,20 @@ export function parseDeepLink(raw: unknown): PlanLink | null {
   return { kind: "plan", token, org, team: named.length === 2 ? named[0] : null, plan };
 }
 
+const INBOX_LINK = "brindle://inbox";
+/* A session's root id: an agent id. */
+const SESSION_ID = /^[A-Za-z0-9_-]{1,64}(?![\s\S])/;
+
+/* The Inbox a brindle://inbox link opens: the session it names (null for all), or null for anything else. */
+function parseInboxLink(raw: unknown): { session: string | null } | null {
+  if (typeof raw !== "string" || raw.length > MAX_LENGTH) return null;
+  const link = raw.replace(/\/$/, "");
+  if (link === INBOX_LINK) return { session: null };
+  if (!link.startsWith(`${INBOX_LINK}?session=`)) return null;
+  const session = link.slice(`${INBOX_LINK}?session=`.length);
+  return SESSION_ID.test(session) ? { session } : null;
+}
+
 let orgLinks = 0;
 
 /* Where a link opens: an org link, Settings › Account, which switches to that team when it's safe
@@ -101,6 +117,8 @@ let orgLinks = 0;
 export function deepLinkRoute(raw: unknown, from: Route | null): Route {
   const org = parseOrgLink(raw);
   if (org) return { screen: "account", org: org.org, ask: ++orgLinks };
+  const inbox = parseInboxLink(raw);
+  if (inbox) return inbox.session ? { screen: "inbox", session: inbox.session } : { screen: "inbox" };
   // From one link's page to the next: Back still goes to where the person was before either.
   const back = from?.screen === "plan-link" || from?.screen === "doc-link" ? from.from : from ?? undefined;
   const doc = parseDocLink(raw);
