@@ -3,6 +3,7 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 import uvicorn
 
 import brindle
@@ -11,6 +12,7 @@ from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 
 
+@pytest.mark.variant("the stamp must be the install loaded at process start, not one found on disk later")
 def test_daemon_publishes_the_install_stamp_from_process_start(monkeypatch, tmp_path):
     monkeypatch.setattr(lifecycle, "MACOS", True)
     package = tmp_path / "brindle"
