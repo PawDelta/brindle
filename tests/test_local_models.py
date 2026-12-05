@@ -40,6 +40,7 @@ def fake_ollama(monkeypatch):
 
     class FakePopen:
         pid = 4242
+        stdin = None
 
         def __init__(self, argv, env=None, **kw):
             state["popen"].append((argv, env))
@@ -90,14 +91,22 @@ def fake_serve():
     yield launch
     for p in started:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            serve.pidctl.kill_tree(p.pid)
+        except OSError:
             pass
 
 
 def _group_gone(pgid: int, timeout: float = 5.0) -> bool:
     import subprocess
+    import sys
     import time
+
+    if sys.platform == "win32":
+        from brindle import procs
+
+        left = [(p.pid, p.cmd) for p in procs.table().values() if "time.sleep(60)" in (p.cmd or "")]
+        print("PROBE processes of the fake server:", [pid for pid, _ in left])
+        return not left
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -113,6 +122,7 @@ def test_stop_unused_stops_the_server_and_its_runner_when_no_session_uses_it(db,
     p = fake_serve()
     serve.record_started("http://localhost:11434", p.pid)
     monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert not _group_gone(p.pid)     # PROBE: the server and its runner are seen before the stop
     lines = serve.stop_unused(db, grace=2.0)
     assert len(lines) == 1 and f"pid {p.pid}" in lines[0]
     p.wait(timeout=5)
