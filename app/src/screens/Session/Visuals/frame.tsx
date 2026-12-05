@@ -168,7 +168,7 @@ export function forceScheme(doc: Document, scheme: ColorScheme): () => void {
     const root = rootEl.style;
     const prior = root?.getPropertyValue("color-scheme") ?? "";
     const priorPriority = root?.getPropertyPriority("color-scheme") ?? "";
-    root?.setProperty("color-scheme", scheme);
+    root?.setProperty("color-scheme", scheme, "important");
     undo.push(() => prior ? root.setProperty("color-scheme", prior, priorPriority) : root.removeProperty("color-scheme"));
   }
   return () => { for (const step of undo.reverse()) step(); };

@@ -84,7 +84,9 @@
     const root = document.documentElement;
     if (root) {
       if (root.getAttribute("data-theme") !== scheme) root.setAttribute("data-theme", scheme);
-      if (root.style.getPropertyValue("color-scheme") !== scheme) root.style.setProperty("color-scheme", scheme);
+      if (root.style.getPropertyValue("color-scheme") !== scheme || root.style.getPropertyPriority("color-scheme") !== "important") {
+        root.style.setProperty("color-scheme", scheme, "important");
+      }
     }
     for (const sheet of Array.from(document.styleSheets)) {
       rewrite(sheet.media);

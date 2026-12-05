@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { VisualDTO } from "../../../api/client";
+import { forceScheme } from "./frame";
 import { VisualReader } from "./VisualReader";
 
 afterEach(() => {
@@ -223,18 +224,30 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
     }
     return out;
   };
-  const toRgb = (raw: string): string => {
+  const readColorScheme = (rules: CSSStyleRule[]): string => {
+    const root = doc.documentElement;
+    let normal = "";
+    let important = "";
+    const check = (style: CSSStyleDeclaration | undefined) => {
+      if (!style) return;
+      const value = style.getPropertyValue("color-scheme").trim();
+      if (!value) return;
+      if (style.getPropertyPriority("color-scheme") === "important") important = value;
+      else normal = value;
+    };
+    for (const rule of rules) if (root.matches(rule.selectorText)) check(rule.style);
+    check(root.style);
+    return important || normal || "normal";
+  };
+  const toRgb = (raw: string, scheme: string): string => {
     const value = raw.trim();
     const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(value);
     if (hex3) return `rgb(${parseInt(hex3[1] + hex3[1], 16)}, ${parseInt(hex3[2] + hex3[2], 16)}, ${parseInt(hex3[3] + hex3[3], 16)})`;
     const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(value);
     if (hex6) return `rgb(${parseInt(hex6[1], 16)}, ${parseInt(hex6[2], 16)}, ${parseInt(hex6[3], 16)})`;
-    if (/^canvas$/i.test(value)) {
-      return doc.documentElement.style.getPropertyValue("color-scheme").trim() === "dark" ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
-    }
-    if (/^canvastext$/i.test(value)) {
-      return doc.documentElement.style.getPropertyValue("color-scheme").trim() === "dark" ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
-    }
+    const dark = /\bdark\b/i.test(scheme) && !/\blight\b/i.test(scheme);
+    if (/^canvas$/i.test(value)) return dark ? "rgb(18, 18, 18)" : "rgb(255, 255, 255)";
+    if (/^canvastext$/i.test(value)) return dark ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
     return value;
   };
   const varsFor = (element: Element, rules: CSSStyleRule[]): Record<string, string> => {
@@ -262,7 +275,7 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
   const resolveVars = (value: string, vars: Record<string, string>): string =>
     value.replace(/var\(\s*(--[\w-]+)\s*(?:,\s*([^)]+))?\)/g, (_, name: string, fallback?: string) =>
       vars[name] ? resolveVars(vars[name], vars) : (fallback?.trim() ?? ""));
-  const readColorProp = (element: Element, prop: "background-color" | "color", rules: CSSStyleRule[]): string => {
+  const readColorProp = (element: Element, prop: "background-color" | "color", rules: CSSStyleRule[], scheme: string): string => {
     const vars = varsFor(element, rules);
     let normal = "";
     let important = "";
@@ -281,9 +294,9 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
     for (const rule of rules) if (element.matches(rule.selectorText)) check(rule.style);
     check((element as HTMLElement).style);
     const winner = important || normal;
-    if (winner) return toRgb(winner);
+    if (winner) return toRgb(winner, scheme);
     if (prop === "color") {
-      return element.parentElement ? readColorProp(element.parentElement, "color", rules) : toRgb("CanvasText");
+      return element.parentElement ? readColorProp(element.parentElement, "color", rules, scheme) : toRgb("CanvasText", scheme);
     }
     return "rgba(0, 0, 0, 0)";
   };
@@ -291,14 +304,16 @@ function installBrowserStyles(doc: Document, system: () => Scheme, width = 800) 
     const base = realComputed(element, pseudo);
     if (pseudo) return base;
     const rules = activeRules();
-    const bg = readColorProp(element, "background-color", rules);
-    const ink = readColorProp(element, "color", rules);
+    const colorScheme = readColorScheme(rules);
+    const bg = readColorProp(element, "background-color", rules, colorScheme);
+    const ink = readColorProp(element, "color", rules, colorScheme);
     return new Proxy(base, {
       get(target, prop, receiver) {
         if (prop === "backgroundColor") return bg;
         if (prop === "color") return ink;
+        if (prop === "colorScheme") return colorScheme;
         if (prop === "getPropertyValue") {
-          return (name: string) => name === "background-color" ? bg : name === "color" ? ink : target.getPropertyValue(name);
+          return (name: string) => name === "background-color" ? bg : name === "color" ? ink : name === "color-scheme" ? colorScheme : target.getPropertyValue(name);
         }
         const value = Reflect.get(target, prop, receiver);
         return typeof value === "function" ? value.bind(target) : value;
@@ -368,4 +383,51 @@ it.each([
     await Promise.resolve();
   });
   check(next);
+});
+
+it("overrides :root color-scheme !important with the app theme in a dark app and restores priority on undo", () => {
+  stubSystemScheme(() => "light");
+  document.documentElement.dataset.theme = "dark";
+  const html = `
+    <style>
+      :root { color-scheme: only light !important; }
+      body { background: Canvas; color: CanvasText; }
+    </style>
+    <fieldset data-choice="first">
+      <legend>First question</legend>
+      <button data-option="A">Option A</button>
+    </fieldset>
+  `;
+  const client = {
+    visuals: vi.fn(), answerVisual: vi.fn(), dismissVisual: vi.fn(),
+    keepVisual: vi.fn(), unkeepVisual: vi.fn(), markVisualRead: vi.fn(),
+  };
+  const row: VisualDTO = { ...visual, inline_html: html, choices: [visual.choices![0]] };
+  render(<>
+    <style>{`:root { ${APP_TOKENS.dark} } :root[data-theme="light"] { ${APP_TOKENS.light} }`}</style>
+    <VisualReader client={client} visual={row} onBack={() => {}} onAnswered={() => {}} />
+  </>);
+  const frame = screen.getByTitle<HTMLIFrameElement>(row.title);
+  const doc = frame.contentDocument!;
+  doc.documentElement.innerHTML = new DOMParser().parseFromString(frame.srcdoc, "text/html").documentElement.innerHTML;
+  installBrowserStyles(doc, () => "light");
+  fireEvent.load(frame);
+
+  const view = doc.defaultView!;
+  expect(view.getComputedStyle(doc.documentElement).colorScheme).toBe("dark");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
+  expect(view.getComputedStyle(doc.body).backgroundColor).toBe("rgb(18, 18, 18)");
+  expect(view.getComputedStyle(doc.body).color).toBe("rgb(255, 255, 255)");
+  const button = view.getComputedStyle(doc.querySelector<HTMLButtonElement>('[data-option="A"]')!);
+  expect(button.backgroundColor).toBe("rgb(18, 18, 18)");
+  expect(button.color).toBe("rgb(255, 255, 255)");
+
+  // forceScheme restores both a prior color-scheme value and its !important priority on undo.
+  doc.documentElement.style.setProperty("color-scheme", "only light", "important");
+  const undo = forceScheme(doc, "dark");
+  expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("dark");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
+  undo();
+  expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("only light");
+  expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
 });

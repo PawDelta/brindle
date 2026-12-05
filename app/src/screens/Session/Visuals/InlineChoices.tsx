@@ -137,7 +137,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     for (const button of doc.querySelectorAll<HTMLButtonElement>("fieldset[data-choice] button[data-option]")) {
       resetOptionAppearance(button);
     }
-    doc.documentElement.style.setProperty("color-scheme", currentAppTheme());
+    doc.documentElement.style.setProperty("color-scheme", currentAppTheme(), "important");
     return `<!doctype html>${doc.documentElement.outerHTML}`;
   }, [visual.inline_html, visual.choices]);
   const refresh = (loaded = false) => {

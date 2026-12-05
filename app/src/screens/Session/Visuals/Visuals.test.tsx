@@ -1923,6 +1923,7 @@ describe("visual theme", () => {
       expect(heard.at(-1)).toBe(app === "dark");
       expect(doc.documentElement.dataset.theme).toBe(app);
       expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(app);
+      expect(doc.documentElement.style.getPropertyPriority("color-scheme")).toBe("important");
     }
     // With the app's scheme set, the rest of a compound query still changes it, and says so.
     const narrowLight = page.matchMedia("(prefers-color-scheme: light) and (max-width: 600px)");
