@@ -141,9 +141,16 @@ def poll(db: DB, *, client=None, store=None) -> bool:
         threads = _change_threads(rows)
         if previous is None or threads != _change_threads(previous):
             with db.tx() as c:
-                c.execute("DELETE FROM inbox_team_changes WHERE owner=?", (sub,))
-                c.executemany("INSERT INTO inbox_team_changes (owner, doc_id, thread_id) VALUES (?,?,?)",
-                              ((sub, doc, thread) for doc, thread in threads))
+                # Feed omissions do not erase objections already seen before a plan action.
+                c.execute("DELETE FROM inbox_team_changes AS f WHERE f.owner=? AND NOT EXISTS ("
+                          " SELECT 1 FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                          " WHERE s.owner=f.owner AND s.doc_id=f.doc_id AND p.state IN ('open','redirected','writing'))",
+                          (sub,))
+                c.executemany("INSERT OR IGNORE INTO inbox_team_changes (owner, doc_id, thread_id)"
+                              " SELECT s.owner, s.doc_id, ? FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                              " WHERE s.owner=? AND s.doc_id=? AND p.state IN ('open','redirected','writing')"
+                              " AND NOT EXISTS (SELECT 1 FROM inbox_dismissed WHERE key=?)",
+                              ((thread, sub, doc, _handled_change_key(sub, doc, thread)) for doc, thread in threads))
         changed = previous != rows
         _seen[sub] = rows
     if changed:
@@ -160,11 +167,15 @@ def _handled_change_key(owner: str, doc_id: int | str | None, thread_id: int) ->
 
 
 def remember_handled_changes(c: Connection, plan_id: str) -> None:
-    """Retire the objections already in the feed when the plan is sent back or revised."""
-    rows = c.execute("SELECT f.owner, f.doc_id, f.thread_id FROM inbox_team_changes f"
-                     " JOIN plan_shares s ON s.owner=f.owner AND s.doc_id=f.doc_id WHERE s.plan_id=?", (plan_id,))
+    """Retire the objections seen before the plan was sent back or revised."""
+    share = c.execute("SELECT owner, doc_id FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (plan_id,)).fetchone()
+    if share is None:
+        return
+    owner, doc = share["owner"], share["doc_id"]
+    rows = c.execute("SELECT thread_id FROM inbox_team_changes WHERE owner=? AND doc_id=?", (owner, doc))
     c.executemany("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)",
-                  ((_handled_change_key(r["owner"], r["doc_id"], r["thread_id"]),) for r in rows))
+                  ((_handled_change_key(owner, doc, r["thread_id"]),) for r in rows))
+    c.execute("DELETE FROM inbox_team_changes WHERE owner=? AND doc_id=?", (owner, doc))
 
 
 def change_was_handled(db: DB, owner: str, doc_id: int | str | None, thread_id: int | None) -> bool:

@@ -381,19 +381,24 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     old = ("doc", 10)
     unlinked = ("doc", 12)
     during_revision = ("doc", 13)
+    unlinked_during_revision = ("doc", 14)
     fresh = ("doc", 11)
     objection(10, 1)
     feed(old, unlinked, unrelated)
     assert cards() == {old, unlinked, unrelated}
+    feed(old, unrelated)
+    assert cards() == {old, unrelated}
     clock += 0.1
     plans.decide(db, plan_id, 1, False, note="Add a rollback step.", approval=PERSON_IN_APP)
     assert cards() == {unrelated}
     feed(unrelated)  # A refresh can omit a previously seen objection before it reappears.
     clock += 0.1
-    feed(old, unlinked, during_revision, unrelated, skewed=(during_revision,))
-    assert cards() == {during_revision, unrelated}
+    feed(old, unlinked, during_revision, unlinked_during_revision, unrelated, skewed=(during_revision,))
+    assert cards() == {during_revision, unlinked_during_revision, unrelated}
     objection(13, 1, created_at=second - 30)
-    assert cards() == {during_revision, unrelated}
+    assert cards() == {during_revision, unlinked_during_revision, unrelated}
+    feed(unrelated)
+    assert cards() == {unrelated}
     clock += 0.1
     with monkeypatch.context() as supervisor:
         # The supervisor's MCP process does not have the daemon's cached feed.
@@ -413,7 +418,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     assert cards() == {unrelated}
     feed(unrelated)
     clock += 0.1
-    feed(old, unlinked, during_revision, fresh, unrelated, skewed=(during_revision, fresh))
+    feed(old, unlinked, during_revision, unlinked_during_revision, fresh, unrelated, skewed=(during_revision, fresh))
     assert cards() == {fresh, unrelated}
     objection(11, 2, created_at=second - 30)
     assert cards() == {fresh, unrelated}
