@@ -143,7 +143,7 @@ def check(provider: str, repo_root: str | None = None, *, env: dict[str, str] | 
     if provider not in PROVIDERS:
         raise ValueError(f"provider must be one of {', '.join(PROVIDERS)}")
     if provider == "native":
-        return _native(repo_root, profile)
+        return _native(repo_root, profile, env=env)
     off = turned_off(provider)
     if off:
         return [off]
@@ -242,23 +242,23 @@ def _codex_trust(repo_root: str) -> list[Item]:
                  Action("trust", "POST", "/v1/providers/codex/trust", {"repo": repo_root}))]
 
 
-def _native(repo_root: str | None, profile=None) -> list[Item]:
+def _native(repo_root: str | None, profile=None, *, env: dict[str, str] | None = None) -> list[Item]:
     from brindle.profiles import list_profiles
 
     out: dict[str, Item] = {}
     for p in [profile] if profile is not None else list_profiles(repo_root):
         if p.provider != "native":
             continue
+        name = p.api_key_env
+        key_env = env if name and env is not None and name in env else p.env
         cloud = (p.api or "").lower() in ("bedrock", "vertex")   # the host comes from the region
         if not (p.base_url or cloud) or not p.model:
             out[p.name] = Item("setup", f"native.{p.name}", "native", f"Finish profile {p.name}",
                                f"profile {p.name!r} uses the native provider but gives no "
                                f"{'base_url' if not p.base_url else 'model'}")
-        elif p.api_key_env and not _key_value(p.api_key_env, p.env if p.api_key_env in p.env else None):
-            out.setdefault(p.api_key_env, Item("key", f"key.{p.api_key_env}", "native",
-                                               f"Add {p.api_key_env}",
-                                               f"profile {p.name!r} needs {p.api_key_env}",
-                                               _set_key(p.api_key_env)))
+        elif name and not _key_value(name, key_env):
+            out.setdefault(name, Item("key", f"key.{name}", "native", f"Add {name}",
+                                      f"profile {p.name!r} needs {name}", _set_key(name)))
     return list(out.values())
 
 
