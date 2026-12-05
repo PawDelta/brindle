@@ -9,6 +9,7 @@ import { StoreContext } from "../../../store/useStore";
 import { Avatar } from "./PlanCards";
 import { changeBetween } from "./DocText";
 import { PlanReader, REVIEW_COLLAPSED_KEY } from "./PlanReader";
+import { savePlanDraft } from "./planDrafts";
 import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 
@@ -16,6 +17,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   localStorage.removeItem(REVIEW_COLLAPSED_KEY);
+  // An unsent comment outlives its reader, and its highlight would split the next test's text.
+  savePlanDraft({ app: null, doc: JSON.stringify([visual.id, null]) }, "comment", null);
 });
 
 it("shows the signed-in person's initials from their name, and the email's first letter when there is no name", () => {
@@ -348,7 +351,8 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(thread.querySelector('[data-from-supervisor="true"]')).toBeTruthy();
   expect.soft(thread.querySelector('[data-from-supervisor="true"] [data-author="brindle"] [data-avatar="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
-  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  // Nothing to send, and the plan can still be sent back.
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
   expect(screen.queryByTestId("footer-feedback")).toBeNull();
   expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
   // brindle has spoken here, so the thread says it sees replies; one that asks it again goes as a question.
@@ -626,7 +630,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const view = render(reader(visual));
   await act(async () => reads[0](base));
   const bar = () => within(screen.getByTestId("plan-verdict"));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // A read goes out (the session's row changed), then the person's reply.
   view.rerender(reader({ ...visual, answer: { option: "x", note: "", at: 5 } }));
   fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
@@ -673,21 +677,20 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const third = render(reader({ ...visual, rev: 3 }));
   const revised: Plan = { ...delivered(second), rev: 3, revisions: [...second.revisions!, { rev: 3, author: "supervisor" as const, source: "proposal", at: 30 }] };
   await act(async () => reads[reads.length - 1](revised));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // Another device wrote a reply this one never saw, older than the supervisor's latest revision:
   // still feedback to send here, until a delivery from elsewhere marks it sent.
   third.unmount();
   const elsewhere = (sent: boolean): Plan => ({ ...revised, threads: [{ ...revised.threads![0], replies: [{ id: 9, author: "person", text: "From my laptop.", at: 5, sent }] }] });
   const fresh = render(reader({ ...visual, rev: 3 }));
   await act(async () => reads[reads.length - 1](elsewhere(false)));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
+  expect(bar().getByTestId("footer-feedback").dataset.count).toBe("1");
   fresh.rerender(reader({ ...visual, rev: 3, answer: { option: "x", note: "", at: 6 } }));
   await act(async () => reads[reads.length - 1](elsewhere(true)));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   expect(bar().queryByTestId("footer-feedback")).toBeNull();
 });
 
-it("a design doc Request changes the engine refuses as nothing to send shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
+it("a design doc Send back the engine refuses shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
   const at = (replies: { id: number; at: number; sent: boolean }[]): Plan => doc(2, "Workers run on your machine.", {
     revisions: [{ rev: 1, author: "supervisor", source: "proposal", at: 10 }],
     threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" },
@@ -698,22 +701,21 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
     ...visuals, ...docWrites(() => plan), plan: async () => plan,
     decidePlan: async () => {
       plan = at([{ id: 2, at: 12, sent: true }]);
-      throw new DaemonError("invalid", "say what to change: a comment, a note or a different pick", 400);
+      throw new DaemonError("decided", "this revision is already decided", 409);
     },
     replyPlan: async () => (plan = at([{ id: 2, at: 12, sent: true }, { id: 3, at: 25, sent: false }])),
   };
   render(<PlanReader client={client} visual={{ ...visual, rev: 2 }} onBack={() => {}} onChanged={() => {}} />);
-  const request = () => screen.findByTestId<HTMLButtonElement>("plan-send-back");
-  expect((await request()).disabled).toBe(false);
-  await act(async () => fireEvent.click(await request()));
+  expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
   // The refusal is shown, and the read that follows reports reply 2 delivered: nothing left to send.
   expect(screen.getByRole("alert")).toBeTruthy();
-  expect((await request()).disabled).toBe(true);
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
   // A reply written after that is still feedback to send.
   fireEvent.click(within(await screen.findByTestId("thread-1")).getByRole("button", { name: "Reply" }));
   fireEvent.change(within(screen.getByTestId("thread-1")).getByRole("textbox"), { target: { value: "reply 3" } });
   await act(async () => fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Send" })));
-  expect((await request()).disabled).toBe(false);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("1");
 });
 
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
