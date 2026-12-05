@@ -29,6 +29,24 @@ describe("native conversation", () => {
     expect(card.querySelector("code, button")).toBeNull();
   });
 
+  it("resent message shows once", () => {
+    const sent = "Run the check, then fix the greeting in app.py.";
+    // Also when the resumed turn summarises its context, which folds the stopped turn away.
+    for (const fold of [false, true]) {
+      const events = log([
+        { type: "turn_start", content: sent },
+        { type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable." },
+        { type: "turn_end", reason: "error", steps: 0 },
+        { type: "turn_start", content: sent, resumed: true },
+        ...(fold ? [{ type: "note" as const, kind: "fold", text: "Summary." }] : []),
+        { type: "assistant", content: "Running the check.", stop_reason: "stop" },
+      ]);
+      render(<Conversation conversation={build(events)} agent="developer" />);
+      expect(screen.getAllByText(sent)).toHaveLength(1);
+      cleanup();
+    }
+  });
+
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
     const text = "I found the source of the error";
     const events = log([

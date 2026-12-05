@@ -132,8 +132,9 @@ class NativeAgent:
         try:
             self._on_status("processing")
             if message_id is not None and message_id == self.pending_message_id:
-                # The checkpoint already contains the prompt and any tool results.
-                self._record("turn_start", content=prompt)
+                # The checkpoint already contains the prompt and any tool results: this goes on
+                # with the stopped turn (``resumed``), so the view draws its message once.
+                self._record("turn_start", content=prompt, resumed=True)
                 self.pending_message_id = None
             else:
                 self.input_ids.clear()
