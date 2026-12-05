@@ -444,7 +444,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = load_profile(agent.profile, ws.repo_root).env
+            profile_env = _named_launch_profile(agent, ws, agent.profile).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -488,7 +488,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
                                     m, org_managed)
         no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
 
-        creds = set() if org else secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+        creds = set() if org else _launch_credentials(agent, ws, agent.profile)
         recovery_keys = {}
         for k in creds:
             if k in no_stored:
@@ -905,7 +905,7 @@ def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else load_profile(agent.profile, ws.repo_root if ws else None))
+        return guardrails.effective(load() if load else _named_launch_profile(agent, ws, agent.profile))
     except (KeyError, ProfileError):
         return None
 
@@ -1013,23 +1013,49 @@ def _profile_inputs(agent: Agent, ws: Workspace):
 
 
 def _base_launch_profile(agent: Agent, ws: Workspace):
-    from copy import deepcopy
-
     from brindle import profiles
 
+    if not agent.agent:
+        return _named_launch_profile(agent, ws, agent.profile)
     if _shared_checks.get() is None:
         with _launch_step("profile_compose_s"):
-            return (profiles.compose(agent.agent, agent.profile, ws.repo_root) if agent.agent
-                    else load_profile(agent.profile, ws.repo_root))
+            return profiles.compose(agent.agent, agent.profile, ws.repo_root)
+    return _resolve_launch_profile(
+        "profile_compose", _profile_inputs(agent, ws),
+        lambda: profiles.compose_sources(agent.agent, agent.profile, ws.repo_root),
+    )
 
-    def prepare():
-        if agent.agent:
-            return profiles.compose_sources(agent.agent, agent.profile, ws.repo_root)
-        return profiles.load_sources(agent.profile, ws.repo_root)
 
-    source = _shared_profile_input("profile_compose", _profile_inputs(agent, ws), prepare)
-    with _launch_step("profile_env_s"):
-        return profiles.launch_profile(deepcopy(source), ws.repo_root)
+def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
+    from brindle import profiles
+
+    if ws is None or _shared_checks.get() is None:
+        with _launch_step("profile_named_s"):
+            return load_profile(name, ws.repo_root if ws else None)
+    # Environment policy comes from the recorded profile, including for
+    # agents that compose a separate role onto it for their launch prompt.
+    key = ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
+    return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
+
+
+def _resolve_launch_profile(span: str, key: tuple, prepare):
+    from copy import deepcopy
+
+    from brindle.profiles import launch_profile
+
+    source = _shared_profile_input(span, key, prepare)
+    with _launch_step("profile_settings_s"):
+        return launch_profile(deepcopy(source), key[0])
+
+
+def _launch_credentials(agent: Agent, ws: Workspace, name: str) -> frozenset[str]:
+    if _shared_checks.get() is None:
+        return secrets.agent_credentials(agent.provider, name, ws.repo_root)
+    try:
+        key_env = _named_launch_profile(agent, ws, name).api_key_env
+    except (KeyError, ValueError):
+        key_env = None
+    return secrets.provider_credentials(agent.provider, key_env)
 
 
 def _launch_rule_prompt(profile, agent: Agent, ws: Workspace) -> str:
@@ -1323,7 +1349,7 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # reach the pane, kept or not.
     env = (agent_env(ws, agent.id, agent, m, identity=False) if _reading_environment.get() is not None
            else agent_env(ws, agent.id, agent, m))
-    credentials = secrets.agent_credentials(agent.provider, agent.profile, ws.repo_root)
+    credentials = _launch_credentials(agent, ws, agent.profile)
     # Keys stored with `brindle keys` reach this window's env only (never the
     # tmux server's), unless the environment already has the name or an org's
     # deny_personal_keys keeps it out. deny/allow strip it as they do an exported key.
@@ -1750,7 +1776,7 @@ def launch_identity(agent: Agent, ws: Workspace, profile=None, m=_UNREAD) -> tup
     deny = pane_auth.deny_names(agent.provider, profile.auth, m,
                                 agent.provider == "claude" and bool(providers.claude_org_managed()))
     org_key = managed_models.has_org_key(m, agent.provider)
-    prov_creds = set() if org_key else secrets.agent_credentials(agent.provider, profile.name, ws.repo_root)
+    prov_creds = set() if org_key else _launch_credentials(agent, ws, profile.name)
     eff_env = _window_environment(agent, ws, m)[0]
     names = prov_creds | (cloud_login.IDENTITY_ENV if agent.provider in ("claude", "opencode") else frozenset())
     probe_env = {**launch_env, **{k: eff_env[k] for k in names if k in eff_env}}
@@ -1859,7 +1885,11 @@ class _SharedChecks:
                 with _launch_step(f"{span}_wait_s"):
                     lock.acquire()
             try:
-                if box and box[0][1]():
+                valid = False
+                if box:
+                    with _launch_step(f"{span}_validate_s"):
+                        valid = box[0][1]()
+                if valid:
                     steps = _launch_steps.get()
                     if steps is not None:
                         steps[f"{span}_hits"] = steps.get(f"{span}_hits", 0) + 1
