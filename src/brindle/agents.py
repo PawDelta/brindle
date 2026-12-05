@@ -2012,16 +2012,18 @@ def _shared_guidance_repo_key(repo_root: str) -> str:
 
     from pathlib import Path
 
+    from brindle.pro.orgkey import GIT_TIMEOUT
     from brindle.status_cache import config_entries
 
     root = Path(repo_root).resolve()
+    deadline = time.monotonic() + GIT_TIMEOUT
 
     def read():
-        entries = config_entries(root)
+        entries = config_entries(root, deadline=deadline)
         if entries is None:
-            return knowledge.repo_key(repo_root), lambda: False
+            return knowledge.repo_key(repo_root, budget=deadline - time.monotonic()), lambda: False
         key = knowledge.repo_key_from_config(root, entries)
-        return key, lambda: entries == config_entries(root)
+        return key, lambda: entries == config_entries(root, read=False)
 
     return shared.get(("guidance_repo_key", root), read, span="profile_guidance_repo_key")
 

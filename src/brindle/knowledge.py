@@ -42,11 +42,13 @@ CLASH = "clash"
 COORDINATOR = "coordinator"
 
 
-def repo_key(repo_root: str | Path) -> str:
+def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
     """``host/owner/repo`` of the origin remote, else the repo's absolute path."""
     root = str(Path(repo_root).resolve())
+    if budget <= 0:
+        return root
     try:
-        r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=GIT_TIMEOUT)
+        r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=budget)
         url = r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         url = ""

@@ -1,7 +1,10 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
-from brindle import agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, signin_pause, wake
+from brindle import (
+    agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, provider_homes, signin_pause,
+    status_cache, wake,
+)
 from brindle.db import Agent, Workspace
 from brindle.service.routing import RoutingPolicy
 
@@ -11,15 +14,15 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, tmp_path, mo
     ws = Workspace("w", root, "test", "root", "main", None, root, None, "test", 1)
     db.add_workspace(ws)
     chat = Agent("first", ws.id, "supervisor", "claude", None, "interactive", "paused", "",
-                 None, 1)
-    panes = [chat, replace(chat, id="second"), replace(chat, id="third"), replace(chat, id="fourth")]
+                 None, 1, config_home=str(tmp_path / "claude-home"))
+    panes = [chat, *(replace(chat, id=name) for name in ("second", "third", "fourth", "fifth"))]
     for pane in panes:
         db.add_agent(pane)
 
     library = tmp_path / ".brindle" / "agents"
     library.mkdir(parents=True)
     config = library.parent / "config.json"
-    config.write_text('{"supervisor_profile": "other", "supervisor_fallbacks": ["changed"]}')
+    config.write_text('{"supervisor_profile": "new"}')
     (library / "other.md").write_text("---\nprovider: codex\nmodel: gpt-5.3-codex\n---\n")
     (library / "chosen.md").write_text("---\nprovider: claude\nmodel: opus\n---\n")
     (library / "changed.md").write_text("---\nprovider: claude\nmodel: sonnet\n---\n")
@@ -63,18 +66,30 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, tmp_path, mo
     monkeypatch.setattr(agents.tmux, "mark_launched", lambda *a: None)
     monkeypatch.setattr(codemap, "supervisor_map", lambda *a: None)
     monkeypatch.setattr(knowledge, "other_sessions_block", lambda *a: "")
-    monkeypatch.setattr(knowledge, "repo_key", lambda *a: root)
+    monkeypatch.setattr(knowledge, "repo_key", lambda *a, **kw: root)
 
     with agents.shared_launch_checks():
+        warmers = agents.warm_launch_profiles(db, [chat.id])
+        for thread in warmers:
+            thread.join(5)
+            assert not thread.is_alive()
+        assert clock == 7.786
+
         for pane in panes:
             if pane is panes[1]:
+                config.write_text('{"supervisor_profile": "other", "supervisor_fallbacks": ["changed"]}')
+            if pane is panes[2]:
                 config.write_text('{"supervisor_profile": "chosen", "supervisor_fallbacks": ["changed"]}')
-            if pane is panes[3]:
+            if pane is panes[4]:
                 config.write_text('{"supervisor_profile": "new"}')
-            agents._launch_resolved(db, pane, ws, prompt=None, resume="conversation",
-                                    watch_pane=False, model_checked=True)
+            before = clock
+            with provider_homes.using(pane.provider, pane.config_home):
+                agents._launch_resolved(db, pane, ws, prompt=None, resume="conversation",
+                                        watch_pane=False, model_checked=True)
+            if pane is panes[0]:
+                assert clock == before
 
-    assert selected == ["haiku", "sonnet", "sonnet", "sonnet-4-6"]
+    assert selected == ["sonnet-4-6", "haiku", "sonnet", "sonnet", "sonnet-4-6"]
     assert clock == 2 * 7.786
 
 
@@ -96,3 +111,30 @@ def test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes(re
         git.out(["remote", "set-url", "origin", "https://github.com/test/second"], repo)
         assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/second"
         assert len(config_reads) == 2
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "remote.origin.url")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/test/override")
+        assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/override"
+        assert len(config_reads) == 3
+
+
+def test_recovery_repo_key_fallback_uses_the_rest_of_the_read_budget(repo, monkeypatch):
+    clock = 0.0
+
+    def failed_listing(*a, **kw):
+        nonlocal clock
+        clock += kw.get("timeout", git.TIMEOUT) / 2
+        return SimpleNamespace(returncode=1)
+
+    def read_origin(*a, **kw):
+        nonlocal clock
+        clock += kw["timeout"]
+        return SimpleNamespace(returncode=0, stdout="https://github.com/test/fallback\n")
+
+    monkeypatch.setattr(agents, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(status_cache, "time", SimpleNamespace(monotonic=lambda: clock, time_ns=lambda: 0))
+    monkeypatch.setattr(git, "run", failed_listing)
+    monkeypatch.setattr(knowledge.spawn, "read", read_origin)
+    with agents.shared_launch_checks():
+        assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/fallback"
+    assert clock == knowledge.GIT_TIMEOUT

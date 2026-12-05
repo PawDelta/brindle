@@ -204,29 +204,46 @@ def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, 
                                          *(("back", r) for r in roots if r != "s3")])
 
 
-@pytest.mark.variant("chats recovering together must share one supervisor-choice computation, not one each")
+@pytest.mark.variant("chats recovering together share an in-flight supervisor account probe")
 def test_chats_coming_back_together_share_the_supervisor_account_probe(monkeypatch):
     """Chats resolving the same account during recovery share the probe in progress."""
     from types import SimpleNamespace
 
-    calls, go = [], threading.Event()
+    calls, go, probing, peers_arrived = [], threading.Event(), threading.Event(), threading.Event()
 
     def probe(provider, env):
         calls.append(provider)
+        probing.set()
         go.wait(5)
         return None
 
     monkeypatch.setattr(agents, "unusable", probe)
     profile = SimpleNamespace(provider="claude", env={})
     with agents.shared_launch_checks():
+        shared = agents._shared_checks.get()
+        get = shared.get
+        arrivals = threading.Barrier(4, action=peers_arrived.set)
+
+        def observe(key, check):
+            if probing.is_set():
+                arrivals.wait(5)
+            return get(key, check)
+
+        monkeypatch.setattr(shared, "get", observe)
         threads = [threading.Thread(target=contextvars.copy_context().run,
                                     args=(agents._shared_supervisor_account, profile))
                    for _ in range(5)]
-        for thread in threads:
-            thread.start()
-        go.set()
-        for thread in threads:
-            thread.join(5)
+        threads[0].start()
+        try:
+            assert probing.wait(5)
+            for thread in threads[1:]:
+                thread.start()
+            assert peers_arrived.wait(5)
+        finally:
+            go.set()
+            for thread in threads:
+                if thread.ident is not None:
+                    thread.join(5)
     assert calls == ["claude"]
 
 
