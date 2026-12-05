@@ -4,6 +4,8 @@ turn as the stop, ignoring the rest."""
 
 from __future__ import annotations
 
+import shlex
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -44,7 +46,16 @@ def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monk
 @pytest.mark.variant("a pane changing owners between the route check and send must report stopped=false")
 def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_path):
     tmux.ensure_session("s", str(tmp_path), {})
-    pane = tmux.new_window("s", "w", str(tmp_path), ["cat"], {}, tag=(tmux.AGENT_TAG, "n1"))
+    received = tmp_path / "pane-input"
+    tmux_command = shlex.join(tmux._base())
+    # Read the literal input byte, including Ctrl-C, rather than letting the tty turn it into SIGINT.
+    probe = ('stty raw -echo || exit 1\n'
+             f'{tmux_command} wait-for -S stop-input-ready\n'
+             'od -An -N1 -tu1 > "$1"\n'
+             f'{tmux_command} wait-for -S stop-input-read')
+    pane = tmux.new_window("s", "w", str(tmp_path), ["/bin/sh", "-c", probe, "stop-input", str(received)], {},
+                           tag=(tmux.AGENT_TAG, "n1"))
+    tmux._tmux("wait-for", "stop-input-ready")
     db.add_workspace(Workspace("ws", str(tmp_path), "ws", "worktree", "ws", "main", str(tmp_path), None, "ws", 1))
     db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", str(pane), None, 1.0))
     look = tmux.list_panes
@@ -63,6 +74,8 @@ def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_p
         tmux.set_pane_tag(pane, tmux.AGENT_TAG, "n1")
         stopped = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
         assert stopped.status_code == 200 and stopped.json()["stopped"] is True
+    tmux._tmux("wait-for", "stop-input-read")
+    assert received.read_text().strip() == "3"  # Ctrl-C is byte 0x03.
 
 
 def test_runner_takes_one_ctrl_c_per_turn_and_none_between_turns():

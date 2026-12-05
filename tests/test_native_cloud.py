@@ -462,25 +462,26 @@ USER_ADC = {"type": "authorized_user", "client_id": "cid", "client_secret": "cs"
 IMPERSONATE = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/sa@p.iam.gserviceaccount.com:generateAccessToken"
 
 
-@pytest.mark.parametrize("info, replies, urls, headers, token", [
+@pytest.mark.parametrize("info, replies, urls, last_header, token", [
+    pytest.param(USER_ADC, [{"access_token": "ya29.fresh", "expires_in": 3599}],
+                 [cloud.GOOGLE_TOKEN_URL], ("Content-type", "application/x-www-form-urlencoded"),
+                 ("ya29.fresh", NOW + 3599),
+                 marks=pytest.mark.variant("direct user ADC refresh must return the token with its OAuth expiry")),
     ({"type": "impersonated_service_account", "source_credentials": USER_ADC,
       "service_account_impersonation_url": IMPERSONATE},
      [{"access_token": "ya29.user", "expires_in": 3599},
       {"accessToken": "ya29.sa", "expireTime": "2026-12-03T11:00:00Z"}],
-     [cloud.GOOGLE_TOKEN_URL, IMPERSONATE],
-     [("Content-type", "application/x-www-form-urlencoded"), ("Authorization", "Bearer ya29.user")],
-     ("ya29.sa", NOW + 3600)),
+     [cloud.GOOGLE_TOKEN_URL, IMPERSONATE], ("Authorization", "Bearer ya29.user"), ("ya29.sa", NOW + 3600)),
     (None, [{"access_token": "ya29.attached", "expires_in": 1800}],     # no file: the attached service account
-     [cloud.METADATA_TOKEN_URL], [("Metadata-flavor", "Google")], ("ya29.attached", NOW + 1800)),
+     [cloud.METADATA_TOKEN_URL], ("Metadata-flavor", "Google"), ("ya29.attached", NOW + 1800)),
 ])
-def test_google_adc_sources(home, opener, info, replies, urls, headers, token):
+def test_google_adc_sources(home, opener, info, replies, urls, last_header, token):
     if info is not None:
         write_adc(home, info)
     opener.replies = [as_json(r) for r in replies]
     assert cloud.google_access_token(now=NOW) == token
     assert [r.full_url for r in opener.requests] == urls
-    assert [request.get_header(name) for request, (name, _) in zip(opener.requests, headers)] == [
-        value for _, value in headers]
+    assert opener.requests[-1].get_header(last_header[0]) == last_header[1]
 
 
 def test_google_service_account_signs_its_assertion(home, opener):
