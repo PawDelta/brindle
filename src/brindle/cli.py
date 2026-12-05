@@ -74,7 +74,9 @@ class _WorkCommand(typer.core.TyperCommand):
         name = ctx.info_name
         if _person_command(name):
             takes_screen = name in _TAKES_SCREEN or (name == "new" and ctx.params["attach"])
-            _active_ping_command(takes_screen=takes_screen, count_activity=True)
+            # `goal` (and its hidden alias `autopilot`) only shows progress unless asked to `check`.
+            count_activity = name not in ("goal", "autopilot") or ctx.params["action"] == "check"
+            _active_ping_command(takes_screen=takes_screen, count_activity=count_activity)
         return super().invoke(ctx)
 
 
@@ -912,7 +914,7 @@ def _do_transfer(db: DB, s: Workspace, target: str, branch: Optional[str]) -> No
     typer.echo(f"  review: brindle diff {t.workspace.name}   merge: brindle merge {t.workspace.name}   PR: brindle pr {t.workspace.name}")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def transfer(
     target: Optional[str] = typer.Argument(None, help="A folder inside the real git repo (default: here)."),
     source: Optional[str] = typer.Option(None, "--from", help="Scratch session name or id (default: the one you're in, or the newest)."),
@@ -1039,8 +1041,7 @@ _TRIGGERS_ITSELF = frozenset({"account", "login"})
 # reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
-# a person using brindle at a prompt. A person running `ci run` is handled
-# by that command, with the same environment checks as other work commands.
+# a person using brindle at a prompt. `ci run` never counts, wherever it runs.
 _NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
@@ -3135,7 +3136,7 @@ def diff(
         typer.echo(text or "(no changes)")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def sync(
     workspace: Optional[str] = typer.Argument(None),
     merge: bool = typer.Option(False, "--merge", help="Merge base in instead of rebasing."),
@@ -3148,7 +3149,7 @@ def sync(
     typer.echo(f"✓ {ws.branch} is up to date with {ref}")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def commit(
     workspace: Optional[str] = typer.Argument(None),
     message: str = typer.Option(..., "--message", "-m"),
@@ -3159,7 +3160,7 @@ def commit(
     typer.echo(f"✓ {sha}" if sha else "nothing to commit")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     """Push the workspace branch and set its upstream."""
     ws = _ws(DB(), workspace)
@@ -3167,7 +3168,7 @@ def push(workspace: Optional[str] = typer.Argument(None)) -> None:
     typer.echo(f"✓ pushed {ws.branch}")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def pr(
     workspace: Optional[str] = typer.Argument(None),
     title: Optional[str] = typer.Option(None, "--title", "-t"),
@@ -3370,7 +3371,7 @@ def agent_rewind(
                f"continues in {ws.id if ws else fresh.workspace_id}")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def send(agent_id: str, message: str) -> None:
     """Send a message to an agent (queued until it's idle)."""
     from brindle.service import sessions as svc
@@ -3455,7 +3456,7 @@ def ci_start(
     _ci_call(go)
 
 
-@ci_app.command("run", cls=_WorkCommand)
+@ci_app.command("run")
 def ci_run(
     plan: str = typer.Option(..., "--plan", help="The plan file written by `brindle ci start`."),
     run_token_file: str = typer.Option(..., "--run-token-file", help="The run token file (deleted once read)."),
