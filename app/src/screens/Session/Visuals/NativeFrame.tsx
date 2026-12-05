@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useContext, useEffect, useRef, useState } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { AppCovered } from "../../../components/ReconnectOverlay";
+import { currentAppTheme } from "../../../components/useAppTheme";
 import { computedSnapshot, frameMessage, sameSource, type VisualFrameProps, type VisualSource } from "./frame";
 
 type Delivery = {
@@ -145,9 +146,7 @@ export function themeMessage() {
   ].map((name) => [`--${name}`, style.getPropertyValue(`--${name}`).trim()]));
   // The app's light or dark (styles.css: data-theme forces one, else the system's, dark by default).
   // The page follows it, data-theme and prefers-color-scheme alike (src-tauri/src/visual_theme.js).
-  const forced = document.documentElement.dataset.theme;
-  const scheme = forced === "light" || forced === "dark" ? forced
-    : window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  const scheme = currentAppTheme();
   return { type: "brindle.theme", scheme, vars };
 }
 
@@ -281,8 +280,10 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
     window.addEventListener("scroll", layout, true);
     const observer = new MutationObserver(theme);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "class"] });
-    const system = window.matchMedia("(prefers-color-scheme: dark)");
-    system.addEventListener("change", theme);
+    const light = window.matchMedia?.("(prefers-color-scheme: light)");
+    const dark = window.matchMedia?.("(prefers-color-scheme: dark)");
+    light?.addEventListener?.("change", theme);
+    dark?.addEventListener?.("change", theme);
     return () => {
       disposed = true;
       shown.delete(expected);
@@ -291,7 +292,8 @@ export function NativeFrame({ source, title, onMessage, zoom = 1, zoomAnchor = n
       zoomed.current = null;
       resize.disconnect();
       observer.disconnect();
-      system.removeEventListener("change", theme);
+      light?.removeEventListener?.("change", theme);
+      dark?.removeEventListener?.("change", theme);
       window.removeEventListener("resize", layout);
       window.removeEventListener("scroll", layout, true);
       for (const listener of listeners) void listener.then((unlisten) => unlisten(), () => {});
