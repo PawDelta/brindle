@@ -212,6 +212,28 @@ def ambient_brindle_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def home_moves_userprofile(monkeypatch):
+    """On Windows, Path.home() reads USERPROFILE, not HOME: a test's
+    ``monkeypatch.setenv("HOME", ...)`` (or delenv) moves USERPROFILE with it,
+    so the fake home is the one the code under test finds."""
+    if not _WINDOWS:
+        return
+    setenv, delenv = monkeypatch.setenv, monkeypatch.delenv
+
+    def setenv_home(name, value, prepend=None):
+        setenv(name, value, prepend)
+        if name == "HOME":
+            setenv("USERPROFILE", value)
+
+    def delenv_home(name, raising=True):
+        delenv(name, raising)
+        if name == "HOME":
+            delenv("USERPROFILE", raising=False)
+
+    monkeypatch.setenv, monkeypatch.delenv = setenv_home, delenv_home
+
+
+@pytest.fixture(autouse=True)
 def no_login_shell(monkeypatch):
     """No test runs the person's login shell (brindle.login_shell_env, at a
     daemon's start), and none sees what another read: a test that needs a
