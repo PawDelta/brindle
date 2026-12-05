@@ -676,6 +676,7 @@ def replaced() -> None:
 
 _vouching: set[str] = set()
 _again: set[str] = set()     # bundles asked for again while their thread was still running
+_vouch_done = threading.Condition(_lock)
 
 
 def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> None:
@@ -701,6 +702,7 @@ def vouch_soon(bundle: str, *, patience: float = 300.0, again: bool = False) -> 
         if held[0]:
             held[0] = False
             _vouching.discard(bundle)
+            _vouch_done.notify_all()
 
     def done() -> bool:
         if time.monotonic() < deadline[0] and not settled(bundle):
@@ -733,3 +735,9 @@ def settling() -> bool:
     bundle = own_bundle()
     with _lock:
         return bundle is not None and bundle in _vouching
+
+
+def wait_for_vouch(bundle: str, remaining: float) -> None:
+    """Wait for the background vouch after pausing, within the existing exit budget."""
+    with _vouch_done:
+        _vouch_done.wait_for(lambda: bundle not in _vouching, remaining)

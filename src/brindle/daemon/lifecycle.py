@@ -335,6 +335,16 @@ def done_pausing() -> None:
         pass
 
 
+@contextmanager
+def _exit_span(step: str):
+    began = time.monotonic()
+    try:
+        yield
+    finally:
+        debuglog.recovery_timing(log, "daemon exit %s wall_ms=%.1f", step,
+                                 (time.monotonic() - began) * 1000)
+
+
 def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
     """The app's daemon on its way out: every running session on this
     daemon's own tmux server is paused as the person's Pause does
@@ -372,7 +382,9 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
 
     try:
         # What is still to be brought back, by this daemon's start or the next: recorded again.
-        unresumed = (recovery.stop() if recovery else []) + (_read_resume() or [])
+        with _exit_span("stop recovery"):
+            unresumed = (recovery.stop() if recovery else []) + (_read_resume() or [])
+        record_began = time.monotonic()
         db = DB()
         try:
             roots = [a for a in db.list_agents() if a.parent_id is None and a.mode == "interactive"
@@ -408,6 +420,8 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
             closings = agents.record_pauses(db, [entry["id"] for entry in entries])
         finally:
             db.conn.close()
+            debuglog.recovery_timing(log, "daemon exit record pauses wall_ms=%.1f",
+                                     (time.monotonic() - record_began) * 1000)
         finished = threading.Event()
 
         def close() -> None:
@@ -422,14 +436,16 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
                 log.warning("brindle: couldn't pause the running sessions on the way out", exc_info=True)
 
         worker = threading.Thread(target=close, name="brindle-pause-for-exit", daemon=True)
-        worker.start()
-        worker.join(PAUSE_BUDGET)
+        with _exit_span("close session windows"):
+            worker.start()
+            worker.join(PAUSE_BUDGET)
         if not finished.is_set():
             if worker.is_alive():
                 log.warning("brindle: the sessions weren't paused within %gs; the next start finishes it",
                             PAUSE_BUDGET)
             return []
-        svc.cull_detached()
+        with _exit_span("dispatch cull"):
+            svc.cull_detached()
         return [entry["id"] for entry in entries]
     except Exception:  # noqa: BLE001 - leaving must not fail over this
         log.warning("brindle: couldn't pause the running sessions on the way out", exc_info=True)
@@ -1565,14 +1581,17 @@ def make_server(app):
 
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
+            if self.started:
+                app.state.first_meta_listening_at = time.monotonic()
             if self.started and self.connection_info is not None:
                 # Publish again once the sockets are listening for the app's handover.
                 _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
-            if self.stopping is not None:
-                self.stopping()
-            await super().shutdown(sockets)
+            with debuglog.recovery_timings(), _exit_span("drain server"):
+                if self.stopping is not None:
+                    self.stopping()
+                await super().shutdown(sockets)
 
     # with_peer: the guard learns who calls on the Unix socket (see brindle.daemon.peer).
     return Server(uvicorn.Config(
@@ -1608,11 +1627,22 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity = Activity(build_app(token, port=info["port"], poller=poller))
     activity.state.resuming = idle_exit
     server = make_server(activity)
+    desktop_swap: tuple[float, str | None] | None = None
     if MACOS:
         server.connection_info = info
 
         async def restart_for_update() -> None:
-            _restart_on_update(server, time.monotonic())
+            nonlocal desktop_swap
+            if desktop_swap is not None:
+                return
+            began = time.monotonic()
+            bundle = app_install.own_bundle()
+            desktop_swap = (began, bundle)
+            if bundle is not None:
+                app_install.vouch_soon(bundle)
+            # The desktop is waiting for the record to go away. Start the pause
+            # now and keep that record until the background vouch finishes.
+            server.should_exit = True
 
         activity.state.restart_for_update = restart_for_update
     recovery = Recovery()
@@ -1649,7 +1679,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             retheme.cancel()
             if resumer is not None:
                 resumer.cancel()
-            await stop_live_docs(live)
+            with debuglog.recovery_timings(), _exit_span("close live Docs"):
+                await stop_live_docs(live)
 
     # uvicorn shuts down gracefully on SIGTERM, then raises it again with the
     # handler it found: make that an exit that still runs the cleanup below.
@@ -1662,23 +1693,30 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     try:
         _run(run())
     finally:
-        # On its way out now: a further SIGTERM (the app's daemon outlives the app, so the
-        # next app, `brindle daemon stop` and a logout may each stop it) would cut the pause
-        # and the cleanup short. Whoever stops it kills it if it overstays (stop, daemon.rs).
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        warm_token.stop(warm)
-        # The app's daemon, once it served: stopped (a newer app replacing it, `brindle
-        # daemon stop`, a logout, or a child losing its app) or exiting by itself
-        # (idle, its install changed). What it ran is paused for the next daemon. One that never served
-        # (its start failed) runs nothing to pause.
-        try:
-            if idle_exit and server.started:
-                pause_for_exit(recovery)
-        finally:
-            done_pausing()
-        for s in socks:
-            s.close()
-        cleanup(info)
+        with debuglog.recovery_timings():
+            # Another SIGTERM would cut the pause and cleanup short.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with _exit_span("stop token warmer"):
+                warm_token.stop(warm)
+            try:
+                if idle_exit and server.started:
+                    with _exit_span("pause sessions"):
+                        pause_for_exit(recovery)
+                if desktop_swap is not None:
+                    began, bundle = desktop_swap
+                    if bundle is not None:
+                        with _exit_span("wait for bundle vouch after pause"):
+                            remaining = max(0.0, began + UPDATE_SETTLE_SECONDS - time.monotonic())
+                            app_install.wait_for_vouch(bundle, remaining)
+            finally:
+                done_pausing()
+            with _exit_span("close sockets and remove connection record"):
+                for s in socks:
+                    s.close()
+                cleanup(info)
+            if desktop_swap is not None:
+                debuglog.recovery_timing(log, "daemon exit desktop restart total wall_ms=%.1f",
+                                         (time.monotonic() - desktop_swap[0]) * 1000)
     return info
 
 
