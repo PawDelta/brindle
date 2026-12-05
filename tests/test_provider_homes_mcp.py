@@ -19,6 +19,7 @@ def _homes(tmp_path, monkeypatch):
     ours = tmp_path / "brindle-claude"
     ours.mkdir()
     monkeypatch.setenv("HOME", str(person))
+    monkeypatch.setenv("USERPROFILE", str(person))  # Path.home() reads this one on Windows
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(ours))
     (person / ".claude.json").write_text(json.dumps({
