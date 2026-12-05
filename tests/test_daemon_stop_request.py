@@ -69,9 +69,9 @@ def test_daemon_stop_asks_the_daemon_which_stops_itself_and_is_never_ended(monke
 
 
 @pytest.mark.parametrize("accepted, pausing_until, gone_at, ended_at", [
-    # A second stop: the first one's daemon has closed its listener and is
-    # pausing. Its own request goes unanswered, and its pause isn't cut short.
-    (False, 15.0, 16.0, None),
+    pytest.param(False, 15.0, 16.0, None, marks=pytest.mark.variant(
+        "a second stop: the first one's daemon has closed its listener and is pausing; "
+        "the unanswered request must not end it and cut that pause short")),
     pytest.param(True, None, 30.0, 5.0, marks=pytest.mark.variant(
         "asked, it neither exits nor says it is pausing: ended at STOP_GRACE, not before")),
 ])
@@ -100,6 +100,8 @@ def test_a_stop_by_request_ends_the_daemon_only_once_it_shows_it_wont_go(
     assert ended == ([] if ended_at is None else [("kill", ended_at)])
 
 
+@pytest.mark.variant("a second stop request while one is under way must say so and neither begin "
+                     "the stop again nor force it, as a second SIGTERM would")
 def test_the_stop_route_needs_the_token_and_leaves_a_stop_under_way_alone():
     server = SimpleNamespace(should_exit=False, force_exit=False)
     app = Starlette(routes=[Route("/v1/engine/stop", stop_engine, methods=["POST"])])
