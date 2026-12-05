@@ -2144,6 +2144,36 @@ describe("the sign-in gate", () => {
     expect(providersAsked(daemon)).toBe(0);
   });
 
+  it("loads meta and the snapshot while the account read is pending", async () => {
+    const daemon = new FakeDaemon({ account: SIGNED_OUT });
+    let releaseAccount!: () => void;
+    const pending = new Promise<void>((resolve) => { releaseAccount = resolve; });
+    let accountStarted = false;
+    const { sync } = start(daemon, async (input, init) => {
+      if (new URL(String(input)).pathname === "/v1/account") {
+        accountStarted = true;
+        await pending;
+      }
+      return daemon.fetch(input, init);
+    });
+    try {
+      await act(async () => {
+        // Let the fake event socket open and the initial sync read settle.
+        await Promise.resolve();
+        await sync.idle();
+      });
+      expect(accountStarted).toBe(true);
+      const paths = daemon.requests.map((request) => request.path);
+      expect(paths).toContain("/snapshot");
+      expect(paths).toContain("/meta");
+      expect(sidebar()).toBeNull();
+      expect(providersAsked(daemon)).toBe(0);
+    } finally {
+      releaseAccount();
+    }
+    await gate();
+  });
+
   it("app opened from an agent says how to reopen it", async () => {
     vi.useFakeTimers();
     const daemon = new FakeDaemon();
