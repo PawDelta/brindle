@@ -188,19 +188,25 @@ class RoutingPolicy:
         provider, model = self._fields(profile)
         return provider, self.access.route_model(provider, model)
 
-    def refusal(self, profile) -> str | None:
-        """Why the org won't let a worker run on ``profile`` (a Profile), or None."""
+    def refusal(self, profile, *, loaded_profile: bool = False) -> str | None:
+        """Why the org won't let a worker run on ``profile`` (a Profile), or None.
+
+        ``loaded_profile`` means the caller just loaded it by name from this
+        policy's library, so its provider is already known. Only resolve the
+        default model of such a profile when the org restricts models.
+        """
         if not self.applies:
             return None
         acc = self.access
         if acc.error:
             return acc.error
-        provider, model = self._fields(profile.name)
+        provider, model = ((profile.provider, None) if loaded_profile and acc.allowed_models is None
+                           else self._fields(profile.name))
         if not provider:
             return f"brindle can't tell which agent profile {profile.name!r} runs"
         if why := acc.refusal(provider):
             return why
-        if not acc.allows_run(provider, model):
+        if acc.allowed_models is not None and not acc.allows_run(provider, model):
             model = acc.route_model(provider, model)
             return team_policy.model_refusal(acc.org_id, acc.allowed_models, model or "no declared model",
                                              who=f"profile {profile.name!r}")
