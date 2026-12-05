@@ -19,7 +19,8 @@ A use is fine when the script can see that it never runs on Windows:
   branch is not guarded;
 * it follows, in the same block, an ``if`` whose Windows side returns, raises,
   continues, breaks, exits or skips;
-* it is in a test or class marked ``@pytest.mark.skipif`` on such a condition;
+* it is in a test or class marked ``@pytest.mark.skipif`` on such a condition (a
+  module-level ``pytestmark`` doesn't count: the module is still imported);
 * the condition is ``hasattr(os, "NAME")`` or ``hasattr(signal, "NAME")``, which
   guards that one name;
 * an import (only an import) is in a ``try`` that catches ImportError or
@@ -54,8 +55,8 @@ ROOT = Path(__file__).resolve().parent.parent
 KNOWN = "scripts/posix_only_known.txt"
 SCANNED = ("src", "tests")
 
-# CPython's "Availability: Unix" modules that Windows doesn't have.
-MODULES = frozenset("fcntl termios pty tty resource pwd grp syslog".split())
+# Modules that CPython on Windows doesn't have.
+MODULES = frozenset("fcntl termios pty tty resource pwd grp syslog curses _curses".split())
 
 # The names typeshed (stdlib/os/__init__.pyi and stdlib/signal.pyi, which follow
 # CPython's "Availability" notes) defines on no Windows, or not on every Python
@@ -228,7 +229,7 @@ class Scanner:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 if any(facts(node.value, self.aliases)):
                     self.aliases[node.targets[0].id] = node.value
-            elif isinstance(node, ast.ImportFrom) and node.module == "brindle.pidctl":
+            elif isinstance(node, ast.ImportFrom) and node.module == ("pidctl" if node.level else "brindle.pidctl"):
                 for alias in node.names:
                     if alias.name == "WINDOWS":
                         self.aliases[alias.asname or alias.name] = ast.parse("pidctl.WINDOWS", mode="eval").body

@@ -103,6 +103,7 @@ tests/test_reap_stale.py:fcntl
 tests/test_sessions.py:fcntl
 tests/test_sessions.py:pty
 tests/test_sessions.py:termios
+tests/test_sidebar_nav.py:curses
 tests/test_spawn.py:os.mkfifo
 tests/test_spawn.py:signal.SIGHUP
 tests/test_spawn.py:signal.SIGKILL
