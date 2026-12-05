@@ -213,6 +213,15 @@ def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list
             "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
             "brindle records it as Claude Code does.",
             _consent("claude", CLAUDE_ONBOARDING), CLAUDE_SECURITY_URL))
+    if key_consent := claude_api_key_consent(env, launch):
+        out.append(key_consent)
+    return out
+
+
+def claude_api_key_consent(env: dict[str, str] | None, launch: dict[str, str] | None = None) -> Item | None:
+    """Check whether the current launch still needs key consent without probing sign-in."""
+    from brindle import providers
+
     # Claude Code asks about a key only when it would use one: not under its
     # managed settings, a cloud backend or a token, which come first.
     first = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -220,12 +229,12 @@ def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list
     value = _key_value("ANTHROPIC_API_KEY", env)
     if value and not providers.claude_org_managed() and not any(_key_value(k, env) for k in first) \
             and not providers.api_key_approved(value):
-        out.append(Item(
+        return Item(
             "consent", CLAUDE_API_KEY, "claude", "Use ANTHROPIC_API_KEY in Claude Code?",
             f"Claude Code asks once whether to use the key ending {value[-4:]}; with it, usage "
             "is billed to that key, not a subscription login.",
-            _consent("claude", CLAUDE_API_KEY, **launch, key=key_fingerprint(value))))
-    return out
+            _consent("claude", CLAUDE_API_KEY, **(launch or {}), key=key_fingerprint(value)))
+    return None
 
 
 def _codex_trust(repo_root: str) -> list[Item]:

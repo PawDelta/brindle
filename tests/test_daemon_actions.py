@@ -2679,6 +2679,7 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
 
     _provider_setup(tmp_path, monkeypatch, onboarded=False)
     db.update_agent("sup", provider="native")
+    racing = None
     if session_key:
         db.set_session_credential("sup", "ANTHROPIC_API_KEY", SECRET)
     monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
@@ -2724,10 +2725,28 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
         assert not opened and not providers.api_key_approved(rotated)
         [current] = [row["preflight"]["action"]["body"] for row in _send("GET", "/v1/inbox")[1]
                      if (row.get("preflight") or {}).get("id") == "claude.api_key"]
-        assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+        racing = tasks.enqueue(db, db.get_agent("sup"), world, "developer", "Another worker", "assign",
+                               isolate=False, branch=None, done_when=None, files=None, depends_on=None)
+        launch_blockers = agents.launch_blockers
+
+        def approve_during_preflight(agent, ws, *args, **kwargs):
+            blockers = launch_blockers(agent, ws, *args, **kwargs)
+            if ws.id == world.id and any(item.id == "claude.api_key" for item in blockers):
+                # Confirm the first worker's card after the second checked the
+                # key and before it has saved its own hold.
+                assert _send(action["method"], action["path"], {**current, "accept": True})[0] == 200
+            return blockers
+
+        monkeypatch.setattr(agents, "launch_blockers", approve_during_preflight)
+        assert not tasks.start_with_room_now(db, racing)
+        assert db.get_task(racing.id).state == "pending"
         assert providers.api_key_approved(rotated) and not providers.api_key_approved(SECRET)
     started = db.get_task(task.id)
     assert started.state == "started" and opened == [started.agent_id]
+    if racing:
+        assert tasks.start_with_room(db) == 1
+        second = db.get_task(racing.id)
+        assert second.state == "started" and opened == [started.agent_id, second.agent_id]
     assert {ws.id for ws in db.find_workspaces(world.repo_root)} == workspace_ids
     assert not any(row.get("preflight") for row in _send("GET", "/v1/inbox")[1])
 

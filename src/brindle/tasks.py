@@ -1754,6 +1754,42 @@ def _consent_holds(db: DB, t: Task) -> bool:
                                 or not providers.claude_onboarded())
 
 
+def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
+    """An approval can reach Claude Code before the worker saves its hold.
+    Recheck its identity before admitting it through the normal queue."""
+    from brindle import preflight, provider_homes
+    from brindle.profiles import compose
+
+    if t.waiting != CLAUDE_CONSENT_WAIT or t.state != "pending":
+        return
+    row = db.conn.execute("SELECT item FROM task_worker_consents WHERE task_id=?", (t.id,)).fetchone()
+    if row is None or (item := json.loads(row["item"]))["id"] != preflight.CLAUDE_API_KEY:
+        return
+    profile_name = item["action"]["body"]["profile"]
+    provider = item["provider"]
+    try:
+        ws = agents.delegation_workspace(db, caller_ws, bool(t.isolate), _queued_branch(t, profile_name)) or caller_ws
+        agent_name = task_agent(db, t.id)
+        home = provider_homes.decide(provider)
+        candidate = Agent("preflight", ws.id, profile_name, provider, t.caller_id, t.mode, "starting", "",
+                          None, 0.0, config_home=home, agent=agent_name)
+        load = (lambda: compose(agent_name, profile_name, ws.repo_root)) if agent_name else None
+        with provider_homes.using(provider, home):
+            profile = agents._guarded_profile(candidate, ws, load=load)
+            if profile is None:
+                return
+            env, _, _ = agents.launch_identity(candidate, ws, profile)
+            if preflight.claude_api_key_consent(env) is not None:
+                return
+    except (agents.AgentError, git.GitError, OSError):
+        return   # An unavailable identity cannot release a consent hold.
+    with db.tx() as c:
+        removed = c.execute("DELETE FROM task_worker_consents WHERE task_id=? AND item=?",
+                            (t.id, row["item"])).rowcount
+    if removed:
+        bus.publish(db, "inbox.changed", repo_root=t.repo_root, task_id=t.id)
+
+
 def worker_consents(db: DB, repo_root: str | None = None):
     """The preflight actions of workers still queued for consent."""
     return db.conn.execute(
@@ -1893,6 +1929,13 @@ def _holder_start(db: DB, caller_ws: Workspace, depends_on: list[str],
     return None
 
 
+def _queued_branch(task: Task, profile: str) -> str | None:
+    # Preflight runs in the worker's workspace. The same task takes it back after consent.
+    if task.isolate and not task.branch:
+        return agents._branch_from_task(profile, task.task_text, task.id)
+    return task.branch
+
+
 def start_queued(db: DB, task: Task) -> Agent | None:
     """Start a queued task now that its dependencies are met, cutting its
     branch from the caller workspace's current (updated) base, or from a
@@ -1932,11 +1975,7 @@ def start_queued(db: DB, task: Task) -> Agent | None:
             else:
                 choose_profile(db, task.caller_id or "", caller_ws.repo_root, requested=profile, weight=None)
 
-    branch = task.branch
-    if task.isolate and not branch:
-        # Preflight runs in the worker's workspace. Keep its branch stable
-        # across the consent hold so the same task takes it back on launch.
-        branch = agents._branch_from_task(profile, task.task_text, task.id)
+    branch = _queued_branch(task, profile)
     try:
         worker, _wws = agents.delegate(
             db, caller, caller_ws, profile, task.task_text, task.mode,
@@ -2230,9 +2269,12 @@ def _start_if_ready(db: DB, t: Task, dep_ref: str, check_room: bool = True) -> b
     if session_sync.resolver_wait(db, t.id):
         return False
     caller_ws = db.get_workspace(t.caller_ws_id)
-    if not caller_ws or held(db, t):
+    if not caller_ws or session_paused(db, t) or plan_holds(db, t):
         # A paused session's tasks stay queued, and so do those behind its
         # open plan: resuming it, or the person's approval, starts them (on_resumed).
+        return False
+    _reconcile_key_consent(db, t, caller_ws)
+    if _consent_holds(db, t):
         return False
     t = _release_cross_waits(db, t, caller_ws)
     try:
