@@ -8,7 +8,9 @@ import { createPortal } from "react-dom";
 import { EphemeralStore, LoroDoc } from "loro-crdt";
 import { getUserEphemeralKey, type EphemeralState, type UserState } from "loro-codemirror";
 import type { LiveChannel, LiveDocState, LiveRefusal } from "../../../api/client";
+import { fromBase64 } from "../../../api/base64";
 import { LIVE_RELOAD } from "../../../api/liveProtocol";
+import { mask } from "../../../lib/redact";
 import type { LiveClient } from "./DocEditor";
 import { LiveStrip, LockStrip, OfflineStrip } from "./DocFreeze";
 import { Avatar, personName } from "./PlanCards";
@@ -16,9 +18,26 @@ import { PRESENCE_TTL, peerClass } from "./docAwareness";
 
 export type LiveCapability = "unknown" | "live" | "unsupported";
 
+export interface LiveReviewState {
+  state: LiveDocState;
+  frozenTexts: Map<string, string> | null;
+}
+
+function readFrozenTexts(encoded: string): Map<string, string> | null {
+  try {
+    const snapshot = new LoroDoc();
+    snapshot.import(fromBase64(encoded));
+    const entries = Object.entries(snapshot.toJSON() as Record<string, unknown>);
+    return new Map(entries.filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .map(([section, text]) => [section, mask(text)]));
+  } catch {
+    return null;
+  }
+}
+
 export function DocPresence({ client, visual, isAuthor, name, onState, onCapability, onText, refreshes = 0, mode = "editing", stripHost, reviewers = [], onHistory }: {
   client: LiveClient; visual: string; isAuthor: boolean; name: string;
-  onState?(state: LiveDocState | null): void;
+  onState?(review: LiveReviewState | null): void;
   onCapability?(capability: LiveCapability): void;
   /* The doc's live text, each section's, as it stands now (everyone's typing included); null until known. */
   onText?(texts: Map<string, string> | null): void;
@@ -68,6 +87,8 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
     setConnected(false);
     setPeers([]);
     let stopRefresh = () => {};
+    let previousSnapshot: string | undefined;
+    let frozenTexts: Map<string, string> | null = null;
     const live = client.visualLive(visual, {
       onUpdate(bytes) {
         confirm();
@@ -78,7 +99,21 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
           // Not a change this copy can take (its base is missing): the next snapshot brings it.
         }
       },
-      onState(next) { confirm(); setState(next); onState?.(next); setConnected(true); },
+      onState(next) {
+        confirm();
+        setState(next);
+        if (onState) {
+          // Publish the signed text and its review state together. Sign-off refreshes
+          // can update the state without changing the snapshot.
+          const snapshot = next.lock === "sign_off" ? next.version?.snapshot : undefined;
+          if (snapshot !== previousSnapshot) {
+            frozenTexts = snapshot ? readFrozenTexts(snapshot) : null;
+            previousSnapshot = snapshot;
+          }
+          onState({ state: next, frozenTexts });
+        }
+        setConnected(true);
+      },
       onRefused(why) { setRefused(why); },
       onAwareness(section, bytes) {
         let store = stores.get(section);
