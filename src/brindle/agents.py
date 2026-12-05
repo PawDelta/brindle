@@ -921,6 +921,7 @@ def supervisor_choice(repo_root: str):
     the supervisor (``routing_locked``). None when none is set (the
     supervisor profile's own then) or nothing can run."""
     from dataclasses import replace
+    from functools import cache
 
     from brindle import cascade, provider_health
     from brindle.autopilot import effective_profile_model
@@ -929,27 +930,34 @@ def supervisor_choice(repo_root: str):
     from brindle.service.routing import RoutingPolicy
 
     cfg = load_repo_config(repo_root)
+    if not cfg.supervisor_profile and not cfg.supervisor_fallbacks:
+        return None   # nothing chosen: the launch picks a usable provider itself (service.sessions)
     policy = RoutingPolicy.load(repo_root)
     loaded: dict = {}
 
+    @cache
     def why_not(name: str) -> str | None:
         try:
             p = loaded[name] = load_profile(name, repo_root)
         except (KeyError, ProfileError) as e:
             return str(e)
-        resolved = routing_model(p, repo_root)
+        with _launch_step("profile_supervisor_routing_model_s"):
+            resolved = routing_model(p, repo_root)
         if resolved != p.model:
             p = replace(p, model=resolved)
-        why = policy.refusal(p) or unusable(p.provider, p.env)
+        with _launch_step("profile_supervisor_routing_policy_s"):
+            why = policy.refusal(p)
+        if not why:
+            with _launch_step("profile_supervisor_routing_account_s"):
+                why = _shared_supervisor_account(p)
         if why:
             return why
-        health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
-                                       profile=name, repo_root=repo_root, env=p.env, installed=False)
+        with _launch_step("profile_supervisor_routing_health_s"):
+            health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
+                                           profile=name, repo_root=repo_root, env=p.env, installed=False)
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
-    if not cfg.supervisor_profile and not cfg.supervisor_fallbacks:
-        return None   # nothing chosen: the launch picks a usable provider itself (service.sessions)
     configured = existing_profiles([cfg.supervisor_profile, *cfg.supervisor_fallbacks], repo_root)
     lead = next(iter(configured), None)
     if lead and why_not(lead) is None:
@@ -960,15 +968,30 @@ def supervisor_choice(repo_root: str):
     return loaded[found.first] if found.first else None
 
 
+def _shared_supervisor_account(profile):
+    """Share account probes, while resolving routing and health afresh."""
+    if _shared_checks.get() is None:
+        return unusable(profile.provider, profile.env)
+
+    from brindle import provider_homes, providers_install
+    from brindle.launch_health import account_revision
+
+    provider = profile.provider
+    environment = {**os.environ, **provider_homes.launch_env(provider), **profile.env}
+    env_key = hashlib.sha256(json.dumps(sorted(environment.items())).encode()).hexdigest()
+    install = json.dumps(providers_install._load().get(provider), sort_keys=True)
+    key = ("supervisor_account", provider, env_key, install,
+           providers._last_invalidated(provider), account_revision(provider, environment))
+    return _shared(lambda: key, lambda: unusable(provider, profile.env))
+
+
 def _with_supervisor_choice(profile, provider: str, repo_root: str):
     """``profile`` (the supervisor's) running on the owner's choice's provider,
     model and effort, when this chat was launched on that choice's provider
     (a provider asked for by name keeps the profile's own)."""
     from dataclasses import replace
 
-    # Within a recovery, worked out once per repo (its profiles, policy and provider
-    # health) and shared by the chats coming back side by side: each cold took ~0.6 s.
-    choice = _shared(lambda: ("supervisor_choice", repo_root), lambda: supervisor_choice(repo_root))
+    choice = supervisor_choice(repo_root)
     if choice is None or choice.provider != provider:
         return profile
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
@@ -1094,9 +1117,10 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    with _launch_step("profile_overrides_s"):
-        if agent.profile == SUPERVISOR and agent.mode == "interactive":
+    if agent.profile == SUPERVISOR and agent.mode == "interactive":
+        with _launch_step("profile_supervisor_choice_s"):
             profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+    with _launch_step("profile_kind_overrides_s"):
         profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
 
@@ -1175,9 +1199,13 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             # and which workers run, and a recovery is what brings those back, one launch
             # after another. A snapshot from its first launch would leave them out of every
             # later chat's prompt. It is in the launch command, so it can't wait for the pane.
+            attached = repos.guidance(db, agent.id)
+            with _launch_step("profile_other_sessions_repo_key_s"):
+                repo_key = _shared_guidance_repo_key(ws.repo_root)
+            with _launch_step("profile_other_sessions_s"):
+                others = knowledge.other_sessions_block(db, repo_key, agent.id)
             extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
-                map_guidance, repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
-                + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
+                map_guidance, repo_map, attached)] + [Block(OTHER_SESSIONS, others)])
             if extra:
                 profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
     if agent.headless:
@@ -1985,17 +2013,45 @@ def _shared_supervisor_map(ws: Workspace) -> str | None:
                    lambda: codemap.supervisor_map(ws))
 
 
+def _shared_guidance_repo_key(repo_root: str) -> str:
+    shared = _shared_checks.get()
+    if shared is None:
+        return knowledge.repo_key(repo_root)
+
+    from pathlib import Path
+
+    from brindle.pro.orgkey import GIT_TIMEOUT
+    from brindle.status_cache import config_entries
+
+    root = Path(repo_root).resolve()
+    deadline = time.monotonic() + GIT_TIMEOUT
+
+    def read():
+        entries = config_entries(root, deadline=deadline)
+        if entries is None:
+            return knowledge.repo_key(repo_root, budget=deadline - time.monotonic()), lambda: False
+        key = knowledge.repo_key_from_config(root, entries)
+        return key, lambda: entries == config_entries(root, read=False)
+
+    return shared.get(("guidance_repo_key", root), read, span="profile_guidance_repo_key")
+
+
+def _refresh_launch_signins() -> None:
+    _shared(lambda: ("refresh_launch_signins",), providers.invalidate_signed_in)
+
+
 def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     """Start working out, within shared_launch_checks, what the launches of
     sessions ``root_ids`` and their workers read per repo before anything
-    else (the org's managed models, a supervisor chat's supervisor_choice
-    and repo map): cold, ~2 s for a repo's first launch. One thread per
-    step, in a copy of this context, so they run beside each other and the
-    sessions' key loads (one after another, the first launch waited for all
-    three, ~1.1 s); a launch that gets there first waits for it rather than
-    run it again (_SharedChecks). Nothing it can't work out is kept: the
+    else (managed models, supervisor routing and the repo map).
+    Each step runs in its own thread with a copy of this context, alongside
+    the sessions' key loads. A launch takes the prepared result or waits
+    for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
     launch tries again. Its threads, unjoined."""
+    from brindle import provider_homes
+
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
+    routes: set[tuple[str, str, str | None]] = set()
     for root_id in root_ids:
         for a in tree(db, root_id):
             ws = db.get_workspace(a.workspace_id)
@@ -2004,14 +2060,20 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
             chats = repos.setdefault(ws.repo_root, [])
             if a.profile == SUPERVISOR and a.mode == "interactive":
                 chats.append(ws)
+                routes.add((ws.repo_root, a.provider, a.config_home))
 
     steps: list[tuple[str, Callable[[], object]]] = []
     for repo_root, chats in repos.items():
         steps.append((repo_root, lambda r=repo_root: _shared_managed(r)))
-        if chats:
-            steps.append((repo_root, lambda r=repo_root: _shared(lambda: ("supervisor_choice", r),
-                                                                  lambda: supervisor_choice(r))))
-            steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+
+    def warm_routing(repo_root, provider, home):
+        _refresh_launch_signins()
+        with provider_homes.using(provider, home):
+            supervisor_choice(repo_root)
+
+    steps += [(repo, lambda r=repo, p=provider, h=home: warm_routing(r, p, h))
+              for repo, provider, home in routes]
 
     def warm(repo_root: str, step) -> None:
         try:
@@ -2942,12 +3004,12 @@ def _launch_step(name: str):
 
 def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settle=False, unstarted=None,
             prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
-    from brindle import identity_lock, providers
+    from brindle import identity_lock
 
     _gate_check()
     began = time.monotonic()
     timing = _ResumeTiming(_launch_gate.get() is not None)
-    timing.call("invalidate_s", providers.invalidate_signed_in)
+    timing.call("invalidate_s", _refresh_launch_signins)
     from brindle import keystore, secrets
 
     # A resume refreshes only credentials its session can use. Use the same
