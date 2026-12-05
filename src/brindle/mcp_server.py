@@ -747,6 +747,29 @@ class _Request:
         # (plan id, reason): the task runs alongside that open plan (assign's outside_plan).
         self.alongside: tuple[str, str] | None = None
 
+    def plan_check(self, db: DB, caller: Agent, plan_worker: str | None, milestone: str | None,
+                   outside_plan: str | None) -> str | None:
+        """The plan checks a real assign/handoff and its dry run share: the reply when
+        the plan or the ``plan_worker`` link stops it, else None. Writes nothing: what
+        it notes on the request takes effect only if a task is queued (``enqueue``)."""
+        return (self.plan_scope(db, caller, plan_worker, milestone, outside_plan)
+                or self.link_plan(db, caller, plan_worker))
+
+    def behind_plan(self, db: DB, caller: Agent) -> str | None:
+        """What a task that passed ``plan_check`` queues behind: the plan's own work (or
+        anything, behind an offer to plan first). None: no plan holds it."""
+        from brindle import plans
+
+        plan = plans.holding(db, autopilot.root_of(db, caller.id))
+        if not plan or self.alongside is not None:
+            return None
+        if plan.get("approval_reply"):
+            return "until the plan approval response finishes"
+        if "id" in plan:
+            return f"behind plan {plan['id']}: it starts when the person approves the plan"
+        return ("behind brindle's offer to plan this goal first: it starts once the person chooses "
+                "not to, or approves the plan")
+
     def plan_scope(self, db: DB, caller: Agent, plan_worker: str | None, milestone: str | None,
                    outside_plan: str | None) -> str | None:
         """While the session's plan is open, every assign says how it relates to it: the
@@ -1132,15 +1155,14 @@ async def handoff(
                                   resolved=decision.get("resolved"))
         if refused:
             return refused
+        refused = req.plan_check(db, caller, plan_worker, ms_title, outside_plan)
         if dry_run:
+            # A plan-held handoff is still refused or queued by an overlap, as below.
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
-                                      load_repo_config(ws.repo_root).overlap, caller.id)
-        refused = req.plan_scope(db, caller, plan_worker, ms_title, outside_plan)
+                                      load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
+                                      behind=req.behind_plan(db, caller), overlap_first=True)
         if refused:
             return refused
-        linked = req.link_plan(db, caller, plan_worker)
-        if linked:
-            return linked
         repeated = _room_duplicate(db, caller, ws, task, branch)
         if repeated:
             return repeated
@@ -1337,18 +1359,16 @@ async def assign(
                                   resolved=decision.get("resolved"))
         if refused:
             return refused
+        refused = req.plan_check(db, caller, plan_worker, ms_title, outside_plan)
         if dry_run:
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
-                                      load_repo_config(ws.repo_root).overlap, caller.id)
-        refused = req.plan_scope(db, caller, plan_worker, ms_title, outside_plan)
+                                      load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
+                                      behind=req.behind_plan(db, caller))
         if refused:
             return refused
         if fast and ms_title is None and caller and (ap := db.get_autopilot(autopilot.root_of(db, caller.id))) and ap.goal:
             # A fast-path fix still shows on the goal, as a row its merge finishes.
             ms_title = db.add_small_fix(autopilot.root_of(db, caller.id), _first_line(task))
-        linked = req.link_plan(db, caller, plan_worker)
-        if linked:
-            return linked
         repeated = _room_duplicate(db, caller, ws, task, branch)
         if repeated:
             return repeated
@@ -1368,11 +1388,8 @@ async def assign(
             return _remind_goal(db, caller,
                                 f"Queued task {t.id} until {', '.join(unmet)} merge{'s' if len(unmet) == 1 else ''}."
                                 + "".join(f"\nrouting: {w}" for w in why), fast=fast)
-        from brindle import plans
-
-        plan = plans.holding(db, autopilot.root_of(db, caller.id))
-        if plan and req.alongside is None:
-            # The plan's own work (or anything, behind an offer to plan first).
+        behind = req.behind_plan(db, caller)
+        if behind:
             # Queued and released like any other (start=True): its start finds
             # the plan holding it, so an approval landing before the release
             # still starts it, and one after starts it from the queue.
@@ -1382,13 +1399,6 @@ async def assign(
                 weight=effective_weight, milestone=ms_title, agent=decision.get("agent"), start=True, fast_path=fast,
             )
             savings.record(db, ws.repo_root, decision, task_id=t.id)
-            if plan.get("approval_reply"):
-                behind = "until the plan approval response finishes"
-            elif "id" in plan:
-                behind = f"behind plan {plan['id']}: it starts when the person approves the plan"
-            else:
-                behind = ("behind brindle's offer to plan this goal first: it starts once the person chooses "
-                          "not to, or approves the plan")
             return _remind_goal(db, caller, f"Queued task {t.id} {behind}. Don't assign it again."
                                 + "".join(f"\nrouting: {w}" for w in why), fast=fast)
         reply, warning = _route_clash(
