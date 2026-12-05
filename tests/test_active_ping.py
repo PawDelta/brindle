@@ -201,7 +201,9 @@ def ping(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("profile, parent_id, prompt, daemon, counted, boundary", [
-    pytest.param("supervisor", None, "Take a look at the logs", True, True, None, id="person-daemon"),
+    pytest.param("supervisor", None, "Take a look at the logs", True, True, None,
+                 marks=pytest.mark.variant("a running daemon counts today's prompts once without crossing midnight"),
+                 id="person-daemon"),
     pytest.param("supervisor", None, "Take a look at the logs", False, True, None,
                  marks=pytest.mark.variant("CLI-only use must count even without the app daemon"), id="person-cli-only"),
     pytest.param("supervisor", None, "Take a look at the logs", True, True, "sweep",
