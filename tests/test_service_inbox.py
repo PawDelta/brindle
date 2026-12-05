@@ -355,6 +355,40 @@ def test_pr_churn_keeps_dismissals_until_a_new_action(db, tmp_path, monkeypatch)
         restarted.conn.close()
 
 
+def test_readonly_inbox_reopens_a_dismissed_pr_failure_after_checks_pass(db, tmp_path, monkeypatch):
+    from brindle import git
+    from brindle.daemon import session_review
+
+    ws = Workspace("pr-card", str(tmp_path), "pr-card", "session", "feat/pr-card", "main",
+                   str(tmp_path / "checkout"), None, "pr-card", time.time())
+    db.add_workspace(ws)
+    db.add_agent(Agent("r1", ws.id, "supervisor", "claude", None, "interactive", "idle", "@1", None, time.time()))
+    url = "https://github.com/o/r/pull/7"
+    opened = {"url": url, "number": 7, "title": "PR"}
+    live = {"state": "failed", "head_sha": "head"}
+    monkeypatch.setattr(git, "head", lambda path: "head")
+    monkeypatch.setattr(session_review, "open_pr_for_head", lambda *args: opened)
+    monkeypatch.setattr(session_review, "_pr_cache", {url: (time.monotonic(), live)})
+    snapshot = [{"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}]
+
+    def cards(database):
+        return [i for i in inbox.items(database, ws.repo_root, snapshot_rows=snapshot) if i.kind.startswith("pr_")]
+
+    [failure] = cards(db)
+    inbox.dismiss_item(db, failure.to_json())
+    reader = DB.reader(db.path)
+    try:
+        assert cards(reader) == []
+        live["state"] = "ready"
+        assert [i.kind for i in cards(reader)] == ["pr_opened"]
+        live["state"] = "failed"
+        [new_failure] = cards(reader)
+        assert new_failure.kind == "pr_failed"
+        assert new_failure.request_id != failure.request_id
+    finally:
+        reader.done()
+
+
 def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypatch):
     from brindle import git, workspaces
     from brindle.daemon import session_review
