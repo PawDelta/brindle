@@ -1209,6 +1209,8 @@ def test_windows_hook_keeps_every_install_under_one_command(tmp_path, monkeypatc
     assert "PreToolUse" in pre and "PermissionRequest" not in pre
 
 
+@pytest.mark.variant("runs the real command under each shell Codex may use, so a quoting error or a failure "
+                     "answered as allow shows here; the coverage run isn't on Windows and can't measure it")
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook is run by PowerShell")
 @pytest.mark.slow("starts PowerShell once per answer")
 @pytest.mark.parametrize("shell", ["cmd", "powershell"])
