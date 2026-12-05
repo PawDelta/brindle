@@ -1217,6 +1217,128 @@ def test_codex_hook_trust_is_per_codex_home(ws, monkeypatch, tmp_path):
     assert codex_hook.ensure("codex") == codex_hook.REMOVED and FakeAppServer.calls == []
 
 
+def test_codex_hook_launch_flags_shares_confirmation_and_rechecks_revisions(ws, monkeypatch, tmp_path):
+    """Concurrent Codex launches share one hook inspection and reuse the confirmed
+    result per Codex home, binary, hook definition and config revision, rechecking
+    cheaply on every change and falling back when a revision can't be established."""
+    import threading
+    from concurrent.futures import Future
+
+    binary = tmp_path / "codex-bin"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(binary))
+    monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
+    turn_on(ws)
+    codex_hook.trust(str(binary), codex_hook.inspect(str(binary)))
+
+    cond = threading.Condition()
+    release = threading.Event()
+    inspections: list[str] = []
+    joined: list[int] = []
+    block_first = [True]
+
+    class GatedAppServer(FakeAppServer):
+        def call(self, method, params):
+            if method == "hooks/list":
+                with cond:
+                    inspections.append(str(codex_hook.codex_home()))
+                    cond.notify_all()
+                if block_first[0]:
+                    assert release.wait(5)
+            return super().call(method, params)
+
+    monkeypatch.setattr(codex_hook, "_AppServer", GatedAppServer)
+    real_result = Future.result
+
+    def traced_result(self, *a, **kw):
+        in_flight = getattr(codex_hook, "_in_flight", None)
+        lock = getattr(codex_hook, "_hook_lock", None)
+        if isinstance(in_flight, dict) and lock is not None:
+            with lock:
+                matched = self in in_flight.values()
+            if matched:
+                with cond:
+                    joined.append(1)
+                    cond.notify_all()
+        return real_result(self, *a, **kw)
+
+    monkeypatch.setattr(Future, "result", traced_result)
+
+    results: list[list[str]] = []
+    threads = [threading.Thread(target=lambda: results.append(codex_hook.launch_flags(ws.path))) for _ in range(2)]
+    for t in threads:
+        t.start()
+    try:
+        with cond:
+            assert cond.wait_for(lambda: len(inspections) + len(joined) >= 2, 5)
+        release.set()
+        for t in threads:
+            t.join(5)
+    finally:
+        release.set()
+        for t in threads:
+            t.join(5)
+
+    want = codex_hook.config_flags()
+    assert results == [want, want]
+    assert len(inspections) == 1
+
+    # Subsequent call with unchanged revisions reuses the confirmation without inspecting Codex.
+    block_first[0] = False
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 1
+
+    # Config revision change forces a fresh inspection, then caches the new revision.
+    cfg = codex_hook.codex_home() / "config.toml"
+    cfg.write_text('model = "gpt-6.2-sol"\n' + cfg.read_text(encoding="utf-8"), encoding="utf-8")
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 2
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 2
+
+    # Binary revision change forces a fresh inspection.
+    binary.write_text("#!/bin/sh\n# upgraded-codex\n", encoding="utf-8")
+    assert codex_hook.launch_flags(ws.path) == want
+    assert len(inspections) == 3
+
+    # Hook definition change forces re-trust and caches the new confirmed definition.
+    monkeypatch.setattr(codex_hook, "TIMEOUT", codex_hook.TIMEOUT + 1)
+    updated = codex_hook.config_flags()
+    before_def = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) > before_def
+    after_def = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) == after_def
+
+    # A different Codex home cannot reuse the first home's confirmation.
+    from brindle import provider_homes
+
+    other_home = tmp_path / "other-codex-home"
+    other_home.mkdir()
+    (other_home / provider_homes.SIGNED_IN).write_text("1\n", encoding="utf-8")
+    monkeypatch.setenv("BRINDLE_CODEX_CONFIG_HOME", str(other_home))
+    assert codex_hook.codex_home() == other_home
+    before_home = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) > before_home
+
+    # When binary revision cannot be established, every call falls back to inspecting Codex.
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(tmp_path / "missing-codex"))
+    before_missing = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert codex_hook.launch_flags(ws.path) == updated
+    assert len(inspections) == before_missing + 2
+
+    # Turning the hook off in Codex is caught cheaply with no inspection.
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: str(binary))
+    turn_off_in_codex()
+    before_off = len(inspections)
+    assert codex_hook.launch_flags(ws.path) == []
+    assert len(inspections) == before_off
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 def test_supervisor_is_told_once_when_brindle_cant_trust_its_hook(db, ws, monkeypatch, fallback):
     if not fallback:

@@ -51,15 +51,18 @@ CLI ask for a review at startup.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
 import shlex
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -390,6 +393,122 @@ def trusted(command: str | None = None) -> bool:
     return status(command) == TRUSTED
 
 
+_hook_lock = threading.Lock()
+_confirmed: dict[tuple, None] = {}
+_in_flight: dict[tuple, Future[str]] = {}
+_MAX_CONFIRMED = 64
+_MAX_REVISION_BYTES = 1024 * 1024
+
+
+def _binary_revision(binary: str) -> tuple[str, int, int, int, int, int] | None:
+    """Cheap on-disk identity of the Codex binary, or None when it can't be established."""
+    from brindle.providers import which_cli
+
+    if not binary:
+        return None
+    has_sep = os.sep in binary or bool(os.altsep and os.altsep in binary)
+    path = binary if has_sep else which_cli(binary)
+    if not path:
+        return None
+    try:
+        real = os.path.realpath(path)
+        st = os.stat(real)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (real, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _file_revision(path: Path) -> tuple[str, int, int, int, int, bytes] | None:
+    """Cheap stat + content digest of a local config/trust file, or None if unavailable."""
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_REVISION_BYTES:
+            return None
+        with open(path, "rb") as f:
+            fst = os.fstat(f.fileno())
+            if not stat.S_ISREG(fst.st_mode) or fst.st_size > _MAX_REVISION_BYTES:
+                return None
+            data = f.read(_MAX_REVISION_BYTES + 1)
+        if len(data) > _MAX_REVISION_BYTES:
+            return None
+        real = os.path.realpath(path)
+    except OSError:
+        return None
+    return (real, fst.st_dev, fst.st_ino, fst.st_size, fst.st_mtime_ns, hashlib.sha256(data).digest())
+
+
+def _confirmed_key(home: Path, binary: str, command: str) -> tuple | None:
+    """Full revision key for a confirmed trust, or None when any revision can't be established."""
+    from brindle import permissions
+
+    bin_rev = _binary_revision(binary)
+    if bin_rev is None:
+        return None
+    cfg_rev = _file_revision(home / "config.toml")
+    if cfg_rev is None:
+        return None
+    store_rev = _file_revision(permissions.store_path())
+    if store_rev is None:
+        return None
+    return (_home_key(home), bin_rev, definition(command), cfg_rev, store_rev, inspect, trust, _AppServer)
+
+
+def _record_confirmed(key: tuple | None) -> None:
+    if key is None:
+        return
+    with _hook_lock:
+        if len(_confirmed) >= _MAX_CONFIRMED and key not in _confirmed:
+            _confirmed.pop(next(iter(_confirmed)))
+        _confirmed[key] = None
+
+
+def _drop_confirmed(home_key: str) -> None:
+    with _hook_lock:
+        for key in [k for k in _confirmed if k[0] == home_key]:
+            _confirmed.pop(key, None)
+
+
+def _verify_and_trust(binary: str, command: str, now: str, home: Path) -> str:
+    was_trusted = now == TRUSTED
+    pre_key = _confirmed_key(home, binary, command) if was_trusted else None
+    try:
+        state = inspect(binary, command)
+        if was_trusted and state.status == "trusted":
+            post_now = status(command)
+            if post_now != TRUSTED:
+                _drop_confirmed(_home_key(home))
+                return post_now
+            post_key = _confirmed_key(home, binary, command)
+            if pre_key is not None and post_key == pre_key:
+                _record_confirmed(post_key)
+            return TRUSTED
+        # brindle's record is only what it last saw. The Codex that runs now
+        # (an upgrade, or a wrapper's own executable) may hash or key the
+        # hook differently, which is "Hooks need review" at its startup: ask it.
+        trust(binary, state)
+    except HookTurnedOff:
+        _drop_confirmed(_home_key(home))
+        return REMOVED
+    except Exception:  # noqa: BLE001 - Codex missing, too old, or not answering
+        if not was_trusted:
+            return now
+        # Can't verify a trust brindle has on record: don't pass the hook on it,
+        # and don't keep calling it trusted (the warning, the supervisor's
+        # notice and the inbox read the record); the next launch asks again.
+        _forget_definition()
+        return MOVED
+    post_now = status(command)
+    if post_now != TRUSTED:
+        _drop_confirmed(_home_key(home))
+        return post_now
+    post_key = _confirmed_key(home, binary, command)
+    if post_key is not None:
+        _record_confirmed(post_key)
+    return TRUSTED
+
+
 def ensure(binary: str | None = None, command: str | None = None) -> str:
     """``status``, after trusting brindle's hook when it's NEW or MOVED: brindle
     trusts its own hook the first time it's needed, so Codex workers follow
@@ -403,33 +522,56 @@ def ensure(binary: str | None = None, command: str | None = None) -> str:
     if now not in (NEW, MOVED, TRUSTED):
         return now
     binary = binary or codex_binary()
-    was_trusted = now == TRUSTED
-    try:
-        state = inspect(binary, command)
-        if was_trusted and state.status == "trusted":
+    home = codex_home()
+    bin_rev = _binary_revision(binary)
+    if bin_rev is None:
+        return _verify_and_trust(binary, command, now, home)
+    key = _confirmed_key(home, binary, command) if now == TRUSTED else None
+    if now == TRUSTED and key is None:
+        return _verify_and_trust(binary, command, now, home)
+    flight_key = (_home_key(home), bin_rev, definition(command), inspect, trust, _AppServer)
+    with _hook_lock:
+        if key is not None and key in _confirmed:
             return TRUSTED
-        # brindle's record is only what it last saw. The Codex that runs now
-        # (an upgrade, or a wrapper's own executable) may hash or key the
-        # hook differently, which is "Hooks need review" at its startup: ask it.
-        trust(binary, state)
-    except HookTurnedOff:
-        return REMOVED
-    except Exception:  # noqa: BLE001 - Codex missing, too old, or not answering
-        if not was_trusted:
-            return now
-        # Can't verify a trust brindle has on record: don't pass the hook on it,
-        # and don't keep calling it trusted (the warning, the supervisor's
-        # notice and the inbox read the record); the next launch asks again.
-        _forget_definition()
-        return MOVED
-    return TRUSTED
+        future = _in_flight.get(flight_key)
+        mine = future is None
+        if mine:
+            future = _in_flight[flight_key] = Future()
+    if not mine:
+        result = future.result()
+        if result == TRUSTED:
+            now = status(command)
+            if now not in (NEW, MOVED, TRUSTED):
+                return now
+            rechecked = _confirmed_key(home, binary, command) if now == TRUSTED else None
+            with _hook_lock:
+                if rechecked is not None and rechecked in _confirmed:
+                    return TRUSTED
+            return _verify_and_trust(binary, command, now, home)
+        return result
+    try:
+        result = _verify_and_trust(binary, command, now, home)
+    except BaseException as exc:
+        with _hook_lock:
+            if _in_flight.get(flight_key) is future:
+                del _in_flight[flight_key]
+        if not future.done():
+            future.set_exception(exc)
+        raise
+    with _hook_lock:
+        if _in_flight.get(flight_key) is future:
+            del _in_flight[flight_key]
+    future.set_result(result)
+    return result
 
 
 def _forget_definition() -> None:
     from brindle import permissions
 
+    home_key = _home_key(codex_home())
+    _drop_confirmed(home_key)
     with permissions.editing() as store:
-        rec = store.codex_hook.get(_home_key(codex_home()))
+        rec = store.codex_hook.get(home_key)
         if rec:
             rec.pop("definition", None)
 
