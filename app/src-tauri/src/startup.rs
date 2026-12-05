@@ -8,8 +8,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 const RECORD_VERSION: u32 = 2;
-const STEPS: [&str; 11] = [
-    "webview", "engine_swap_started", "engine_swap", "daemon", "meta", "snapshot", "sessions_feed",
+const STEPS: &[&str] = &[
+    "instance_wait_started", "instance_wait_finished", "instance_claim_started", "instance_claim_finished",
+    "tauri_context_created", "tauri_build_started", "tauri_build_finished", "tauri_setup_started",
+    "tauri_setup_finished", "page_load_started", "webview", "page_load_finished",
+    "engine_swap_started", "engine_swap_restart_started", "engine_swap_restart_finished",
+    "engine_swap_old_record_removed", "engine_swap_replacement_published", "engine_swap_replacement_connected",
+    "engine_swap", "daemon_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
+    "daemon_start_listener_ready", "replacement_start_entered", "replacement_start_in_entered",
+    "replacement_start_child_acquired", "replacement_start_listener_ready",
+    "daemon", "meta", "snapshot", "sessions_feed",
     "shell_painted", "panes_ready", "recovery_complete", "terminal_attached",
 ];
 
@@ -17,6 +25,8 @@ struct Timing<W> {
     since: Instant,
     started: u128,
     steps: [Option<u128>; STEPS.len()],
+    webview_inline_to_module_ms: Option<u64>,
+    relaunch_wait_ms: Option<u64>,
     output: Option<(W, u64)>,
     opening_marker: Option<PathBuf>,
 }
@@ -27,6 +37,8 @@ impl<W: Write + Seek> Timing<W> {
             since: Instant::now(),
             started: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             steps: [None; STEPS.len()],
+            webview_inline_to_module_ms: None,
+            relaunch_wait_ms: None,
             output: None,
             opening_marker: None,
         }
@@ -40,11 +52,16 @@ impl<W: Write + Seek> Timing<W> {
             // u128 has at most 39 digits: the record never changes length.
             line.push_str(&format!("\"{step}\":{value:>39}"));
         }
-        line.push_str("}}\n");
+        // The webview and relaunch helper have their own clocks, so their
+        // durations sit outside the app's elapsed marks.
+        let boot = self.webview_inline_to_module_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "null".into());
+        let wait = self.relaunch_wait_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "null".into());
+        line.push_str(&format!("}},\"webview_inline_to_module_ms\":{boot:>39},\"relaunch_wait_ms\":{wait:>39}}}\n"));
         line
     }
 
     fn persist(&mut self) {
+        if self.output.is_none() { return; }
         let line = self.line();
         if let Some((file, offset)) = self.output.as_mut() {
             // Best effort only: diagnostics never change startup's outcome.
@@ -54,15 +71,38 @@ impl<W: Write + Seek> Timing<W> {
         }
     }
 
-    fn mark(&mut self, step: &str) {
+    fn mark(&mut self, step: &str, inline_to_module_ms: Option<f64>) {
+        self.mark_at(step, self.since.elapsed().as_millis(), inline_to_module_ms);
+    }
+
+    fn mark_at(&mut self, step: &str, elapsed_ms: u128, inline_to_module_ms: Option<f64>) {
+        let daemon_start = step.starts_with("daemon_start_");
+        let step = if daemon_start && self.has_mark("engine_swap_old_record_removed") {
+            // An initial start may have adopted the old child and entered
+            // handover. Preserve those timestamps and track the new child.
+            match step {
+                "daemon_start_entered" => "replacement_start_entered",
+                "daemon_start_in_entered" => "replacement_start_in_entered",
+                "daemon_start_child_acquired" => "replacement_start_child_acquired",
+                "daemon_start_listener_ready" => "replacement_start_listener_ready",
+                _ => return,
+            }
+        } else {
+            step
+        };
         let Some(index) = STEPS.iter().position(|known| *known == step) else { return };
         if self.steps[index].is_some() { return; }
-        if matches!(step, "engine_swap_started" | "engine_swap")
-            && STEPS.iter().zip(self.steps).any(|(name, mark)| *name == "daemon" && mark.is_some())
+        if (step.starts_with("engine_swap") || daemon_start || step.starts_with("replacement_start_"))
+            && self.has_mark("daemon")
         {
             return;
         }
-        self.steps[index] = Some(self.since.elapsed().as_millis());
+        self.steps[index] = Some(elapsed_ms);
+        if step == "webview" {
+            self.webview_inline_to_module_ms = inline_to_module_ms
+                .filter(|ms| (0.0..u64::MAX as f64).contains(ms))
+                .map(|ms| ms as u64);
+        }
         if matches!(step, "terminal_attached" | "panes_ready") {
             if let Some(marker) = self.opening_marker.take() {
                 let _ = fs::remove_file(marker);
@@ -70,13 +110,17 @@ impl<W: Write + Seek> Timing<W> {
         }
         self.persist();
     }
+
+    fn has_mark(&self, step: &str) -> bool {
+        STEPS.iter().zip(&self.steps).any(|(name, mark)| *name == step && mark.is_some())
+    }
 }
 
 static TIMING: OnceLock<Mutex<Timing<File>>> = OnceLock::new();
 static AUTHORIZING: OnceLock<()> = OnceLock::new();
 
-pub fn begin() {
-    let _ = TIMING.set(Mutex::new(Timing::new()));
+pub fn begin(relaunch_wait_ms: Option<u64>) {
+    let _ = TIMING.set(Mutex::new(Timing { relaunch_wait_ms, ..Timing::new() }));
 }
 
 pub fn hold_room(home: &Path) {
@@ -154,14 +198,18 @@ impl Timing<File> {
 }
 
 pub fn mark(step: &str) {
+    record_step(step, None);
+}
+
+fn record_step(step: &str, inline_to_module_ms: Option<f64>) {
     if let Some(timing) = TIMING.get() {
-        if let Ok(mut timing) = timing.lock() { timing.mark(step); }
+        if let Ok(mut timing) = timing.lock() { timing.mark(step, inline_to_module_ms); }
     }
 }
 
 #[tauri::command]
-pub fn app_startup_step(app: tauri::AppHandle, step: String) {
-    mark(&step);
+pub fn app_startup_step(app: tauri::AppHandle, step: String, inline_to_module_ms: Option<f64>) {
+    record_step(&step, inline_to_module_ms);
     if matches!(step.as_str(), "panes_ready" | "recovery_complete") { open(&app); }
 }
 
@@ -191,13 +239,13 @@ mod tests {
             let mut timing = Timing::<File>::new();
             timing.hold_room_in(&home);
             assert!(marker.is_file());
-            timing.mark("shell_painted");
+            timing.mark("shell_painted", None);
             assert!(marker.is_file());
-            timing.mark(first);
+            timing.mark(first, None);
             assert!(!marker.exists());
 
             File::create(&marker).unwrap();
-            timing.mark(second);
+            timing.mark(second, None);
             assert!(marker.is_file());
             std::fs::remove_dir_all(home).unwrap();
         }
@@ -206,8 +254,8 @@ mod tests {
     #[test]
     fn deadline_during_recovery_keeps_startup_authorization_pending() {
         let dir = std::env::current_dir().unwrap().join(format!("target/startup-deadline-{}", std::process::id()));
-        let mut timing = Timing::<File>::new();
-        timing.mark("panes_ready"); // the launch page's deadline settles while the engine is still resuming
+        let mut timing = Timing::<File> { relaunch_wait_ms: Some(137), ..Timing::new() };
+        timing.mark("panes_ready", None); // the launch page's deadline settles while the engine is still resuming
         let resuming = std::cell::Cell::new(true);
         let observations = std::cell::Cell::new(0);
         let staff = observe_after_recovery(|path| {
@@ -228,6 +276,7 @@ mod tests {
         drop(timing);
         let record: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("app-startup.log")).unwrap()).unwrap();
         assert!(record["elapsed_ms"]["panes_ready"].is_number());
+        assert_eq!(record["relaunch_wait_ms"], 137);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -235,7 +284,7 @@ mod tests {
     fn non_staff_startup_leaves_no_file() {
         let dir = std::env::current_dir().unwrap().join(format!("target/startup-account-{}", std::process::id()));
         let mut timing = Timing::<File>::new();
-        timing.mark("webview");
+        timing.mark("webview", None);
         let non_staff = observe_after_recovery(|path| Ok((200, if path == "/v1/meta" {
             r#"{"resuming":false}"#.into()
         } else { r#"{"staff":false}"#.into() })), || panic!("non-staff must finish without a file"));
@@ -268,6 +317,73 @@ mod tests {
     }
 
     #[test]
+    fn startup_record_preserves_native_order_and_the_separate_page_duration() {
+        let app_marks = [
+            "instance_wait_started", "instance_wait_finished", "instance_claim_started",
+            "instance_claim_finished", "tauri_context_created", "tauri_build_started",
+            "tauri_build_finished", "tauri_setup_started", "tauri_setup_finished",
+            "page_load_started", "webview", "page_load_finished", "engine_swap_started",
+            "engine_swap_restart_started", "engine_swap_restart_finished",
+        ];
+        let published = [
+            "engine_swap_replacement_published", "engine_swap_replacement_connected",
+            "engine_swap", "daemon",
+        ];
+        let removed = [
+            "engine_swap_old_record_removed", "engine_swap", "replacement_start_entered",
+            "replacement_start_in_entered", "replacement_start_child_acquired",
+            "replacement_start_listener_ready", "daemon",
+        ];
+        for (handover, other_path) in [
+            (published.as_slice(), removed.as_slice()),
+            (removed.as_slice(), published.as_slice()),
+        ] {
+            let mut timing = Timing::<Cursor<Vec<u8>>>::new();
+            let steps = app_marks.iter().chain(handover);
+            for (i, &step) in steps.clone().enumerate() {
+                let page_duration = (step == "webview").then_some(42.75);
+                timing.mark_at(step, 100 * (i as u128 + 1), page_duration);
+            }
+            assert!(timing.output.is_none());
+            timing.output = Some((Cursor::new(Vec::new()), 0));
+            timing.persist();
+            timing.mark_at("webview", 3000, Some(900.0));
+            timing.mark_at("daemon_start_listener_ready", 3100, None);
+
+            let bytes = timing.output.as_ref().unwrap().0.get_ref();
+            let record: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            for (i, &step) in steps.enumerate() {
+                assert_eq!(record["elapsed_ms"][step].as_u64(), Some(100 * (i as u64 + 1)), "{step}");
+            }
+            assert_eq!(record["webview_inline_to_module_ms"].as_u64(), Some(42));
+            for &step in other_path.iter().filter(|step| !handover.contains(step)) {
+                assert!(record["elapsed_ms"].get(step).unwrap().is_null());
+            }
+        }
+
+        // start_in can adopt the old child and enter handover from inside its
+        // readiness loop. The second start belongs to the replacement.
+        let mut timing = Timing::<Cursor<Vec<u8>>>::new();
+        for (i, step) in [
+            "daemon_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
+            "engine_swap_started", "engine_swap_old_record_removed", "engine_swap",
+            "replacement_start_entered", "daemon_start_in_entered", "daemon_start_child_acquired",
+            "daemon_start_listener_ready", "daemon",
+        ].into_iter().enumerate() {
+            timing.mark_at(step, (i + 1) as u128, None);
+        }
+        let record: serde_json::Value = serde_json::from_str(&timing.line()).unwrap();
+        let elapsed = &record["elapsed_ms"];
+        assert_eq!(elapsed["daemon_start_child_acquired"], 3);
+        assert_eq!(elapsed["engine_swap_old_record_removed"], 5);
+        assert_eq!(elapsed["replacement_start_entered"], 7);
+        assert_eq!(elapsed["replacement_start_in_entered"], 8);
+        assert_eq!(elapsed["replacement_start_child_acquired"], 9);
+        assert_eq!(elapsed["replacement_start_listener_ready"], 10);
+        assert!(elapsed["daemon_start_listener_ready"].is_null());
+    }
+
+    #[test]
     fn startup_record_keeps_one_line_and_first_times() {
         let mut timing = Timing::new();
         let previous = b"previous start\n";
@@ -278,11 +394,15 @@ mod tests {
         assert_eq!(partial["version"], RECORD_VERSION);
         assert!(partial["elapsed_ms"]["recovery_complete"].is_null());
         assert!(partial["elapsed_ms"]["terminal_attached"].is_null());
-        timing.mark("not a milestone: secret");
-        for step in STEPS {
-            timing.mark(step);
+        timing.mark("not a milestone: secret", None);
+        // Exercise the initial start marks before record removal routes them
+        // to the replacement marks.
+        let (initial_start, other_steps): (Vec<_>, Vec<_>) = STEPS.iter().copied()
+            .partition(|step| step.starts_with("daemon_start_"));
+        for step in initial_start.into_iter().chain(other_steps) {
+            timing.mark(step, (step == "webview").then_some(25.0));
             let first = timing.steps;
-            timing.mark(step);
+            timing.mark(step, None);
             assert_eq!(timing.steps, first);
             let bytes = timing.output.as_ref().unwrap().0.get_ref();
             assert_eq!(bytes.len(), size);
@@ -294,9 +414,9 @@ mod tests {
         }
 
         let mut reused = Timing::<Cursor<Vec<u8>>>::new();
-        reused.mark("daemon");
-        reused.mark("engine_swap_started");
-        reused.mark("engine_swap");
+        reused.mark("daemon", None);
+        reused.mark("engine_swap_started", None);
+        reused.mark("engine_swap", None);
         let record: serde_json::Value = serde_json::from_str(&reused.line()).unwrap();
         assert!(record["elapsed_ms"]["engine_swap_started"].is_null());
         assert!(record["elapsed_ms"]["engine_swap"].is_null());

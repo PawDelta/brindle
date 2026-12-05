@@ -823,6 +823,7 @@ fn version_of(bin: &Path, path: &OsStr) -> Option<String> {
 /// the app carries (see `engine`); one found on PATH only in a dev build.
 #[cfg(not(windows))]
 fn start(engine: Option<&Path>) -> Result<DaemonInfo, String> {
+    crate::startup::mark("daemon_start_entered");
     // uv's tool bin directory too, wherever UV_TOOL_BIN_DIR put it (setup::tool_path):
     // the agents' CLIs are found there.
     let path = crate::setup::tool_path()?;
@@ -898,6 +899,7 @@ fn start_in(
     engine: Option<&Path>,
     patience: Duration,
 ) -> Result<DaemonInfo, String> {
+    crate::startup::mark("daemon_start_in_entered");
     let usable = |info: &DaemonInfo| engine.map_or(true, |engine| reuse_running(engine, info) == Reuse::Use);
     let log_path = home.join(START_LOG);
     #[cfg(target_os = "macos")]
@@ -916,6 +918,7 @@ fn start_in(
             Starting { child, since: Instant::now() }
         }
     };
+    crate::startup::mark("daemon_start_child_acquired");
     set_step(home, Some((StartStep::Starting { pid: child.id() }, since)));
     let waiting = Instant::now();
     loop {
@@ -927,7 +930,7 @@ fn start_in(
             let own = own && (changes.is_none() || engine.is_some_and(|engine| handover::matches(engine, &info)));
             if own || usable(&info) {
                 child.release();
-                return ready_in(home, info);
+                return ready_in(home, info).inspect(|_| crate::startup::mark("daemon_start_listener_ready"));
             }
             #[cfg(target_os = "macos")]
             if let Some(bundled) = engine.filter(|_| child.adopted()) {
