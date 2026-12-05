@@ -375,7 +375,8 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
 
 
 @pytest.mark.parametrize("app_pane", [
-    pytest.param("%1", id="shared-pane"),
+    pytest.param("%1", id="shared-pane", marks=pytest.mark.variant(
+        "a supervisor pane the app has attached must not also count as CLI use")),
     pytest.param("%2", id="cli-only-pane", marks=pytest.mark.variant(
         "an app view of a different pane must leave this supervisor's CLI activity eligible")),
 ])
@@ -459,6 +460,7 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     assert [body["surface"] for body in _bodies(ping)] == ["cli"]
 
 
+@pytest.mark.variant("a long CLI-only session must still retry forgets and send usage")
 def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
     old, current = "b" * 32, "a" * 32
     usage_events.count("session_started")
@@ -526,7 +528,7 @@ def test_privacy_changes_discard_supervisor_prompts(ping, db, cli_supervisor_pro
 
 
 @pytest.mark.parametrize("settings", [
-    {"active_ping": False},
+    pytest.param({"active_ping": False}, marks=pytest.mark.variant("a repo with active_ping off makes no prompt mark")),
     pytest.param({"airgap": True}, marks=pytest.mark.variant("a repo air gap prevents hook activity")),
 ])
 def test_prompt_hook_does_not_mark_a_repo_that_blocks_pings(db, cli_supervisor_prompt, tmp_path, settings):
@@ -1563,6 +1565,7 @@ def test_the_cli_helper_waits_a_while_before_it_sends(ping, monkeypatch):
     assert (sent_before, len(ping.requests)) == ([], 1)
 
 
+@pytest.mark.variant("the privacy-only flag alone must never count activity")
 def test_the_cli_helper_with_only_the_privacy_flag_does_not_count(ping):
     _set_state(notice_seen=active_ping.POLICY_VERSION)
     active_ping._main(["--privacy-only"])
