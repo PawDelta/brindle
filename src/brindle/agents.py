@@ -2362,8 +2362,8 @@ def ready(db: DB, agent_id: str) -> None:
 # -- sessions: pause and continue ----------------------------------------------
 
 RESUME_NOTE = (
-    "\n\n(You were paused and have just been restarted. Before continuing, check "
-    "`git status` and `git log` in your working directory to see what you already did.)"
+    "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
+    "`git status` and `git log` in your working directory to see what you already did."
 )
 
 
@@ -7468,6 +7468,13 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         from brindle import launch_health
         launch_health.accepted(db, agent)
         if agent.mode == "interactive" and person:
+            if (agent.provider == "claude" and agent.profile == SUPERVISOR
+                    and agent.parent_id is None and not agent.headless
+                    and isinstance(payload.get("prompt"), str)
+                    and prompt.strip() and not prompt.lstrip().startswith("brindle delivered")):
+                from brindle import active_ping
+
+                active_ping.note_supervisor_prompt(db, agent)
             from brindle import autopilot as pilot
 
             pilot.user_spoke(db, agent)
