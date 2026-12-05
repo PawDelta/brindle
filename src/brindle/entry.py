@@ -75,10 +75,11 @@ def run() -> None:
         model_availability._worker()
         raise SystemExit(0)
 
-    if len(sys.argv) == 3 and sys.argv[1] == "_active-ping" and sys.argv[2].isdigit():
+    if len(sys.argv) >= 3 and sys.argv[1] == "_active-ping" and sys.argv[2].isdigit():
         from brindle import active_ping
 
-        active_ping.send_pending(int(sys.argv[2]))     # the inherited reservation's fd
+        # The inherited reservation's fd, then --prompt-day <day> or --privacy-only.
+        active_ping._main(sys.argv[2:])
         raise SystemExit(0)
 
     if sys.argv[1:] == ["_cloud-login"]:

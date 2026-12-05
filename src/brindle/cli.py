@@ -67,6 +67,17 @@ class _PickerGroup(typer.core.TyperGroup):
         return super().parse_args(ctx, _bare_supervisor_flag(args, self.commands))
 
 
+class _WorkCommand(typer.core.TyperCommand):
+    """Trigger activity after Click has handled help and parsed the command."""
+
+    def invoke(self, ctx):
+        name = ctx.info_name
+        if _person_command(name):
+            takes_screen = name in _TAKES_SCREEN or (name == "new" and ctx.params["attach"])
+            _active_ping_command(takes_screen=takes_screen, count_activity=True)
+        return super().invoke(ctx)
+
+
 app = _App(cls=_PickerGroup, add_completion=False, help="""brindle: run coding agents in parallel, each on its own git branch.
 
 Run `brindle` with no arguments to open (or reopen) a supervisor chat here, with
@@ -271,7 +282,7 @@ def _uncommitted(root: str) -> tuple[bool, bool]:
     return bool(ours), len(ours) < len(paths)
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def demo(
     local: bool = typer.Option(False, "--local", help="Workers and reviewers on a local model (Ollama) instead of Claude/Codex."),
     attach: bool = typer.Option(True, "--attach/--no-attach"),
@@ -295,7 +306,7 @@ def demo(
           autopilot=None, branch=None, worktree=None, demo=True)
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def new(
     branch: Optional[str] = typer.Argument(None, help="Branch for the workspace (created if needed). Required unless --pr is given."),
     base: Optional[str] = typer.Option(None, "--base", "-b", help="Base branch (default: repo default). Not allowed with --pr."),
@@ -314,9 +325,6 @@ def new(
     """Create a worktree on a new branch and start a supervisor in it."""
     from brindle.providers import NOT_SUPERVISOR, SUPERVISOR_PROVIDERS
 
-    if _person_command("new"):
-        # Here, not in the group's callback: only now is --attach known.
-        _active_ping_command(takes_screen=attach)
     provider = provider or provider_alias
     if provider and provider in NOT_SUPERVISOR:
         _fail(f"the {provider} provider can't run the supervisor; use one of: "
@@ -371,7 +379,7 @@ def new(
         _attach(ws, window)
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def start(
     prompt: Optional[str] = typer.Option(None, "--prompt", "-p"),
     provider: Optional[str] = typer.Option(
@@ -687,7 +695,7 @@ def _pause_transferred(db: DB, ws: Workspace) -> None:
     _say(_run(svc.pause_transferred, db, ws))
 
 
-@app.command("continue")
+@app.command("continue", cls=_WorkCommand)
 def continue_cmd(
     session_id: Optional[str] = typer.Argument(None, help="Session to resume (default: the most recent)."),
     attach: bool = typer.Option(True, "--attach/--no-attach"),
@@ -930,7 +938,7 @@ def transfer(
     _do_transfer(db, s, dest, branch)
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def handover(
     to: str = typer.Option(..., "--to", help="Branch or worktree path for the new supervisor (created if needed)."),
     note: Optional[str] = typer.Option(None, "--note", "-n", help="Handoff note: the new supervisor's first message includes it."),
@@ -985,38 +993,45 @@ def _show_privacy_notice(notice: str) -> bool:
     return True
 
 
-def _launch_active_ping(owned: int) -> None:
+def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: str | None = None,
+                        cwd: str | None = None) -> None:
     # A short CLI command can exit before a thread has a chance to send. The
     # helper runs this engine's code (brindle.entry), from the macOS app
     # through its launcher, never a quarantined or half-replaced copy; with
     # no app, this interpreter with its flags (the packaged launcher's -I -B).
     # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
-    from brindle import spawn
     from brindle.providers import own_invocation
 
-    flags = subprocess._args_from_interpreter_flags()
-    spawn.detach([*own_invocation(flags), "_active-ping", str(owned)], pass_fds=(owned,))
+    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(owned)]
+    if prompt_day is not None:
+        args.extend(("--prompt-day", prompt_day))
+    elif not count_activity:
+        args.append("--privacy-only")
+    # This helper waits off-process. The prompt hook can hand off its reservation
+    # even while the regular process admission gate is full, so this is a plain
+    # Popen rather than spawn.detach.
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,), cwd=cwd)
 
 
-def _active_ping_command(takes_screen: bool = False) -> None:
+def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = False) -> None:
     from brindle.active_ping import cli_trigger
 
     # A command that takes the screen over at once (tmux attaching, a live
     # dashboard) would hide the notice the moment it's written: it isn't
     # shown or recorded then, and a later command's output shows it.
-    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice, _launch_active_ping)
+    cli_trigger((lambda _notice: False) if takes_screen else _show_privacy_notice,
+                _launch_active_ping, count_activity=count_activity)
 
 
 # Commands that take the terminal over as they start: bare `brindle` (not
 # `--version`), and the ones that attach to tmux, draw a live dashboard, open
 # a pager (`diff`) or may open a terminal editor (`open`).
 _TAKES_SCREEN = frozenset({"start", "supervisor", "continue", "attach", "watch", "demo", "handover", "diff", "open"})
-# Commands that take it over only when asked to (`new --attach`): each
-# triggers the ping itself once its options are known.
-# `account` and `login` trigger it once they ran: a login first asks the account
+# `account` and `login` handle the notice once they ran: a login first asks the account
 # whether its person saw the privacy notice elsewhere (_run_account).
-_TRIGGERS_ITSELF = frozenset({"new", "account", "login"})
+_TRIGGERS_ITSELF = frozenset({"account", "login"})
 
 
 # Commands that tools run (hooks, status lines, the MCP server, the app's
@@ -1024,7 +1039,8 @@ _TRIGGERS_ITSELF = frozenset({"new", "account", "login"})
 # reasons (every hidden `_` command), tmux's key bindings and hooks (`sidebar`,
 # from prefix S), and `privacy` and `usage-stats`, which set or show the ping
 # and the usage counts (privacy's only request is a forget): none of them is
-# a person using brindle at a prompt, so none shows the notice or sends.
+# a person using brindle at a prompt. A person running `ci run` is handled
+# by that command, with the same environment checks as other work commands.
 _NO_ACTIVE_PING = frozenset({"mcp", "daemon", "privacy", "usage-stats", "ci", "cloud-credential", "sidebar"})
 # Nor is any command an agent runs in its pane (agents.agent_env), the
 # sidebar brindle starts beside a session (`watch --sidebar`, restarts too),
@@ -1071,8 +1087,11 @@ def default(
         from brindle.active_ping import note_environment_opt_out
 
         note_environment_opt_out()
-    if person and name not in _TRIGGERS_ITSELF:
-        _active_ping_command(takes_screen=name in _TAKES_SCREEN or (not name and not show_version))
+    if person and (show_version or (
+            name not in _TRIGGERS_ITSELF and not isinstance(ctx.command.get_command(ctx, name), _WorkCommand))):
+        bare_start = not name and not show_version
+        _active_ping_command(takes_screen=bare_start or (name in _TAKES_SCREEN and not show_version),
+                             count_activity=bare_start)
     provider = provider or provider_alias
     global _group_supervisor
     _group_supervisor = provider if ctx.invoked_subcommand else None   # `-s codex start`
@@ -1103,7 +1122,7 @@ def default(
                   autopilot=None, branch=None, worktree=None, yes=yes)
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def supervisor(
     prompt: Optional[str] = typer.Option(None, "--prompt", "-p"),
     provider: Optional[str] = typer.Option(
@@ -1184,8 +1203,8 @@ def _tell_supervisors_about_delegation(db: DB) -> None:
                 pass
 
 
-@app.command("goal")
-@app.command("autopilot", hidden=True)
+@app.command("goal", cls=_WorkCommand)
+@app.command("autopilot", hidden=True, cls=_WorkCommand)
 def autopilot_cmd(
     action: Optional[str] = typer.Argument(None, help="check runs the milestone checks now. Omit to show progress."),
 ) -> None:
@@ -3018,7 +3037,7 @@ def close(
     typer.echo(f"✓ closed {len(closed)} agent(s)" if closed else "nothing to close")
 
 
-@app.command()
+@app.command(cls=_WorkCommand)
 def attach(workspace: Optional[str] = typer.Argument(None)) -> None:
     """Attach to a workspace's tmux session, at the agent that needs you (else its busiest or newest agent)."""
     if not sys.stdin.isatty():
@@ -3195,7 +3214,7 @@ def _offer_delete_on_merge(repo_root: str) -> None:
                     "deletes them automatically.", fg="yellow", err=True)
 
 
-@app.command("merge")
+@app.command("merge", cls=_WorkCommand)
 def merge_cmd(
     workspace: Optional[str] = typer.Argument(None),
     squash: bool = typer.Option(False, "--squash"),
@@ -3435,7 +3454,7 @@ def ci_start(
     _ci_call(go)
 
 
-@ci_app.command("run")
+@ci_app.command("run", cls=_WorkCommand)
 def ci_run(
     plan: str = typer.Option(..., "--plan", help="The plan file written by `brindle ci start`."),
     run_token_file: str = typer.Option(..., "--run-token-file", help="The run token file (deleted once read)."),

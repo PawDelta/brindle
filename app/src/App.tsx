@@ -37,7 +37,7 @@
    nothing but brindle's sign-in until the account reads signed in. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { reportFunnelStep, sendActivePingOnOpen, sendActivePingWhenReady } from "./api/activePing";
+import { reportFunnelStep, sendActivePingOnOpen } from "./api/activePing";
 import { DaemonError, type DaemonClient, type Meta, type ProviderInstalled } from "./api/client";
 import { plain } from "./api/wording";
 import { startupStep } from "./api/startup";
@@ -993,7 +993,6 @@ function SignInGate({ client, openUrl = openExternal, onAgentRefused, children }
     client.account().then(
       (a) => {
         if (!live) return;
-        void sendActivePingWhenReady(client);
         // The store's copy first: the sidebar and the sign-out watch below read it.
         store.dispatch({ type: "account", account: a, began });
         setSigned(a.signed_in ? { kind: "in" } : { kind: "out" });

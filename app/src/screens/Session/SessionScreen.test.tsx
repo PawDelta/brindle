@@ -58,7 +58,10 @@ const fake = vi.hoisted(() => {
     disposed = false;
     private typed: Listener<string>[] = [];
     /* xterm.js's cell size, as PtyTerminal reads it to place its masks. */
-    _core = { _renderService: { dimensions: { css: { cell: { width: 8, height: 16 } } } } };
+    _core = {
+      _renderService: { dimensions: { css: { cell: { width: 8, height: 16 } } } },
+      coreService: { onUserInput: () => ({ dispose() {} }) },
+    };
     options: { theme?: { background?: string } } = {};
     constructor(options: { theme?: { background?: string } } = {}) {
       this.options = options;
@@ -142,6 +145,7 @@ const fake = vi.hoisted(() => {
     attachCustomKeyEventHandler(fn: (e: KeyboardEvent) => boolean) {
       this.keys = fn;
     }
+    attachCustomWheelEventHandler() {}
     /* What xterm.js says the person typed: a key, a paste, a mouse report. */
     type(data: string) {
       for (const fn of this.typed) fn(data);
