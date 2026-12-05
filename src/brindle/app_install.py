@@ -737,7 +737,17 @@ def settling() -> bool:
         return bundle is not None and bundle in _vouching
 
 
-def wait_for_vouch(bundle: str, remaining: float) -> None:
-    """Wait for the background vouch after pausing, within the existing exit budget."""
+def vouch_for_restart() -> None:
+    """Start or join the background vouch of this engine's app."""
+    bundle = own_bundle()
+    if bundle is not None:
+        vouch_soon(bundle)
+
+
+def wait_for_vouch(remaining: float) -> None:
+    """Wait for this app's background vouch within the existing exit budget."""
+    bundle = own_bundle()
+    if bundle is None:
+        return
     with _vouch_done:
         _vouch_done.wait_for(lambda: bundle not in _vouching, remaining)

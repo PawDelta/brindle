@@ -1627,19 +1627,16 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity = Activity(build_app(token, port=info["port"], poller=poller))
     activity.state.resuming = idle_exit
     server = make_server(activity)
-    desktop_swap: tuple[float, str | None] | None = None
+    desktop_swap_started: float | None = None
     if MACOS:
         server.connection_info = info
 
         async def restart_for_update() -> None:
-            nonlocal desktop_swap
-            if desktop_swap is not None:
+            nonlocal desktop_swap_started
+            if desktop_swap_started is not None:
                 return
-            began = time.monotonic()
-            bundle = app_install.own_bundle()
-            desktop_swap = (began, bundle)
-            if bundle is not None:
-                app_install.vouch_soon(bundle)
+            desktop_swap_started = time.monotonic()
+            app_install.vouch_for_restart()
             # The desktop is waiting for the record to go away. Start the pause
             # now and keep that record until the background vouch finishes.
             server.should_exit = True
@@ -1702,21 +1699,19 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 if idle_exit and server.started:
                     with _exit_span("pause sessions"):
                         pause_for_exit(recovery)
-                if desktop_swap is not None:
-                    began, bundle = desktop_swap
-                    if bundle is not None:
-                        with _exit_span("wait for bundle vouch after pause"):
-                            remaining = max(0.0, began + UPDATE_SETTLE_SECONDS - time.monotonic())
-                            app_install.wait_for_vouch(bundle, remaining)
+                if desktop_swap_started is not None:
+                    with _exit_span("wait for bundle vouch after pause"):
+                        remaining = max(0.0, desktop_swap_started + UPDATE_SETTLE_SECONDS - time.monotonic())
+                        app_install.wait_for_vouch(remaining)
             finally:
                 done_pausing()
             with _exit_span("close sockets and remove connection record"):
                 for s in socks:
                     s.close()
                 cleanup(info)
-            if desktop_swap is not None:
+            if desktop_swap_started is not None:
                 debuglog.recovery_timing(log, "daemon exit desktop restart total wall_ms=%.1f",
-                                         (time.monotonic() - desktop_swap[0]) * 1000)
+                                         (time.monotonic() - desktop_swap_started) * 1000)
     return info
 
 
