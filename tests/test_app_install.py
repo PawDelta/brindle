@@ -208,8 +208,8 @@ def test_a_launcher_start_ignores_the_callers_python_settings(tmp_path):
     interpreter = tmp_path / "interpreter"
     venv.create(interpreter, with_pip=False, symlinks=True)
     (interpreter / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
-     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:", "sitecustomize" in sys.modules,'
-                                ' sys.flags.isolated, sys.dont_write_bytecode)\n')
+     / "brindle.py").write_text('import sys\nprint("the app\'s brindle:", '
+                                'sys.flags.isolated, sys.dont_write_bytecode)\n')
     (app / app_install.PYTHON).write_text(f'#!/bin/sh\nexec {interpreter}/bin/python "$@"\n')
     theirs = tmp_path / "theirs"
     theirs.mkdir()
@@ -224,7 +224,8 @@ def test_a_launcher_start_ignores_the_callers_python_settings(tmp_path):
 
     ran = subprocess.run([str(script), "_hook", "stop"], capture_output=True, text=True,
                          env={**os.environ, "PYTHONPATH": str(theirs)})
-    assert (ran.stdout, ran.stderr, ran.returncode) == ("the app's brindle: False 1 True\n", "", 0)
+    # A distribution may ship its own sitecustomize. The caller's module would print to stdout.
+    assert (ran.stdout, ran.stderr, ran.returncode) == ("the app's brindle: 1 True\n", "", 0)
 
 
 def _launcher_with(tmp_path, monkeypatch, app, home, fakes):
