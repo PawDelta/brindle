@@ -330,12 +330,6 @@ fn run_app() {
         }
         _ => {}
     }
-    // The installer's Start Menu shortcut's AppUserModelID, before any window exists: the
-    // window, a pinned button and the taskbar jump list (taskbar) are then one app.
-    #[cfg(target_os = "windows")]
-    if let Err(e) = taskbar::set_app_id(&context.config().identifier) {
-        eprintln!("brindle: couldn't set the app's AppUserModelID: {e}");
-    }
     // One brindle at a time: a second launch brings the running one to the front and ends here.
     let exe = std::env::current_exe().ok();
     let home = daemon::brindle_home();
@@ -346,6 +340,12 @@ fn run_app() {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     startup::hold_room(&home);
     let context = context();
+    // The installer's Start Menu shortcut's AppUserModelID, before any window exists: the
+    // window, a pinned button and the taskbar jump list (taskbar) are then one app.
+    #[cfg(target_os = "windows")]
+    if let Err(e) = taskbar::set_app_id(&context.config().identifier) {
+        eprintln!("brindle: couldn't set the app's AppUserModelID: {e}");
+    }
     // The visual sandbox tells the main webview what visuals say and do; its
     // app handle exists only once the app is built (setup fills it).
     let visuals_app: std::sync::Arc<std::sync::OnceLock<AppHandle>> = Default::default();
