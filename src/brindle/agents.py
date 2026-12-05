@@ -959,15 +959,49 @@ def supervisor_choice(repo_root: str):
     return loaded[found.first] if found.first else None
 
 
-def _with_supervisor_choice(profile, provider: str, repo_root: str):
+def _recovery_supervisor_choice(repo_root: str, provider: str):
+    """Read the configured preferences for a pane whose provider is already set."""
+    from brindle.config import load_repo_config
+    from brindle.profiles import ProfileError
+    cfg = load_repo_config(repo_root)
+    names = tuple(dict.fromkeys(n for n in (cfg.supervisor_profile, *cfg.supervisor_fallbacks) if n))
+    if not names:
+        return None
+
+    def candidates():
+        found = []
+        for name in names:
+            try:
+                choice = load_profile(name, repo_root)
+            except (KeyError, ProfileError):
+                continue
+            if choice.provider == provider:
+                found.append(choice)
+        return found
+
+    # The config is read every time and profile source revisions are validated
+    # on a hit. Check current policy before applying any cached profile.
+    choices = _shared_profile_input("profile_supervisor_candidates", (repo_root, provider, names), candidates)
+    if not choices:
+        return None
+    from brindle.service.routing import RoutingPolicy
+
+    policy = RoutingPolicy.load(repo_root)
+    return next((choice for choice in choices if policy.refusal(choice) is None), None)
+
+
+def _with_supervisor_choice(profile, provider: str, repo_root: str, *, recovering: bool = False):
     """``profile`` (the supervisor's) running on the owner's choice's provider,
     model and effort, when this chat was launched on that choice's provider
     (a provider asked for by name keeps the profile's own)."""
     from dataclasses import replace
 
-    # Within a recovery, worked out once per repo (its profiles, policy and provider
-    # health) and shared by the chats coming back side by side: each cold took ~0.6 s.
-    choice = _shared(lambda: ("supervisor_choice", repo_root), lambda: supervisor_choice(repo_root))
+    if recovering:
+        # The pane's provider is fixed. The ordinary launch checks its actual
+        # account and model below, using the pane's own environment.
+        choice = _recovery_supervisor_choice(repo_root, provider)
+    else:
+        choice = _shared(lambda: ("supervisor_choice", repo_root), lambda: supervisor_choice(repo_root))
     if choice is None or choice.provider != provider:
         return profile
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
@@ -1093,9 +1127,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    with _launch_step("profile_overrides_s"):
-        if agent.profile == SUPERVISOR and agent.mode == "interactive":
-            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+    if agent.profile == SUPERVISOR and agent.mode == "interactive":
+        with _launch_step("profile_supervisor_choice_s"):
+            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root,
+                                              recovering=_shared_checks.get() is not None)
+    with _launch_step("profile_kind_overrides_s"):
         profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
 
@@ -1174,9 +1210,13 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             # and which workers run, and a recovery is what brings those back, one launch
             # after another. A snapshot from its first launch would leave them out of every
             # later chat's prompt. It is in the launch command, so it can't wait for the pane.
+            attached = repos.guidance(db, agent.id)
+            with _launch_step("profile_other_sessions_repo_key_s"):
+                repo_key = knowledge.repo_key(ws.repo_root)
+            with _launch_step("profile_other_sessions_s"):
+                others = knowledge.other_sessions_block(db, repo_key, agent.id)
             extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
-                map_guidance, repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
-                + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
+                map_guidance, repo_map, attached)] + [Block(OTHER_SESSIONS, others)])
             if extra:
                 profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
     if agent.headless:
@@ -1980,12 +2020,10 @@ def _shared_supervisor_map(ws: Workspace) -> str | None:
 def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     """Start working out, within shared_launch_checks, what the launches of
     sessions ``root_ids`` and their workers read per repo before anything
-    else (the org's managed models, a supervisor chat's supervisor_choice
-    and repo map): cold, ~2 s for a repo's first launch. One thread per
-    step, in a copy of this context, so they run beside each other and the
-    sessions' key loads (one after another, the first launch waited for all
-    three, ~1.1 s); a launch that gets there first waits for it rather than
-    run it again (_SharedChecks). Nothing it can't work out is kept: the
+    else (the org's managed models and a supervisor chat's repo map).
+    Each step runs in its own thread with a copy of this context, alongside
+    the sessions' key loads. A launch takes the prepared result or waits
+    for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
     launch tries again. Its threads, unjoined."""
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     for root_id in root_ids:
@@ -2000,10 +2038,7 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps: list[tuple[str, Callable[[], object]]] = []
     for repo_root, chats in repos.items():
         steps.append((repo_root, lambda r=repo_root: _shared_managed(r)))
-        if chats:
-            steps.append((repo_root, lambda r=repo_root: _shared(lambda: ("supervisor_choice", r),
-                                                                  lambda: supervisor_choice(r))))
-            steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
 
     def warm(repo_root: str, step) -> None:
         try:
