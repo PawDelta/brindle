@@ -1437,6 +1437,12 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
           )}
         </div>
       )}
+      {open && gate?.state === "refused" && sharing && (
+        <span className="font-sans text-[12.5px]">
+          {/* One sync posts the revision once; the daemon leaves a send already in flight alone. */}
+          <button type="button" className={`${quiet} -my-0.5 text-xs`} disabled={busy || !!historical} data-testid="plan-resend" onClick={() => void reviewWrite(() => sharing.syncPlan(plan.id))}>Retry now</button>
+        </span>
+      )}
       {open && gate?.approval_refused && <p className="m-0 font-sans text-[12.5px] text-sap" data-testid="plan-approval-refused">{planReviewMessage(gate.approval_refused)
         .replace(/^Your (?:held )?approval/, "Your build request")
         .replace("you approved it", "you pressed Build")

@@ -7311,6 +7311,7 @@
                 "waiting",
                 "changes_requested",
                 "conflict",
+                "refused",
                 "ready",
                 "closed"
               ],
@@ -9297,6 +9298,7 @@
             "waiting",
             "changes_requested",
             "conflict",
+            "refused",
             "ready",
             "closed"
           ],
@@ -14278,6 +14280,7 @@
                 "waiting",
                 "changes_requested",
                 "conflict",
+                "refused",
                 "ready",
                 "closed"
               ],

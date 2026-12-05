@@ -655,7 +655,7 @@ class PlanGateDTO(_DTO):
     ``live_restore``: with a live draft, the Library also takes a restore of
     an earlier revision into it."""
 
-    state: Literal["waiting", "changes_requested", "conflict", "ready", "closed"]
+    state: Literal["waiting", "changes_requested", "conflict", "refused", "ready", "closed"]
     reason: str | None = None
     required: int
     signed: int

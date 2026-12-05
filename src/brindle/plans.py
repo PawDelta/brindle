@@ -87,8 +87,9 @@ SIGNED, CHANGES, WAITING, WAIVED = "signed_off", "changes_requested", "waiting",
 _MET = (SIGNED, WAIVED)
 _RULE_STATUS = {"met": SIGNED, "waived": WAIVED}   # the Library's policy_reviewers[].status; anything else waits
 CONFLICT = "conflict"       # the plan and the Library's copy both changed since they last matched
+REFUSED = "refused"         # the Library refused the revision a review waits on; the person can Retry (a plan sync)
 # The gate's states that keep a build from starting.
-GATE_SHUT = (WAITING, CHANGES, CONFLICT)
+GATE_SHUT = (WAITING, CHANGES, CONFLICT, REFUSED)
 # Why the Library couldn't confirm a shared plan's review (plan_shares.unconfirmed), in the person's words.
 OFFLINE, SIGN_IN, KEY_UNAVAILABLE, LIBRARY_ERROR, OTHER_ACCOUNT, OTHER_ORG, ACCESS_REFUSED = (
     "offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org", "access_refused")
@@ -482,8 +483,15 @@ def _gate(c, p: dict) -> dict | None:
         state, reason = WAITING, "brindle can't read this plan's org review rules, so the build stays closed."
     elif read is None:
         state, reason = WAITING, "brindle hasn't heard back from the Library about this plan's review yet."
-    elif not current:
-        state, reason = WAITING, "This revision hasn't reached the Library yet, so sign-offs on it can't be counted."
+    # With nobody required to review it and no org rule, a revision the Library doesn't have yet
+    # holds nothing up (unless it refused this account access: its last answer can't be relied on).
+    elif not current and (any(people.values()) or rules or row["access_refused"] is not None):
+        if row["text_refused"] is not None:
+            state, reason = REFUSED, ("The Library refused this revision, so sign-offs on it can't be counted. "
+                                      "Retry now, or edit the plan to send a new revision.")
+        else:
+            state, reason = WAITING, ("This revision hasn't reached the Library yet, so sign-offs on it can't be "
+                                      "counted.")
     elif unmet:
         state, reason = WAITING, f"Waiting on {', '.join(unmet)} ({met} of {len(required)} required sign-offs)."
     else:
@@ -528,6 +536,7 @@ def gate(db: DB, p: dict) -> dict | None:
     """Plan ``p``'s build gate as ``{state, reason, required, signed,
     waiting_on, reviewers}``, or None if it isn't shared. ``state``: waiting,
     changes_requested, conflict (the plan and the Library's copy both changed),
+    refused (the Library refused the revision; a plan sync posts it again),
     ready, or closed once it is building."""
     return _gate(db.conn, p)
 
@@ -1284,8 +1293,10 @@ def _check_with_library(db: DB, p: dict) -> tuple[str | None, Exception | None]:
     up to date. Returns why it couldn't be asked (a key of UNCONFIRMED) and
     the failure itself, both None when it was; when it wasn't the approval is
     refused even with no required reviewers on record: the last answer can't
-    say nobody was added since. A share whose Team plan has ended comes here
-    too: only a lapse the server confirms now lets it through, not the one on
+    say nobody was added since. The Library answering but refusing only the
+    plan's text isn't that when the answer asks for no review: there is
+    nothing to wait for. A share whose Team plan has ended comes here too:
+    only a lapse the server confirms now lets it through, not the one on
     record."""
     if db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone() is None:
         return None, None
@@ -1294,6 +1305,11 @@ def _check_with_library(db: DB, p: dict) -> tuple[str | None, Exception | None]:
     try:
         shared_docs.sync(db, p["id"])
     except Exception as e:  # noqa: BLE001 - whatever stopped it, the review state is unconfirmed
+        # refused_text: the rest of the sync went through, review state included (shared_docs._send).
+        if getattr(e, "refused_text", False):
+            found = gate(db, p)
+            if found is not None and found["state"] == "ready" and not found["required"]:
+                return None, None
         log.info("brindle: couldn't sync plan %s before its approval", p["id"], exc_info=True)
         return shared_docs.why_unconfirmed(db, p["id"], e), e
     return None, None

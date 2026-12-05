@@ -1401,6 +1401,7 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
     if _refused_for_good(status, resp):
         _note_refused(db, plan_id, head, rev, status, resp, sent)
         head.text_refusal = ad.Refused.from_response(status, resp, {"rev": head.rev, **sent})
+        head.text_refusal.refused_text = True       # for plans._check_with_library
         return False
     if status != 200:
         raise ad.Refused.from_response(status, resp, {"rev": head.rev, **sent})

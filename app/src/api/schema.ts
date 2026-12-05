@@ -1261,7 +1261,7 @@ export interface PlanGateDTO {
   required: number;
   reviewers?: PlanGateRowDTO[];
   signed: number;
-  state: "waiting" | "changes_requested" | "conflict" | "ready" | "closed";
+  state: "waiting" | "changes_requested" | "conflict" | "refused" | "ready" | "closed";
   unconfirmed?: PlanUnconfirmedDTO | null;
   waiting_on?: string[];
 }

@@ -1863,7 +1863,8 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
 def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch, answer):
     pid, lib, net = parts
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
-    sd.share(db, pid, TEAM, **net)
+    # With a required reviewer, so the unsent revision keeps the build waiting.
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
     revise = lib.revise
     # A body holding a drawing never reaches the Library.
     backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, answer) if "<svg" in json.dumps(f) else revise(f, h)
@@ -1902,3 +1903,41 @@ def test_the_background_pass_posts_a_refused_text_again_only_when_its_turn_comes
 
     sd.sync_open(db, **net, now=now + sd.REFUSED_WAIT)      # its turn: posted once more
     assert len(refused()) == 2
+
+
+def test_no_review_required_builds_with_library_behind(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, **net)
+    sd.sync(db, pid, **net)                 # the Library says: no reviewers, no org rules
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})      # r2 never lands
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
+
+    # Build asks the Library first, which answers and refuses only the text: nothing to wait for.
+    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP)["state"] == "approved"
+    assert sd.link(db, pid)["local_rev"] == 1
+
+
+def test_refused_gate_offers_resend(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
+    revise = lib.revise
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    sd.sync_open(db, **net)
+    posts = lambda: len(sent(backend, f"POST {DESIGN}/revisions"))      # noqa: E731
+    gate = lambda: plans.gate(db, plans.get(db, pid))["state"]          # noqa: E731
+    assert (gate(), posts()) == ("refused", 1) and "refused" in plans.GATE_SHUT
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        press = lambda: app.post(f"/v1/plans/{pid}/sync", json={})      # noqa: E731 - what "Retry now" calls
+        assert not press().is_success and (gate(), posts()) == ("refused", 2)     # posted once, refused again
+
+        db.conn.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=?", (time.time(), pid))
+        assert press().json()["gate"]["state"] == "refused" and posts() == 2      # a send is in flight
+
+        db.conn.execute("UPDATE plan_shares SET claimed_at=NULL WHERE plan_id=?", (pid,))
+        backend.routes[f"POST {DESIGN}/revisions"] = revise
+        assert press().json()["gate"]["state"] == "waiting" and posts() == 3      # landed: now the sign-off
