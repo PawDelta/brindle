@@ -157,7 +157,11 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
   if (e.type === "backoff") {
     return { ...base, backoff: { id: e.id ?? null, attempt: e.attempt, of: e.of, wait: e.wait_seconds, reason: e.reason, at: e.ts } };
   }
-  if (e.type === "turn_start") return { ...base, turns: [...state.turns, newTurn(e.seq, e.ts, parseMessage(e.content, e.ts))] };
+  if (e.type === "turn_start") {
+    // Continue re-sending a stopped turn's message: that turn already shows it, so this one draws no bubble.
+    const prompt = e.resumed && state.turns.length ? null : parseMessage(e.content, e.ts);
+    return { ...base, turns: [...state.turns, newTurn(e.seq, e.ts, prompt)] };
+  }
   if (e.type === "usage") return { ...base, live: state.live, dseq: state.dseq };
   const [turns, turn] = lastTurn(state.turns, e);
   switch (e.type) {

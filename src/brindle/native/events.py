@@ -11,6 +11,8 @@ to its transcript. Every line is an event of :data:`TYPES`, and carries
 The types, and what each adds:
 
 - ``turn_start``: a turn began; ``content`` is the message that started it.
+  ``resumed: true`` marks Continue re-sending a stopped turn's message (its
+  checkpoint already held it): the turn goes on, it isn't a new message.
 - ``assistant``: a model reply: ``content``, ``stop_reason``, ``tool_calls``
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).
