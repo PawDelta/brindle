@@ -1578,6 +1578,7 @@ def make_server(app):
     class Server(uvicorn.Server):
         stopping = None     # called as it starts to shut down, however it was told to
         connection_info = None
+        drain_ms = None
 
         async def startup(self, sockets=None) -> None:
             await super().startup(sockets)
@@ -1588,10 +1589,13 @@ def make_server(app):
                 _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
-            with debuglog.recovery_timings(), _exit_span("drain server"):
+            began = time.monotonic()
+            try:
                 if self.stopping is not None:
                     self.stopping()
                 await super().shutdown(sockets)
+            finally:
+                self.drain_ms = (time.monotonic() - began) * 1000
 
     # with_peer: the guard learns who calls on the Unix socket (see brindle.daemon.peer).
     return Server(uvicorn.Config(
@@ -1628,6 +1632,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity.state.resuming = idle_exit
     server = make_server(activity)
     desktop_swap_started: float | None = None
+    live_docs_close_ms: float | None = None
     if MACOS:
         server.connection_info = info
 
@@ -1657,6 +1662,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     app_install.launcher()      # written, and this copy of the app vouched for, before any hook needs it
 
     async def run() -> None:
+        nonlocal live_docs_close_ms
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         reporter = asyncio.create_task(_report_sweeps())
@@ -1676,8 +1682,11 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             retheme.cancel()
             if resumer is not None:
                 resumer.cancel()
-            with debuglog.recovery_timings(), _exit_span("close live Docs"):
+            began = time.monotonic()
+            try:
                 await stop_live_docs(live)
+            finally:
+                live_docs_close_ms = (time.monotonic() - began) * 1000
 
     # uvicorn shuts down gracefully on SIGTERM, then raises it again with the
     # handler it found: make that an exit that still runs the cleanup below.
@@ -1690,9 +1699,13 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     try:
         _run(run())
     finally:
-        with debuglog.recovery_timings():
+        with debuglog.recovery_timings(publish=debuglog.write_exit_timings):
             # Another SIGTERM would cut the pause and cleanup short.
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if (drain_ms := getattr(server, "drain_ms", None)) is not None:
+                debuglog.recovery_timing(log, "daemon exit drain server wall_ms=%.1f", drain_ms)
+            if live_docs_close_ms is not None:
+                debuglog.recovery_timing(log, "daemon exit close live Docs wall_ms=%.1f", live_docs_close_ms)
             with _exit_span("stop token warmer"):
                 warm_token.stop(warm)
             try:
@@ -1703,12 +1716,12 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                     with _exit_span("wait for bundle vouch after pause"):
                         remaining = max(0.0, desktop_swap_started + UPDATE_SETTLE_SECONDS - time.monotonic())
                         app_install.wait_for_vouch(remaining)
+                with _exit_span("close sockets and remove connection record"):
+                    for s in socks:
+                        s.close()
+                    cleanup(info)
             finally:
                 done_pausing()
-            with _exit_span("close sockets and remove connection record"):
-                for s in socks:
-                    s.close()
-                cleanup(info)
             if desktop_swap_started is not None:
                 debuglog.recovery_timing(log, "daemon exit desktop restart total wall_ms=%.1f",
                                          (time.monotonic() - desktop_swap_started) * 1000)

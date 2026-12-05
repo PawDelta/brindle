@@ -16,6 +16,7 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
     now = [0]
     pending = {bundle}
     timeline = []
+    persisted = []
 
     def close_windows(*args):
         now[0] += 6
@@ -27,6 +28,10 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
         now[0] = 10
         pending.clear()
         return True
+
+    def persist(*args):
+        assert timeline[-1][0] == "removed"
+        persisted.append(now[0])
 
     def noop(*args, **kwargs):
         pass
@@ -65,7 +70,9 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
     monkeypatch.setattr(login_shell_env, "load_in_background", noop)
     monkeypatch.setattr(events, "start_poller", noop)
     monkeypatch.setattr(debuglog, "Uploader", lambda: SimpleNamespace(start=noop))
-    monkeypatch.setattr(debuglog, "_publish_timings", noop)
+    monkeypatch.setattr(debuglog, "enabled", lambda: True)
+    monkeypatch.setattr(debuglog, "staff", lambda: True)
+    monkeypatch.setattr(debuglog, "record", persist)
     monkeypatch.setattr(warm_token, "start", noop)
     monkeypatch.setattr(warm_token, "stop", noop)
     monkeypatch.setattr(upgrade, "on_stale_launch", None)
@@ -84,3 +91,4 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
     lifecycle.serve(idle_exit=True)
 
     assert timeline == [("paused", 6), ("removed", 10)]
+    assert persisted and set(persisted) == {10}
