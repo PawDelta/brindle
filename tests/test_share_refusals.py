@@ -65,7 +65,8 @@ def _firewall(db, pid, backend, library):
 def test_a_refused_revision_keeps_its_cause_on_sync_and_approve(panel, backend, db):
     """The firewall refuses the edited plan's upload: Sync and Approve each answer with that refusal."""
     pid, _, app = panel
-    sd.share(db, pid, TEAM)
+    # With a required reviewer: a plan nobody must approve builds without its Library copy.
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}])
     backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})
     plan_docs.edit(db, pid, 1, "summary", 0, "", "More. ")
 
