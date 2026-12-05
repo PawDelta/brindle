@@ -70,6 +70,9 @@ NARROW = (50, 30)
 def drag_plan() -> list[tuple[str, list[tuple[int, int]]]]:
     """Each stretch of resizes and the mark after it."""
     rows = SIZE[1]
+    if WIDEN == "narrow" and DRAG_COLUMNS > 1:
+        # Dragged wider by hand: a step of DRAG_COLUMNS every DRAG_STEP seconds, to 150.
+        return [("dragged wider", [(c, rows) for c in range(NARROW[0] + DRAG_COLUMNS, 151, DRAG_COLUMNS)])]
     if WIDEN == "narrow":
         return [("widened", [(100, rows)]), ("wider still", [(150, rows)]), ("maximised", [(160, 45)])]
     if WIDEN:
