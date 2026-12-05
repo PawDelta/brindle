@@ -61,9 +61,14 @@ DRAG_STEP = 0.02
 DRAG_COLUMNS = 1
 
 
+WIDEN = False   # `widen` / `native widen`: narrow at once, settle, then wider at once (no drag)
+
+
 def drag_plan() -> list[tuple[str, list[tuple[int, int]]]]:
     """Each stretch of resizes and the mark after it."""
     rows = SIZE[1]
+    if WIDEN:
+        return [("narrow", [(50, rows)]), ("widened", [SIZE]), ("wider still", [(150, rows)])]
     drag = list(range(SIZE[0] - DRAG_COLUMNS, 59, -DRAG_COLUMNS))
     return [("narrower", [(c, rows) for c in drag]),
             ("wider", [(c, rows) for c in reversed(drag[:-1])] + [SIZE]),
@@ -251,8 +256,10 @@ def native(out: Path) -> int:
 
 
 def main() -> int:
-    global DRAG_STEP, DRAG_COLUMNS, LINES
+    global DRAG_STEP, DRAG_COLUMNS, LINES, WIDEN
     out, mode = Path(sys.argv[1]), (sys.argv[2:] or ["flood"])[0]
+    if mode in ("widen", "native-widen"):
+        WIDEN, mode = True, {"widen": "drag", "native-widen": "native"}[mode]
     # The view's own account of each resize and redraw it looked for, beside the recording.
     view_log = logging.getLogger("brindle.daemon.pty_view")
     view_log.setLevel(logging.DEBUG)

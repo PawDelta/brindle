@@ -52,6 +52,32 @@ function tokens(rows, check) {
   return { once, all: lines * 19, most, twice, missing, pieces };
 }
 
+// How the answer's lines are wrapped in xterm.js's buffer at ``cols``: for each line (the rows holding its tokens,
+// L007...), the rows it takes and the widest of them. A line wrapped at an earlier, narrower width takes more rows
+// than its length needs at ``cols``. Each line's last occurrence counts (a redraw is below its earlier copy).
+function widths(buffer, cols) {
+  const rows = new Map();      // line number -> [y, text] of its last copy's rows
+  let last = null;
+  for (let y = 0; y < buffer.length; y++) {
+    const text = buffer.getLine(y).translateToString(true).trimEnd();
+    const m = text.match(/\bL(\d{3})(w\d{2})?\b/);
+    if (!m) { last = null; continue; }
+    const n = Number(m[1]);
+    if (last !== n) rows.set(n, []);
+    rows.get(n).push([y, text]);
+    last = n;
+  }
+  const narrow = [];
+  const counts = {};
+  for (const [n, list] of rows) {
+    const length = list.map(([, t]) => t.trim()).join(" ").length;
+    const need = Math.ceil(length / cols);
+    counts[list.length] = (counts[list.length] ?? 0) + 1;
+    if (list.length > need) narrow.push(`L${String(n).padStart(3, "0")}:${list.length}rows/${need} widest ${Math.max(...list.map(([, t]) => t.length))}`);
+  }
+  return `widths at ${cols}: ${rows.size} lines, rows per line ${JSON.stringify(counts)}, ${narrow.length} wrapped narrower than ${cols} ${JSON.stringify(narrow.slice(0, 8))}`;
+}
+
 const say = (what, r) =>
   `${what}: ${r.once}/${r.all} once, at most ${r.most} times, ${r.twice.length} more than once ${JSON.stringify(r.twice.slice(0, 6))}, ` +
   `${r.missing.length} missing ${JSON.stringify(r.missing.slice(0, 6))}, ${r.pieces.length} fragment rows ${JSON.stringify(r.pieces.slice(0, 8))}`;
@@ -90,6 +116,7 @@ for (const r of records) {
       console.log(`${r.name} (${r.size.join("x")}): ${ok ? "CLEAN" : "BAD"} xterm ${lines.length} lines (${buffer.type})`);
       console.log("   " + say("xterm", seen));
       if (r.capture.length) console.log("   " + say(`psmux (${r.psmux.join(" ")})`, tokens(r.capture, r.check)));
+      console.log("   " + widths(buffer, r.size[0]));
       continue;
     }
     const want = r.capture.map((l) => l.trimEnd());
