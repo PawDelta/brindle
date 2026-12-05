@@ -59,6 +59,8 @@ tests/test_heavy_escalation.py
 tests/test_import_upload.py
 tests/test_inbox_stale.py
 tests/test_jobs_executor.py
+tests/test_jobs_history.py
+tests/test_jobs_progress.py
 tests/test_joined_team_seat.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py

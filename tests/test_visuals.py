@@ -405,7 +405,7 @@ def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, 
     response = client.post(f"/v1/visuals/{v['id']}/answer",
                            json={"rev": 1, "option": "A", "attachments": paths})
     assert response.status_code == 200
-    names = [path.rsplit("/", 1)[-1] for path in paths]
+    names = [Path(path).name for path in paths]
     assert response.json()["answer"]["attachments"] == names
     assert visuals.get(db, v["id"])["answer"]["attachments"] == names
     assert client.get(f"/v1/kept-visuals/{v['id']}").json()["answer"]["attachments"] == names
