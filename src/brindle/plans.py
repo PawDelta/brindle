@@ -94,6 +94,9 @@ GATE_SHUT = (WAITING, CHANGES, CONFLICT, REFUSED)
 OFFLINE, SIGN_IN, KEY_UNAVAILABLE, LIBRARY_ERROR, OTHER_ACCOUNT, OTHER_ORG, ACCESS_REFUSED = (
     "offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org", "access_refused")
 TEXT_REFUSED = "text_refused"       # the Library refused the plan's newest text for good (plan_shares.text_refused)
+# ... and when it was the firewall in front of it that did (analysis_docs.firewall_refused).
+FIREWALL_REFUSED = ("pawdelta.com's firewall refused this revision's content before the Library read it: it refuses "
+                    "HTML or SVG markup")
 UNCONFIRMED = {
     TEXT_REFUSED: "The Library refused this revision of the plan, so its review can't be confirmed. Edit the "
                   "plan to send a new revision, or stop sharing.",
@@ -428,11 +431,13 @@ def _gate(c, p: dict) -> dict | None:
     row = c.execute("SELECT * FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
     if row is None:
         return None
-    from brindle.pro import review_policies, shared_docs
+    from brindle.pro import analysis_docs, review_policies, shared_docs
 
     if shared_docs.lapse_stands(row, p):
         return None
 
+    firewalled = row["text_refused"] is not None and analysis_docs.firewall_refused(
+        row["text_refused"], {"error": row["text_refused_code"]})
     review = json.loads(row["review"])
     read = _review_rows(review)
     people, rules = read or ({}, [])
@@ -487,7 +492,8 @@ def _gate(c, p: dict) -> dict | None:
     # holds nothing up (unless it refused this account access: its last answer can't be relied on).
     elif not current and (any(people.values()) or rules or row["access_refused"] is not None):
         if row["text_refused"] is not None:
-            state, reason = REFUSED, ("The Library refused this revision, so sign-offs on it can't be counted. "
+            why = FIREWALL_REFUSED if firewalled else "The Library refused this revision"
+            state, reason = REFUSED, (f"{why}, so sign-offs on it can't be counted. "
                                       "Retry now, or edit the plan to send a new revision.")
         else:
             state, reason = WAITING, ("This revision hasn't reached the Library yet, so sign-offs on it can't be "
@@ -503,8 +509,12 @@ def _gate(c, p: dict) -> dict | None:
     held = (row["unconfirmed"] or (ACCESS_REFUSED if row["access_refused"] is not None else None)
             or (TEXT_REFUSED if row["text_refused"] is not None else None))
     if is_open and held is not None:
+        message = UNCONFIRMED.get(held, UNCONFIRMED[LIBRARY_ERROR])
+        if held == TEXT_REFUSED and firewalled:
+            message = (f"{FIREWALL_REFUSED}, so its review can't be confirmed. Edit the plan to send a new "
+                       "revision, or stop sharing.")
         unconfirmed = {"reason": held,
-                       "message": UNCONFIRMED.get(held, UNCONFIRMED[LIBRARY_ERROR]),
+                       "message": message,
                        "approval_held": row["approve_wanted"] is not None,
                        "can_stop_sharing": shared_docs.may_stop(row, shared_docs.account()),
                        "can_edit_reviewers": row["doc_id"] is not None}

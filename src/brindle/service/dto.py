@@ -695,7 +695,9 @@ class PlanDeliveryItemDTO(_DTO):
     tail: str
     state: Literal["waiting", "waiting_on_text", "sending", "refused", "unconfirmed", "sent"]
     body: dict[str, Any]
-    code: str | None = None
+    # Why it was refused or is unconfirmed. "firewall": the firewall in front of the Library
+    # refused its content (HTML or SVG markup) before the Library read it.
+    code: Literal["forbidden", "stale", "invalid", "firewall"] | None = None
 
 
 class PlanDTO(_DTO):

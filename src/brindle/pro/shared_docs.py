@@ -106,6 +106,8 @@ REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy
 STATUSES = ("open", "resolved", "accepted", "rejected")
 REVIEWER_GRANT = {"can_suggest": True, "can_comment": True}   # a reviewer must be able to answer
 SENDING = "sending"          # plan_share_threads.status of a write sent, its answer not yet back (remote_id: -local)
+# plan_share_threads.status of a refused write, and the outbox code it shows as (author_delivery).
+REFUSED_CODES = {"refused_access": "forbidden", "refused_stale": "stale", "refused_firewall": ad.FIREWALL}
 # A revision's text the Library refused for good (plan_shares.text_refused): the background pass posts
 # the same text again only this long after, never every pass. A refusal of the text: the firewall's codeless
 # 403 (analysis_docs.why_refused), or a 400, 413 or 422 that isn't an org rule's. Anything else (a stale head,
@@ -1244,13 +1246,13 @@ def author_delivery(db: DB, plan_id: str) -> list[dict]:
     for row in db.conn.execute(
             "SELECT t.id,t.kind,t.parent_id,s.status,s.remote_id FROM plan_share_threads s "
             "JOIN plan_threads t ON t.id=s.local_id WHERE s.plan_id=? AND t.author=? AND "
-            "(s.delivered_at>? OR s.status IN ('sending','refused_access','refused_stale'))",
+            "(s.delivered_at>? OR s.status IN ('sending','refused_access','refused_stale','refused_firewall'))",
             (plan_id, plan_docs.PERSON, now - 3)):
         state, code = "sent", None
         if row["status"] == SENDING:
             state = "sending" if sending else "waiting"
         elif row["status"].startswith("refused_"):
-            state, code = "refused", "forbidden" if row["status"] == "refused_access" else "stale"
+            state, code = "refused", REFUSED_CODES[row["status"]]
         items[row["id"]] = (row, state, code)
     return [{"client_id": f"local-{i}", "state": state, "code": code,
              "tail": "/suggestions" if row["kind"] == "suggestion" else "/comments",
@@ -1295,8 +1297,10 @@ def _send_thread(db: DB, plan_id: str, owner: str, head: _Head, t: Any, on: dict
         if status == 200:
             _link_own(c, plan_id, owner, _known(c, plan_id), head.view.get("threads"))
         elif status in (403, 409):
+            why = ("refused_firewall" if ad.firewall_refused(status, resp)
+                   else "refused_access" if status == 403 else "refused_stale")
             c.execute("UPDATE plan_share_threads SET status=? WHERE plan_id=? AND remote_id=?",
-                      ("refused_access" if status == 403 else "refused_stale", plan_id, -t["id"]))
+                      (why, plan_id, -t["id"]))
         elif status < 500:      # refused outright. After a server error it may have landed: the next pull will say
             c.execute("DELETE FROM plan_share_threads WHERE plan_id=? AND remote_id=?", (plan_id, -t["id"]))
     if status != 200:
@@ -1366,10 +1370,9 @@ def clear_refusal(c, plan_id: str) -> None:
 def _refused_for_good(status: int, resp: dict) -> bool:
     """Whether the Library's answer to a revision refuses its text itself, so
     posting the same text again would only be refused again."""
-    code = resp.get("error")
     if status == 403:
-        return not code
-    return status in TEXT_REFUSALS and code not in review_policies.REFUSALS
+        return ad.firewall_refused(status, resp)
+    return status in TEXT_REFUSALS and resp.get("error") not in review_policies.REFUSALS
 
 
 def _note_refused(db: DB, plan_id: str, head: _Head, rev: int, status: int, resp: dict, sent: dict) -> None:

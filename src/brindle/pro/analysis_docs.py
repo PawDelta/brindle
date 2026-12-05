@@ -419,18 +419,30 @@ def _request_bytes(body: dict | None) -> int | None:
     return None if body is None else len(json.dumps(mask_data(body), separators=(",", ":")).encode())
 
 
+# A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
+FIREWALL = "firewall"
+
+
+def firewall_refused(status: int, resp: dict) -> bool:
+    """Whether a non-200 answer came from the firewall in front of the Library.
+    The Library always names its own refusals, so a 403 without a Library error
+    code was refused before the Library read the request. The firewall lets
+    large bodies through to the brindle API (measured 2026-12-04: the Library
+    itself answers 413), but refuses a body holding HTML or SVG markup."""
+    code = resp.get("error")
+    return status == 403 and not (isinstance(code, str) and code)
+
+
 def why_refused(status: int, resp: dict, body: dict | None = None) -> str:
-    """The reason for a non-200 answer that carries no Library error code. The
-    Library always names its own refusals, so a 403 without one came from the
-    firewall in front of it, before the Library read the request: it says so,
-    with the HTTP status and the request's size. It doesn't say why the
-    firewall refused: a request refused once has been accepted later at the
-    same size."""
-    if status != 403:
+    """The reason for a non-200 answer that carries no Library error code. A
+    firewall's refusal says it was the content, with the HTTP status and the
+    request's size."""
+    if not firewall_refused(status, resp):
         return f"HTTP {status}"
     size = _request_bytes(body)
     sent = "" if size is None else f", request size {-(-size // 1024)} KB"
-    return f"pawdelta.com's firewall refused the request before the Library read it (HTTP 403{sent})"
+    return ("pawdelta.com's firewall refused the request's content before the Library read it: it refuses "
+            f"HTML or SVG markup in a request (HTTP 403{sent})")
 
 
 class Refused(RuntimeError):
@@ -459,7 +471,7 @@ class Refused(RuntimeError):
         why = why_refused(status, resp, body)
         error = cls(message or code or why, status, code,
                     reason if isinstance(reason, str) and reason.strip() else None, _request_bytes(body))
-        if status == 403 and code is None:
+        if firewall_refused(status, resp):
             error.firewall_message = why
         return error
 
