@@ -436,7 +436,7 @@ mod tests {
             // The daemon went with no word: the client's gone too.
             (0, vec![]),
         ]);
-        let daemon = DaemonInfo { socket: None, port: Some(port), token: "tok".into(), version: String::new(), pid: 1 };
+        let daemon = crate::daemon::parse_info(&format!(r#"{{"port":{port},"token":"tok","pid":1}}"#)).unwrap();
         let open = || {
             let (event, events) = mpsc::channel();
             let view = PtyView::open(&daemon, Some("agents"), "s:@1", 80, 24, move |e| event.send(e).unwrap()).unwrap();
