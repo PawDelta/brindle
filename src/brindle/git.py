@@ -333,27 +333,33 @@ def background(args: list[str], cwd: str | Path,
     return proc
 
 
-def background_fetch(root: str | Path, args: list[str], timeout: int | float | None = None) -> bool:
+def background_fetch(root: str | Path, args: list[str], timeout: int | float | None = None, *,
+                     raise_on_refusal: bool = False) -> bool:
     """``git fetch <args>`` as ``background``: True when it worked. A failure
     leaves the refs as they were; one for want of credentials goes on record
-    (fetch_refused), and a later success takes it off."""
+    (fetch_refused), and a later success takes it off. Raise GitError on a
+    credential refusal when the caller needs to distinguish it from other failures."""
     proc = background(["fetch", *args], root, timeout)
     if proc is None:
         return False
-    _note_refusal(root, proc)
+    refused = _note_refusal(root, proc)
+    if refused and raise_on_refusal:
+        raise GitError("origin requires credentials unavailable to background fetches")
     return proc.returncode == 0
 
 
-def _note_refusal(root: str | Path, proc: subprocess.CompletedProcess) -> None:
-    """Keep whether origin wants credentials, across brindle's processes."""
+def _note_refusal(root: str | Path, proc: subprocess.CompletedProcess) -> bool:
+    """Record and return whether this call was refused for want of credentials."""
+    refused = proc.returncode != 0 and bool(_REFUSED.search(proc.stderr or ""))
     try:
         marker = _refused_marker(root)
-        if proc.returncode != 0 and _REFUSED.search(proc.stderr or ""):
+        if refused:
             marker.touch()
         elif proc.returncode == 0:
             marker.unlink(missing_ok=True)
     except (GitError, OSError):
         pass
+    return refused
 
 
 def _refused_marker(root: str | Path) -> Path:
@@ -1039,11 +1045,15 @@ def install_attribution_hook(path: str | Path) -> None:
     hook.write_text(
         "#!/bin/sh\n# brindle attribution filter\n"
         + (f'"{chained}" "$1" || exit $?\n' if chained else "")
-        + f'''"{sys.executable}" -c 'import pathlib,re,sys
-p=pathlib.Path(sys.argv[1]); lines=p.read_text().splitlines()
-bad=re.compile(r"(?i)^Co-Authored-By:.*(?:noreply@anthropic\\.com|noreply@openai\\.com|(?:\\d+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)")
-lines=[x for x in lines if not bad.match(x) and not re.match(r"(?i)^\\s*(?:Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)",x)]
-p.write_text("\\n".join(lines)+"\\n")' "$1"
+        # Plain shell, no interpreter: the hook outlives this process, and
+        # naming the app's own python would start it from a copy that may be
+        # quarantined or half-replaced by then (brindle.app_install).
+        + '''tmp="$1.brindle.$$"
+LC_ALL=C grep -v -i -E \\
+  -e '^Co-Authored-By:.*(noreply@anthropic\\.com|noreply@openai\\.com|([0-9]+\\+)?[^ <>]*noreply@google\\.com|google.*noreply)' \\
+  -e '^[[:space:]]*(Generated with \\[Claude Code\\]|Generated with Claude Code|🤖 Generated with)' \\
+  "$1" > "$tmp"
+[ $? -le 1 ] && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }
 ''',
         encoding="utf-8",
     )
@@ -1191,6 +1201,17 @@ def pr_base_ref(path: str | Path, base: str) -> str:
     return f"refs/remotes/origin/{base}" if remote_branch_exists(path, base) else base
 
 
+def changed_files_match_base(path: str | Path, base: str, head: str) -> bool:
+    """Whether the head's changed files have identical entries in the base tree."""
+    target = out(["rev-parse", "--verify", f"{base}^{{commit}}"], path)
+    names = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--ignore-submodules=none"]
+    # The merge base identifies which paths the head changed. Compare those
+    # paths with the target's current tree, where a squash may have landed them.
+    changed = run([*names, f"{target}...{head}", "--"], path).stdout.split("\0")[:-1]
+    different = run([*names, target, head, "--"], path).stdout.split("\0")[:-1]
+    return set(changed).isdisjoint(different)
+
+
 def has_pr_changes(path: str | Path, base: str, head: str) -> bool:
     """Whether a PR at the pinned head has a patch that still needs to land."""
     shas = resolve(path, base, head)
@@ -1327,9 +1348,9 @@ def summarize_untracked(files: list[str]) -> str:
 FALLBACK_NAME = "brindle"
 FALLBACK_EMAIL = "brindle@localhost"
 
-IDENTITY_MESSAGE = ('Git needs your name and email for commits in this repo. Set them with '
-                    '`git config user.name "Your Name"` and `git config user.email you@example.com` '
-                    'in this repository, then try again.')
+IDENTITY_MESSAGE = ('Git needs your name and email for commits. Set them once with '
+                    '`git config --global user.name "Your Name"` and '
+                    '`git config --global user.email you@example.com`, then try again.')
 
 
 def missing_user_identity(path: str | Path) -> list[str]:

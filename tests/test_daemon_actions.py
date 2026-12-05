@@ -1084,9 +1084,15 @@ def test_cloud_profile_login_uses_launch_identity(db, world, tmp_path, monkeypat
                         windows.setdefault(tag[1], (name, argv, env)) and f"%{len(windows)}")
     monkeypatch.setattr(tmux, "tagged_panes", lambda *a: [
         (f"%{i + 1}", name, True, tid) for i, (tid, (name, _, _)) in enumerate(windows.items())])
+    # From the signed app (#605): the terminal starts the app's launcher, never
+    # the bundle's python, which a quarantined or half-replaced copy turns into
+    # a Gatekeeper prompt.
+    from brindle import app_install
+    monkeypatch.setattr(app_install, "launcher", lambda: str(tmp_path / "app-launcher"))
     code, opened = _send("POST", item.action.path, item.action.body)
     assert code == 200, opened
     _, argv, env = windows[opened["terminal"]]
+    assert argv[0] == str(tmp_path / "app-launcher")
     assert all(env.get(k) == v for k, v in cloud.items())
     assert cloud_login.provider_from_env(env) == route
     commands = []
@@ -1100,18 +1106,21 @@ def test_cloud_profile_login_uses_launch_identity(db, world, tmp_path, monkeypat
         commands.append(command)
         return SimpleNamespace(returncode=0)
 
-    # Execute the dispatched module with a fake cloud CLI, without a subprocess.
-    import importlib.util
-    import runpy
+    # Run the dispatched command (what the launcher hands brindle) with a fake
+    # cloud CLI, without a subprocess.
     import subprocess
+    import sys
+
+    from brindle import entry
 
     with monkeypatch.context() as launched:
         launched.setenv("BRINDLE_HOME", str(tmp_path / "old-tmux-home"))
         for name, value in env.items():
             launched.setenv(name, value)
         launched.setattr(subprocess, "run", cloud_command)
+        launched.setattr(sys, "argv", ["brindle", *argv[1:]])
         with pytest.raises(SystemExit) as exited:
-            runpy.run_path(importlib.util.find_spec(argv[2]).origin, run_name="__main__")
+            entry.main()
         assert exited.value.code == 0
     assert commands == ([["aws", "sso", "login", "--profile", "company dev"]] if route == "bedrock"
                         else [["gcloud", "auth", "application-default", "login", "--project", "company-project"]])
@@ -2397,6 +2406,74 @@ def test_phase_pr_does_not_open_for_squashed_work(db, repo, phase_pr_forge, sync
 
     assert not forge.opened and not forge.remote
     assert db.conn.execute("SELECT 1 FROM session_prs").fetchone() is None
+
+
+@pytest.mark.variant("a stale origin/main tracking ref must be refreshed before the tree comparison")
+def test_phase_pr_skips_squash_before_origin_tracking_ref_is_refreshed(db, repo, phase_pr_forge):
+    from brindle import git
+
+    forge = phase_pr_forge
+    pin = _commit(forge.sess, "api.py", "ready\n")
+    stale_base = git.out(["rev-parse", "origin/main"], repo)
+    sh("git merge --squash sess && git commit -qm 'Squash the API'", repo)
+    main = _commit(repo, "other.py", "unrelated\n")
+    sh("git push -q origin main", repo)
+    git.run(["update-ref", "refs/remotes/origin/main", stale_base], repo)
+    assert not git.is_ancestor(repo, pin, main)
+
+    forge.land("api")
+
+    assert not forge.opened and not forge.remote
+    assert forge.states() == [("api", "skipped")]
+    notices = db.conn.execute("SELECT body FROM inbox WHERE agent_id = 'lead'").fetchall()
+    assert any("origin/main" in row["body"] for row in notices)
+
+
+def test_phase_pr_waits_for_refresh_when_stale_origin_matches(db, repo, phase_pr_forge, monkeypatch):
+    from brindle import git, session_sync
+
+    forge = phase_pr_forge
+    pin = _commit(forge.sess, "api.py", "ready\n")
+    sh("git merge --squash sess && git commit -qm 'Squash the API' && git push -q origin main", repo)
+    squash = git.out(["rev-parse", "origin/main"], repo)
+    sh("git revert --no-edit HEAD && git push -q origin main", repo)
+    git.run(["update-ref", "refs/remotes/origin/main", squash], repo)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(session_sync, "fetch", lambda *args, **kwargs: False)
+        forge.land("api")
+        assert forge.states() == [("api", "pending")]
+        assert not forge.opened and not forge.remote
+
+    monkeypatch.setattr(routes_actions, "PREPARE_AGAIN_SECONDS", 0)
+    routes_actions.land_phase_prs(db)
+    assert forge.states() == [("api", "pushed")]
+    assert forge.remote == {"sess": pin}
+
+
+def test_phase_pr_reports_fetch_credential_refusal_and_unblocks_next_phase(db, phase_pr_forge, monkeypatch):
+    from brindle import git
+
+    forge = phase_pr_forge
+    _commit(forge.sess, "api.py", "ready\n")
+    background = git.background
+
+    def refuse_fetch(args, *rest):
+        if args[0] == "fetch":
+            return SimpleNamespace(returncode=128, stderr="fatal: terminal prompts disabled")
+        return background(args, *rest)
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(git, "background", refuse_fetch)
+        next_pin = forge.land("api")
+        assert forge.states() == [("api", "failed")]
+        assert not forge.opened and not forge.remote
+        notices = db.conn.execute("SELECT body FROM inbox WHERE agent_id = 'lead'").fetchall()
+        assert any("credentials" in row["body"] for row in notices)
+
+    forge.land("db")
+    assert forge.states() == [("api", "failed"), ("db", "pushed")]
+    assert forge.remote == {"sess": next_pin}
 
 
 @pytest.mark.variant("work already on local main must still be published when origin/main lacks it")

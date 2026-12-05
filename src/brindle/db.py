@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS phase_landings (
 -- (autopilot.phase_landing; routes_actions.land_phase_prs opens the session PR
 -- or pushes to the open one). sha: the commit the phase's milestone checks
 -- passed on, the one pushed (never the branch's tip). state: pending | pushed |
--- refused | failed; why: what refused or failed it.
+-- refused | skipped | failed; why: what refused or failed it.
 CREATE TABLE IF NOT EXISTS phase_prs (
     root_id TEXT NOT NULL REFERENCES autopilot(root_id) ON DELETE CASCADE,
     phase TEXT NOT NULL,
@@ -864,14 +864,19 @@ CREATE TABLE IF NOT EXISTS inbox_occurrences (
     source TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
+-- The last conclusive PR check result, even if its Inbox card is dismissed.
+CREATE TABLE IF NOT EXISTS inbox_pr_states (
+    source TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    generation INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS provider_updates (
     provider TEXT PRIMARY KEY,
     checked_at REAL NOT NULL,
     target TEXT,
     state TEXT NOT NULL DEFAULT 'pending'
 );
--- Inbox's Not now choice: only hides a ready PR at this branch head.
--- Separate from preparation so rechecking the same head preserves the choice.
+-- Legacy PR dismissals and the opened marker written by the Open PR action.
 CREATE TABLE IF NOT EXISTS session_pr_declined (
     root_id TEXT NOT NULL,
     branch TEXT NOT NULL,

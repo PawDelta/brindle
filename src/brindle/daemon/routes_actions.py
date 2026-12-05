@@ -38,6 +38,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from brindle import agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, scratch, spawn, tmux, workspaces
+from brindle import session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -583,13 +584,10 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
     if action == "pr-not-now":
         # Dismissing is the person's own Inbox marker, not acting as the session's sign-in.
         ws = _workspace(db, a.workspace_id)
-        sha = inbox.dismiss_marker(db, a.id, ws.branch, ws.path)
-        if not sha:
+        marker = inbox.dismiss_marker(db, a.id, ws, _get(body, "request_id", str))
+        if not marker:
             raise ServiceError("conflict", "no longer a PR waiting for attention", 409)
-        # The commit the card is about: a newer one's result still gets its own card.
-        db.conn.execute("INSERT INTO session_pr_declined (root_id, branch, sha) VALUES (?, ?, ?)"
-                        " ON CONFLICT(root_id, branch) DO UPDATE SET sha = excluded.sha",
-                        (a.id, ws.branch, sha))
+        db.conn.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (marker,))
         bus.publish_agent(db, "session.pr_declined", a.id)
         return {"dismissed": a.id}
     if action in ("approve", "reject"):
@@ -1342,8 +1340,8 @@ def _settle_phase_pr(db: DB, root_id: str, phase: str, state: str, why: str | No
                    "Open or push the session PR yourself once that's resolved.")
 
 
-# The session branches whose phase landing waits (its PR merging or closing on the forge, or
-# the checkout busy) and since when: looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
+# Session branches waiting on a PR, a checkout lock, or a remote refresh.
+# Looked at again after PREPARE_AGAIN_SECONDS, not every sweep.
 _PHASE_WAITING: dict[tuple[str, str], tuple[str, float]] = {}
 
 
@@ -1398,6 +1396,23 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
             _settle_phase_pr(db, root.id, phase, "refused", "; ".join(why))
             return {"landed": False, "refused": why}
         try:
+            base = ws.base_branch
+            assert base is not None  # phase_reasons requires a base
+            has_origin = git.has_remote(ws.path)
+            if has_origin and not session_sync.fetch(ws.repo_root, base, raise_on_refusal=True):
+                _PHASE_WAITING[key] = (sha, time.monotonic())
+                return {"landed": False, "waiting": f"couldn't refresh origin/{base}"}
+            target = git.pr_base_ref(ws.path, base) if has_origin else base
+            if target == f"refs/remotes/origin/{base}" and git.changed_files_match_base(ws.path, target, sha):
+                _PHASE_WAITING.pop(key, None)
+                _settle_phase_pr(db, root.id, phase, "skipped")
+                gates.tell(db, root.id, f"[brindle PR] Skipped the session PR for phase {phase!r}. "
+                           f"Its changes are already on origin/{base}.")
+                return {"landed": False, "skipped": True}
+            if not git.has_pr_changes(ws.path, target, sha):
+                reason = f"{sha[:12]} has no commits ahead of {base}"
+                _settle_phase_pr(db, root.id, phase, "refused", reason)
+                return {"landed": False, "refused": [reason]}
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
