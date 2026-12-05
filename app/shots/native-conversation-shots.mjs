@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* The drawn session view's conversation (shots/native-conversation.tsx) on its fixture logs, dev only:
-     node shots/native-conversation-shots.mjs --out <dir> [--channel chrome]
+     node shots/native-conversation-shots.mjs --out <dir> [--scene lead,long] [--channel chrome]
    Each scene in light and dark as <scene>-<theme>.png, to set beside the round-3 design's renders. */
 
 import "../scripts/noBrowser.mjs";
@@ -16,7 +16,7 @@ const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name
 const out = resolve(option("--out", "native-conversation-out"));
 mkdirSync(out, { recursive: true });
 
-const SCENES = ["waiting", "working", "error", "stopped", "long"];
+const SCENES = (option("--scene", "") || "waiting,working,error,stopped,long,lead").split(",");
 
 const server = await createServer({
   root: resolve(here, ".."),

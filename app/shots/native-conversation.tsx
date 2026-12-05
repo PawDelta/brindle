@@ -14,7 +14,7 @@ import type { CliStatus } from "../src/store/overview";
 import { ChatBox } from "../src/screens/Session/Chat/ChatBox";
 import { nativeChat } from "../src/screens/Session/Native/chat";
 import type { NativeEvent } from "../src/screens/Session/Native/events";
-import { FAILED, LONG, STOPPED, WAITING, WORKING } from "../src/screens/Session/Native/fixtures";
+import { FAILED, LEAD, LONG, STOPPED, WAITING, WORKING } from "../src/screens/Session/Native/fixtures";
 import { Header } from "../src/screens/Session/Native/Header";
 import { ProviderSurface } from "../src/screens/Session/ProviderSurface";
 import "../src/styles.css";
@@ -26,7 +26,7 @@ const scene = params.get("f") ?? "waiting";
 const failing = FAILED[FAILED.length - 1];
 // The error scene: brindle is resending the request after a 429, as the loop records it.
 const RESENDING: NativeEvent[] = [...FAILED, { v: 1, seq: failing.seq + 1, ts: failing.ts + 1, type: "backoff", attempt: 3, of: 5, wait_seconds: 13, reason: "HTTP 429", id: "resend-shot" }];
-const LOGS = { waiting: WAITING, working: WORKING, error: RESENDING, stopped: STOPPED, long: LONG } as const;
+const LOGS = { waiting: WAITING, working: WORKING, error: RESENDING, stopped: STOPPED, long: LONG, lead: LEAD } as const;
 const events: NativeEvent[] = LOGS[scene as keyof typeof LOGS] ?? WAITING;
 const last = events[events.length - 1].ts;
 // The fixtures' own clock: a running call's time and the resend's countdown read from it.
@@ -39,6 +39,7 @@ const SCENE: Record<string, { agent: Partial<AgentDTO>; model: string; status: C
   error: { name: "developer", model: "Claude Sonnet 5.5", agent: { status: "processing", route: "Vertex europe-west4", local: false, tokens_total: 22_900, cost_usd: 0.09 }, status: { glyph: "●", label: "Resending", style: "busy", needs: false }, since: "attempt 3 of 5" },
   stopped: { name: "developer", model: "Qwen3 Coder", agent: { status: "failed", route: "Ollama", local: true, tokens_total: 31_800, cost_usd: 0 }, status: { glyph: "◆", label: "Needs you", style: "bad", needs: true }, since: "endpoint error" },
   long: { name: "brindle", model: "Claude Opus 5.5", agent: { status: "processing", route: "Anthropic API", local: false, tokens_total: 1_310_000, cost_usd: 12.4 }, status: { glyph: "●", label: "Working", style: "busy", needs: false }, since: "48s" },
+  lead: { name: "brindle", model: "Claude Sonnet 5.5", agent: { status: "idle", route: "Anthropic API", local: false, tokens_total: 7_700, cost_usd: 0.03 }, status: { glyph: "○", label: "idle", style: "ok", needs: false }, since: "0s" },
 };
 const s = SCENE[scene] ?? SCENE.waiting;
 const agent = { id: "dev1", provider: "native", surface: "native", profile: "developer", window: "s:@2", ...s.agent } as AgentDTO;

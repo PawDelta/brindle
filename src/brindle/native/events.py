@@ -13,6 +13,8 @@ The types, and what each adds:
 - ``turn_start``: a turn began; ``content`` is the message that started it.
   ``resumed: true`` marks Continue re-sending a stopped turn's message (its
   checkpoint already held it): the turn goes on, it isn't a new message.
+  ``sender`` names who sent a lead's turn input that isn't the person's:
+  "brindle" for its notices, "<profile> agent <id>" for an agent's mail.
 - ``assistant``: a model reply: ``content``, ``stop_reason``, ``tool_calls``
   and ``message`` (``id``, ``model``, ``usage``: the shape
   :mod:`brindle.usage` reads from Claude Code's own transcripts).

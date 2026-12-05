@@ -47,6 +47,20 @@ describe("native conversation", () => {
     }
   });
 
+  it("notice is not drawn as the person", () => {
+    // A native lead's turn input from brindle or a worker: the sender is on the event, not in the text.
+    const events = log([
+      { type: "turn_start", content: "Started worker 0ca045c4.", sender: "brindle" },
+      { type: "turn_end", reason: "done", steps: 0 },
+      { type: "turn_start", content: "0ca045c4 reported.", sender: "developer agent 0ca045c4" },
+      { type: "turn_end", reason: "done", steps: 0 },
+      { type: "turn_start", content: "How is it going?" },
+    ]);
+    render(<Conversation conversation={build(events)} agent="supervisor" />);
+    const from = screen.getAllByTestId("message").map((m) => m.dataset.from);
+    expect(from).toEqual(["brindle", "developer", "you"]);
+  });
+
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
     const text = "I found the source of the error";
     const events = log([

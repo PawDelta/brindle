@@ -106,6 +106,55 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch)
     assert supervisor.take_turn_input(db, "boss") is None and blocked()   # claimed once: no second unblock
 
 
+def test_lead_notice_records_sender(db, root, monkeypatch):
+    """Bug 8: a lead's turn_start names who sent a notice or a worker's mail,
+    so the drawn view doesn't draw it as the person's; the person's has none."""
+    import json
+
+    from test_native_loop import FakeEndpoint, openai_reply
+
+    monkeypatch.setattr(runner, "ollama_kind", lambda endpoint, *a: False)
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    monkeypatch.setattr(supervisor, "SupervisorTools", lambda *a, **kw: _NoTools())
+    monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: None)
+    db.add_agent(Agent("w1", root.id, "developer", "native", None, "assign", "done", "@1", None, time.time()))
+    ep = FakeEndpoint()
+    try:
+        supervisor.record_choice(db, "boss", replace(
+            load_profile("supervisor"), provider="native", api="openai", base_url=f"{ep.base_url}/v1",
+            model="tiny", api_key_env=None))
+        # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
+        for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
+                      lambda: db.enqueue("boss", "w1 reported.", "w1"),            # a worker's mail
+                      lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
+            ep.replies = [openai_reply("ok")]
+            queue()
+            assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
+    finally:
+        ep.close()
+
+    lines = open(db.get_agent("boss").transcript_path, encoding="utf-8").read().splitlines()
+    starts = [e for e in map(json.loads, lines) if e["type"] == "turn_start"]
+    assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", None]
+    # What the model reads still carries the delivery line, unchanged.
+    assert [r["messages"][-1]["content"] for r in ep.requests] == [
+        f"{supervisor._lead(db, s)}\n{body}" for s, body in
+        [(None, "Started worker w1."), ("w1", "w1 reported."), (supervisor.PERSON_SENDER, "How is it going?")]]
+
+
+class _NoTools:
+    """A lead with no brindle tools: the test needs only its turns."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def tools(self):
+        return []
+
+
 def test_turn_end_queues_one_nudge_however_often_it_is_due(db, root, monkeypatch):
     monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: {"decision": "block", "reason": "keep going"})
     db.add_permission_request("boss", "unfinished", "Bash", "Pending approval")
