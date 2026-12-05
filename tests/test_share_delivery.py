@@ -70,6 +70,7 @@ def test_a_share_the_firewall_refuses_says_so(db, session, parts, backend, refus
         assert sd.link(db, pid) is None        # nothing was created: the claim is given up, a later share starts afresh
 
 
+@pytest.mark.variant("a firewall refusal's reason must not blame the body's size, which the firewall lets through")
 def test_firewall_refusal_reason_is_the_same_whatever_the_size(parts, backend):
     """The firewall lets large bodies through to the Library and refuses markup at
     any size: its refusal of a 12 KB body has the same reason as of a 97-byte one."""
