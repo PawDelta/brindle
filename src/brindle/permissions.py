@@ -2031,7 +2031,8 @@ def pushes_in_repos(req: Request, loose: bool = False) -> list[tuple[Push, str]]
     def repo_of(folders: list[str]) -> str:
         folder = os.path.join(req.cwd or req.worktree or "", *map(_shell_expanduser, folders))
         try:
-            return git.main_repo_root(folder) if folder else req.repo_root
+            # normpath: git -C C:/x and C:\x are one repo, whose root is spelled one way (paths.native).
+            return git.main_repo_root(os.path.normpath(folder)) if folder else req.repo_root
         except Exception:  # noqa: BLE001 - not a repo, or a folder only the run knows
             return req.repo_root
 
@@ -3226,6 +3227,10 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     spellings = {_slashed(full), *([_slashed(name)] if pathkeys.windows() and name.startswith("/") else [])}
     # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).
     spellings |= {_slashed(drive) for p in (name, full) if (drive := pathkeys.drive_form(p))}
+    # A redirection's name arrives joined to the drive (< /proc/self/environ is C:\proc\self\environ): its
+    # Git Bash reading is the path without the drive.
+    if pathkeys.windows():
+        spellings |= {p[2:] for p in spellings if re.match(r"[A-Za-z]:/", p)}
     for path in spellings:
         if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
             return True

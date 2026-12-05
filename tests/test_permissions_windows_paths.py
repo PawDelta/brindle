@@ -87,6 +87,8 @@ def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
 
 @pytest.mark.parametrize("command, prints", [
     pytest.param("cat /proc/self/environ", True, id="git-bash-proc"),
+    pytest.param("dd < $'/proc/self/environ'", True, id="git-bash-proc-redirect",
+                 marks=pytest.mark.variant("bypass: a redirection's name joined to the drive")),
     pytest.param("cat /root/.aws/credentials", True, id="git-bash-root-home",
                  marks=pytest.mark.variant("bypass: Git Bash's own root home, not the current drive's")),
     pytest.param("cat D:/home/.aws/credentials", True, id="under-home-not-userprofile",
