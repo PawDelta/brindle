@@ -13,7 +13,9 @@ everything it will ever read from the install when it starts (`preload`), so
 it serves one version consistently, and once the install changed or the
 database moved past it, it execs the new install in place on the same stdio,
 between requests (mcp_stdio.py), after `brindle mcp --check` showed that
-install works with the database. It looks at its install while idle too. When
+install works with the database (on Windows, which has no exec in place, it
+starts that install beside itself and passes its client on to it). It looks
+at its install while idle too. When
 no reload works, the server refuses every tool once a newer version has
 migrated the database, and tells its client to reconnect. The sidebar checks between
 refreshes whether the install changed and, if it did, execs itself again in
@@ -132,20 +134,40 @@ def exec_install(args: list[str], ready: Callable[[list[str]], bool] | None = No
     and the replacement may be reachable only through the installed CLI at a
     different path.
     """
-    from brindle.providers import _in_worktree, brindle_invocation
-
     sys.stdout.flush()
     sys.stderr.flush()
+    for argv in _installs(args):
+        if _exec(argv, ready):
+            return True     # only a fake returns
+    return False
+
+
+def _installs(args: list[str]):
+    """The commands that run ``brindle <args>`` from the install as it is now,
+    best first; the second is looked for only if the first is passed over."""
+    from brindle.providers import _in_worktree, brindle_invocation
+
     argv = [*brindle_invocation(), *args]
-    if _exec(argv, ready):
-        return True     # only a fake returns
+    yield argv
     # sys.executable still names the old engine after it is removed.
     # Discover the installed launcher again on each pass; never use a
     # worktree's venv, whose lifetime is shorter than this session's.
     installed = shutil.which("brindle")
     if installed and installed != argv[0] and not _in_worktree(installed):
-        return _exec([installed, *args], ready)
-    return False
+        yield [installed, *args]
+
+
+def ready_install(args: list[str], ready: Callable[[list[str]], bool]) -> list[str] | None:
+    """The command that runs ``brindle <args>`` from the install as it is now,
+    once ``ready(argv)`` says that install works; None when none does. For a
+    process that starts the new install beside itself (Windows: no exec in
+    place) instead of becoming it."""
+    from brindle import app_install
+
+    for argv in _installs(args):
+        if app_install.runnable(argv[0]) and ready(argv):
+            return argv
+    return None
 
 
 IN_PLACE = os.name != "nt"     # an exec keeps this process (its pid, its pane, its client)

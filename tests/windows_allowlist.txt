@@ -75,6 +75,7 @@ tests/test_load_speed_new_session.py
 tests/test_load_speed_pages.py
 tests/test_load_speed_review.py
 tests/test_login_pause.py
+tests/test_mcp_reload_windows.py
 tests/test_mcp_server.py
 tests/test_mcp_servers_kept.py
 tests/test_mcp_stdio_pipes.py
