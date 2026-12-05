@@ -500,10 +500,11 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     def statuses(db_):
         return {row["id"]: row["status"] for row in routes_read.list_sessions.__wrapped__(db_, request)}
 
-    seen, launching, orders = [], [], []
+    seen, launching, orders, progress_roots = [], [], [], []
 
     def resume(db_, root_id, **kw):
         seen.append(statuses(db_))
+        progress_roots.append(recovery.progress()["roots"])
         transitions = [list(seen[-1])]
         # During launch it leaves both the paused list and the live-pane list.
         db_.set_status(root_id, "starting")
@@ -528,9 +529,14 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     assert statuses(db) == {"first": "resuming", "queued": "resuming", "exhausted": "paused",
                             "foreign": "paused", "manual": "paused"}
     assert recovery.progress()["pending"] == ["first", "queued"]
+    assert recovery.progress()["roots"] == {"first": "pending", "queued": "pending"}
     assert lifecycle.resume_after_start(recovery) == []
     assert seen[0] == {"first": "resuming", "queued": "resuming", "exhausted": "paused",
                        "foreign": "paused", "manual": "paused"}
+    assert progress_roots == [
+        {"exhausted": "failed", "first": "pending", "foreign": "skipped", "queued": "pending"},
+        {"exhausted": "failed", "first": "failed", "foreign": "skipped", "queued": "pending"},
+    ]
     assert seen[1]["first"] == "paused" and seen[1]["queued"] == "resuming"
     assert launching == [("first", "resuming"), ("queued", "resuming")]
     assert orders[0] == [["first", "queued", "exhausted", "foreign", "manual"]] * 3
@@ -666,10 +672,13 @@ def test_stopped_during_concurrent_recovery_a_launch_finishes_and_the_rest_stay_
 
 
 def test_recovery_progress_counts_sessions_as_they_finish(db, root, monkeypatch):
+    from brindle import signin_pause
     from brindle.daemon import lifecycle
 
-    _recorded_sessions(db, root, monkeypatch, [("back", "a"), ("bad", "a"), ("later", "a")])   # one lane, in turn
+    _recorded_sessions(db, root, monkeypatch, [("back", "a"), ("held", "a"), ("bad", "a"), ("later", "a")])   # one lane, in turn
     recovery, seen = lifecycle.Recovery(), []
+    held_now: list[str] = []
+    monkeypatch.setattr(signin_pause, "paused_for_signin", lambda: list(held_now))
 
     def resume(db_, root_id, **kw):
         seen.append(recovery.progress())
@@ -677,11 +686,20 @@ def test_recovery_progress_counts_sessions_as_they_finish(db, root, monkeypatch)
             raise agents.AgentError("no")
         if root_id == "back":
             _open_pane(db_, db_.get_agent(root_id))
+            held_now.append("held")     # held for sign-in before its turn: reconciled with no chat release
 
     monkeypatch.setattr(agents, "resume", resume)
     lifecycle.resume_after_start(recovery)
-    assert [(p["done"], p["total"]) for p in seen] == [(0, 3), (1, 3), (2, 3)]
-    assert sorted(seen[2]["pending"]) == ["bad", "later"]   # confirmed back: gone at once; failed: still to come
+    assert [(p["done"], p["total"]) for p in seen] == [(0, 4), (1, 4), (2, 4), (3, 4)]
+    assert sorted(seen[3]["pending"]) == ["bad", "later"]   # confirmed back or settled: gone; failed: still to come
+    assert [p["roots"] for p in seen] == [
+        {"back": "pending", "bad": "pending", "held": "pending", "later": "pending"},
+        {"back": "released", "bad": "pending", "held": "pending", "later": "pending"},
+        {"back": "released", "bad": "pending", "held": "finished", "later": "pending"},
+        {"back": "released", "bad": "failed", "held": "finished", "later": "pending"},
+    ]
+    assert [p["finished"] for p in seen] == [[], ["back"], ["back", "held"], ["back", "bad", "held"]]
+    assert "held" not in recovery.released
     assert recovery.progress() is None      # over: the app's line goes
 
 
