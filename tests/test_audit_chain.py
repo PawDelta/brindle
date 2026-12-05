@@ -8,6 +8,7 @@ import io
 import json
 import os
 import stat
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import events, plugins, policy
+from brindle import events, plugins, policy, private_file
 from brindle.cli import app
 from brindle.config import RepoConfig
 from brindle.events import Event
@@ -24,6 +25,7 @@ from brindle.pro.audit_chain import (
     AuditChain, audit_dir, canonical, log_path, verify,
 )
 from pro_fixtures import pro_env  # noqa: F401 - fixtures
+from test_keystore_windows import acls  # noqa: F401 - fixture
 from test_plugins import Gate, Recorder, install
 
 REPO = "/work/acme-app"
@@ -130,6 +132,15 @@ def test_inserting_a_forged_record_breaks_the_chain(brindle_home):
 def test_files_are_private(brindle_home):
     chain(brindle_home, 1)
     d = audit_dir(brindle_home)
+    if sys.platform == "win32":     # no modes there: each ACL names this user alone
+        private_file.check_dir(d)
+        for name in (log_path(REPO, brindle_home).name, audit_chain.KEY_FILE):
+            fd = os.open(d / name, os.O_RDONLY)
+            try:
+                private_file.check_file(fd)
+            finally:
+                os.close(fd)
+        return
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     for name in (log_path(REPO, brindle_home).name, audit_chain.KEY_FILE):
         assert stat.S_IMODE(os.stat(d / name).st_mode) == 0o600, name
@@ -139,6 +150,21 @@ def test_files_are_private(brindle_home):
     chain(brindle_home, 1)
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(log_path(REPO, brindle_home)).st_mode) == 0o600
+
+
+def test_on_windows_a_signing_key_someone_else_may_read_stops_the_chain(brindle_home, acls):
+    """Where modes say nothing (Windows) the chain is kept by ACLs. A key
+    someone else may read signs nothing more and verifies nothing: the event
+    is dropped, and the refusal never shows the key."""
+    p = chain(brindle_home, 2)
+    assert p.dropped == 0 and verify(REPO, home=brindle_home).ok
+    secret = audit_chain.signing_key(brindle_home).private_bytes_raw().hex()
+    acls.grant_everyone(audit_dir(brindle_home) / audit_chain.KEY_FILE)
+    p.emit(ev())
+    assert p.dropped == 1 and len(lines(brindle_home)) == 2
+    with pytest.raises(audit_chain.AuditError) as refused:
+        verify(REPO, home=brindle_home)
+    assert secret not in str(refused.value)
 
 
 # -- the entitlement gate -------------------------------------------------------------------------

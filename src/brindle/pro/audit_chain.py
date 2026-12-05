@@ -59,7 +59,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from brindle import filelock
+from brindle import filelock, pidctl, private_file
 from brindle.events import Event, EventsPlugin
 
 log = logging.getLogger(__name__)
@@ -136,6 +136,13 @@ def audit_dir(home: Path | None = None) -> Path:
 
         home = brindle_home()
     d = home / "audit"
+    if pidctl.WINDOWS:      # no modes there: an ACL of this user's alone (brindle.private_file)
+        private_file.make_dir(d)     # FileExistsError for something else in its place
+        try:
+            private_file.check_dir(d)
+        except private_file.NotPrivate as e:
+            raise AuditError(f"refusing to use {d}: {e}") from None
+        return d
     old = os.umask(0o077)
     try:
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -169,9 +176,13 @@ def _lock_path(path: Path) -> Path:
 
 
 def _open_private(path: Path, flags: int) -> int:
+    """``path`` opened with ``flags``: a regular file of this user's alone (0600; on Windows,
+    its ACL), never a link. One that isn't private, and can't be made so, is refused."""
+    if pidctl.WINDOWS:
+        return _open_private_windows(path, flags)
     old = os.umask(0o077)
     try:
-        fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = private_file.open_no_link(path, flags, 0o600)
     finally:
         os.umask(old)
     try:
@@ -182,6 +193,32 @@ def _open_private(path: Path, flags: int) -> int:
             raise AuditError(f"{path.name} is not owned by the current user")
         if stat.S_IMODE(st.st_mode) != 0o600:
             os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_private_windows(path: Path, flags: int) -> int:
+    """``_open_private`` where modes say nothing: a new file is made with an ACL of this
+    user's alone from its first moment, and every file opened is refused unless its ACL
+    names nobody else (it is never widened or narrowed here: a stranger in it was put
+    there by someone)."""
+    if flags & os.O_CREAT:
+        try:
+            os.close(private_file.create(path))
+        except FileExistsError:
+            if flags & os.O_EXCL:
+                raise
+        flags &= ~(os.O_CREAT | os.O_EXCL)
+    fd = private_file.open_no_link(path, flags)     # OSError (ELOOP) for a link, as on POSIX
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise AuditError(f"{path.name} is not a regular file")
+        private_file.check_file(fd)
+    except private_file.NotPrivate as e:
+        os.close(fd)
+        raise AuditError(f"refusing to use {path.name}: {e}") from None
     except BaseException:
         os.close(fd)
         raise
