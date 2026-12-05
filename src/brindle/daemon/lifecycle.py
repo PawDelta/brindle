@@ -1632,16 +1632,18 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     activity.state.resuming = idle_exit
     server = make_server(activity)
     desktop_swap_started: float | None = None
+    exit_timing_staff = False
     live_docs_close_ms: float | None = None
     if MACOS:
         server.connection_info = info
 
         async def restart_for_update() -> None:
-            nonlocal desktop_swap_started
+            nonlocal desktop_swap_started, exit_timing_staff
             if desktop_swap_started is not None:
                 return
             desktop_swap_started = time.monotonic()
             app_install.vouch_for_restart()
+            exit_timing_staff = debuglog.enabled() and debuglog.cached_staff() is True
             # The desktop is waiting for the record to go away. Start the pause
             # now and keep that record until the background vouch finishes.
             server.should_exit = True
@@ -1699,7 +1701,10 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     try:
         _run(run())
     finally:
-        with debuglog.recovery_timings(publish=debuglog.write_exit_timings):
+        with debuglog.recovery_timings(
+            exit_timing_staff,
+            publish=lambda records: debuglog.write_exit_timings(records, staff_authorized=exit_timing_staff),
+        ):
             # Another SIGTERM would cut the pause and cleanup short.
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             if (drain_ms := getattr(server, "drain_ms", None)) is not None:

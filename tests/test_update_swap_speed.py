@@ -33,6 +33,10 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
         assert timeline[-1][0] == "removed"
         persisted.append(now[0])
 
+    def cached_staff():
+        assert not server.should_exit and not timeline
+        return True
+
     def noop(*args, **kwargs):
         pass
 
@@ -71,7 +75,7 @@ def test_desktop_swap_pauses_while_bundle_is_being_vouched_for(db, repo, monkeyp
     monkeypatch.setattr(events, "start_poller", noop)
     monkeypatch.setattr(debuglog, "Uploader", lambda: SimpleNamespace(start=noop))
     monkeypatch.setattr(debuglog, "enabled", lambda: True)
-    monkeypatch.setattr(debuglog, "staff", lambda: True)
+    monkeypatch.setattr(debuglog, "cached_staff", cached_staff)
     monkeypatch.setattr(debuglog, "record", persist)
     monkeypatch.setattr(warm_token, "start", noop)
     monkeypatch.setattr(warm_token, "stop", noop)

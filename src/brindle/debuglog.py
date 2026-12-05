@@ -484,9 +484,9 @@ def _publish_timings(records):
     threading.Thread(target=_write_timings, args=(records,), name="brindle-recovery-timings", daemon=True).start()
 
 
-def write_exit_timings(records):
-    """Persist opted-in staff diagnostics after connection cleanup, before process exit."""
-    if enabled() and staff() is True:
+def write_exit_timings(records, *, staff_authorized: bool):
+    """Persist exit timings using the staff decision captured before shutdown."""
+    if staff_authorized and enabled():
         for logger, message, args in records:
             record(logger.name, "info", message % args)
 
