@@ -722,8 +722,6 @@ def _new_plan_objections(db: DB, plan_id: str, owner: str, doc_id: str, gate: di
                    " ON link.plan_id=t.plan_id AND link.local_id=t.id AND link.remote_id>=0 WHERE t.plan_id=?"
                    " AND t.parent_id IS NULL AND t.status='open' AND t.question=0"
                    " AND t.rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
-                   " AND (link.remote_id IS NULL OR t.created_at<=0 OR t.created_at >= COALESCE("
-                   " (SELECT CAST(updated_at AS INTEGER) FROM visuals WHERE id=t.plan_id), 0))"
                    " AND t.id NOT IN (SELECT local_id FROM plan_share_threads"
                    " WHERE plan_id=? AND remote_id<0 AND status<>?)",
                    (plan_id, plan_id, plan_id, SENDING)))
@@ -736,12 +734,9 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
     if inbox_team.change_was_handled(db, owner, item.doc, item.thread_id):
         return True
     row = db.conn.execute(
-        "SELECT p.root_id, p.state, COALESCE(json_extract(p.decision,'$.at'), p.updated_at) AS verdict_at,"
-        " a.dismissed_at, a.status AS session_status,"
-        " t.rev, t.status, t.created_at, v.updated_at AS published_at,"
+        "SELECT p.root_id, p.state, a.dismissed_at, a.status AS session_status, t.rev, t.status,"
         " (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=p.id AND source='proposal') AS proposal_rev"
         " FROM plan_shares s JOIN plans p ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
-        " LEFT JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_share_threads link ON link.plan_id=p.id AND link.remote_id=?"
         " LEFT JOIN plan_threads t ON t.id=link.local_id"
         " WHERE s.doc_id=? AND s.owner=?", (item.thread_id, item.doc, owner)).fetchone()
@@ -755,12 +750,10 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
         return False
     if row["state"] not in plans.HOLDING or row["dismissed_at"] is not None or row["session_status"] == "done":
         return True
-    handled_at = row["verdict_at"] if row["state"] == "redirected" else row["published_at"]
     # The feed can announce a new thread before the plan sync links it.
     if row["rev"] is None:
         return False
-    return (row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
-            or (handled_at is not None and 0 < row["created_at"] < int(handled_at)))
+    return row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
 
 
 def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:

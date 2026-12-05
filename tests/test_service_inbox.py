@@ -366,10 +366,10 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
             if created_at is not None:
                 c.execute("UPDATE plan_threads SET created_at=? WHERE id=?", (created_at, local_id))
 
-    def feed(*rows):
+    def feed(*rows, skewed=()):
         library["items"] = [
             {"kind": inbox_team.CHANGES, "doc_id": doc, "item_key": f"{doc}:{thread_id}", "thread_id": thread_id,
-             "created_at": second}
+             "created_at": second - 30 if (doc, thread_id) in skewed else second}
             for doc, thread_id in rows
         ]
         inbox_team.poll(db)
@@ -390,9 +390,9 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     assert cards() == {unrelated}
     feed(unrelated)  # A refresh can omit a previously seen objection before it reappears.
     clock += 0.1
-    feed(old, unlinked, during_revision, unrelated)
+    feed(old, unlinked, during_revision, unrelated, skewed=(during_revision,))
     assert cards() == {during_revision, unrelated}
-    objection(13, 1, created_at=second)
+    objection(13, 1, created_at=second - 30)
     assert cards() == {during_revision, unrelated}
     clock += 0.1
     with monkeypatch.context() as supervisor:
@@ -413,10 +413,12 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     assert cards() == {unrelated}
     feed(unrelated)
     clock += 0.1
-    feed(old, unlinked, during_revision, fresh, unrelated)
+    feed(old, unlinked, during_revision, fresh, unrelated, skewed=(during_revision, fresh))
     assert cards() == {fresh, unrelated}
-    objection(11, 2)
+    objection(11, 2, created_at=second - 30)
     assert cards() == {fresh, unrelated}
+    feed(unrelated)
+    assert cards() == {("doc", None), unrelated}
     plans.cancel(db, plan_id, 2, person=False, caller=root)
     assert cards() == {unrelated}
 
