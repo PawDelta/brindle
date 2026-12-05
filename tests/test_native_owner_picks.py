@@ -210,9 +210,9 @@ def test_native_continue_resend(db, tmp_path, monkeypatch, scenario):
     assert len(launches) == 1
 
     fresh = read(transcript, since=last_seq)["events"]
-    starts = [e["content"] for e in fresh if e["type"] == "turn_start"]
+    starts = [(e["content"], e.get("resumed", False)) for e in fresh if e["type"] == "turn_start"]
     expected_start = followup if scenario == "answered" else prompt.replace(secret, "[redacted]")
-    assert starts == [expected_start]
+    assert starts == [(expected_start, scenario != "answered")]
     if long_turn:
         assert len(requests) == tool_count + 2
         assert changed_file.read_text().splitlines() == [str(i) for i in range(1, tool_count + 1)]
