@@ -221,6 +221,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         daemon::daemon_stream_close,
         engine::install_cli,
         setup::setup_detect,
+        setup::setup_can_install,
         setup::setup_install_start,
         setup::setup_install_attach,
         setup::setup_install_write,
