@@ -1480,6 +1480,16 @@ def test_doc_destination_is_read_by_anyone_and_changed_only_by_admins(monkeypatc
 
 
 
+def test_session_diff_on_repo_root_is_empty(db, repo):
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
+
+    status, body = _get("/v1/sessions/lead/diff", AUTH)
+
+    assert status == 200, body
+    assert (body["root_id"], body["files"], body["workers"]) == ("lead", [], [])
+
+
 def _diff_session(db, repo, tmp_path) -> tuple[Agent, Workspace]:
     """A session ``lead`` on ``sess``: a merged worker that adds a.py and deletes a
     line of the base's shared.py, then the supervisor's b.py and a line added
