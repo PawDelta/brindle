@@ -1876,3 +1876,100 @@ def answer_offer(db: DB, root_id: str, offer_id: Any, accept: bool) -> None:
                     exc_info=True)
     if not accept:
         tasks.on_resumed(db, root_id, why="the person's choice not to plan first")
+
+
+# -- drafts and versions (docs/design/plan-versions.md) ---------------------------------
+# A plan is a Draft (quiet: no reviewer is told, no gate) until the person asks for approval,
+# which freezes the draft as Version N (plan_versions). Approval is per version and never
+# carries to a later one. Build is the person's action, on the latest version only. A new
+# draft started while version N builds pauses it until the person builds version N+1 or
+# discards the draft. Each stub below is one worker's region (see the design doc).
+
+# A version's state (plan_versions.state).
+V_ASKING, V_APPROVED, V_BUILDING, V_PAUSED, V_ARCHIVED = "asking", "approved", "building", "paused", "archived"
+# The plan's phase as the reader, the Inbox and the Library show it (phase()).
+P_DRAFT, P_ASKING, P_APPROVED, P_BUILDING, P_PAUSED = "draft", "asking", "approved", "building", "paused"
+
+
+def phase(db: DB, plan_id: str) -> str:
+    """Plan ``plan_id``'s phase: ``draft`` while a draft is open and no version builds,
+    ``paused`` while a draft is open and version N is paused under it, else the latest
+    version's state (``asking``, ``approved`` or ``building``)."""
+    raise NotImplementedError("plan versions: phase")
+
+
+def is_quiet(db: DB, plan_id: str) -> bool:
+    """True while the plan's current revision is a draft: no reviewer notification is
+    sent for it (shared_docs.ask_to_sign, review requests) and no build gate applies
+    (gate() answers None for a draft). Asking for approval ends the quiet."""
+    raise NotImplementedError("plan versions: is_quiet")
+
+
+def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any, now: float | None = None) -> dict:
+    """The person's "Ask for approval" on the draft at ``rev`` (the revision on their
+    screen): freeze it as Version N (N = latest + 1) in state ``asking``, close the draft,
+    and only now ask the reviewers (a shared plan's Library freeze, POST /design/freeze).
+    Refused (``stale``) when ``rev`` isn't the draft's newest revision, and (``no_draft``)
+    when no draft is open. Returns ``{"version": N, "rev": rev}``."""
+    raise NotImplementedError("plan versions: ask_for_approval")
+
+
+def approve_version(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | None = None) -> dict:
+    """Record an approval of Version ``version`` (the person's, from a trusted approval
+    source; reviewers' sign-offs count through the gate). Counts only sign-offs and
+    approvals given on that version: nothing given on an earlier version carries.
+    Moves the version to ``approved`` once its gate is ready. Refused (``archived``) for a
+    version that isn't the latest."""
+    raise NotImplementedError("plan versions: approve_version")
+
+
+def version_gate(db: DB, plan_id: str, version: int) -> dict | None:
+    """The build gate of Version ``version`` (as gate() answers, scoped to that version's
+    revision and sign-offs), or None for a draft or an unshared plan's version, which the
+    person's own approval opens."""
+    raise NotImplementedError("plan versions: version_gate")
+
+
+def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | None = None) -> dict:
+    """The person's Build on Version ``version``: only the latest version, only once it is
+    approved, and only with no draft open. Moves it to ``building``, archives every earlier
+    version (a paused one included), and releases the plan's held work (as decide's approval
+    does today). Refused (``not_latest``, ``not_approved``, ``draft_open``) otherwise."""
+    raise NotImplementedError("plan versions: build")
+
+
+def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) -> dict:
+    """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
+    revision or a restore on a frozen version starts one). If that version is building,
+    pause it (``paused``): its queued plan work waits, running workers are left running,
+    and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``."""
+    raise NotImplementedError("plan versions: start_draft")
+
+
+def pause_notice(db: DB, root_id: str) -> dict | None:
+    """Session ``root_id``'s "Building paused" notice, or None: ``{plan_id, version,
+    draft_rev, ways_out: ["build_next", "discard_draft"]}``, the one source the Inbox card,
+    the reader banner and the session chat line are drawn from."""
+    raise NotImplementedError("plan versions: pause_notice")
+
+
+def paused_inbox_items(db: DB, repo_root: str | None) -> list:
+    """The Inbox's "Building paused" cards (InboxItemDTO, kind ``plan_paused``), one per
+    paused plan in ``repo_root`` (every repo when None)."""
+    raise NotImplementedError("plan versions: paused_inbox_items")
+
+
+def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = None) -> dict:
+    """The person discards the open draft: its revisions are kept as discarded history
+    (plan_docs.discard_draft_revisions), the plan's current revision goes back to the
+    latest version's, and a paused version resumes building with no new approval.
+    Refused (``no_draft``) when no draft is open."""
+    raise NotImplementedError("plan versions: discard_draft")
+
+
+def save_to_library(db: DB, plan_id: str, *, now: float | None = None) -> str | None:
+    """Save the plan's latest version (its draft before the first) to its one Library
+    document (plans.library_doc_id), private (scope user) until it is shared: the same
+    document a share then opens to teammates. Returns the doc id, or None while the
+    Library can't be reached (the save is owed and made by a later pass)."""
+    raise NotImplementedError("plan versions: save_to_library")

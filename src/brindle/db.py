@@ -6606,3 +6606,27 @@ class DB:
                 "ON CONFLICT(agent_id) DO UPDATE SET reported_usd=excluded.reported_usd, updated_at=excluded.updated_at",
                 (agent_id, reported_usd, time.time())
             )
+
+    # -- plan drafts and versions (docs/design/plan-versions.md) --------------------------
+
+    def migrate_plan_versions(self) -> None:
+        """Create plan_versions and the new plans / plan_revisions columns, and give every
+        existing plan its versions: an approved plan one ``building`` version at its approved
+        revision (decision.rev), an open plan whose shared copy is frozen one ``asking``
+        version at that revision, every other open plan a draft and no version."""
+        raise NotImplementedError("plan versions: migrate_plan_versions")
+
+    def plan_versions(self, plan_id: str) -> list[dict]:
+        """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
+        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        raise NotImplementedError("plan versions: plan_versions")
+
+    def latest_plan_version(self, plan_id: str) -> dict | None:
+        """The plan's newest version (a plan_versions row as plan_versions gives it), or
+        None before the first ask."""
+        raise NotImplementedError("plan versions: latest_plan_version")
+
+    def next_plan_rev(self, c: sqlite3.Connection, plan_id: str) -> int:
+        """The number of the plan's next revision: MAX(rev)+1 over plan_revisions, discarded
+        revisions included, so a draft opened after a discard never reuses a number."""
+        raise NotImplementedError("plan versions: next_plan_rev")

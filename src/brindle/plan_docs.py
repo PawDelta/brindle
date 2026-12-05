@@ -1391,3 +1391,33 @@ def fields(db: DB, p: dict) -> dict:
             "threads": [_thread_dto(t, cur, replies.get(t["id"], []), replica) for t in rows
                         if t["parent_id"] is None],
             "can_edit": p["state"] == "open"}
+
+
+# -- drafts and versions (docs/design/plan-versions.md) ---------------------------------
+
+
+def require_draft(db: DB, p: dict) -> None:
+    """Refuse a text change unless plan ``p``'s current revision is an open draft
+    (``frozen`` on a version out for approval or building: start a draft first;
+    ``archived`` on an earlier version, which is read-only). Replaces _editable's state
+    checks for every write path (edit, accept, restore, supervise)."""
+    raise NotImplementedError("plan versions: require_draft")
+
+
+def discard_draft_revisions(c: sqlite3.Connection, plan_id: str, keep_rev: int, at: float) -> list[int]:
+    """Mark the draft's revisions after ``keep_rev`` (the latest version's) discarded
+    (plan_revisions.discarded_at), keeping them as history, and return their numbers."""
+    raise NotImplementedError("plan versions: discard_draft_revisions")
+
+
+def version_dto(db: DB, plan_id: str, version: Any) -> dict:
+    """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
+    its state (``archived`` for every version but the latest), who asked, who approved and
+    when it built. The reader's version picker lists them (versions_dto)."""
+    raise NotImplementedError("plan versions: version_dto")
+
+
+def versions_dto(db: DB, plan_id: str) -> list[dict]:
+    """Every version of the plan, newest first, the latest marked ``latest``, and the open
+    draft (if any) first as ``{"draft": True, "rev"}``."""
+    raise NotImplementedError("plan versions: versions_dto")
