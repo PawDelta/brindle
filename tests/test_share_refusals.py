@@ -4,13 +4,13 @@ invite that can never land is shown as failed at once instead of retried."""
 
 import pytest
 
-from brindle import plans
+from brindle import plan_docs, plans
 from brindle.pro import share_invites
 from brindle.pro import shared_docs as sd
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_plans import AUTH, TOKEN, session  # noqa: F401
 from test_share_panel_access import add_person, panel  # noqa: F401
-from test_shared_plan_docs import BASE, DOC, parts  # noqa: F401
+from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts  # noqa: F401
 
 
 def _removed_someone_gone(db, pid, backend, app):
@@ -60,6 +60,18 @@ def test_a_404_not_on_the_design_never_opens_stop_sharing(panel, backend, db, mo
 def _firewall(db, pid, backend, library):
     """The firewall in front of the Library refuses the upload (a 403 with no Library code)."""
     backend.routes["POST /analysis-docs"] = lambda f, h: (403, {})
+
+
+def test_a_refused_revision_keeps_its_cause_on_sync_and_approve(panel, backend, db):
+    """The firewall refuses the edited plan's upload: Sync and Approve each answer with that refusal."""
+    pid, _, app = panel
+    sd.share(db, pid, TEAM)
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})
+    plan_docs.edit(db, pid, 1, "summary", 0, "", "More. ")
+
+    for path, body in (("sync", {}), ("decide", {"rev": 2, "approved": True})):
+        error = app.post(f"/v1/plans/{pid}/{path}", json=body).json()["error"]
+        assert error["refusal"]["status"] == 403 and error["refusal"]["request_bytes"] > 0, (path, error)
 
 
 def _other_org(db, pid, backend, library):

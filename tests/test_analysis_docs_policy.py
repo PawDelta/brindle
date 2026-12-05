@@ -58,6 +58,16 @@ def test_analysis_docs_settings_respect_plan_and_overrides(plan, choice, policy_
         assert ap.resolve_switch(name, user, org=ORG, plan=plan, policy=policy) is expected
 
 
+@pytest.mark.variant("the refusal must keep the request's size as a fact; share delivery only reads it in the message")
+def test_why_refused_states_facts():
+    """A 403 with no Library code keeps its status and the request's size, whatever
+    that size is, and nothing that names the size as why it was refused."""
+    body = {"markdown": "a plan " * 3000}
+    refused = ad.Refused.from_response(403, {}, body)
+    assert refused.facts == {"status": 403,
+                             "request_bytes": len(json.dumps(body, separators=(",", ":")).encode())}
+
+
 def test_enforced_off_keeps_upload_local(tmp_path, remote, fixed_identity):
     folder = write_doc(tmp_path)
     up, store = uploader(tmp_path, remote, [])

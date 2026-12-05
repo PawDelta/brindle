@@ -1274,23 +1274,24 @@ def _message(p: dict, approved: bool, picks: dict, comments: list[dict], note: s
     return "\n".join(lines)
 
 
-def _check_with_library(db: DB, p: dict) -> str | None:
+def _check_with_library(db: DB, p: dict) -> tuple[str | None, Exception | None]:
     """Before an approval of a shared plan: bring the Library's review state
-    up to date. Returns why it couldn't be asked (a key of UNCONFIRMED), and
-    the approval is then refused even with no required reviewers on record:
-    the last answer can't say nobody was added since. A share whose Team plan
-    has ended comes here too: only a lapse the server confirms now lets it
-    through, not the one on record."""
+    up to date. Returns why it couldn't be asked (a key of UNCONFIRMED) and
+    the failure itself, both None when it was; when it wasn't the approval is
+    refused even with no required reviewers on record: the last answer can't
+    say nobody was added since. A share whose Team plan has ended comes here
+    too: only a lapse the server confirms now lets it through, not the one on
+    record."""
     if db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone() is None:
-        return None
+        return None, None
     from brindle.pro import shared_docs
 
     try:
         shared_docs.sync(db, p["id"])
     except Exception as e:  # noqa: BLE001 - whatever stopped it, the review state is unconfirmed
         log.info("brindle: couldn't sync plan %s before its approval", p["id"], exc_info=True)
-        return shared_docs.why_unconfirmed(db, p["id"], e)
-    return None
+        return shared_docs.why_unconfirmed(db, p["id"], e), e
+    return None, None
 
 
 def _hold_approval(db: DB, p: dict, why: str, was_ready: bool, wanted: dict) -> bool:
@@ -1538,13 +1539,13 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
         raise ServiceError("decided", "this revision is already decided", 409)
     if approved and version is None:
         doc_templates.require(db, p["id"], doc_templates.SIGN_OFF, plan_docs.current(db, p)["sections"])
-    unconfirmed, was_ready = None, False
+    unconfirmed, failure, was_ready = None, None, False
     if approved and not confirmed:
         before = gate(db, p)            # what the person pressed Approve on, before asking can change it
         if before and before["approval_held"]:
             return p
         was_ready = before is not None and before["state"] == "ready"
-        unconfirmed = _check_with_library(db, p)
+        unconfirmed, failure = _check_with_library(db, p)
         if unconfirmed is None:
             # The sync may have brought in the version on screen as a new revision: judge that one.
             p = caught_up(db, p, rev, version)
@@ -1567,7 +1568,14 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                                                               "comments": comments, "note": note,
                                                               "attachments": attachments,
                                                               "source": approval.source})
-        raise ServiceError("gate_unverified", UNCONFIRMED[unconfirmed], 503, reason=unconfirmed, approval_held=held)
+        from brindle.pro import analysis_docs
+
+        message, facts = UNCONFIRMED[unconfirmed], {}
+        if isinstance(failure, analysis_docs.Refused):
+            facts = {"refusal": failure.facts}
+            if failure.firewall_message:
+                message = f"{message} Cause: {failure.firewall_message}."
+        raise ServiceError("gate_unverified", message, 503, reason=unconfirmed, approval_held=held, **facts)
     files = plan_docs._attachments(db, p, attachments)
     at = time.time()
     verdict = {"approved": bool(approved), "picks": picks, "comments": comments, "note": note, "at": at, "rev": rev,

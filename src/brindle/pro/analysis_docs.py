@@ -414,45 +414,53 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     return status, resp if isinstance(resp, dict) else {}
 
 
-FIREWALL_BODY_LIMIT = 8 * 1024   # bytes: pawdelta.com's firewall refused larger request bodies (measured 2026-11-20)
+def _request_bytes(body: dict | None) -> int | None:
+    """The size of ``body`` as :func:`_call` sends it; None without one."""
+    return None if body is None else len(json.dumps(mask_data(body), separators=(",", ":")).encode())
 
 
 def why_refused(status: int, resp: dict, body: dict | None = None) -> str:
     """The reason for a non-200 answer that carries no Library error code. The
     Library always names its own refusals, so a 403 without one came from the
     firewall in front of it, before the Library read the request: it says so,
-    and gives the request's size (as :func:`_call` sends it) when that is over
-    the size the firewall lets through."""
+    with the HTTP status and the request's size. It doesn't say why the
+    firewall refused: a request refused once has been accepted later at the
+    same size."""
     if status != 403:
         return f"HTTP {status}"
-    size = len(json.dumps(mask_data(body), separators=(",", ":")).encode()) if body is not None else 0
-    why = "pawdelta.com's firewall refused the request before the Library read it"
-    if size > FIREWALL_BODY_LIMIT:
-        return (f"{why}: it was {-(-size // 1024)} KB, over the {FIREWALL_BODY_LIMIT // 1024} KB the firewall "
-                "lets through (HTTP 403)")
-    return f"{why} (HTTP 403)"
+    size = _request_bytes(body)
+    sent = "" if size is None else f", request size {-(-size // 1024)} KB"
+    return f"pawdelta.com's firewall refused the request before the Library read it (HTTP 403{sent})"
 
 
 class Refused(RuntimeError):
     """The Library answered with a non-200 status. ``status`` and ``code`` let a
     route pass a 4xx on (a stale version stays a 409) instead of calling it a 502."""
 
-    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None):
+    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None,
+                 request_bytes: int | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.reason = reason            # the Library's own error_description, when it gave one
+        self.request_bytes = request_bytes
         self.firewall_message: str | None = None
 
+    @property
+    def facts(self) -> dict:
+        """What a route's error keeps of the refusal: nothing the answer or the request held."""
+        return {"status": self.status, "request_bytes": self.request_bytes}
+
     @classmethod
-    def from_response(cls, status: int, resp: dict, body: dict | None = None) -> Refused:
+    def from_response(cls, status: int, resp: dict, body: dict | None = None, message: str | None = None) -> Refused:
         code = resp.get("error")
         code = code if isinstance(code, str) and code else None
         reason = resp.get("error_description")
-        error = cls(code or why_refused(status, resp, body), status, code,
-                    reason if isinstance(reason, str) and reason.strip() else None)
+        why = why_refused(status, resp, body)
+        error = cls(message or code or why, status, code,
+                    reason if isinstance(reason, str) and reason.strip() else None, _request_bytes(body))
         if status == 403 and code is None:
-            error.firewall_message = str(error)
+            error.firewall_message = why
         return error
 
 

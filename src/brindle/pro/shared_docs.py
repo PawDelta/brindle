@@ -1326,7 +1326,7 @@ def _send_revision(db: DB, plan_id: str, head: _Head, rev: int) -> bool:
         head.view = {**head.view, "rev": resp.get("rev")}
         return False
     if status != 200:
-        raise RuntimeError(resp.get("error") or ad.why_refused(status, resp, {"rev": head.rev, **sent}))
+        raise ad.Refused.from_response(status, resp, {"rev": head.rev, **sent})
     with db.tx() as c:
         _set_head(c, plan_id, head.rev, rev)
     return True
@@ -1371,8 +1371,10 @@ def _send_revisions(db: DB, plan_id: str, owner: str, head: _Head, newest: int) 
             remote = found["remote_id"]
         status, resp = head.write(f"/threads/{remote}", {"action": "accept"})
         if status != 200:
-            raise RuntimeError(f"the Library refused an accepted suggestion ({resp.get('error') or status}), "
-                               f"so r{newest} wasn't sent")
+            raise ad.Refused.from_response(
+                status, resp, {"rev": head.rev, "action": "accept"},
+                message=f"the Library refused an accepted suggestion ({resp.get('error') or status}), "
+                        f"so r{newest} wasn't sent")
         moved = True
         local = _landed(db, plan_id, before, t["made_rev"], head.view) or local
         with db.tx() as c:
@@ -1668,7 +1670,8 @@ def _draft(db: DB, p: dict, share_: dict, view: dict, client, store) -> DraftRep
         return DraftReplica.open(db, doc_id)
     status, got = ad._call("GET", _path(doc_id, "/draft"), client=client, store=store)
     if status != 200:
-        raise RuntimeError(f"the Library's live draft can't be read ({got.get('error') or status})")
+        raise ad.Refused.from_response(
+            status, got, message=f"the Library's live draft can't be read ({got.get('error') or status})")
     try:
         replica = DraftReplica.open(db, doc_id, base64.b64decode(got["snapshot"], validate=True))
     except (KeyError, TypeError, binascii.Error, CrdtError) as e:

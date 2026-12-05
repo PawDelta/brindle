@@ -625,7 +625,7 @@ def _library_call(work: Callable[[Any], Any]) -> Any:
         return work(shared_docs)
     except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
         err = actions.upstream_error(e)
-        raise ServiceError(err.code, redact.mask(err.message), err.http_status) from e
+        raise ServiceError(err.code, redact.mask(err.message), err.http_status, **err.extra) from e
 
 
 def _library(db: DB, plan_id: str, work: Callable[[Any], Any]) -> Any:
