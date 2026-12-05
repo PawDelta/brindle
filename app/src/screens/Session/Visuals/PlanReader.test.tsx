@@ -9,6 +9,7 @@ import { StoreContext } from "../../../store/useStore";
 import { Avatar } from "./PlanCards";
 import { changeBetween } from "./DocText";
 import { PlanReader, REVIEW_COLLAPSED_KEY } from "./PlanReader";
+import { savePlanDraft } from "./planDrafts";
 import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
 
@@ -16,6 +17,8 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   localStorage.removeItem(REVIEW_COLLAPSED_KEY);
+  // An unsent comment outlives its reader, and its highlight would split the next test's text.
+  savePlanDraft({ app: null, doc: JSON.stringify([visual.id, null]) }, "comment", null);
 });
 
 it("shows the signed-in person's initials from their name, and the email's first letter when there is no name", () => {
