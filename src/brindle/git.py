@@ -7,6 +7,7 @@ git's own stderr, and a hung git process can't hang the orchestrator.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import shlex
@@ -942,6 +943,25 @@ def slug(branch: str) -> str:
 WINDOWS_NAMES = pidctl.WINDOWS    # whether a branch's worktree folder must be a name Windows can hold
 _WINDOWS_DEVICE =re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", re.IGNORECASE)
 _WINDOWS_FORBIDDEN = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+
+
+WINDOWS_WORKTREE_LIMIT = 200    # git on Windows fails "'$GIT_DIR' too big" for a worktree folder past ~210 characters (measured on its runner); core.longpaths doesn't lift it
+
+
+def worktree_folder(parent: str | Path, branch: str) -> str:
+    """The folder, relative to ``parent`` (the worktree root), for ``branch``'s
+    worktree: the branch's name. On Windows, when that would put the folder's
+    whole path past what git can open, the last part is cut and given a hash, so
+    two long names stay two folders."""
+    if not WINDOWS_NAMES:
+        return branch
+    head, _, last = branch.rpartition("/")
+    room = WINDOWS_WORKTREE_LIMIT - len(str(parent)) - len(head) - 2
+    if len(last) <= room:
+        return branch
+    mark = hashlib.sha1(branch.encode()).hexdigest()[:8]
+    cut = f"{last[:max(room - len(mark) - 1, 1)].rstrip('.- ')}-{mark}"
+    return f"{head}/{cut}" if head else cut
 
 
 def windows_branch_problem(branch: str, existing: Iterable[str] = ()) -> str | None:

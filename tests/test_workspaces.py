@@ -72,6 +72,17 @@ def test_windows_refuses_a_branch_its_folder_cant_hold(db, repo, monkeypatch, ta
     assert not db.find_workspaces(str(repo))
 
 
+def test_windows_shortens_a_worktree_folder_git_cant_open(db, repo, monkeypatch):
+    """git on Windows can't open a worktree whose folder path is very long: the
+    folder is cut (the branch isn't), and two names with one long start stay apart."""
+    monkeypatch.setattr(git, "WINDOWS_NAMES", True)
+    monkeypatch.setattr(git, "WINDOWS_WORKTREE_LIMIT", len(str(workspaces.worktree_root(str(repo)))) + 40)
+    made = [workspaces.create(db, str(repo), "feat/" + "x" * 60 + tail).workspace for tail in ("-one", "-two")]
+    assert [ws.branch for ws in made] == ["feat/" + "x" * 60 + "-one", "feat/" + "x" * 60 + "-two"]
+    assert len({ws.path for ws in made}) == 2
+    assert all(os.path.isdir(ws.path) and len(os.path.basename(ws.path)) < 40 for ws in made)
+
+
 def test_failed_setup_keeps_workspace(db, repo):
     write_config(repo, setup=["echo before", "false", "echo never"])
     created = workspaces.create(db, str(repo), "broken")

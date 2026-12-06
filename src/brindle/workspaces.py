@@ -593,7 +593,8 @@ def create(
                 raise rebind_error
 
     if pool_workspace is None:
-        path = str(new_worktree_root(repo_root, cfg) / branch)
+        wt_root = new_worktree_root(repo_root, cfg)
+        path = str(wt_root / git.worktree_folder(wt_root, branch))
         if os.path.exists(path):
             raise WorkspaceError(f"{path} already exists; remove it or choose another branch")
         how = git.add_worktree(repo_root, path, branch, start_point)
