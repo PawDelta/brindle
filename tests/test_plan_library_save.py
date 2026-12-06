@@ -135,6 +135,31 @@ def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, libr
     assert shared_docs.link(db, pid)["doc_id"] == doc_of(db, pid) == saved
 
 
+def test_the_library_list_shows_a_saved_open_plan_once_as_its_draft(db, session, library):
+    from starlette.testclient import TestClient
+
+    from brindle.daemon.app import build_app
+
+    token = "t" * 43
+    app = TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
+    saved = new_plan(db, "v_00000000000a", "Presets per org.")
+    plans.ask_for_approval(db, saved, 1, approval=PERSON_IN_APP, now=NOW)          # its version 1
+    private = plans.save_to_library(db, saved, now=NOW)
+    gone = new_plan(db, "v_00000000000b", "Cache for an hour.")                    # saved, then gone from the Library
+    with db.tx() as c:
+        c.execute("UPDATE plans SET library_doc_id='missing' WHERE id=?", (gone,))
+    assert list(library.docs) == [private]
+
+    got = app.get("/v1/analysis-docs", params={"drafts": "true", "scope": "user"})
+    body = got.json()
+
+    assert got.status_code == 200
+    assert {d["doc_id"] for d in body["docs"]} == {saved, gone}        # the plan's id, so the app opens its session
+    by_id = {d["doc_id"]: d for d in body["docs"]}
+    assert by_id[saved]["draft"]["session"] == ROOT and by_id[saved]["latest_version"] == 1
+    assert "draft" in by_id[gone] and "private_copy" not in by_id[saved]
+
+
 @pytest.mark.parametrize("outage", [
     pytest.param("unreachable", id="library-unreachable"),
     pytest.param("lookup-fails", id="lookup-fails",
