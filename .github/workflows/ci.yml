@@ -79,9 +79,10 @@ jobs:
           PART: ${{ matrix.part }}
           FILES: ${{ inputs.files }}
         run: |
-          # As on the VM the triage was first made on: no bash, sh, node or npm on PATH.
+          # As for a Windows user: no bash or sh on PATH. Node stays: the person's machine has it for the
+          # agent CLIs, and the tests that need it run (test-windows-part filters PATH the same way).
           $env:PATH = ($env:PATH -split ';' | Where-Object {
-            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$' -and -not [IO.File]::Exists("$_\node.exe")
+            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
           }) -join ';'
           "image: $env:ImageOS $env:ImageVersion, $env:PROCESSOR_ARCHITECTURE, $((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors) logical processors"
           psmux -V
@@ -191,7 +192,7 @@ jobs:
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
 
   # Native Windows runs the whole suite, in parts, as windows-suite measures it (every test file in a
-  # pytest process of its own, psmux installed, no bash or node on PATH), but leaving out the hangs
+  # pytest process of its own, psmux and node installed, no bash on PATH), but leaving out the hangs
   # tests/windows_known_failures.txt lists. test-windows then holds the results to that list: a failure
   # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
   # line). To make the list anew from a run: download the windows-results-* artifacts into one folder
@@ -233,9 +234,9 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          # As in windows-suite: no bash, sh, node or npm on PATH.
+          # As in windows-suite: no bash or sh on PATH; node stays.
           $env:PATH = ($env:PATH -split ';' | Where-Object {
-            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$' -and -not [IO.File]::Exists("$_\node.exe")
+            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
           }) -join ';'
           uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --jobs 2 --stall 60
       - uses: actions/upload-artifact@v7
