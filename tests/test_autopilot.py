@@ -45,21 +45,25 @@ def with_goal(db, checks=(API_CHECK, UI_CHECK)):
                        [(f"Milestone {i}", c, None) for i, c in enumerate(checks, start=1)])
 
 
+def _construct(check, refused, why):
+    return pytest.param(check, refused, marks=pytest.mark.variant(why))
+
+
 @pytest.mark.parametrize("check, refused", [
     ("uv run pytest -q; ruff check .", True),                 # ; isn't a separator to cmd.exe
-    ("pytest -q --db $DB_URL", True),
-    ("pytest -q --db ${DB_URL}", True),
+    _construct("pytest -q --db $DB_URL", True, "the $DB_URL a check passed with, expanded by nothing"),
+    _construct("pytest -q --db ${DB_URL}", True, "the braced form of a variable"),
     ("grep -q 'two words' notes.txt", True),
     ("PYTHONPATH=src pytest -q", True),
     ("! grep -q TODO notes.txt", True),
-    ("pytest -q -k `cat k.txt`", True),
-    ("pytest -q -k $(cat k.txt)", True),
-    ("test -f api.txt", True),
-    ("[ -f api.txt ]", True),
+    _construct("pytest -q -k `cat k.txt`", True, "backtick substitution"),
+    _construct("pytest -q -k $(cat k.txt)", True, "$(...) substitution, not taken for a variable"),
+    _construct("test -f api.txt", True, "the `test -f` checks were written with"),
+    _construct("[ -f api.txt ]", True, "the bracket form of test"),
     ("pytest -q && npm test", False),
     ("python -c \"import os,sys; sys.exit(not os.path.exists('api.txt'))\"", False),   # ; and ' quoted
-    ("pytest -q 2>&1", False),
-    ("pytest -q -o addopts=", False),                          # = past the first word
+    _construct("pytest -q 2>&1", False, "a redirect's & is not a separator"),
+    _construct("pytest -q -o addopts=", False, "an = past the first word is no VAR=x prefix"),
 ])
 def test_a_check_only_a_posix_shell_runs_is_refused_on_windows(db, root, repo, monkeypatch, check, refused):
     from brindle import pidctl, spawn
