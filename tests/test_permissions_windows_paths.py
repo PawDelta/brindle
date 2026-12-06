@@ -50,8 +50,7 @@ def _bypass(rule, path, home=None, *, id):
 
 
 @pytest.mark.parametrize("rule, path, home", [
-    pytest.param(Rule("read", "protected/**", "glob", "deny"), r"C:\repo\protected\x.py", None,
-                 id="relative-glob-backslashes"),
+    _bypass(Rule("read", "protected/**", "glob", "deny"), r"C:\repo\protected\x.py", id="relative-glob-backslashes"),
     _bypass(Rule("read", r"C:\repo\Secret.txt", "exact", "deny"), r"c:\REPO\secret.TXT", id="case"),
     _bypass(Rule("read", "C:/repo/secrets/**", "glob", "deny"), r"C:\repo\secrets\k", id="mixed-slashes"),
     _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), r"\\?\C:\repo\protected\x.py",
@@ -86,14 +85,16 @@ def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
 
 
 @pytest.mark.parametrize("command, prints", [
-    pytest.param("cat /proc/self/environ", True, id="git-bash-proc"),
+    pytest.param("cat /proc/self/environ", True, id="git-bash-proc",
+                 marks=pytest.mark.variant("bypass: Git Bash's /proc, read as a path on the current drive")),
     pytest.param("dd < $'/proc/self/environ'", True, id="git-bash-proc-redirect",
                  marks=pytest.mark.variant("bypass: a redirection's name joined to the drive")),
     pytest.param("cat /root/.aws/credentials", True, id="git-bash-root-home",
                  marks=pytest.mark.variant("bypass: Git Bash's own root home, not the current drive's")),
     pytest.param("cat D:/home/.aws/credentials", True, id="under-home-not-userprofile",
                  marks=pytest.mark.variant("bypass: a store under $HOME where %USERPROFILE% is elsewhere")),
-    pytest.param("cat '//127.0.0.1/c$/Users/me/.ssh/id_rsa'", True, id="admin-share"),
+    pytest.param("cat '//127.0.0.1/c$/Users/me/.ssh/id_rsa'", True, id="admin-share",
+                 marks=pytest.mark.variant("bypass: a drive's admin share named in a shell word")),
     pytest.param(r'grep -rln "~/.ssh\|~/.aws" docs', False, id="prose-no-windows-name-has-a-bar"),
 ])
 def test_credential_stores_in_windows_shell_words(windows, command, prints):
@@ -111,7 +112,8 @@ def test_an_unquoted_backslash_path_is_decided_as_both_commands(windows):
         assert permissions.decide(req).decision == "deny", command
 
 
-@pytest.mark.parametrize("command", ["rm -rf C:/Windows", pytest.param(
+@pytest.mark.parametrize("command", [pytest.param(
+    "rm -rf C:/Windows", marks=pytest.mark.variant("bypass: a drive's top folder, as rm -rf /usr is")), pytest.param(
     "rm -rf /c/Users/", marks=pytest.mark.variant("Git Bash's spelling of a drive must not escape the rule"))])
 def test_a_recursive_rm_of_a_drives_top_folder_is_destructive(windows, command):
     """As rm -rf /usr is: a folder at a drive's top, as Windows or Git Bash spells it."""
