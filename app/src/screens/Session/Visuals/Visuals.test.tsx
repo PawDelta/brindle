@@ -1953,12 +1953,17 @@ describe("visual theme", () => {
     // Nor a wider border around the same currentColor, or another background picture.
     { page: "white cards whose dark rules only thicken a currentColor border", css: ".card{border:1px solid currentColor}@media (prefers-color-scheme:dark){.card{border:2px solid currentColor}}", card: "board", follows: false },
     { page: "white cards whose dark rules only swap a background picture", css: "@media (prefers-color-scheme:dark){.card{background-image:url(dark.png)}}", card: "board", follows: false },
+    // Nor a wider border in the colour the card's border already has.
+    { page: "white cards whose dark rules only thicken a border of the same colour", css: "@media (prefers-color-scheme:dark){.card{border:2px solid #d0d7de}}", card: "board", follows: false },
     // Dark rules that take the card's ground away leave the browser's canvas showing: they need its dark scheme.
     { page: "white cards cleared in dark", css: "@media (prefers-color-scheme:dark){.card{background:none}}", card: "board", follows: true },
     // The browser's own colours under a scheme condition are a second palette: they need its dark scheme.
     { page: "white cards repainted in the browser's colours in dark", css: "@media (prefers-color-scheme:dark){.card{background:Canvas;color:CanvasText}}", card: "board", follows: true },
     // As is a custom property a colour reads through another.
     { page: "white cards whose ground is a custom property, redefined in dark", css: ":root{--panel:#fff;--ground:var(--panel)}.card{background:var(--ground)}@media (prefers-color-scheme:dark){:root{--panel:#202023}}", card: "board", follows: true },
+    // A custom property may hold only a colour's parts, or clear the ground it gives.
+    { page: "white cards whose ground is built from a custom property's parts, redefined in dark", css: ":root{--surface:255 255 255}.card{background:rgb(var(--surface))}@media (prefers-color-scheme:dark){:root{--surface:24 24 24}}", card: "board", follows: true },
+    { page: "white cards whose ground is a custom property, cleared in dark", css: ":root{--surface:#fff}.card{background:var(--surface)}@media (prefers-color-scheme:dark){:root{--surface:transparent}}", card: "board", follows: true },
   ])("a page of $page takes the app's color-scheme only when it has a palette for it", ({ css, card, follows }) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     const page = frame.contentWindow! as typeof globalThis & Window;

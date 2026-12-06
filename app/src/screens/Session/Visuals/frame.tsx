@@ -148,6 +148,10 @@ const SYSTEM_COLOUR = "canvas|canvastext|linktext|visitedtext|activetext|buttonf
 /* A colour written out: hex, a colour function, a named colour or one of the browser's. Not
    currentColor or transparent, nor a width, a line style or a position. */
 const COLOUR = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\\(|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "i");
+/* Each colour of a value: one written out (a function with its arguments), or a custom property read. */
+const COLOURS = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|var)\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "gi");
+/* An innermost rule: its selector, then its declarations. */
+const RULE = /([^{};]+)\{([^{}]*)\}/g;
 /* Values that take a text or ground colour away, back to what is behind it or the browser's own. */
 const CLEARED = /^(?:transparent|none|inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
 const TEXT_OR_GROUND = /^(?:color|background(?:-color)?)$/i;
@@ -156,22 +160,26 @@ const referenced = (value: string) => Array.from(value.matchAll(/var\(\s*(--[\w-
 /* Whether the page fixes a text or ground colour of its own, which the browser's defaults must go with. */
 const paints = (css: string) => Array.from(css.matchAll(PAINTED)).some((declared) => !SCHEME_NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
 
-/* Whether a value names a colour, itself or through a custom property that holds one. A picture's
-   address and quoted text name none. */
-function namesColour(value: string, holding: Set<string>): boolean {
-  const bare = value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
-  return referenced(bare).some((name) => holding.has(name)) || COLOUR.test(bare.replace(/var\(\s*--[\w-]+/g, "var("));
-}
+/* Whether a value names a colour, or reads a custom property, which may hold one whole or in parts
+   (rgb(var(--surface))). A picture's address and quoted text name none. */
+const bare = (value: string) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
+const namesColour = (value: string) => /var\(\s*--/.test(bare(value)) || COLOUR.test(bare(value));
+/* The colours of a value, apart from its widths, line styles and positions. */
+const palette = (value: string) => (bare(value).match(COLOURS) ?? []).map((colour) => colour.replace(/\s+/g, "").toLowerCase()).join(" ");
+const ruleKey = (selector: string, property: string) => `${selector.trim().replace(/\s+/g, " ")}|${property.toLowerCase()}`;
 
-/* The custom properties that hold a colour, written out or through another custom property. */
-function colourHolders(css: string): Set<string> {
-  const defined = Array.from(css.matchAll(DEFINED), (definition) => [definition[1], definition[2]] as const);
-  const holding = new Set<string>();
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const [name, value] of defined) if (!holding.has(name) && namesColour(value, holding)) { holding.add(name); grew = true; }
+/* What each rule outside any scheme condition gives a colour-bearing property: its palette, or
+   null where two rules of one selector disagree. */
+function settledColours(css: string): Map<string, string | null> {
+  const settled = new Map<string, string | null>();
+  for (const rule of css.matchAll(RULE)) {
+    for (const declared of rule[2].matchAll(COLOURED)) {
+      const key = ruleKey(rule[1], declared[1]);
+      const colours = palette(declared[2]);
+      settled.set(key, settled.has(key) && settled.get(key) !== colours ? null : colours);
+    }
   }
-  return holding;
+  return settled;
 }
 
 /* The custom properties a colour reads, directly or through another custom property. */
@@ -188,24 +196,40 @@ function colourProperties(css: string): Set<string> {
   return read;
 }
 
-/* Whether rules under a scheme condition change the palette: a declaration there names a colour
-   (the browser's Canvas too), or clears the text or ground colour, or gives a colour to a custom
-   property a colour reads. A new border width around the same currentColor, another picture, or
-   new spacing does not. */
-const repaints = (css: string, read: Set<string>, holding: Set<string>) =>
-  Array.from(css.matchAll(COLOURED)).some((declared) => {
-    const value = declared[2].replace(/!\s*important/i, "").trim();
-    return namesColour(value, holding) || (TEXT_OR_GROUND.test(declared[1]) && CLEARED.test(value));
-  }) || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]) && namesColour(definition[2], holding));
+/* Whether rules under a scheme condition may change the palette: a declaration there names a
+   colour (the browser's Canvas too) or reads a custom property, or clears the text or ground
+   colour, or a custom property a colour reads is given another value, whatever it is (a whole
+   colour, its parts, transparent). A new border width around the same colour (currentColor, or
+   the one the same selector and property have outside the condition), another picture, or new
+   spacing does not. When in doubt this says yes: the page then gets the app's color-scheme, as
+   every page did before this check. */
+function repaints(css: string, read: Set<string>, settled: Map<string, string | null>): boolean {
+  const changes = (property: string, written: string, selector: string | null) => {
+    const value = written.replace(/!\s*important/i, "").trim();
+    if (TEXT_OR_GROUND.test(property) && CLEARED.test(value)) return true;
+    return namesColour(value) && (selector === null || settled.get(ruleKey(selector, property)) !== palette(value));
+  };
+  return Array.from(css.matchAll(RULE)).some((rule) => Array.from(rule[2].matchAll(COLOURED)).some((declared) => changes(declared[1], declared[2], rule[1])))
+    // A declaration outside a plain rule (nested CSS) has no selector to compare by.
+    || Array.from(css.replace(RULE, "").matchAll(COLOURED)).some((declared) => changes(declared[1], declared[2], null))
+    || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]));
+}
 
-/* The rules inside each @media block that asks for a scheme. */
-function schemeBlocks(css: string): string[] {
-  return Array.from(css.matchAll(SCHEME_BLOCK), (rule) => {
+/* A sheet's text split by scheme: the rules inside each @media block that asks for one, and the rest. */
+function byScheme(css: string): { conditional: string[]; rest: string } {
+  const conditional: string[] = [];
+  let rest = "";
+  let from = 0;
+  for (const rule of css.matchAll(SCHEME_BLOCK)) {
+    if (rule.index < from) continue;
     const start = rule.index + rule[0].length;
     let end = start;
     for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
-    return css.slice(start, end);
-  });
+    conditional.push(css.slice(start, end));
+    rest += css.slice(from, rule.index);
+    from = end;
+  }
+  return { conditional, rest: rest + css.slice(from) };
 }
 
 /* Whether the page paints colours of its own and has no light/dark variant of them: it was written
@@ -225,10 +249,12 @@ export function paintsOneScheme(doc: Document): boolean {
       .map((element) => element.getAttribute("style") ?? ""),
     ...Array.from(doc.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") ?? ""}`),
   ].join(";");
-  const conditional = [...schemeBlocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+  const asksScheme = (sheet: { media: string }) => /prefers-color-scheme/i.test(sheet.media);
+  const split = byScheme(sheets.filter((sheet) => !asksScheme(sheet)).map((sheet) => sheet.css).join(";"));
+  const conditional = [...split.conditional, ...sheets.filter(asksScheme).map((sheet) => sheet.css)];
   const read = colourProperties(css);
-  const holding = colourHolders(css);
-  if (SCHEME_SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, holding))) return false;
+  const settled = settledColours(split.rest);
+  if (SCHEME_SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, settled))) return false;
   return paints(css);
 }
 
