@@ -171,11 +171,9 @@ def bind_unix(path: Path) -> socket.socket:
     _private_dir(path.parent)
     path.unlink(missing_ok=True)    # a dead daemon's; a live one is refused before this
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    old = os.umask(0o177)
-    try:
-        sock.bind(str(path))
-    finally:
-        os.umask(old)
+    # Not under a narrowed umask: that is every thread's. Nobody else reaches the socket
+    # before the chmod either, in a folder of this user's alone (_private_dir).
+    sock.bind(str(path))
     os.chmod(path, 0o600)
     return sock
 

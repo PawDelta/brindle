@@ -189,12 +189,8 @@ def _lock():
     """Alone among brindle's threads and processes in changing what is committed. Never
     taken twice by one thread, and never held across anything that can wait on a person."""
     folder = _dir()
-    mask = os.umask(0o077)
-    try:
-        private_file.make_dir(folder)
-        fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-    finally:
-        os.umask(mask)
+    private_file.make_dir(folder)
+    fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         with _threads:
             filelock.acquire(fd)

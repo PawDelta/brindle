@@ -64,6 +64,10 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     exits = []
     monkeypatch.setattr(upgrade.os, "_exit", exits.append)
 
+    # A watch of this test's own: the process's sees the upgrade below and stays changed for
+    # good, so every later test in this process would refuse its launches as stale.
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
+
     def upgrade_install():
         monkeypatch.setattr(upgrade, "_stamp", lambda: None)     # brindle/__init__.py being rewritten
         (install / "builtin_agents" / "dev.claude-opus.md").unlink()
