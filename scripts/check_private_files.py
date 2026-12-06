@@ -4,8 +4,8 @@
 Windows has no file modes: ``os.open(path, flags, 0o600)`` or ``os.chmod(path,
 0o600)`` there leave a file with whatever its folder's ACL gives, so a second
 local user may read or replace it. (CPython's ``mkdir(mode=0o700)`` sets an ACL
-of the owner's on Windows, but only for a folder it makes, and leaves one that
-was there alone.) A file that holds a secret (a token, a key, a session
+of the owner's on Windows only from 3.12.4, and only for a folder it makes; brindle
+supports older ones, so a folder of a secret's goes through ``make_dir``, not that.) A file that holds a secret (a token, a key, a session
 credential, a license, the audit chain, permissions or grants) goes through
 src/brindle/private_file.py instead: ``create``, ``create_temp``, ``write_text``,
 ``restrict_file``, ``make_dir``, or safe_dir's ``create_private``, which use it.

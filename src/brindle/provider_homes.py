@@ -51,6 +51,8 @@ import threading
 import time
 from pathlib import Path
 
+from brindle import private_file
+
 log = logging.getLogger(__name__)
 
 VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "opencode": "OPENCODE_CONFIG_DIR"}
@@ -177,7 +179,7 @@ def mark_signed_out(provider: str) -> None:
     where = home(provider)
     if where is None:
         return
-    where.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_file.make_dir(where)
     (where / SIGNED_IN).unlink(missing_ok=True)
     (where / LOGIN_STARTED).unlink(missing_ok=True)
     (where / SIGNED_OUT).write_text(f"{time.time()}\n")
@@ -253,7 +255,7 @@ def login_env(provider: str) -> dict[str, str]:
         return {}
     env = _prepared(provider, where)
     if provider != "opencode" and not (where / SIGNED_IN).exists():
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_file.make_dir(where)
         (where / LOGIN_STARTED).write_text(f"{time.time()}\n")
         _confirmed_at.pop(provider, None)
     return env
@@ -339,7 +341,7 @@ def ensure(provider: str) -> bool:
             return False
         if os.path.realpath(src) == os.path.realpath(where):
             return False        # one and the same folder: nothing to copy
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_file.make_dir(where)
         for rel in [*FILES[provider], *(f for d in FOLDERS[provider] for f in _markdown(src, d))]:
             _copy(src, where, rel)
         (where / MARKER).write_text(f"{time.time()}\n")
@@ -393,8 +395,8 @@ def copy_mcp_servers(where: Path) -> bool:
     with providers._config_lock():
         if (where / MCP_MARKER).exists():   # another launch copied while this one waited
             return False
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
-        ours = Path(os.path.realpath(where))
+        private_file.make_dir(where)
+        ours =Path(os.path.realpath(where))
         same = ours == Path(os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()))
         plain = {} if same else _person_servers()
         merged = False
