@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from brindle import config
 from brindle.native import serve
 
 DEFAULT_MODEL = "qwen3-coder:30b"
@@ -76,8 +77,8 @@ def required_memory_gb(model: str = DEFAULT_MODEL) -> float:
 
 
 def machine_memory_gb() -> float:
-    """Total physical memory on this machine in GiB."""
-    return (os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")) / (1024 ** 3)
+    """Total physical memory on this machine in GiB, or 0.0 when it can't be told."""
+    return config._memory_gb()
 
 
 def free_memory_gb() -> float:

@@ -9,18 +9,22 @@ picks the light or dark art.
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import select
 import struct
 import subprocess
-import termios
 import time
-import tty
 import zlib
 from functools import lru_cache
 from importlib import resources
+
+try:
+    import fcntl
+    import termios
+    import tty
+except ImportError:     # Windows: probe refuses, and without it there is no Braid
+    fcntl = termios = tty = None  # type: ignore[assignment]
 
 ROWS = 3  # terminal rows the image spans
 RECHECK_SECONDS = 10.0  # how often to look again while tmux can't show it (no client yet)
@@ -58,6 +62,8 @@ def probe(fd_in: int = 0, fd_out: int = 1) -> Braid | None:
     background (and cell size) and reads the answers, so call it before curses."""
     if not (os.isatty(fd_in) and os.isatty(fd_out) and os.environ.get("TMUX")):
         return None
+    if termios is None:
+        raise NotImplementedError("The sidebar's braid image is not supported on Windows yet")
     cell = _winsize_cell(fd_out)
     # Primary device attributes last: every terminal answers it, after the others.
     reply = _ask(fd_in, fd_out, "\x1b]11;?\x1b\\" + ("" if cell else "\x1b[16t") + "\x1b[c")

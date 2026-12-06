@@ -1,0 +1,5326 @@
+{
+  "commit": "1ce04468aa623004766f745ef9b0715fa63fd129",
+  "setup": [
+    {
+      "name": "a clean BRINDLE_HOME and fresh git repos",
+      "ok": true,
+      "detail": "<user>\\AppData\\Local\\Temp\\brindle-mvp-eh9q9vpg\\repo; BRINDLE_HOME <user>\\AppData\\Local\\Temp\\brindle-mvp-eh9q9vpg\\home is new"
+    },
+    {
+      "name": "the daemon runs natively",
+      "ok": true,
+      "detail": "pid 16556, port 58177"
+    }
+  ],
+  "phases": [
+    {
+      "name": "reads",
+      "ok": true
+    },
+    {
+      "name": "settings",
+      "ok": true
+    },
+    {
+      "name": "repos",
+      "ok": true
+    },
+    {
+      "name": "knowledge",
+      "ok": true
+    },
+    {
+      "name": "unowned and cloud-backed routes",
+      "ok": true
+    },
+    {
+      "name": "a session whose supervisor assigns a worker",
+      "ok": true
+    },
+    {
+      "name": "the session's reads",
+      "ok": true
+    },
+    {
+      "name": "the session's actions",
+      "ok": true
+    },
+    {
+      "name": "the worker's workspace",
+      "ok": true
+    },
+    {
+      "name": "handover and close",
+      "ok": true
+    },
+    {
+      "name": "a scratch session moves into a real repo",
+      "ok": true
+    },
+    {
+      "name": "a practice run starts and ends",
+      "ok": true
+    },
+    {
+      "name": "the daemon stops and starts again",
+      "ok": true
+    }
+  ],
+  "restart": "`brindle daemon stop` exited 0 (stopped (pid 16556)); daemon pid 16556 exited 1; started again: pid 29560, port 58610; the trust call left .claude.json.lock behind",
+  "routes": [
+    {
+      "method": "GET",
+      "route": "/v1/account",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/account",
+          "path": "/v1/account",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/account/login",
+      "outcome": "skipped",
+      "why": "brindle account sign-in (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/account/logout",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/account/logout",
+          "path": "/v1/account/logout",
+          "status": 200,
+          "ms": 47
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/account/org-link",
+      "outcome": "skipped",
+      "why": "links a brindle account's organization (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/account/switch-org",
+      "outcome": "skipped",
+      "why": "switches a brindle account's organization (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/active-ping",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/active-ping",
+          "path": "/v1/active-ping",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/active-ping",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/active-ping",
+          "path": "/v1/active-ping",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/active-ping/funnel",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/active-ping/funnel",
+          "path": "/v1/active-ping/funnel",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/active-ping/send",
+      "outcome": "skipped",
+      "why": "posts a usage ping to brindle's server (outside service)",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/agents/{id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/agents/{id}",
+          "path": "/v1/agents/317d9f37",
+          "status": 200,
+          "ms": 125
+        },
+        {
+          "method": "GET",
+          "route": "/v1/agents/{id}",
+          "path": "/v1/agents/7108c46e",
+          "status": 200,
+          "ms": 109,
+          "note": "the worker"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/attachments",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/attachments",
+          "path": "/v1/agents/317d9f37/attachments",
+          "status": 500,
+          "ms": 46,
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/asyncio/threads.py:25 in to_thread",
+                "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/concurrent/futures/thread.py:59 in run",
+                "brindle/daemon/routes_actions.py:121 in _call",
+                "brindle/daemon/routes_actions.py:681 in attach_agent",
+                "brindle/attachments.py:219 in attach"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/chat/queue",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/chat/queue",
+          "path": "/v1/agents/317d9f37/chat/queue",
+          "status": 200,
+          "ms": 15
+        },
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/chat/queue",
+          "path": "/v1/agents/317d9f37/chat/queue",
+          "status": 200,
+          "ms": 16,
+          "note": "again, to send now"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/agents/{id}/chat/queue/{message_id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/agents/{id}/chat/queue/{message_id}",
+          "path": "/v1/agents/317d9f37/chat/queue/b0e9290e77a1",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/chat/queue/{message_id}/send-now",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/chat/queue/{message_id}/send-now",
+          "path": "/v1/agents/317d9f37/chat/queue/30afb9061286/send-now",
+          "status": 409,
+          "ms": 188,
+          "note": "after 317d9f37 went idle",
+          "code": "conflict",
+          "message": "resolve the previous chat paste in its CLI before sending again"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 conflict: resolve the previous chat paste in its CLI before sending again",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/chat/send",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/chat/send",
+          "path": "/v1/agents/317d9f37/chat/send",
+          "status": 409,
+          "ms": 328,
+          "note": "after 317d9f37 went idle",
+          "code": "conflict",
+          "message": "the agent is not ready for chat input"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 conflict: the agent is not ready for chat input",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/close",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/close",
+          "path": "/v1/agents/7108c46e/close",
+          "status": 200,
+          "ms": 5828,
+          "note": "the worker"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/kill",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/kill",
+          "path": "/v1/agents/485cd942/kill",
+          "status": 200,
+          "ms": 3891,
+          "note": "the reviewer, or the rewound worker"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/message",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/message",
+          "path": "/v1/agents/317d9f37/message",
+          "status": 200,
+          "ms": 63
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/peek",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/peek",
+          "path": "/v1/agents/317d9f37/peek",
+          "status": 200,
+          "ms": 125
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/agents/{id}/rewind",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/agents/{id}/rewind",
+          "path": "/v1/agents/7108c46e/rewind",
+          "status": 202,
+          "ms": 140,
+          "job": {
+            "id": "4520305a0515c949",
+            "state": "done",
+            "kind": "rewind"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/agents/{id}/transcript",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/agents/{id}/transcript",
+          "path": "/v1/agents/317d9f37/transcript",
+          "status": 200,
+          "ms": 47
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs",
+          "path": "/v1/analysis-docs",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/analysis-docs/destination",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/analysis-docs/destination",
+          "path": "/v1/analysis-docs/destination",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/destination",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/destination",
+          "path": "/v1/analysis-docs/destination",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/analysis-docs/destination",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/analysis-docs/destination",
+          "path": "/v1/analysis-docs/destination",
+          "status": 400,
+          "ms": 15,
+          "code": "invalid",
+          "message": "credential is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: credential is required",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/export-config",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/export-config",
+          "path": "/v1/analysis-docs/export-config",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/map",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/map",
+          "path": "/v1/analysis-docs/map",
+          "status": 400,
+          "ms": 0,
+          "code": "bad_request",
+          "message": "choose a scope and optional code paths at depth 1"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 bad_request: choose a scope and optional code paths at depth 1",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/policy",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/policy",
+          "path": "/v1/analysis-docs/policy",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/results",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/results",
+          "path": "/v1/analysis-docs/results",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/scopes",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/scopes",
+          "path": "/v1/analysis-docs/scopes",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/session-summary",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/session-summary",
+          "path": "/v1/analysis-docs/session-summary",
+          "status": 200,
+          "ms": 0
+        },
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/session-summary",
+          "path": "/v1/analysis-docs/session-summary",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/switches",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/switches",
+          "path": "/v1/analysis-docs/switches",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/analysis-docs/switches",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/analysis-docs/switches",
+          "path": "/v1/analysis-docs/switches",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/topics",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/topics",
+          "path": "/v1/analysis-docs/topics",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/analysis-docs/{id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/analysis-docs/{id}",
+          "path": "/v1/analysis-docs/sweep-none",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/analysis-docs/{id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/analysis-docs/{id}",
+          "path": "/v1/analysis-docs/sweep-none",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/analysis-docs/{id}/export",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/analysis-docs/{id}/export",
+          "path": "/v1/analysis-docs/sweep-none/export",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/analysis-docs/{id}/folder",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/analysis-docs/{id}/folder",
+          "path": "/v1/analysis-docs/sweep-none/folder",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/analysis-docs/{id}/share",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/analysis-docs/{id}/share",
+          "path": "/v1/analysis-docs/sweep-none/share",
+          "status": 400,
+          "ms": 15,
+          "code": "invalid",
+          "message": "scope is user, team:<id> or org:<id>"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: scope is user, team:<id> or org:<id>",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/analysis-docs/{id}/share",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/analysis-docs/{id}/share",
+          "path": "/v1/analysis-docs/sweep-none/share",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "scope is user, team:<id> or org:<id>"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: scope is user, team:<id> or org:<id>",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/app/theme",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/app/theme",
+          "path": "/v1/app/theme",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/cloud/options",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/cloud/options",
+          "path": "/v1/cloud/options",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/config",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/config",
+          "path": "/v1/config",
+          "status": 200,
+          "ms": 359
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PATCH",
+      "route": "/v1/config",
+      "calls": [
+        {
+          "method": "PATCH",
+          "route": "/v1/config",
+          "path": "/v1/config",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/coordinator/undo",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/coordinator/undo",
+          "path": "/v1/coordinator/undo",
+          "status": 400,
+          "ms": 46,
+          "code": "invalid",
+          "message": "No coordinator action sweep-none to undo in this repo."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: No coordinator action sweep-none to undo in this repo.",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/cost",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/cost",
+          "path": "/v1/cost",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "`brindle cost report` is part of brindle Pro (the \"cost\" feature): `brindle account` shows your plan and how to upgrade."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: `brindle cost report` is part of brindle Pro (the \"cost\" feature): `brindle account` shows your plan and how to upgrade.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/debug",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/debug",
+          "path": "/v1/debug",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/debug",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/debug",
+          "path": "/v1/debug",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/debug/log",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/debug/log",
+          "path": "/v1/debug/log",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/decisions",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/decisions",
+          "path": "/v1/decisions",
+          "status": 200,
+          "ms": 47
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/decisions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/decisions",
+          "path": "/v1/decisions",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/demo",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/demo",
+          "path": "/v1/demo",
+          "status": 200,
+          "ms": 5094,
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/git.py:95 in run_env",
+                "brindle/spawn.py:783 in read",
+                "brindle/spawn.py:797 in _run_read",
+                "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/subprocess.py:1026 in __init__",
+                "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/subprocess.py:1538 in _execute_child"
+              ],
+              "exception": "NotADirectoryError: [WinError 267] The directory name is invalid"
+            },
+            {
+              "frames": [
+                "brindle/autopilot.py:701 in archive_extras",
+                "brindle/git.py:79 in run",
+                "brindle/git.py:103 in run_env"
+              ],
+              "exception": "brindle.git.GitError: git rev-parse --verify --quiet refs/heads/main: [WinError 267] The directory name is invalid"
+            }
+          ]
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/demo",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/demo",
+          "path": "/v1/demo",
+          "status": 200,
+          "ms": 2468
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/developer-tools/install",
+      "outcome": "skipped",
+      "why": "installs developer tools machine-wide",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/doc-format",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/doc-format",
+          "path": "/v1/doc-format",
+          "status": 200,
+          "ms": 16
+        },
+        {
+          "method": "GET",
+          "route": "/v1/doc-format",
+          "path": "/v1/doc-format",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/doc-format",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/doc-format",
+          "path": "/v1/doc-format",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/doctor",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/doctor",
+          "path": "/v1/doctor",
+          "status": 200,
+          "ms": 7719
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/engine/upgrade",
+      "outcome": "skipped",
+      "why": "replaces the VM's installed brindle, which another worker uses",
+      "app_calls": true
+    },
+    {
+      "method": "WS",
+      "route": "/v1/events",
+      "calls": [
+        {
+          "method": "WS",
+          "route": "/v1/events",
+          "path": "/v1/events?since=0&repo=<user>\\AppData\\Local\\Temp\\brindle-mvp-eh9q9vpg\\repo",
+          "frames": 25,
+          "status": 101,
+          "first": "{\"type\":\"event\",\"id\":3,\"ts\":1796322298.0718606,\"kind\":\"workspace.created\",\"repo_root\":\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Temp\\\\brindle-mvp-eh9q9vpg\\\\repo\",\"root_id\":null,\"agent_id\":null,\"workspace_id\"",
+          "ms": 1547
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/github/connection",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/github/connection",
+          "path": "/v1/github/connection",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/github/connection",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/github/connection",
+          "path": "/v1/github/connection",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/github/connection",
+      "outcome": "skipped",
+      "why": "starts GitHub's device sign-in (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/github/credential",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/github/credential",
+          "path": "/v1/github/credential",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/goal",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/goal",
+          "path": "/v1/goal",
+          "status": 200,
+          "ms": 47
+        },
+        {
+          "method": "GET",
+          "route": "/v1/goal",
+          "path": "/v1/goal",
+          "status": 200,
+          "ms": 110
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/goal",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/goal",
+          "path": "/v1/goal",
+          "status": 200,
+          "ms": 296
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/goal/check",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/goal/check",
+          "path": "/v1/goal/check",
+          "status": 202,
+          "ms": 16,
+          "job": {
+            "id": "5fb3594544d3f2ed",
+            "state": "done",
+            "kind": "goal.check"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/goal/enabled",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/goal/enabled",
+          "path": "/v1/goal/enabled",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/goal/plan-offer",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/goal/plan-offer",
+          "path": "/v1/goal/plan-offer",
+          "status": 409,
+          "ms": 0,
+          "code": "stale",
+          "message": "this offer is no longer open"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 stale: this offer is no longer open",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/handovers/{id}",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/handovers/{id}",
+          "path": "/v1/handovers/sweep-none",
+          "status": 404,
+          "ms": 31,
+          "code": "not_found",
+          "message": "no such handover"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such handover",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/holds",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/holds",
+          "path": "/v1/holds",
+          "status": 400,
+          "ms": 31,
+          "code": "invalid",
+          "message": "agent_id, request_id, digest, nonce and hold_until"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: agent_id, request_id, digest, nonce and hold_until",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/holds/app",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/holds/app",
+          "path": "/v1/holds/app",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/holds/{id}/end",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/holds/{id}/end",
+          "path": "/v1/holds/sweep-none/end",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/holds/{id}/supervise",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/holds/{id}/supervise",
+          "path": "/v1/holds/sweep-none/supervise",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "answer must be one of allow, deny, escalate"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: answer must be one of allow, deny, escalate",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/holds/{id}/wait",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/holds/{id}/wait",
+          "path": "/v1/holds/sweep-none/wait",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/inbox",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/inbox",
+          "path": "/v1/inbox",
+          "status": 200,
+          "ms": 94
+        },
+        {
+          "method": "GET",
+          "route": "/v1/inbox",
+          "path": "/v1/inbox",
+          "status": 200,
+          "ms": 62
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/inbox/read",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/inbox/read",
+          "path": "/v1/inbox/read",
+          "status": 401,
+          "ms": 0,
+          "code": "signed_out",
+          "message": "sign in to brindle Pro to mark Inbox rows read"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 401 signed_out: sign in to brindle Pro to mark Inbox rows read",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/inbox/{id}/{action}",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/inbox/{id}/{action}",
+          "path": "/v1/inbox/sweep-none/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no agent sweep-none"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no agent sweep-none",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/integrations/trackers",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/integrations/trackers",
+          "path": "/v1/integrations/trackers",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/integrations/trackers/settings",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/integrations/trackers/settings",
+          "path": "/v1/integrations/trackers/settings",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/integrations/trackers/{tracker}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/integrations/trackers/{tracker}",
+          "path": "/v1/integrations/trackers/linear",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/integrations/trackers/{tracker}/test",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/integrations/trackers/{tracker}/test",
+          "path": "/v1/integrations/trackers/linear/test",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/jobs/reserve",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/jobs/reserve",
+          "path": "/v1/jobs/reserve",
+          "status": 403,
+          "ms": 0,
+          "code": "forbidden",
+          "message": "verified Unix-socket peer PID is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 403 forbidden: verified Unix-socket peer PID is required",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/jobs/{job_id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/jobs/{job_id}",
+          "path": "/v1/jobs/sweep-none",
+          "status": 403,
+          "ms": 16,
+          "code": "forbidden",
+          "message": "verified Unix-socket peer PID is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 403 forbidden: verified Unix-socket peer PID is required",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/jobs/{job_id}/kill",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/jobs/{job_id}/kill",
+          "path": "/v1/jobs/sweep-none/kill",
+          "status": 403,
+          "ms": 15,
+          "code": "forbidden",
+          "message": "job kill requires a verified Unix-socket agent"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 403 forbidden: job kill requires a verified Unix-socket agent",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/jobs/{job_id}/receipt",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/jobs/{job_id}/receipt",
+          "path": "/v1/jobs/sweep-none/receipt",
+          "status": 403,
+          "ms": 0,
+          "code": "forbidden",
+          "message": "verified Unix-socket peer PID is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 403 forbidden: verified Unix-socket peer PID is required",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kb/docs/{id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kb/docs/{id}",
+          "path": "/v1/kb/docs/1",
+          "status": 404,
+          "ms": 62,
+          "code": "not_found",
+          "message": "no such document"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such document",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kb/search",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kb/search",
+          "path": "/v1/kb/search",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kb/sources",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kb/sources",
+          "path": "/v1/kb/sources",
+          "status": 200,
+          "ms": 63
+        },
+        {
+          "method": "GET",
+          "route": "/v1/kb/sources",
+          "path": "/v1/kb/sources",
+          "status": 200,
+          "ms": 63
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/kb/sources",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/kb/sources",
+          "path": "/v1/kb/sources",
+          "status": 202,
+          "ms": 47,
+          "job": {
+            "id": "5dd9436e810c52e2",
+            "state": "done",
+            "kind": "kb.add"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/kb/sources/{id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/kb/sources/{id}",
+          "path": "/v1/kb/sources/2d64cb8716a14a36bf810f6868819b0e",
+          "status": 200,
+          "ms": 32
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/kb/sources/{id}/library",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/kb/sources/{id}/library",
+          "path": "/v1/kb/sources/2d64cb8716a14a36bf810f6868819b0e/library",
+          "status": 502,
+          "ms": 31,
+          "code": "upstream",
+          "message": "the stored sign-in does not match the backend in use",
+          "tracebacks": []
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/kb/sources/{id}/library",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/kb/sources/{id}/library",
+          "path": "/v1/kb/sources/2d64cb8716a14a36bf810f6868819b0e/library",
+          "status": 200,
+          "ms": 47
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/kb/sources/{id}/sync",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/kb/sources/{id}/sync",
+          "path": "/v1/kb/sources/2d64cb8716a14a36bf810f6868819b0e/sync",
+          "status": 202,
+          "ms": 31,
+          "job": {
+            "id": "91c0b829b3892ad0",
+            "state": "done",
+            "kind": "kb.sync"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kept-visuals",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kept-visuals",
+          "path": "/v1/kept-visuals",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kept-visuals/{id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kept-visuals/{id}",
+          "path": "/v1/kept-visuals/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such kept visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such kept visual",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/kept-visuals/{id}/html",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/kept-visuals/{id}/html",
+          "path": "/v1/kept-visuals/sweep-none/html",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such kept visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such kept visual",
+      "app_calls": false
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/keys/{name}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/keys/{name}",
+          "path": "/v1/keys/AZURE_OPENAI_API_KEY",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/keys/{name}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/keys/{name}",
+          "path": "/v1/keys/AZURE_OPENAI_API_KEY",
+          "status": 200,
+          "ms": 140
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/keys/{name}/import",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/keys/{name}/import",
+          "path": "/v1/keys/AZURE_OPENAI_API_KEY/import",
+          "status": 200,
+          "ms": 219,
+          "note": "the daemon environment's value"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/keys/{name}/set",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/keys/{name}/set",
+          "path": "/v1/keys/AZURE_OPENAI_API_KEY/set",
+          "status": 200,
+          "ms": 281
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/keys/{name}/test",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/keys/{name}/test",
+          "path": "/v1/keys/AZURE_OPENAI_API_KEY/test",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/launch-env",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/launch-env",
+          "path": "/v1/launch-env",
+          "status": 403,
+          "ms": 16,
+          "code": "forbidden",
+          "message": "a pane is given only its own agent's settings"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 403 forbidden: a pane is given only its own agent's settings",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/designs/{id}/access",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/designs/{id}/access",
+          "path": "/v1/library/designs/sweep-none/access",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/designs/{id}/people",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/designs/{id}/people",
+          "path": "/v1/library/designs/sweep-none/people",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/designs/{id}/people",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/designs/{id}/people",
+          "path": "/v1/library/designs/sweep-none/people",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/library/designs/{id}/people/{sub}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/library/designs/{id}/people/{sub}",
+          "path": "/v1/library/designs/sweep-none/people/sweep-none",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/library/designs/{id}/people/{sub}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/library/designs/{id}/people/{sub}",
+          "path": "/v1/library/designs/sweep-none/people/sweep-none",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/library/designs/{id}/people/{sub}/sign-off",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/library/designs/{id}/people/{sub}/sign-off",
+          "path": "/v1/library/designs/sweep-none/people/sweep-none/sign-off",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/designs/{id}/plan",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/designs/{id}/plan",
+          "path": "/v1/library/designs/sweep-none/plan",
+          "status": 404,
+          "ms": 15,
+          "code": "not_found",
+          "message": "this plan wasn't shared from here by this account"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: this plan wasn't shared from here by this account",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/designs/{id}/question",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/designs/{id}/question",
+          "path": "/v1/library/designs/sweep-none/question",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": false
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/library/designs/{id}/reviewers/{sub}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/library/designs/{id}/reviewers/{sub}",
+          "path": "/v1/library/designs/sweep-none/reviewers/sweep-none",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/library/designs/{id}/reviewers/{sub}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/library/designs/{id}/reviewers/{sub}",
+          "path": "/v1/library/designs/sweep-none/reviewers/sweep-none",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/library/designs/{id}/scopes/{kind}/{scope}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/library/designs/{id}/scopes/{kind}/{scope}",
+          "path": "/v1/library/designs/sweep-none/scopes/sweep-none/sweep-none",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/library/designs/{id}/share-link",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/library/designs/{id}/share-link",
+          "path": "/v1/library/designs/sweep-none/share-link",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "share links come with brindle Pro and up"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: share links come with brindle Pro and up",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/designs/{id}/share-link",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/designs/{id}/share-link",
+          "path": "/v1/library/designs/sweep-none/share-link",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/designs/{id}/share-link",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/designs/{id}/share-link",
+          "path": "/v1/library/designs/sweep-none/share-link",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "share links come with brindle Pro and up"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: share links come with brindle Pro and up",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/library/designs/{id}/share-link",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/library/designs/{id}/share-link",
+          "path": "/v1/library/designs/sweep-none/share-link",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "share links come with brindle Pro and up"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: share links come with brindle Pro and up",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/designs/{id}/work-items",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/designs/{id}/work-items",
+          "path": "/v1/library/designs/sweep-none/work-items",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/designs/{id}/work-items",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/designs/{id}/work-items",
+          "path": "/v1/library/designs/sweep-none/work-items",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/designs/{id}/work-items/links",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/designs/{id}/work-items/links",
+          "path": "/v1/library/designs/sweep-none/work-items/links",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/library/designs/{id}/work-items/links/{link_id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/library/designs/{id}/work-items/links/{link_id}",
+          "path": "/v1/library/designs/sweep-none/work-items/links/sweep-none",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/docs/bulk",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/docs/bulk",
+          "path": "/v1/library/docs/bulk",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/docs/export",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/docs/export",
+          "path": "/v1/library/docs/export",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/folders",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/folders",
+          "path": "/v1/library/folders",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/library/folders",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/library/folders",
+          "path": "/v1/library/folders",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/people",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/people",
+          "path": "/v1/library/people",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/library/work-items",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/library/work-items",
+          "path": "/v1/library/work-items",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/meta",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/meta",
+          "path": "/v1/meta",
+          "status": 200,
+          "ms": 0
+        },
+        {
+          "method": "GET",
+          "route": "/v1/meta",
+          "path": "/v1/meta",
+          "status": 200,
+          "ms": 0,
+          "note": "after the restart"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/org-permissions",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/org-permissions",
+          "path": "/v1/org-permissions",
+          "status": 401,
+          "ms": 0,
+          "code": "signed_out",
+          "message": "not logged in to brindle Pro (run `brindle account login`)"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 401 signed_out: not logged in to brindle Pro (run `brindle account login`)",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/org-permissions/policy",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/org-permissions/policy",
+          "path": "/v1/org-permissions/policy",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "5 validation errors for OrgPolicyRequestDTO\norg_id\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nactor_sub\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visi"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: 5 validation errors for OrgPolicyRequestDTO\norg_id\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nactor_sub\n  Field required [type=missing, input_value={}, input_type=dict]\n    ",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/org-permissions/role-assignment",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/org-permissions/role-assignment",
+          "path": "/v1/org-permissions/role-assignment",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "4 validation errors for OrgAssignmentRequestDTO\norg_id\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nactor_sub\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information "
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: 4 validation errors for OrgAssignmentRequestDTO\norg_id\n  Field required [type=missing, input_value={}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing\nactor_sub\n  Field required [type=missing, input_value={}, input_type=dict]\n",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/org-settings",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/org-settings",
+          "path": "/v1/org-settings",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/org-settings",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/org-settings",
+          "path": "/v1/org-settings",
+          "status": 400,
+          "ms": 16,
+          "code": "invalid",
+          "message": "org_id is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: org_id is required",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/permissions",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/permissions",
+          "path": "/v1/permissions",
+          "status": 200,
+          "ms": 16
+        },
+        {
+          "method": "GET",
+          "route": "/v1/permissions",
+          "path": "/v1/permissions",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PATCH",
+      "route": "/v1/permissions",
+      "calls": [
+        {
+          "method": "PATCH",
+          "route": "/v1/permissions",
+          "path": "/v1/permissions",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions",
+          "path": "/v1/permissions",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/permissions/asks",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/permissions/asks",
+          "path": "/v1/permissions/asks",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/asks/allow-all",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/asks/allow-all",
+          "path": "/v1/permissions/asks/allow-all",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/asks/decide",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/asks/decide",
+          "path": "/v1/permissions/asks/decide",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such Inbox item any more: fetch the asks again"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such Inbox item any more: fetch the asks again",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/permissions/asks/plan",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/permissions/asks/plan",
+          "path": "/v1/permissions/asks/plan",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/asks/unblock",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/asks/unblock",
+          "path": "/v1/permissions/asks/unblock",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/permissions/groups",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/permissions/groups",
+          "path": "/v1/permissions/groups",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/permissions/preset",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/permissions/preset",
+          "path": "/v1/permissions/preset",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/permissions/report",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/permissions/report",
+          "path": "/v1/permissions/report",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/rules",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/rules",
+          "path": "/v1/permissions/rules",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/permissions/rules/{id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/permissions/rules/{id}",
+          "path": "/v1/permissions/rules/6ac72d1e",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/permissions/rules/{id}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/permissions/rules/{id}",
+          "path": "/v1/permissions/rules/6ac72d1e",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/rules/{id}/exceptions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/rules/{id}/exceptions",
+          "path": "/v1/permissions/rules/6ac72d1e/exceptions",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/permissions/saved",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/permissions/saved",
+          "path": "/v1/permissions/saved",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/permissions/saved/{id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/permissions/saved/{id}",
+          "path": "/v1/permissions/saved/b92650b5",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/permissions/saved/{id}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/permissions/saved/{id}",
+          "path": "/v1/permissions/saved/b92650b5",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}",
+          "path": "/v1/plans/sweep-none",
+          "status": 404,
+          "ms": 16,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/access",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/access",
+          "path": "/v1/plans/sweep-none/access",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/access",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/access",
+          "path": "/v1/plans/sweep-none/access",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/alongside/{task}/stop",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/alongside/{task}/stop",
+          "path": "/v1/plans/sweep-none/alongside/sweep-none/stop",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/answers",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/answers",
+          "path": "/v1/plans/sweep-none/answers",
+          "status": 404,
+          "ms": 16,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/answers/{answer}",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/answers/{answer}",
+          "path": "/v1/plans/sweep-none/answers/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/approval/withdraw",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/approval/withdraw",
+          "path": "/v1/plans/sweep-none/approval/withdraw",
+          "status": 404,
+          "ms": 15,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/cancel",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/cancel",
+          "path": "/v1/plans/sweep-none/cancel",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/comments",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/comments",
+          "path": "/v1/plans/sweep-none/comments",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/confirm",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/confirm",
+          "path": "/v1/plans/sweep-none/confirm",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/decide",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/decide",
+          "path": "/v1/plans/sweep-none/decide",
+          "status": 400,
+          "ms": 16,
+          "code": "invalid",
+          "message": "approved is required"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: approved is required",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/edit",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/edit",
+          "path": "/v1/plans/sweep-none/edit",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/history",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/history",
+          "path": "/v1/plans/sweep-none/history",
+          "status": 404,
+          "ms": 31,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/invites",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/invites",
+          "path": "/v1/plans/sweep-none/invites",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/invites/receipts",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/invites/receipts",
+          "path": "/v1/plans/sweep-none/invites/receipts",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/invites/{sub}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/invites/{sub}",
+          "path": "/v1/plans/sweep-none/invites/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/people",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/people",
+          "path": "/v1/plans/sweep-none/people",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/people",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/people",
+          "path": "/v1/plans/sweep-none/people",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "name the person by their account id"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: name the person by their account id",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/people/{sub}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/people/{sub}",
+          "path": "/v1/plans/sweep-none/people/sweep-none",
+          "status": 404,
+          "ms": 16,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/plans/{id}/people/{sub}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/plans/{id}/people/{sub}",
+          "path": "/v1/plans/sweep-none/people/sweep-none",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "access is view, comment or edit"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: access is view, comment or edit",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/plans/{id}/people/{sub}/sign-off",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/plans/{id}/people/{sub}/sign-off",
+          "path": "/v1/plans/sweep-none/people/sweep-none/sign-off",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "must is true or false"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: must is true or false",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/policy-ask",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/policy-ask",
+          "path": "/v1/plans/sweep-none/policy-ask",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/policy-override",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/policy-override",
+          "path": "/v1/plans/sweep-none/policy-override",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/policy-preview",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/policy-preview",
+          "path": "/v1/plans/sweep-none/policy-preview",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/restore",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/restore",
+          "path": "/v1/plans/sweep-none/restore",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/reviewers",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/reviewers",
+          "path": "/v1/plans/sweep-none/reviewers",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/reviewers/{sub}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/reviewers/{sub}",
+          "path": "/v1/plans/sweep-none/reviewers/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/plans/{id}/reviewers/{sub}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/plans/{id}/reviewers/{sub}",
+          "path": "/v1/plans/sweep-none/reviewers/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/revisions/{n}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/revisions/{n}",
+          "path": "/v1/plans/sweep-none/revisions/1",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/revisions/{n}/changes",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/revisions/{n}/changes",
+          "path": "/v1/plans/sweep-none/revisions/1/changes",
+          "status": 404,
+          "ms": 15,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/scopes/{kind}/{scope}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/scopes/{kind}/{scope}",
+          "path": "/v1/plans/sweep-none/scopes/sweep-none/sweep-none",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/share",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/share",
+          "path": "/v1/plans/sweep-none/share",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/plans/{id}/share-link",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/plans/{id}/share-link",
+          "path": "/v1/plans/sweep-none/share-link",
+          "status": 409,
+          "ms": 0,
+          "code": "not_in_library",
+          "message": "this plan isn't in your Library, so it has no link"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 not_in_library: this plan isn't in your Library, so it has no link",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/plans/{id}/share-link",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/plans/{id}/share-link",
+          "path": "/v1/plans/sweep-none/share-link",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/share-link",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/share-link",
+          "path": "/v1/plans/sweep-none/share-link",
+          "status": 409,
+          "ms": 0,
+          "code": "not_in_library",
+          "message": "this plan isn't in your Library, so it has no link"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 not_in_library: this plan isn't in your Library, so it has no link",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/plans/{id}/share-link",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/plans/{id}/share-link",
+          "path": "/v1/plans/sweep-none/share-link",
+          "status": 409,
+          "ms": 0,
+          "code": "not_in_library",
+          "message": "this plan isn't in your Library, so it has no link"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 not_in_library: this plan isn't in your Library, so it has no link",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/sign-off",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/sign-off",
+          "path": "/v1/plans/sweep-none/sign-off",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/stop-sharing",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/stop-sharing",
+          "path": "/v1/plans/sweep-none/stop-sharing",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/suggestions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/suggestions",
+          "path": "/v1/plans/sweep-none/suggestions",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/sync",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/sync",
+          "path": "/v1/plans/sweep-none/sync",
+          "status": 404,
+          "ms": 16,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/threads/{tid:int}/accept",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/threads/{tid:int}/accept",
+          "path": "/v1/plans/sweep-none/threads/1/accept",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/threads/{tid:int}/reject",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/threads/{tid:int}/reject",
+          "path": "/v1/plans/sweep-none/threads/1/reject",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/plans/{id}/threads/{tid:int}/resolve",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/plans/{id}/threads/{tid:int}/resolve",
+          "path": "/v1/plans/sweep-none/threads/1/resolve",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such plan"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such plan",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/profiles",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/profiles",
+          "path": "/v1/profiles",
+          "status": 200,
+          "ms": 188
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/profiles",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/profiles",
+          "path": "/v1/profiles",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/profiles/{name}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/profiles/{name}",
+          "path": "/v1/profiles/sweeper",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/profiles/{name}",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/profiles/{name}",
+          "path": "/v1/profiles/sweeper",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/providers/installed",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/providers/installed",
+          "path": "/v1/providers/installed",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/providers/usable",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/providers/usable",
+          "path": "/v1/providers/usable",
+          "status": 200,
+          "ms": 110
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/providers/{provider}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/providers/{provider}",
+          "path": "/v1/providers/codex",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/cloud-sign-in",
+      "outcome": "skipped",
+      "why": "a cloud provider's sign-in (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/providers/{provider}/connection",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/providers/{provider}/connection",
+          "path": "/v1/providers/claude/connection",
+          "status": 200,
+          "ms": 141
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/providers/{provider}/connection",
+      "outcome": "skipped",
+      "why": "writes the shared provider home's connection settings",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/consent",
+      "outcome": "skipped",
+      "why": "accepts a provider's first-run notes, which only the account's person may do",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/install",
+      "outcome": "skipped",
+      "why": "installs a provider CLI machine-wide",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/login",
+      "outcome": "skipped",
+      "why": "a provider's interactive sign-in (an outside account)",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/logout",
+      "outcome": "skipped",
+      "why": "signs out brindle's Claude Code home (~/.config/brindle/config), which the VM's other brindle runs share",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/providers/{provider}/preflight",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/providers/{provider}/preflight",
+          "path": "/v1/providers/claude/preflight",
+          "status": 200,
+          "ms": 156
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/preflight",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/providers/{provider}/preflight",
+          "path": "/v1/providers/claude/preflight",
+          "status": 200,
+          "ms": 406
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/sign-out",
+      "outcome": "skipped",
+      "why": "as logout: the shared provider home's sign-in",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/trust",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/providers/{provider}/trust",
+          "path": "/v1/providers/claude/trust",
+          "status": 422,
+          "ms": 0,
+          "note": "into this run's own Claude config",
+          "code": "not_stored",
+          "message": "couldn't record claude's trust for <user>\\AppData\\Local\\Temp\\brindle-mvp-eh9q9vpg\\repo"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 422 not_stored: couldn't record claude's trust for <user>\\AppData\\Local\\Temp\\brindle-mvp-eh9q9vpg\\repo",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/providers/{provider}/use-mine",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/providers/{provider}/use-mine",
+          "path": "/v1/providers/codex/use-mine",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "C:\\sweep\\codex.exe isn't an install of Codex brindle finds"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: C:\\sweep\\codex.exe isn't an install of Codex brindle finds",
+      "app_calls": true
+    },
+    {
+      "method": "WS",
+      "route": "/v1/pty_view",
+      "calls": [
+        {
+          "method": "WS",
+          "route": "/v1/pty_view",
+          "path": "/v1/pty_view",
+          "frames": 2,
+          "status": 101,
+          "first": "{\"crop\":{\"cols\":0,\"left\":0,\"width\":null}}",
+          "ms": 1281
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/recovery/prioritize",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/recovery/prioritize",
+          "path": "/v1/recovery/prioritize",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/recovery/viewed",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/recovery/viewed",
+          "path": "/v1/recovery/viewed",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/repos",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/repos",
+          "path": "/v1/repos",
+          "status": 200,
+          "ms": 15
+        },
+        {
+          "method": "GET",
+          "route": "/v1/repos",
+          "path": "/v1/repos",
+          "status": 200,
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/repos/clone",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/repos/clone",
+          "path": "/v1/repos/clone",
+          "status": 202,
+          "ms": 32,
+          "job": {
+            "id": "85c881d7fedeb11e",
+            "state": "done",
+            "kind": "repo.clone"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/repos/git-identity",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/repos/git-identity",
+          "path": "/v1/repos/git-identity",
+          "status": 200,
+          "ms": 687
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/repos/open",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/repos/open",
+          "path": "/v1/repos/open",
+          "status": 200,
+          "ms": 453
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/review-policies",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/review-policies",
+          "path": "/v1/review-policies",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/review-policies",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/review-policies",
+          "path": "/v1/review-policies",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid",
+          "message": "version is the number last read"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: version is the number last read",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/review-policies/draft-impact",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/review-policies/draft-impact",
+          "path": "/v1/review-policies/draft-impact",
+          "status": 400,
+          "ms": 16,
+          "code": "invalid",
+          "message": "org_id is the organization the rules were read for"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid: org_id is the organization the rules were read for",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/routing",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/routing",
+          "path": "/v1/routing",
+          "status": 200,
+          "ms": 313
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/routing",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/routing",
+          "path": "/v1/routing",
+          "status": 200,
+          "ms": 63
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/routing/goal",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/routing/goal",
+          "path": "/v1/routing/goal",
+          "status": 200,
+          "ms": 1718
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/routing/goal",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/routing/goal",
+          "path": "/v1/routing/goal",
+          "status": 200,
+          "ms": 1765
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/rules",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/rules",
+          "path": "/v1/rules",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions",
+          "path": "/v1/sessions",
+          "status": 200,
+          "ms": 47
+        },
+        {
+          "method": "GET",
+          "route": "/v1/sessions",
+          "path": "/v1/sessions",
+          "status": 200,
+          "ms": 31
+        },
+        {
+          "method": "GET",
+          "route": "/v1/sessions",
+          "path": "/v1/sessions",
+          "status": 200,
+          "ms": 47,
+          "note": "after the restart"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions",
+          "path": "/v1/sessions",
+          "status": 200,
+          "ms": 484
+        },
+        {
+          "method": "POST",
+          "route": "/v1/sessions",
+          "path": "/v1/sessions",
+          "status": 200,
+          "ms": 765,
+          "note": "a scratch session"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/attached",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/attached",
+          "path": "/v1/sessions/attached",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{id:path}/visual-input",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{id:path}/visual-input",
+          "path": "/v1/sessions/317d9f37/visual-input",
+          "status": 200,
+          "ms": 15
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": false
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{id:path}/visual-offer",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{id:path}/visual-offer",
+          "path": "/v1/sessions/317d9f37/visual-offer",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{id:path}/visual-offer",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{id:path}/visual-offer",
+          "path": "/v1/sessions/317d9f37/visual-offer",
+          "status": 409,
+          "ms": 16,
+          "code": "stale",
+          "message": "this offer is no longer open"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 409 stale: this offer is no longer open",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{id:path}/visuals",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{id:path}/visuals",
+          "path": "/v1/sessions/317d9f37/visuals",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/diff",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/diff",
+          "path": "/v1/sessions/317d9f37/diff",
+          "status": 200,
+          "ms": 390
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/sessions/{root:path}/file",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/sessions/{root:path}/file",
+          "path": "/v1/sessions/317d9f37/file",
+          "status": 500,
+          "ms": 219,
+          "note": "after 317d9f37 went idle",
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_actions.py:1070 in delete_session_file",
+                "brindle/daemon/routes_actions.py:1049 in _edit_session",
+                "brindle/daemon/routes_actions.py:948 in commit_edit",
+                "brindle/daemon/routes_actions.py:868 in read_edit_target",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/file",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/file",
+          "path": "/v1/sessions/317d9f37/file",
+          "status": 500,
+          "ms": 16,
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_read.py:135 in handler",
+                "brindle/daemon/routes_read.py:539 in session_file",
+                "brindle/daemon/routes_actions.py:868 in read_edit_target",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        },
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/file",
+          "path": "/v1/sessions/317d9f37/file",
+          "status": 500,
+          "ms": 0,
+          "note": "the file just written",
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_read.py:135 in handler",
+                "brindle/daemon/routes_read.py:539 in session_file",
+                "brindle/daemon/routes_actions.py:868 in read_edit_target",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/sessions/{root:path}/file",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/sessions/{root:path}/file",
+          "path": "/v1/sessions/317d9f37/file",
+          "status": 500,
+          "ms": 172,
+          "note": "after 317d9f37 went idle",
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_actions.py:121 in _call",
+                "brindle/daemon/routes_actions.py:1065 in put_session_file",
+                "brindle/daemon/routes_actions.py:1049 in _edit_session",
+                "brindle/daemon/routes_actions.py:938 in commit_edit",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root:path}/pr",
+      "outcome": "skipped",
+      "why": "pushes and opens a GitHub PR (GitHub posting)",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/pr/draft",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/pr/draft",
+          "path": "/v1/sessions/317d9f37/pr/draft",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root:path}/pr/push",
+      "outcome": "skipped",
+      "why": "pushes to a session's GitHub PR (GitHub posting)",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/pr/readiness",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/pr/readiness",
+          "path": "/v1/sessions/317d9f37/pr/readiness",
+          "status": 200,
+          "ms": 172
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/tree",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/tree",
+          "path": "/v1/sessions/317d9f37/tree",
+          "status": 200,
+          "ms": 63
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/sessions/{root:path}/view",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/sessions/{root:path}/view",
+          "path": "/v1/sessions/317d9f37/view",
+          "status": 200,
+          "ms": 78
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/close",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/close",
+          "path": "/v1/sessions/317d9f37/close",
+          "status": 200,
+          "ms": 3516
+        },
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/close",
+          "path": "/v1/sessions/432b268d/close",
+          "status": 200,
+          "ms": 6062,
+          "note": "the handed-over one"
+        },
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/close",
+          "path": "/v1/sessions/d64b085f/close",
+          "status": 200,
+          "ms": 2828,
+          "note": "the scratch session"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/continue",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/continue",
+          "path": "/v1/sessions/317d9f37/continue",
+          "status": 404,
+          "ms": 375,
+          "code": "not_found",
+          "message": "no paused sessions here. Run `brindle` to start a fresh one."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no paused sessions here. Run `brindle` to start a fresh one.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/handover",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/handover",
+          "path": "/v1/sessions/317d9f37/handover",
+          "status": 200,
+          "ms": 7562
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/pause",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/pause",
+          "path": "/v1/sessions/317d9f37/pause",
+          "status": 200,
+          "ms": 3907
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/provider-switch",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/provider-switch",
+          "path": "/v1/sessions/317d9f37/provider-switch",
+          "status": 404,
+          "ms": 32,
+          "code": "not_found",
+          "message": "no such provider switch offer for this session"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such provider switch offer for this session",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/rename",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/rename",
+          "path": "/v1/sessions/317d9f37/rename",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/sessions/{root}/transfer",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/transfer",
+          "path": "/v1/sessions/317d9f37/transfer",
+          "status": 400,
+          "ms": 15,
+          "note": "a real repo's session: refused at once (the scratch phase transfers a scratch one)",
+          "code": "invalid",
+          "message": "This isn't a scratch session; the work is already in a real repository."
+        },
+        {
+          "method": "POST",
+          "route": "/v1/sessions/{root}/transfer",
+          "path": "/v1/sessions/d64b085f/transfer",
+          "status": 202,
+          "ms": 594,
+          "note": "the scratch session, into the sweep's repo",
+          "job": {
+            "id": "9c08bdb6f516b1d4",
+            "state": "done",
+            "kind": "session.transfer"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/setup/codex-hook",
+      "outcome": "skipped",
+      "why": "writes the VM user's own ~/.codex hooks",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/share-links/design",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/share-links/design",
+          "path": "/v1/share-links/design",
+          "status": 400,
+          "ms": 0,
+          "code": "invalid_link",
+          "message": "that isn't a brindle plan link"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 400 invalid_link: that isn't a brindle plan link",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/shared-designs/{doc_id}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/shared-designs/{doc_id}",
+          "path": "/v1/shared-designs/sweep-none",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/access-requests",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/access-requests",
+          "path": "/v1/shared-designs/sweep-none/access-requests",
+          "status": 402,
+          "ms": 31,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/access-requests/{sub}/decline",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/access-requests/{sub}/decline",
+          "path": "/v1/shared-designs/sweep-none/access-requests/sweep-none/decline",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/access-requests/{sub}/grant",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/access-requests/{sub}/grant",
+          "path": "/v1/shared-designs/sweep-none/access-requests/sweep-none/grant",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/answers",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/answers",
+          "path": "/v1/shared-designs/sweep-none/answers",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/answers/{answer}",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/answers/{answer}",
+          "path": "/v1/shared-designs/sweep-none/answers/sweep-none",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/comments",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/comments",
+          "path": "/v1/shared-designs/sweep-none/comments",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/shared-designs/{doc_id}/history",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/shared-designs/{doc_id}/history",
+          "path": "/v1/shared-designs/sweep-none/history",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/receipts",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/receipts",
+          "path": "/v1/shared-designs/sweep-none/receipts",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/restore",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/restore",
+          "path": "/v1/shared-designs/sweep-none/restore",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/shared-designs/{doc_id}/revisions/{n:int}/changes",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/shared-designs/{doc_id}/revisions/{n:int}/changes",
+          "path": "/v1/shared-designs/sweep-none/revisions/1/changes",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/sign-offs",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/sign-offs",
+          "path": "/v1/shared-designs/sweep-none/sign-offs",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/suggestions",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/suggestions",
+          "path": "/v1/shared-designs/sweep-none/suggestions",
+          "status": 402,
+          "ms": 15,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/threads/{tid:int}",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/threads/{tid:int}",
+          "path": "/v1/shared-designs/sweep-none/threads/1",
+          "status": 402,
+          "ms": 0,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/shared-designs/{doc_id}/votes",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/shared-designs/{doc_id}/votes",
+          "path": "/v1/shared-designs/sweep-none/votes",
+          "status": 402,
+          "ms": 16,
+          "code": "not_entitled",
+          "message": "You're not logged in to brindle. Sign in to use the Library."
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 402 not_entitled: You're not logged in to brindle. Sign in to use the Library.",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/snapshot",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/snapshot",
+          "path": "/v1/snapshot",
+          "status": 200,
+          "ms": 31
+        },
+        {
+          "method": "GET",
+          "route": "/v1/snapshot",
+          "path": "/v1/snapshot",
+          "status": 200,
+          "ms": 297
+        },
+        {
+          "method": "GET",
+          "route": "/v1/snapshot",
+          "path": "/v1/snapshot",
+          "status": 200,
+          "ms": 47,
+          "note": "after the restart"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/storage",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/storage",
+          "path": "/v1/storage",
+          "status": 200,
+          "ms": 32
+        },
+        {
+          "method": "GET",
+          "route": "/v1/storage",
+          "path": "/v1/storage",
+          "status": 200,
+          "ms": 16,
+          "note": "after the worktree's removal"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/storage/clean",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/storage/clean",
+          "path": "/v1/storage/clean",
+          "status": 200,
+          "ms": 141
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/terminals/shell",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/terminals/shell",
+          "path": "/v1/terminals/shell",
+          "status": 200,
+          "ms": 296
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/terminals/{id}",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/terminals/{id}",
+          "path": "/v1/terminals/t-bfb8bbc1d46a3096",
+          "status": 200,
+          "ms": 141,
+          "note": "the key prompt's"
+        },
+        {
+          "method": "DELETE",
+          "route": "/v1/terminals/{id}",
+          "path": "/v1/terminals/t-34e4294c501b8f95",
+          "status": 200,
+          "ms": 297
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/terminals/{id}/input",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/terminals/{id}/input",
+          "path": "/v1/terminals/t-bfb8bbc1d46a3096/input",
+          "status": 200,
+          "ms": 47,
+          "note": "the key prompt's"
+        },
+        {
+          "method": "POST",
+          "route": "/v1/terminals/{id}/input",
+          "path": "/v1/terminals/t-34e4294c501b8f95/input",
+          "status": 404,
+          "ms": 266,
+          "code": "not_found",
+          "message": "no running terminal t-34e4294c501b8f95"
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/usage",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/usage",
+          "path": "/v1/usage",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/user-settings",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/user-settings",
+          "path": "/v1/user-settings",
+          "status": 200,
+          "ms": 31
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "PATCH",
+      "route": "/v1/user-settings",
+      "calls": [
+        {
+          "method": "PATCH",
+          "route": "/v1/user-settings",
+          "path": "/v1/user-settings",
+          "status": 200,
+          "ms": 16
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/visuals/{id}/answer",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/visuals/{id}/answer",
+          "path": "/v1/visuals/sweep-none/answer",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/visuals/{id}/dismiss",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/visuals/{id}/dismiss",
+          "path": "/v1/visuals/sweep-none/dismiss",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "DELETE",
+      "route": "/v1/visuals/{id}/keep",
+      "calls": [
+        {
+          "method": "DELETE",
+          "route": "/v1/visuals/{id}/keep",
+          "path": "/v1/visuals/sweep-none/keep",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/visuals/{id}/keep",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/visuals/{id}/keep",
+          "path": "/v1/visuals/sweep-none/keep",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "WS",
+      "route": "/v1/visuals/{id}/live",
+      "calls": [
+        {
+          "method": "WS",
+          "route": "/v1/visuals/{id}/live",
+          "path": "/v1/visuals/sweep-none/live",
+          "frames": 0,
+          "status": 101,
+          "closed": "4404",
+          "ms": 0
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/visuals/{id}/r/{n}",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/visuals/{id}/r/{n}",
+          "path": "/v1/visuals/sweep-none/r/1",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": false
+    },
+    {
+      "method": "POST",
+      "route": "/v1/visuals/{id}/read",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/visuals/{id}/read",
+          "path": "/v1/visuals/sweep-none/read",
+          "status": 404,
+          "ms": 0,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/visuals/{id}/snapshot",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/visuals/{id}/snapshot",
+          "path": "/v1/visuals/sweep-none/snapshot",
+          "status": 404,
+          "ms": 31,
+          "code": "not_found",
+          "message": "no such visual"
+        }
+      ],
+      "outcome": "refused",
+      "why": "not exercised: 404 not_found: no such visual",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/workspaces/{id:path}/diff",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/workspaces/{id:path}/diff",
+          "path": "/v1/workspaces/repo/sweep-add-line/diff",
+          "status": 200,
+          "ms": 328
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "GET",
+      "route": "/v1/workspaces/{id:path}/file",
+      "calls": [
+        {
+          "method": "GET",
+          "route": "/v1/workspaces/{id:path}/file",
+          "path": "/v1/workspaces/repo/sweep-add-line/file",
+          "status": 500,
+          "ms": 16,
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_read.py:135 in handler",
+                "brindle/daemon/routes_read.py:491 in workspace_file",
+                "brindle/daemon/routes_actions.py:868 in read_edit_target",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "PUT",
+      "route": "/v1/workspaces/{id:path}/file",
+      "calls": [
+        {
+          "method": "PUT",
+          "route": "/v1/workspaces/{id:path}/file",
+          "path": "/v1/workspaces/repo/sweep-add-line/file",
+          "status": 500,
+          "ms": 47,
+          "note": "no agent busy there",
+          "code": "internal",
+          "message": "unexpected error",
+          "tracebacks": [
+            {
+              "frames": [
+                "brindle/daemon/routes_actions.py:121 in _call",
+                "brindle/daemon/routes_actions.py:1021 in edit_file",
+                "brindle/daemon/routes_actions.py:948 in commit_edit",
+                "brindle/daemon/routes_actions.py:868 in read_edit_target",
+                "brindle/daemon/routes_actions.py:829 in _edit_dir"
+              ],
+              "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+            }
+          ]
+        }
+      ],
+      "outcome": "fail",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/workspaces/{id:path}/merge",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/workspaces/{id:path}/merge",
+          "path": "/v1/workspaces/repo/sweep-add-line/merge",
+          "status": 202,
+          "ms": 47,
+          "job": {
+            "id": "3b0a375258fc82fa",
+            "state": "done",
+            "kind": "merge"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/workspaces/{id:path}/pr",
+      "outcome": "skipped",
+      "why": "opens a GitHub PR (GitHub posting)",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/workspaces/{id:path}/remove",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/workspaces/{id:path}/remove",
+          "path": "/v1/workspaces/repo/sweep-add-line/remove",
+          "status": 200,
+          "ms": 16140
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/workspaces/{id:path}/review",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/workspaces/{id:path}/review",
+          "path": "/v1/workspaces/repo/sweep-add-line/review",
+          "status": 200,
+          "ms": 391
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    },
+    {
+      "method": "POST",
+      "route": "/v1/workspaces/{id:path}/sync",
+      "calls": [
+        {
+          "method": "POST",
+          "route": "/v1/workspaces/{id:path}/sync",
+          "path": "/v1/workspaces/repo/sweep-add-line/sync",
+          "status": 202,
+          "ms": 47,
+          "job": {
+            "id": "47eda21e279e8af7",
+            "state": "done",
+            "kind": "sync"
+          }
+        }
+      ],
+      "outcome": "ok",
+      "app_calls": true
+    }
+  ],
+  "daemon_log_tracebacks": [
+    {
+      "frames": [
+        "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/asyncio/threads.py:25 in to_thread",
+        "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/concurrent/futures/thread.py:59 in run",
+        "brindle/daemon/routes_actions.py:121 in _call",
+        "brindle/daemon/routes_actions.py:681 in attach_agent",
+        "brindle/attachments.py:219 in attach"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_read.py:135 in handler",
+        "brindle/daemon/routes_read.py:539 in session_file",
+        "brindle/daemon/routes_actions.py:868 in read_edit_target",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_actions.py:121 in _call",
+        "brindle/daemon/routes_actions.py:1065 in put_session_file",
+        "brindle/daemon/routes_actions.py:1049 in _edit_session",
+        "brindle/daemon/routes_actions.py:938 in commit_edit",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_read.py:135 in handler",
+        "brindle/daemon/routes_read.py:539 in session_file",
+        "brindle/daemon/routes_actions.py:868 in read_edit_target",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_actions.py:1070 in delete_session_file",
+        "brindle/daemon/routes_actions.py:1049 in _edit_session",
+        "brindle/daemon/routes_actions.py:948 in commit_edit",
+        "brindle/daemon/routes_actions.py:868 in read_edit_target",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_read.py:135 in handler",
+        "brindle/daemon/routes_read.py:491 in workspace_file",
+        "brindle/daemon/routes_actions.py:868 in read_edit_target",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/daemon/routes_actions.py:121 in _call",
+        "brindle/daemon/routes_actions.py:1021 in edit_file",
+        "brindle/daemon/routes_actions.py:948 in commit_edit",
+        "brindle/daemon/routes_actions.py:868 in read_edit_target",
+        "brindle/daemon/routes_actions.py:829 in _edit_dir"
+      ],
+      "exception": "AttributeError: module 'os' has no attribute 'O_DIRECTORY'"
+    },
+    {
+      "frames": [
+        "brindle/git.py:95 in run_env",
+        "brindle/spawn.py:783 in read",
+        "brindle/spawn.py:797 in _run_read",
+        "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/subprocess.py:1026 in __init__",
+        "C:/Users/<user>/AppData/Roaming/uv/python/cpython-3.12-windows-x86_64-none/Lib/subprocess.py:1538 in _execute_child"
+      ],
+      "exception": "NotADirectoryError: [WinError 267] The directory name is invalid"
+    },
+    {
+      "frames": [
+        "brindle/autopilot.py:701 in archive_extras",
+        "brindle/git.py:79 in run",
+        "brindle/git.py:103 in run_env"
+      ],
+      "exception": "brindle.git.GitError: git rev-parse --verify --quiet refs/heads/main: [WinError 267] The directory name is invalid"
+    }
+  ],
+  "daemon_log_tail": "Traceback (most recent call last):\n  File \"C:\\bw\\37b41968\\src\\brindle\\git.py\", line 95, in run_env\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\bw\\37b41968\\src\\brindle\\spawn.py\", line 783, in read\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\bw\\37b41968\\src\\brindle\\spawn.py\", line 797, in _run_read\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\Lib\\subprocess.py\", line 1026, in __init__\n  File \"<user>\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\Lib\\subprocess.py\", line 1538, in _execute_child\n                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nNotADirectoryError: [WinError 267] The directory name is invalid\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"C:\\bw\\37b41968\\src\\brindle\\autopilot.py\", line 701, in archive_extras\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\bw\\37b41968\\src\\brindle\\git.py\", line 79, in run\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\bw\\37b41968\\src\\brindle\\git.py\", line 103, in run_env\nbrindle.git.GitError: git rev-parse --verify --quiet refs/heads/main: [WinError 267] The directory name is invalid\nbrindle: snapshot read waited 0.00s, rendered in 0.03s",
+  "summary": {
+    "ok": 129,
+    "refused": 140,
+    "fail": 7,
+    "skipped": 18,
+    "not_called": 0,
+    "app_routes": 264,
+    "app_routes_not_called": [],
+    "app_routes_not_exercised": [
+      "POST /v1/agents/{id}/chat/queue/{message_id}/send-now",
+      "POST /v1/agents/{id}/chat/send",
+      "GET /v1/analysis-docs",
+      "DELETE /v1/analysis-docs/destination",
+      "GET /v1/analysis-docs/destination",
+      "PUT /v1/analysis-docs/destination",
+      "GET /v1/analysis-docs/export-config",
+      "GET /v1/analysis-docs/map",
+      "GET /v1/analysis-docs/policy",
+      "GET /v1/analysis-docs/scopes",
+      "GET /v1/analysis-docs/switches",
+      "PUT /v1/analysis-docs/switches",
+      "GET /v1/analysis-docs/topics",
+      "DELETE /v1/analysis-docs/{id}",
+      "GET /v1/analysis-docs/{id}",
+      "POST /v1/analysis-docs/{id}/export",
+      "PUT /v1/analysis-docs/{id}/folder",
+      "DELETE /v1/analysis-docs/{id}/share",
+      "POST /v1/analysis-docs/{id}/share",
+      "GET /v1/cost",
+      "POST /v1/goal/plan-offer",
+      "POST /v1/handovers/{id}",
+      "POST /v1/inbox/read",
+      "POST /v1/inbox/{id}/{action}",
+      "GET /v1/integrations/trackers",
+      "PUT /v1/integrations/trackers/settings",
+      "DELETE /v1/integrations/trackers/{tracker}",
+      "POST /v1/integrations/trackers/{tracker}/test",
+      "GET /v1/kb/docs/{id}",
+      "GET /v1/kept-visuals/{id}",
+      "GET /v1/library/designs/{id}/access",
+      "GET /v1/library/designs/{id}/people",
+      "POST /v1/library/designs/{id}/people",
+      "DELETE /v1/library/designs/{id}/people/{sub}",
+      "PUT /v1/library/designs/{id}/people/{sub}",
+      "PUT /v1/library/designs/{id}/people/{sub}/sign-off",
+      "GET /v1/library/designs/{id}/plan",
+      "DELETE /v1/library/designs/{id}/reviewers/{sub}",
+      "PUT /v1/library/designs/{id}/reviewers/{sub}",
+      "DELETE /v1/library/designs/{id}/scopes/{kind}/{scope}",
+      "DELETE /v1/library/designs/{id}/share-link",
+      "POST /v1/library/designs/{id}/share-link",
+      "PUT /v1/library/designs/{id}/share-link",
+      "GET /v1/library/designs/{id}/work-items",
+      "POST /v1/library/designs/{id}/work-items",
+      "POST /v1/library/designs/{id}/work-items/links",
+      "DELETE /v1/library/designs/{id}/work-items/links/{link_id}",
+      "GET /v1/library/folders",
+      "POST /v1/library/folders",
+      "GET /v1/library/people",
+      "GET /v1/library/work-items",
+      "GET /v1/org-permissions",
+      "PUT /v1/org-permissions/policy",
+      "PUT /v1/org-permissions/role-assignment",
+      "GET /v1/org-settings",
+      "PUT /v1/org-settings",
+      "POST /v1/permissions/asks/decide",
+      "GET /v1/plans/{id}",
+      "DELETE /v1/plans/{id}/access",
+      "GET /v1/plans/{id}/access",
+      "POST /v1/plans/{id}/answers",
+      "POST /v1/plans/{id}/answers/{answer}",
+      "POST /v1/plans/{id}/approval/withdraw",
+      "POST /v1/plans/{id}/cancel",
+      "POST /v1/plans/{id}/comments",
+      "POST /v1/plans/{id}/confirm",
+      "POST /v1/plans/{id}/decide",
+      "POST /v1/plans/{id}/edit",
+      "GET /v1/plans/{id}/history",
+      "GET /v1/plans/{id}/invites",
+      "POST /v1/plans/{id}/invites/receipts",
+      "DELETE /v1/plans/{id}/invites/{sub}",
+      "GET /v1/plans/{id}/people",
+      "POST /v1/plans/{id}/people",
+      "DELETE /v1/plans/{id}/people/{sub}",
+      "PUT /v1/plans/{id}/people/{sub}",
+      "PUT /v1/plans/{id}/people/{sub}/sign-off",
+      "POST /v1/plans/{id}/policy-ask",
+      "POST /v1/plans/{id}/policy-override",
+      "POST /v1/plans/{id}/policy-preview",
+      "POST /v1/plans/{id}/restore",
+      "POST /v1/plans/{id}/reviewers",
+      "DELETE /v1/plans/{id}/reviewers/{sub}",
+      "PUT /v1/plans/{id}/reviewers/{sub}",
+      "GET /v1/plans/{id}/revisions/{n}/changes",
+      "DELETE /v1/plans/{id}/scopes/{kind}/{scope}",
+      "POST /v1/plans/{id}/share",
+      "DELETE /v1/plans/{id}/share-link",
+      "POST /v1/plans/{id}/share-link",
+      "PUT /v1/plans/{id}/share-link",
+      "POST /v1/plans/{id}/sign-off",
+      "POST /v1/plans/{id}/stop-sharing",
+      "POST /v1/plans/{id}/suggestions",
+      "POST /v1/plans/{id}/sync",
+      "POST /v1/plans/{id}/threads/{tid:int}/accept",
+      "POST /v1/plans/{id}/threads/{tid:int}/reject",
+      "POST /v1/plans/{id}/threads/{tid:int}/resolve",
+      "POST /v1/providers/{provider}/use-mine",
+      "GET /v1/review-policies",
+      "PUT /v1/review-policies",
+      "POST /v1/review-policies/draft-impact",
+      "POST /v1/sessions/{id:path}/visual-offer",
+      "POST /v1/sessions/{root}/continue",
+      "POST /v1/share-links/design",
+      "GET /v1/shared-designs/{doc_id}",
+      "POST /v1/shared-designs/{doc_id}/access-requests",
+      "POST /v1/shared-designs/{doc_id}/answers",
+      "POST /v1/shared-designs/{doc_id}/comments",
+      "GET /v1/shared-designs/{doc_id}/history",
+      "POST /v1/shared-designs/{doc_id}/receipts",
+      "POST /v1/shared-designs/{doc_id}/restore",
+      "GET /v1/shared-designs/{doc_id}/revisions/{n:int}/changes",
+      "POST /v1/shared-designs/{doc_id}/sign-offs",
+      "POST /v1/shared-designs/{doc_id}/suggestions",
+      "POST /v1/shared-designs/{doc_id}/votes",
+      "POST /v1/visuals/{id}/answer",
+      "POST /v1/visuals/{id}/dismiss",
+      "DELETE /v1/visuals/{id}/keep",
+      "POST /v1/visuals/{id}/keep",
+      "POST /v1/visuals/{id}/read",
+      "POST /v1/visuals/{id}/snapshot"
+    ]
+  },
+  "app_paths_matching_no_route": [
+    "POST /v1/providers/X/preflight/X (app/src/api/client.ts)"
+  ]
+}

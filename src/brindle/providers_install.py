@@ -11,7 +11,6 @@ run when several are found, and which providers are turned off."""
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -25,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from brindle import provider_homes, spawn
+from brindle import filelock, pidctl, provider_homes, spawn
 
 PROVIDERS = ("claude", "codex", "opencode", "antigravity")
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
@@ -113,6 +112,8 @@ def probe_version(path: str) -> str | None:
             m = re.search(r"\d+\.\d+\.\d+[\w.+-]*", out.stdout + out.stderr)
             _VERSIONS[key] = m.group(0) if m else None
         except (OSError, subprocess.TimeoutExpired):
+            if pidctl.WINDOWS:     # not kept: a launch there needs the answer, which may come next time
+                return None
             _VERSIONS[key] = None
     return _VERSIONS[key]
 
@@ -186,7 +187,9 @@ def installation_paths() -> set[Path]:
             paths.add(Path(located))
         elif candidate != name:
             paths.add(Path(candidate))
-    if tmux_path := shutil.which("tmux"):
+    from brindle import doctor
+
+    if tmux_path := shutil.which(doctor.mux_bin()):
         paths.add(Path(tmux_path))
     return paths
 
@@ -380,7 +383,7 @@ def update_gate(provider: str, *, updating: bool = False):
     directory = _path().parent / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"provider-update-{provider}.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if updating else fcntl.LOCK_SH)
+        filelock.acquire(handle, shared=not updating, blocking=not updating)
         yield
 
 

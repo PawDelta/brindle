@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -824,6 +824,7 @@ def spawn(
     return agent
 
 
+@processes.after_response()     # the request whose context this thread copied is over, its deadline stopped
 def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None, watch_pane: bool,
                      background_setup: bool, launched: Callable[[], None] | None = None) -> None:
     """Launch ``agent``'s CLI after its start has answered, on this thread's
@@ -1234,11 +1235,16 @@ def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str]
     """Run ``argv`` for ``agent`` in a new window of ``ws``'s tmux session.
     ``m`` is the launch's managed-models settings (``managed``) when it has
     already read them; left out, they're read here (fail closed)."""
-    if agent.mode == "interactive":
-        argv = _pause_when_done(agent.id, argv)
-    from brindle import inbox
+    from brindle import inbox, pane_run, pidctl
 
-    argv = inbox.without_launcher_inbox(argv)
+    if agent.mode == "interactive" and agent.parent_id is None:
+        db.set_mark(agent.id, LAUNCHED_MARK, f"{time.time():.3f}")     # its start is to be seen after this
+    if pidctl.WINDOWS:     # neither /bin/sh nor env is there
+        argv = pane_run.argv(agent.id if agent.mode == "interactive" else None, argv)
+    else:
+        if agent.mode == "interactive":
+            argv = _pause_when_done(agent.id, argv)
+        argv = inbox.without_launcher_inbox(argv)
     # A launch that isn't the daemon's (a worker, started by its supervisor's
     # helper) can't add the login shell's proxy and certificate settings: the
     # pane asks the daemon for them itself, through a shim, before the CLI starts.
@@ -1664,6 +1670,8 @@ def _ensure_sidebar(db: DB, root_id: str, ws: Workspace, target_pane: str) -> No
     start a second one -- that would double the dashboard's 2s polling), or
     create it fresh if it's dead, stale (see _valid_sidebar), was dismissed
     (a launch or relaunch brings it back) or has never run."""
+    if not tmux.DIALECT.sidebar:
+        return
     with _sidebar_lock(root_id, timeout=SIDEBAR_LOCK_TIMEOUT):
         existing = db.get_sidebar_pane(root_id)
         if _valid_sidebar(existing, root_id) and not _drop_dead_sidebar(existing):
@@ -2276,7 +2284,7 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                                                   mode=agent.mode, plan_first=bool(agent.plan_first),
                                                   mcp_recovery=mcp_recovery, chrome_chosen=chrome_chosen,
                                                   resolved_model=model))
-    except providers.CodexSandboxRefused as e:
+    except (providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
         raise AgentError(str(e)) from e
     from brindle import wake
 
@@ -2298,7 +2306,9 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     if prompt or db.pending_count(agent.id):
         with _launch_step("launch_health_s"):
             _prepare_launch_health(db, agent, ws, profile, m, argv_task=bool(prompt and provider.name != "shell"),
-                                   submitted_prompt=argv[-1] if prompt and provider.name == "codex" else (prompt or ""))
+                                   submitted_prompt=argv[-1] if prompt and (provider.name == "codex"
+                                                                            or providers.task_files(argv))
+                                   else (prompt or ""))
     else:
         # Resuming a conversation without delivering a new task must not
         # classify the previous turn's error as a current launch failure.
@@ -2474,9 +2484,11 @@ def run_headless(db: DB, agent_id: str, resume: str | None = None, *,
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
             code = subprocess.call(provider.command(ctx), cwd=ws.path, stdin=subprocess.DEVNULL)
-        except (OSError, providers.CodexSandboxRefused) as e:
+        except (OSError, providers.ClaudeTooOld, providers.CodexSandboxRefused) as e:
             print(f"brindle: couldn't start {provider.name}: {e}", flush=True)
             code = 127
+        if code == 0:   # this turn's task, if too long for Windows' command line; a failed turn runs again
+            providers.forget_tasks(agent_id)
         session = session or new_session
         agent = db.get_agent(agent_id)
         if agent is None:
@@ -2565,9 +2577,10 @@ def finished_reporting(a: Agent) -> bool:
 
 
 def session_paused(db: DB, a: Agent) -> bool:
-    """Whether ``a``'s session is paused: it starts nothing until its resume."""
+    """Whether ``a``'s session is paused (or its chat failed at launch,
+    failed_at_launch): it starts nothing until its resume."""
     root = db.get_agent(root_of(db, a.id))
-    return root is not None and root.status == "paused"
+    return root is not None and (root.status == "paused" or failed_at_launch(db, root))
 
 
 def pause(db: DB, root_id: str, *, stop_procs: bool = True,
@@ -3104,6 +3117,8 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             try:
                 procs.stop([a.id], grace=2.0)   # before its window closes (see pause)
                 stopped = True
+            except procs.Unlisted:      # whose is whose is unknown: its window stays too
+                return
             except Exception:
                 stopped = False
             if a.tmux_window and same_server(a) and owns_pane(db, a):
@@ -3404,9 +3419,74 @@ def ended(db: DB, agent_id: str) -> None:
             break
         time.sleep(0.1)
         agent = db.get_agent(agent_id)
-    if agent is None or agent.status in ("paused", "done"):
+    if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
         return
     pause(db, agent_id)
+
+
+def ended_at_launch(db: DB, agent: Agent) -> bool:
+    """A session's chat whose CLI never came up on its last launch (LAUNCHED_MARK
+    with no CLI_STARTED_MARK since) is failed, with ``failed_why`` "launch:
+    <the last thing its pane said>", and not paused: a pause closes the pane,
+    and the session view could then say neither why nor show what it left.
+    Whatever it started (a resumed session's workers) is paused, each on its
+    own (pause_worker), so nothing runs on with no chat.
+
+    Returns True while the chat stays so (marked now, or by an earlier call:
+    the sweep and _ended then leave it, and its pane, alone); False for a
+    chat that had started, one whose launch isn't recorded (unknown: paused
+    as before), or a row that has moved on. The person's own pause or close
+    doesn't come here."""
+    if agent.mode != "interactive" or agent.parent_id is not None or agent.status in ("paused", "done"):
+        return False
+    if not _never_started(db, agent):
+        return False
+    if agent.status != "failed":
+        from brindle import launch_health
+
+        why = launch_health.last_error(agent) or "its CLI ended as it started"
+        db.claim_exited(agent.id, agent.status, "launch: " + why)
+    now = db.get_agent(agent.id)      # as it is now: this call's claim, an earlier one, or neither
+    if now is None or not failed_at_launch(db, now):
+        return False
+    for worker in tree(db, agent.id)[1:]:
+        if worker.status not in ("paused", "done") and worker.dismissed_at is None:
+            if finished_reporting(worker):      # as pause leaves one that had reported: not to be relaunched
+                _stop(db, worker)
+                db.set_status(worker.id, "done")
+            else:
+                pause_worker(db, worker)
+    return True
+
+
+def _never_started(db: DB, agent: Agent) -> bool:
+    """Whether ``agent``'s CLI never came up on its last launch: a launch is
+    recorded (LAUNCHED_MARK), and no CLI start (CLI_STARTED_MARK) since. A
+    launch not recorded is unknown: False. So is any CLI but Claude Code:
+    only its start hook runs in the CLI's own process, and another's start is
+    recorded by whoever launched it, some time after it came up, so a chat
+    closed before then would read as never started."""
+    if agent.provider != "claude":
+        return False
+
+    def at(mark: str) -> float | None:
+        try:
+            return float(db.mark(agent.id, mark) or "")
+        except ValueError:
+            return None
+
+    launched, started = at(LAUNCHED_MARK), at(CLI_STARTED_MARK)
+    return launched is not None and (started is None or started < launched)
+
+
+def failed_at_launch(db: DB, agent: Agent | None) -> bool:
+    """Whether ``agent`` is a session's chat that ended_at_launch marked failed
+    and that hasn't run since: like a paused session, it starts nothing (no
+    queued task, no fix round) until its relaunch, which records its status
+    anew. A chat failed for anything else (delivery, sign-in) doesn't match."""
+    return (agent is not None and agent.mode == "interactive" and agent.parent_id is None
+            and agent.status == "failed" and (agent.failed_why or "").startswith("launch: ")
+            and _never_started(db, agent))
 
 
 def attach_target(db: DB, ws: Workspace) -> str | None:
@@ -4730,17 +4810,12 @@ def _detach(args: list[str]) -> None:
     processes.detach(args)
 
 
-# A shell that starts the command after it in the background and exits, so the
-# command is nobody's child (see _detach_orphan).
-ORPHANED = ["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 &', "sh"]
-
-
 def _detach_orphan(args: list[str]) -> None:
     """Start a brindle helper that outlives this process and its agent: a
-    shell starts it in the background and exits, so it is nobody's child.
+    process starts it in the background and exits, so it is nobody's child.
     Stopping an agent stops every process descended from its MCP server
     (brindle.procs), a helper ``_detach`` started there included."""
-    processes.detach([*ORPHANED, *args]).wait()
+    processes.orphan(args)
 
 
 def wait_for_result(db: DB, agent_id: str, timeout: float, poll: float = 2.0) -> str:
@@ -5023,6 +5098,11 @@ def kill(db: DB, agent_id: str) -> None:
 
 def forget_files(agent: Agent) -> None:
     """Files brindle keeps outside the DB for a removed agent."""
+    from brindle.config import brindle_home
+
+    with suppress(OSError):      # Claude Code's system prompt on Windows (providers._system_prompt_file)
+        (brindle_home() / "system-prompts" / f"{agent.id}.md").unlink()
+    providers.forget_tasks(agent.id)     # a task too long for Windows' command line
     if agent.provider == "opencode":
         from brindle import opencode
 
@@ -5052,6 +5132,9 @@ def close(db: DB, agent_id: str, panes: dict[str, bool] | None = None) -> Agent:
         plans.close_with_session(db, agent.id, dismissed_at=time.time())
     else:
         db.update_agent(agent.id, dismissed_at=time.time())
+    closed = db.get_agent(agent.id)
+    if closed is not None and closed.status == "done":     # a paused one may still be continued
+        providers.forget_tasks(agent.id)    # a task too long for Windows' command line
     bus.publish_agent(db, "agent.closed", agent.id)
     return agent
 
@@ -5773,7 +5856,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         pending = claim.with_suffix("." + request_id)
         pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
         pending.replace(claim)
-        _detach([*ORPHANED, *argv, "--request-id", request_id])
+        _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
 
 
@@ -6415,19 +6498,31 @@ def pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     a one-time ``additionalContext`` nudge toward the code map on a broad search.
     The nudge never changes or delays the decision."""
     out = _pre_tool_decision(db, agent, payload)
-    if payload.get("tool_name") != "Bash" or (out or {}).get("hookSpecificOutput", {}).get(
-            "permissionDecision") == "deny":
+    command = _shell_command(payload)
+    if command is None or (out or {}).get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
         return out
     from brindle import codemap
 
-    note = codemap.search_nudge(db, agent, db.get_workspace(agent.workspace_id),
-                                str((payload.get("tool_input") or {}).get("command", "")),
+    note = codemap.search_nudge(db, agent, db.get_workspace(agent.workspace_id), command,
                                 payload.get("cwd") or None)
     if note is None:
         return out
     out = out or {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
     out["hookSpecificOutput"]["additionalContext"] = note
     return out
+
+
+def _shell_command(payload: dict) -> str | None:
+    """The shell text a Claude Code call runs: a Bash call's own, or what does
+    the same as a PowerShell call's (brindle.powershell). None for any other
+    tool, and for PowerShell brindle can't read: no allow rule covers that."""
+    tool, command = payload.get("tool_name"), str((payload.get("tool_input") or {}).get("command", ""))
+    if tool != "PowerShell":
+        return command if tool == "Bash" else None
+    from brindle import powershell
+
+    reading = powershell.read(command)
+    return reading.mapped if reading else None
 
 
 def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
@@ -6476,9 +6571,9 @@ def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     allowed = ruled is not None and ruled["hookSpecificOutput"]["permissionDecision"] == "allow"
     if ruled is not None and not allowed:
         return ruled
-    if tool != "Bash":
+    command = _shell_command(payload)
+    if command is None:
         return ruled
-    command = str((payload.get("tool_input") or {}).get("command", ""))
     from brindle import codemap
 
     codemap.record_query(db, agent, ws, command)
@@ -6491,7 +6586,7 @@ def _pre_tool_decision(db: DB, agent: Agent, payload: dict) -> dict | None:
     from brindle.native.permissions import Permissions, uncovered_part
 
     specs = [spec for name, spec in Permissions(profile.permission_mode, profile.allowed_tools).rules
-             if name == "Bash"]
+             if name in ("Bash", tool)]
     if not specs:
         return None
     if not any(spec in (None, "", "*") for spec in specs):
@@ -7329,6 +7424,7 @@ ABSORBED_MARK = "absorbed-prompts"   # {"path": transcript, "offset": bytes of i
 # When a session's chat CLI last came up (its start hook ran), epoch seconds: a new
 # session's "ready detail" line (service.sessions.note_ready) reads it from another process.
 CLI_STARTED_MARK = "cli-started-at"
+LAUNCHED_MARK = "launched-at"       # when a session's chat was last launched (_open_window)
 _ABSORBED_READ_MAX = 32 << 20        # more unread transcript than this at once is skipped, not read
 
 
@@ -8004,7 +8100,13 @@ def unreported_note_expired(agent: Agent) -> bool:
 
 def command_running(db: DB, agent: Agent) -> bool:
     """Whether a command the agent started (possibly in the background) is
-    still running under it. Never raises: when unsure, it says no."""
+    still running under it. Never raises: when unsure, it says no, as always
+    on Windows, where a command can't be told from what brings it up (a
+    console's host, Git's bash)."""
+    from brindle import pidctl
+
+    if pidctl.WINDOWS:
+        return False
     try:
         from brindle import procs
 

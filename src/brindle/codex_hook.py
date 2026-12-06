@@ -56,7 +56,6 @@ import json
 import os
 import queue
 import shlex
-import signal
 import stat
 import subprocess
 import tempfile
@@ -66,7 +65,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import pidctl, spawn
 
 EVENT = "codex-permission-request"
 # Seconds Codex gives the hook: room for the default permission_hold_seconds
@@ -926,7 +925,7 @@ class _AppServer:
         pid = getattr(self.proc, "pid", None)
         if pid:
             try:
-                os.killpg(pid, signal.SIGKILL)
+                pidctl.kill_tree(pid)
             except OSError:
                 pass
         try:

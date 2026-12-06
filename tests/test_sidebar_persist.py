@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, sidebar_follow, tmux, workspaces
+from brindle import agents, filelock, sidebar_follow, tmux, workspaces
 from brindle.db import Agent, Workspace
 from brindle.sidebar_follow import sidebar_here
 
@@ -118,11 +118,11 @@ def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, 
         clock = iter((0.0, agents.SIDEBAR_LOCK_TIMEOUT))
         patch.setattr(sidebar_follow, "time", SimpleNamespace(monotonic=lambda: next(clock)))
 
-        def contended(fd, operation):
-            assert operation == sidebar_follow.fcntl.LOCK_EX | sidebar_follow.fcntl.LOCK_NB
+        def contended(file, shared=False, blocking=True):
+            assert not blocking
             raise BlockingIOError("sidebar lock held")
 
-        patch.setattr(sidebar_follow.fcntl, "flock", contended)
+        patch.setattr(filelock, "acquire", contended)
         with pytest.raises(BlockingIOError):
             agents._ensure_sidebar(db, "root1", ws, win_a)
         assert list(clock) == []

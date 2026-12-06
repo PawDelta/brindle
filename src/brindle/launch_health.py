@@ -392,10 +392,10 @@ def before_delivery(db, agent, text: str | None = None) -> str:
         # the previous tmux server. Refresh that metadata along with the pane.
         published = db.get_agent(agent.id)
         baseline = capture(replace(published, tmux_window=row["pane"])) if published else ""
-    elif os.environ.get("BRINDLE_AGENT_ID") == agent.id and os.environ.get("TMUX_PANE"):
+    elif os.environ.get("BRINDLE_AGENT_ID") == agent.id and (pane := tmux.DIALECT.own_pane()):
         # The runner is already inside the new pane, but its launcher has not
         # published that pane yet. Never capture the old resumed pane.
-        baseline = capture(replace(agent, tmux_window=os.environ["TMUX_PANE"], tmux_server=tmux.current_server()))
+        baseline = capture(replace(agent, tmux_window=pane, tmux_server=tmux.current_server()))
     else:
         baseline = ""
     db.conn.execute("UPDATE launch_health SET baseline=? WHERE agent_id=? AND token=? AND delivered_at IS NULL",

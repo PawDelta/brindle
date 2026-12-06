@@ -66,7 +66,7 @@ from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from brindle import git, spawn
+from brindle import git, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import DB, Workspace
@@ -401,7 +401,7 @@ def _compute_command(ws: Workspace, cmd: str, scope: CheckScope, diff: tuple[str
             return _by_coverage(ws, cmd, scope, changed, max_tests, diff if worker_coverage else None)
         except coverage_map.Stale as why:
             if not worker_coverage:
-                return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {cmd}"
+                return _printing(FULL_NOTE.format(why=why)) + cmd
     return _by_inference(ws, cmd, base, changed, max_files, coverage_fallback=worker_coverage)
 
 
@@ -411,8 +411,8 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
     filtered = coverage_fallback and _filters(cmd)
 
     def unscoped(why: str) -> str:
-        full = f"exec {cmd}" if coverage_fallback else cmd
-        return f"printf '%s\\n' {shlex.quote(FULL_NOTE.format(why=why))}; {full}"
+        full = f"exec {cmd}" if coverage_fallback and not pidctl.WINDOWS else cmd     # cmd.exe has no exec
+        return _printing(FULL_NOTE.format(why=why)) + full
 
     try:
         tests = pytest_targets(ws, base, changed)
@@ -426,15 +426,15 @@ def _by_inference(ws: Workspace, cmd: str, base: str, changed: list[str], max_fi
         own = capped_targets(ws, changed)
         if own:
             tests = own
-            note = shlex.quote(CAP_NOTE.format(max=max_files, tests=" ".join(tests)))
+            note = CAP_NOTE.format(max=max_files, tests=" ".join(tests))
         elif coverage_fallback:
             tests = tests[:max_files]
-            note = shlex.quote(f"brindle: ran {max_files} affected test files (scoped_checks_max_files).")
+            note = f"brindle: ran {max_files} affected test files (scoped_checks_max_files)."
         else:
             return unscoped("the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
-        pytest = f"printf '%s\\n' {note}; {pytest}"
+        pytest = _printing(note) + pytest
     run = f"{pytest} {_quoted(tests)}"
-    return f"{run} || [ $? -eq 5 ]" if filtered else run
+    return _or_none_collected(run) if filtered else run
 
 
 def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str], max_tests: int,
@@ -535,10 +535,11 @@ def _by_coverage(ws: Workspace, cmd: str, scope: CheckScope, changed: list[str],
 
         tests = _most_specific(tests, first, ranked, max_tests, keep={t for t in own if is_test_file(t)},
                                size=size, split=split)
-        note = "printf '%s\\n' " + shlex.quote(COVERAGE_CAP_NOTE.format(n=total, max=max_tests)) + "; "
+        note = _printing(COVERAGE_CAP_NOTE.format(n=total, max=max_tests))
     run = f"{note}{_without_tests_root(cmd)} {_quoted(tests)}"
-    # A marker or keyword filter may leave none of the selected tests (pytest's exit 5): nothing of it to run.
-    return f"{run} || [ $? -eq 5 ]" if _filters(cmd) else run
+    if not _filters(cmd):
+        return run
+    return _or_none_collected(run)
 
 
 def _collected(ws: Workspace, cmd: str, file: str) -> list[str] | None:
@@ -634,7 +635,28 @@ def capped_targets(ws: Workspace, changed: list[str]) -> list[str]:
     return sorted(t for t in collectable(root, sorted(tests)) if (root / t).is_file())
 
 
+def _or_none_collected(run: str) -> str:
+    """``run``, passing when a marker or keyword filter leaves none of the selected tests (pytest's exit 5):
+    nothing of it to run."""
+    if pidctl.WINDOWS:
+        return f"{run} || (if errorlevel 6 (exit 1) else if errorlevel 5 (exit 0) else (exit 1))"
+    return f"{run} || [ $? -eq 5 ]"
+
+
+def _printing(note: str) -> str:
+    """The start of a check's command line that prints ``note`` first. On
+    Windows cmd.exe runs it: what that acts on is left out of the note."""
+    if pidctl.WINDOWS:
+        return "echo " + re.sub(r"""[&|<>^%!"\r\n]""", "_", note) + "& "
+    return f"printf '%s\\n' {shlex.quote(note)}; "
+
+
 def _quoted(files: list[str]) -> str:
+    if pidctl.WINDOWS:
+        # Inside cmd.exe's quotes only these still mean something (a file's name can't hold a
+        # quote, a test case's can): such a case's whole file runs instead.
+        files = list(dict.fromkeys(f.partition("::")[0] if re.search(r'[%"\r\n]', f) else f for f in files))
+        return " ".join(f'"{f}"' for f in files)
     return " ".join(shlex.quote(f) for f in files)
 
 

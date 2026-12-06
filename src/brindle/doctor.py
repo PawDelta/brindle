@@ -19,7 +19,7 @@ from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import pidctl, spawn
 from brindle.db import DB
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -102,12 +102,13 @@ def _read_version(cmd: list[str]) -> str | None:
 
 
 def _tool(name: str, required: bool, why: str, version_args: list[str] | None = None,
-          install: str = "", *, provider: str | None = None) -> Check:
+          install: str = "", binary: str | None = None, *, provider: str | None = None) -> Check:
     from brindle import providers
 
-    path = _provider_path(provider) if provider else providers.which_cli(name)
+    lookup = binary or name     # what brindle runs, when that differs from the label
+    path = _provider_path(provider) if provider else providers.which_cli(lookup)
     if not path:
-        windows = shutil.which(name)
+        windows = shutil.which(lookup)
         if windows and windows.startswith("/mnt/") and providers.is_wsl():
             return Check(FAIL if required else WARN, name,
                          f"only a Windows install was found ({windows}): WSL needs a "
@@ -127,8 +128,25 @@ TMUX_LINUX = (("apt-get", "sudo apt install tmux"), ("dnf", "sudo dnf install tm
               ("apk", "sudo apk add tmux"))
 
 
+def mux_name() -> str:
+    """The multiplexer's name for labels: ``psmux`` on Windows (never a tmux alias), else ``tmux``."""
+    from brindle import tmux
+
+    return tmux.DIALECT.binary
+
+
+def mux_bin() -> str:
+    """The multiplexer binary brindle actually runs: BRINDLE_TMUX_BIN, else mux_name()."""
+    from brindle import tmux
+
+    return tmux._bin()
+
+
 def tmux_install() -> str:
-    """How to install tmux here: Homebrew on macOS, else this distro's package manager."""
+    """How to install the multiplexer here: winget for psmux on Windows, Homebrew on
+    macOS, else this distro's package manager."""
+    if sys.platform == "win32":
+        return "winget install marlocarlo.psmux"
     if sys.platform == "darwin":
         if shutil.which("brew"):
             return "brew install tmux"
@@ -157,8 +175,8 @@ def preflight(provider: str) -> list[str]:
     from brindle import antigravity, opencode, providers
 
     problems = []
-    if not shutil.which("tmux"):
-        problems.append("tmux isn't installed: brindle runs every agent in a tmux window. "
+    if not shutil.which(mux_bin()):
+        problems.append(f"{mux_name()} isn't installed: brindle runs every agent in a tmux window. "
                         f"Install: {tmux_install()}")
     binary = {"claude": providers.claude_binary, "codex": providers.codex_binary,
               "antigravity": antigravity.binary, "opencode": opencode.binary}.get(provider)
@@ -458,6 +476,11 @@ def _python_check() -> list[Check]:
 def _clipboard_check() -> list[Check]:
     from brindle import tmux
 
+    if pidctl.WINDOWS:
+        # psmux takes none of brindle's key bindings, so claim nothing about dragging.
+        if shutil.which("clip.exe"):
+            return [Check(OK, "clipboard", "clip.exe found; brindle sets no drag-to-copy bindings under psmux")]
+        return [Check(WARN, "clipboard", "no clip.exe on PATH (it's part of Windows, in System32)")]
     clip = tmux.clipboard_command()
     return [Check(OK if clip else WARN, "clipboard",
                   f"{clip.split()[0]}: dragging in the chat copies to the clipboard" if clip else
@@ -574,7 +597,8 @@ def _steps(repo_root: str | None, db: DB | None) -> list[tuple[str, object, floa
     steps: list[tuple[str, object, float]] = [
         ("python", _python_check, CHECK_SECONDS),
         ("git", lambda: _git_checks(repo_root), CHECK_SECONDS),
-        ("tmux", tool("tmux", True, "brindle runs every agent in a tmux window", ["-V"], tmux_install()),
+        (mux_name(), tool(mux_name(), True, "brindle runs every agent in a tmux window", ["-V"], tmux_install(),
+                          binary=mux_bin()),
          CHECK_SECONDS),
         ("claude", tool("claude", True, "the supervisor and the built-in profiles use Claude Code",
                         install=CLI_INSTALL["claude"][1], provider="claude"), CHECK_SECONDS),
@@ -665,10 +689,10 @@ def _tmux_server_check() -> list[Check]:
     from brindle import tmux
 
     out: list[Check] = []
-    if shutil.which("tmux"):
+    if shutil.which(mux_bin()):
         try:
             sock = os.environ.get("BRINDLE_TMUX_SOCKET")
-            cmd = ["tmux", *(["-L", sock] if sock else []), "-V"]
+            cmd = [mux_bin(), *(["-L", sock] if sock else []), "-V"]
             spawn.read(cmd, timeout=TMUX_SECONDS)
             focus = tmux._tmux("show-options", "-gs", "focus-events", check=False).stdout.strip()
             out.append(Check(OK, "tmux focus-events", focus or "not set yet (brindle sets it at launch)"))
@@ -688,16 +712,31 @@ def _process_check(db: DB | None) -> list[Check]:
     try:
         process_db = db if db is not None else DB()
         with closing(process_db.conn) if db is None else nullcontext():
-            table = procs.table()
+            if pidctl.WINDOWS:
+                # Command lines are all Windows shows: the agent CLIs name their agent there.
+                table = procs.windows_table()
+                roots = {p.pid: aid for p in table.values() if (aid := procs.root_agent(p))}
+                found = set(roots.values())
+            else:
+                table = procs.table()
+                found = procs.all_agent_ids(table)
             stray = []
-            for aid in procs.all_agent_ids(table):
+            for aid in found:
                 a = process_db.get_agent(aid)
                 if a is None or a.status in ("paused", "done") or a.dismissed_at is not None:
                     stray.append(aid)
         if stray:
+            how = "`brindle prune` stops them."
+            if pidctl.WINDOWS:
+                pids = ", ".join(str(pid) for pid, aid in sorted(roots.items()) if aid in stray[:5])
+                how = f"`brindle prune` stops them (pids {pids})."
             out.append(Check(WARN, "leftover processes",
                              f"{len(stray)} agent(s) have processes running but aren't active: "
-                             f"{', '.join(stray[:5])}. `brindle prune` stops them."))
+                             f"{', '.join(stray[:5])}. {how}"))
+        elif pidctl.WINDOWS:
+            out.append(Check(OK, "leftover processes",
+                             "none found by command line (Windows doesn't show another process's "
+                             "environment, so a `brindle mcp` server left on its own isn't seen)"))
         else:
             out.append(Check(OK, "leftover processes", "none"))
     except Exception as e:  # noqa: BLE001

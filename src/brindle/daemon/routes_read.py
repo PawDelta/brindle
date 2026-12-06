@@ -207,15 +207,17 @@ def repos(db: DB, request: Request) -> Any:
     tmux look GET /sessions shares (no git on this path, and tmux only when
     such a repo has a chat that may be running). brindle's own repos
     (practice runs) are listed as before, flagged ``demo``."""
-    from brindle import scratch
+    from brindle import paths, scratch
     from brindle.config import brindle_home
     from brindle.demo import is_demo_repo
 
     now = time.monotonic()
     opened = {root: float(created_at) for root, created_at in db.conn.execute(
         "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
-    home = str(brindle_home()).rstrip("/") + "/"
-    scratch_root = str(scratch.scratch_dir()).rstrip("/") + "/"
+    # Compared with forward slashes: on Windows a root may be stored either way.
+    home = paths.slashed(str(brindle_home())).rstrip("/") + "/"
+    scratch_root = paths.slashed(str(scratch.scratch_dir())).rstrip("/") + "/"
+    temp_roots = tuple(paths.slashed(t) for t in TEMP_ROOTS)
     look: list = []
 
     def running(chats: list[str]) -> bool:
@@ -229,17 +231,19 @@ def repos(db: DB, request: Request) -> Any:
 
     listed = []
     for root, (used, chats) in db.repo_activity().items():
-        mine = root.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
-        if root.startswith(scratch_root):
+        slashed = paths.slashed(root)
+        mine = slashed.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
+        if slashed.startswith(scratch_root):
             keep = running(chats)
         elif not _still_a_repo(root, now):
             keep = False
         else:
-            keep = mine or not root.startswith(TEMP_ROOTS) or running(chats)
+            keep = mine or not slashed.startswith(temp_roots) or running(chats)
         if keep:
             listed.append((used, root))
     listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
-    return [RepoDTO(repo_root=r, name=r.rstrip("/").rsplit("/", 1)[-1], demo=is_demo_repo(r)).to_json()
+    return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
+                    demo=is_demo_repo(r)).to_json()
             for _, r in listed]
 
 
@@ -488,8 +492,8 @@ def workspace_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 
@@ -536,8 +540,8 @@ def session_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 

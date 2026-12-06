@@ -22,7 +22,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
 
-from brindle import bus
+from brindle import bus, paths
 from brindle.config import db_path
 from brindle.redact import mask
 
@@ -3172,8 +3172,17 @@ class DB:
         return {root: (float(used or 0), chats.split(",") if chats else []) for root, used, chats in rows}
 
     def workspace_by_path(self, path: str) -> Workspace | None:
+        """The workspace at ``path``, however it is spelled: on Windows a row
+        written with the other slashes or drive-letter case still matches
+        (``paths.key``)."""
         row = self.conn.execute("SELECT * FROM workspaces WHERE path=?", (path,)).fetchone()
-        return _load(Workspace, row) if row else None
+        if row:
+            return _load(Workspace, row)
+        if not paths.windows():
+            return None
+        want = paths.key(path)
+        rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at").fetchall()
+        return next((_load(Workspace, r) for r in rows if paths.key(r["path"]) == want), None)
 
     def workspaces_sharing(self, repo_root: str, *, path: str | None = None,
                            branch: str | None = None,
@@ -3186,7 +3195,7 @@ class DB:
         )
         found = [_load(Workspace, r) for r in rows]
         return [w for w in found if w.id != exclude_id
-                and ((path is not None and w.path == path)
+                and (paths.same(w.path, path)
                      or (branch is not None and w.branch == branch))]
 
     def workspace_by_tmux_session(self, session: str) -> Workspace | None:

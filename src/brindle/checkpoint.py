@@ -47,7 +47,9 @@ WATCHED = ("claude", *TYPED)
 
 
 def instruction(health: provider_health.Health) -> str:
-    reset = time.strftime("%-I:%M%p", time.localtime(health.until)).lower() if health.until else "later"
+    from brindle import quota
+
+    reset = quota.clock(health.until) if health.until else "later"
     return (f"[brindle] {health.reason}: it may cut off before it resets at {reset}. Commit your "
             "work in progress now, then call the brindle `handover_note` tool with at most ten "
             "lines: what's done, what's left, and any traps. Then carry on with your task.")

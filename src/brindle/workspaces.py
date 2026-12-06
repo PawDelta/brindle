@@ -31,7 +31,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, rewind, services, spawn, tmux
+from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -129,19 +129,42 @@ def checkout_for_check(ws: Workspace, sha: str, cfg: RepoConfig):
     if git.head(ws.path) == sha:
         yield ws
         return
-    with tempfile.TemporaryDirectory(prefix="brindle-phase-") as directory:
-        path = str(Path(directory) / "checkout")
+    from brindle import trash
+
+    if not trash._windows():
+        with tempfile.TemporaryDirectory(prefix="brindle-phase-") as directory:
+            path = str(Path(directory) / "checkout")
+            try:
+                yield _pinned_checkout(ws, sha, cfg, path)
+            finally:
+                git.run(["worktree", "remove", "--force", "--", path], ws.path, check=False)
+        return
+    # Windows: deleted whole or not at all. A process the check started may still
+    # hold one of its files; the check's own result stands either way, and the
+    # checkout is left (registered, so git knows it) rather than half deleted.
+    directory = tempfile.mkdtemp(prefix="brindle-phase-")
+    path = str(Path(directory) / "checkout")
+    try:
+        yield _pinned_checkout(ws, sha, cfg, path)
+    finally:
         try:
-            git.run(["worktree", "add", "--detach", "--", path, sha], ws.path)
-            pinned = replace(ws, path=path)
-            _copy_local_files(ws.repo_root, path, cfg.copy)
-            if cfg.setup:
-                setup = run_setup_commands(pinned, cfg)
-                if not setup.ok:
-                    raise WorkspaceError(f"couldn't set up the checkout for {sha[:12]}:\n{setup.log}")
-            yield pinned
-        finally:
-            git.run(["worktree", "remove", "--force", "--", path], ws.path, check=False)
+            if os.path.isdir(path):
+                trash.delete_whole(path)
+            git.run(["worktree", "prune"], ws.path, check=False)
+            trash.rmtree(directory)
+        except OSError as e:
+            log.warning("brindle: the pinned check's checkout was kept, at %s: %s", directory, e)
+
+
+def _pinned_checkout(ws: Workspace, sha: str, cfg: RepoConfig, path: str) -> Workspace:
+    git.run(["worktree", "add", "--detach", "--", path, sha], ws.path)
+    pinned = replace(ws, path=path)
+    _copy_local_files(ws.repo_root, path, cfg.copy)
+    if cfg.setup:
+        setup = run_setup_commands(pinned, cfg)
+        if not setup.ok:
+            raise WorkspaceError(f"couldn't set up the checkout for {sha[:12]}:\n{setup.log}")
+    return pinned
 
 
 def resolve(db: DB, ref: str, cwd: str | None = None) -> Workspace:
@@ -274,7 +297,7 @@ def run_commands(commands: list[str], cwd: str, env: dict[str, str]) -> SetupRes
     full_env = {**os.environ, **env}
     for cmd in commands:
         log.append(f"$ {cmd}")
-        proc = spawn.action(["/bin/sh", "-c", cmd], cwd=cwd, env=full_env)
+        proc = spawn.action(spawn.shell_line(cmd), cwd=cwd, env=full_env)
         if proc.stdout:
             log.append(proc.stdout.rstrip())
         if proc.stderr:
@@ -718,7 +741,7 @@ def adopt_root(db: DB, repo_path: str) -> Workspace:
     repo_root = git.main_repo_root(repo_path)
     cfg = load_repo_config(repo_root)
     branch = git.current_branch(top) or "HEAD"
-    is_main = top == repo_root
+    is_main = paths.same(top, repo_root)
     name = ROOT_NAME if is_main else _unique_name(db, repo_root, branch)
     base = git.get_base(repo_root, branch) if branch != "HEAD" else None
     if base is None and not is_main:
@@ -787,7 +810,9 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     worktree's, read just before the check (none with ``keep_session``),
     whose own CLI and plumbing in the worktree then don't keep it. A sweep
     that chose the workspace from an earlier look passes ``()``: a worker
-    back at work since then keeps it. ``guard``: called before anything is
+    back at work since then keeps it. Unless ``force``, whether anything is
+    in the worktree (``disk.live_in``) is asked before teardown and again
+    right before the worktree goes. ``guard``: called before anything is
     stopped or torn down, and again after teardown right before the session
     and the worktree go; a reason it returns keeps the worktree
     (``WorkspaceError``): for a sweep that forces past changes it saved, so
@@ -848,7 +873,10 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name} has uncommitted changes ({shown}). "
                 "Commit them, or pass --force to keep them in the trash."
             )
-        # Before teardown, its agents or its session go.
+
+    def in_use() -> None:
+        if not exists or force:
+            return
         why: list = []
         if disk.live_in(db, ws.path, own=ws, keep_session=keep_session, stopping=[a.id for a in stop],
                         why=why):
@@ -861,6 +889,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 f"{ws.name}'s worktree {ws.path} is in use: {cause}. It is kept "
                 "for a later sweep; pass --force to remove it anyway."
             )
+
+    in_use()   # before teardown, its agents or its session go
 
     def guarded() -> None:
         why_kept = guard() if guard is not None else None
@@ -878,11 +908,16 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             raise WorkspaceError(f"teardown failed; fix it or pass --force:\n{teardown.log}")
 
     services.down(ws, cfg)
-    guarded()   # and again after teardown, right before the worktree goes
+    in_use()    # and both again after teardown, which can take long, right before the worktree goes
+    guarded()
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
     if exists:
+        recorded = db.get_workspace(ws.id)   # right before it goes: still the folder brindle recorded
+        if recorded is None or not paths.same(recorded.path, ws.path):
+            now = f"its record now says {recorded.path}" if recorded else "its record is gone"
+            raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {now}")
         try:
             git.remove_worktree(ws.repo_root, ws.path, force=force)
         except git.GitError as e:

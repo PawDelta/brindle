@@ -372,16 +372,17 @@ def record_env(repo_root: str, agent_id: str, mode: str, names: Iterable[str]) -
     or would have ("report"). Serialized with a lock file, written to a
     unique temporary file and moved into place, so concurrent launches
     neither lose each other's entry nor leave a half-written file."""
-    import fcntl
     import json
     import tempfile
     import time
+
+    from brindle import filelock
 
     path = _env_report_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     names = sorted(set(names))
     with open(path.with_suffix(".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        filelock.acquire(lock)
         report = env_report()
         report["repos"][repo_root] = {"mode": mode, "names": names, "agent": agent_id, "at": time.time()}
         agents = report["agents"]

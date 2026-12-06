@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import fcntl
 import hashlib
 import json
 import logging
@@ -35,7 +34,7 @@ import uuid
 from pathlib import Path
 
 import brindle
-from brindle import config, sweep_timing
+from brindle import config, filelock, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +141,7 @@ def _locked():
     with _lock:
         fd = os.open(_dir() / ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            filelock.acquire(fd)
             yield
         finally:
             os.close(fd)     # closing releases the lock
@@ -245,7 +244,7 @@ def _staff_records_locked():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield
     finally:
         os.close(fd)

@@ -7,7 +7,8 @@ In order of preference:
 * Linux: the Secret Service, through ``secret-tool`` (secret on stdin).
 * Otherwise: a file under ``$BRINDLE_HOME`` (default ``~/.brindle``), created
   0600 inside a 0700 directory. Reading refuses a file or directory that is
-  group/world accessible, not owned by the user, or a symlink.
+  group/world accessible, not owned by the user, or a symlink. On Windows the
+  ACLs say that, not the modes (brindle.private_file).
 
 ``BRINDLE_PRO_CREDENTIAL_STORE=keychain|secret-service|file`` forces one.
 Secrets are never logged. Values are JSON objects, stored base64 encoded.
@@ -36,15 +37,10 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from brindle import spawn
+from brindle import filelock, pidctl, private_file, spawn
 
 STORE_LIMIT = 30.0   # seconds a keychain / secret-tool lookup may take, waiting for room included
 STORE_WRITE_LIMIT = 30.0   # seconds a write may take once it has started (a brindle.spawn action)
-
-try:
-    import fcntl
-except ImportError:     # Windows: threads are still serialized
-    fcntl = None
 
 ACCOUNT = "default"
 MAX_BLOB = 64 * 1024
@@ -411,8 +407,8 @@ class SecretServiceStore:
 
 
 class FileStore:
-    """A 0600 file in a 0700 directory; refuses anything looser. The file is
-    ``<directory>/<basename>.json``."""
+    """A 0600 file in a 0700 directory (Windows: both with an ACL for this user alone);
+    refuses anything looser. The file is ``<directory>/<basename>.json``."""
     name = "file"
 
     def __init__(self, directory: Path, basename: str = "credentials") -> None:
@@ -421,7 +417,16 @@ class FileStore:
         self.path = self.dir / f"{basename}.json"
 
     @staticmethod
-    def _check(st: os.stat_result, what: str, mode: int) -> None:
+    def _check(st: os.stat_result, what: str, mode: int, target: Path | int) -> None:
+        """Refuse ``target`` (a directory's path, or an open file's descriptor; ``st`` is
+        its stat) when others may use it. On Windows its modes say nothing: its ACL does,
+        and a directory that only inherited a wider one is tightened (private_file)."""
+        if pidctl.WINDOWS:
+            try:
+                (private_file.check_file if isinstance(target, int) else private_file.check_dir)(target)
+            except private_file.NotPrivate as e:
+                raise CredentialError(f"refusing to use {what}: {e}") from None
+            return
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise CredentialError(f"{what} is not owned by the current user")
         if stat.S_IMODE(st.st_mode) & 0o077:
@@ -433,7 +438,7 @@ class FileStore:
         st = os.lstat(self.dir)
         if not stat.S_ISDIR(st.st_mode):
             raise CredentialError("credentials directory is not a directory")
-        self._check(st, "credentials directory", 0o700)
+        self._check(st, "credentials directory", 0o700, self.dir)
 
     def load(self) -> dict | None:
         if not self.dir.exists():
@@ -449,17 +454,17 @@ class FileStore:
             st = os.fstat(fh.fileno())
             if not stat.S_ISREG(st.st_mode):
                 raise CredentialError("credentials file is not a regular file")
-            self._check(st, "credentials file", 0o600)
+            self._check(st, "credentials file", 0o600, fh.fileno())
             return _decode(fh.read(MAX_BLOB + 1))
 
     def save(self, creds: dict) -> None:
         old = os.umask(0o077)
         try:
-            self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_file.make_dir(self.dir)
             self._check_dir()
             # A name of this write's own (0600, made new): one per process would have two of the
             # daemon's threads writing, unlinking and renaming each other's file.
-            fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=f".{self.basename}.", suffix=".tmp")
+            fd, tmp = private_file.create_temp(self.dir, f".{self.basename}.")
             try:
                 with os.fdopen(fd, "w", encoding="ascii") as fh:
                     fh.write(_encode(creds))
@@ -632,26 +637,24 @@ def _locked():
     a lock file, across the CLI and hook processes.
     Reads under this lock bypass caches to observe changes from other processes."""
     with _key_lock:
-        fd = None
-        if fcntl is not None:
-            from brindle.config import brindle_home
+        from brindle.config import brindle_home
 
-            home = brindle_home()
-            try:
-                home.mkdir(mode=0o700, parents=True, exist_ok=True)
-                fd = os.open(home / "keys.lock", os.O_RDWR | os.O_CREAT, 0o600)
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError as e:
-                # Without it another process could delete the key mid-update and have it recreated.
-                if fd is not None:
-                    os.close(fd)
-                raise CredentialError(f"couldn't lock the key store ({type(e).__name__})") from None
+        fd = None
+        home = brindle_home()
+        try:
+            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(home / "keys.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            filelock.acquire(fd)
+        except OSError as e:
+            # Without it another process could delete the key mid-update and have it recreated.
+            if fd is not None:
+                os.close(fd)
+            raise CredentialError(f"couldn't lock the key store ({type(e).__name__})") from None
         try:
             with uncached_reading():
                 yield
         finally:
-            if fd is not None:
-                os.close(fd)     # closing drops the flock
+            os.close(fd)     # closing drops the lock
 
 
 def set_key(name: str, value: str, repo_root: str | None = None, status: str | None = None) -> None:

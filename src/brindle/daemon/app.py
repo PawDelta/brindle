@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 
 async def meta(request: Request) -> JSONResponse:
     """What the app checks before anything else: which engine and API this is."""
+    from brindle import doctor
+
     listening = getattr(request.app.state, "first_meta_listening_at", None)
     began = time.monotonic()
     recovery = getattr(request.app.state, "recovery", None)
@@ -49,7 +51,7 @@ async def meta(request: Request) -> JSONResponse:
         "api_version": API_VERSION,
         "pid": os.getpid(),
         "db_path": str(db_path()),
-        "tmux": shutil.which("tmux") is not None,
+        "tmux": shutil.which(doctor.mux_bin()) is not None,
         "airgap": airgap.enabled(),
         "pty_view": True,       # WS /v1/pty_view: the Windows app's WSL bridge
         "visuals": visuals.enabled(),   # the visuals capability: the app shows the feature only when on
