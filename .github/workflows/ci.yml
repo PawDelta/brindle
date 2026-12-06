@@ -232,14 +232,16 @@ jobs:
       # PowerShell, not bash: Git's sh and Unix tools stay off PATH, as for a Windows user.
       # In parallel: one at a time the list takes about half an hour on this runner.
       # -v and the limit: a test that hangs ends the step, and the log names the ones that never ended.
-      - run: uv run pytest tests/test_diag_win_node.py -v -s -n 0 -p no:cacheprovider -p no:randomly
+      - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -v -n 4 -p no:cacheprovider
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 40
         if: env.CODE == 'true'
-      - run: uv run pytest tests/test_opencode_provider.py -v -n 0 -p no:cacheprovider
-        shell: pwsh
-        timeout-minutes: 10
+      - name: DIAG node timing and Defender, after the suite
         if: always() && env.CODE == 'true'
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled, AMRunningMode | Format-List
+          1..3 | ForEach-Object { "node -e 0 took {0:N0} ms" -f (Measure-Command { node -e 0 }).TotalMilliseconds }
 
   test:
     needs: changes

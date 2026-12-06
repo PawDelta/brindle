@@ -1,81 +1,66 @@
 """THROWAWAY diagnostics for the Windows node hang (never merged)."""
-import json
-import shutil
+import os
 import subprocess
+import threading
 import time
+import warnings
 
-import pytest
-
-from brindle import opencode
-
-WATCH = """
-setTimeout(() => {
-  process.stderr.write('WATCHDOG resources=' + JSON.stringify(process.getActiveResourcesInfo()) + '\\n');
-  process.exit(3);
-}, 6000).unref();
-const mark = (s) => process.stderr.write('MARK ' + s + ' hr=' + (performance.now()|0) + '\\n');
+PRELUDE = """
+const mark = (s) => process.stderr.write('MARK ' + s + ' node_ms=' + (performance.now()|0) + '\\n');
 mark('start');
-"""
-
-BODY = """
-import { EventEmitter } from 'node:events';
-__WATCH__
-let input = ''; for await (const chunk of process.stdin) input += chunk;
-mark('stdin-eof len=' + input.length);
-const {source, command, requested} = JSON.parse(input);
-globalThis.fakeSpawn = (cmd, args) => {
-  const p = new EventEmitter(); p.stdout = new EventEmitter();
-  p.stdin = {end() {queueMicrotask(() => {
-    if (args.includes('opencode-pre-tool')) p.stdout.emit('data', JSON.stringify({decision: 'allow'}));
-    p.emit('close', 0);
-  })}}; return p;
-};
-process.env.BRINDLE_AGENT_ID = 'test'; process.env.BRINDLE_OPENCODE_POLICY = '';
-process.env.OPENCODE_CONFIG_CONTENT = '{}';
-__CLOCK__
-mark('before-import');
-const {Brindle} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
-mark('after-import');
-const replies = [], counts = [];
-const hooks = await Brindle({client: {postSessionIdPermissionsPermissionId: async r => {replies.push(r); return {}}}});
-mark('after-Brindle');
-const before = () => hooks['tool.execute.before']({sessionID:'s', callID:'c', tool:'bash'}, {args:{command}});
-const asked = async (changes = {}) => {
-  const {sessionID = 's', callID = 'c', permission = 'bash', text = command} = changes;
-  await hooks.event({event:{type:'permission.asked', properties:{id:'p', sessionID,
-    permission, tool:{callID}, metadata:{command:text}}}}); counts.push(replies.length);
-};
-await before(); mark('before1');
-await asked({text:requested}); mark('asked1'); await asked({sessionID:'other'}); mark('asked2');
-await asked({callID:'other'}); mark('asked3'); await asked({permission:'edit'}); mark('asked4');
-await asked(); mark('asked5'); await asked(); mark('asked6');
-await before(); clock += 60000; await asked(); mark('asked7');
-console.log(JSON.stringify([counts, replies.map(r => r.body.response)]));
-mark('end');
+setTimeout(() => {
+  mark('WATCHDOG resources=' + JSON.stringify(process.getActiveResourcesInfo()));
+}, 8000).unref();
 """
 
 
-@pytest.mark.parametrize("variant", ["frozen-clock", "real-clock"])
-def test_diag(tmp_path, variant):
-    node = shutil.which("node")
-    print("NODE", node, subprocess.run([node, "--version"], capture_output=True, text=True).stdout)
-    clock = "let clock = 1000; Date.now = () => clock;" if variant == "frozen-clock" else "let clock = 0;"
-    program = BODY.replace("__WATCH__", WATCH).replace("__CLOCK__", clock)
-    source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
-                                    'const spawn = globalThis.fakeSpawn').replace("__BRINDLE__", '["fake"]')
-    target = (tmp_path / "x").as_posix()
-    payload = json.dumps({"source": source, "command": f"git -C {target} status",
-                          "requested": f"git -C {target} checkout status file"})
-    for label, extra in (("stdin-arg", {}), ):
-        start = time.monotonic()
-        p = subprocess.Popen([node, "--input-type=module", "-e", program], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        try:
-            out, err = p.communicate(payload, timeout=20)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            out, err = p.communicate()
-            print("PYTHON-TIMEOUT")
-        print(f"VARIANT {variant} {label} rc={p.returncode} secs={time.monotonic() - start:.2f}")
-        print("STDOUT", out)
-        print("STDERR", err)
+def _instrument(program):
+    head = "import { EventEmitter } from 'node:events';"
+    assert head in program
+    program = program.replace(head, head + PRELUDE, 1)
+    program = program.replace("const {source, command, requested} = JSON.parse(input);",
+                              "mark('stdin-eof len=' + input.length); const {source, command, requested} = JSON.parse(input);")
+    program = program.replace("const {Brindle} = await import(", "mark('import'); const {Brindle} = await import(")
+    program = program.replace("await before();\nawait asked({text:requested});",
+                              "mark('hooks'); await before();\nawait asked({text:requested});")
+    return program + "\nmark('end');\n"
+
+
+def timed_node(node, program, payload):
+    lines = []
+    t0 = time.monotonic()
+    stamp = lambda s: lines.append(f"{time.monotonic() - t0:7.2f}s {s}")  # noqa: E731
+    p = subprocess.Popen([node, "--input-type=module", "-e", _instrument(program)], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stamp(f"popen returned pid={p.pid}")
+    out = []
+
+    def read(stream, sink, tag):
+        for line in stream:
+            stamp(f"{tag} {line.rstrip()}")
+            sink.append(line)
+        stamp(f"{tag} EOF")
+
+    readers = [threading.Thread(target=read, args=(p.stdout, out, "OUT"), daemon=True),
+               threading.Thread(target=read, args=(p.stderr, [], "ERR"), daemon=True)]
+    for r in readers:
+        r.start()
+    p.stdin.write(payload)
+    p.stdin.close()
+    stamp("stdin written+closed")
+    try:
+        p.wait(45)
+        stamp(f"process exited rc={p.returncode}")
+    except subprocess.TimeoutExpired:
+        stamp("process STILL RUNNING at 45s; threads=" + ",".join(t.name for t in threading.enumerate()))
+        p.kill()
+        p.wait()
+    for r in readers:
+        r.join(15)
+        if r.is_alive():
+            stamp("reader still alive 15s after exit (pipe held by another process?)")
+    total = time.monotonic() - t0
+    report = f"DIAG node call total={total:.2f}s worker={os.environ.get('PYTEST_XDIST_WORKER')}\n" + "\n".join(lines)
+    warnings.warn(report)
+    assert total < 10, report
+    return "".join(out)

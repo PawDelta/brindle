@@ -145,10 +145,10 @@ console.log(JSON.stringify([counts, replies.map(r => r.body.response)]));
 """
             source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
                                             'const spawn = globalThis.fakeSpawn').replace("__BRINDLE__", '["fake"]')
-            result = subprocess.run([node, "--input-type=module", "-e", program],
-                                    input=json.dumps({"source": source, "command": patterns[0], "requested": requested}),
-                                    text=True, capture_output=True, check=True, timeout=10)
-            assert json.loads(result.stdout) == [[0, 0, 0, 0, 1, 1, 1], ["once"]]
+            from test_diag_win_node import timed_node
+            stdout = timed_node(node, program, json.dumps({"source": source, "command": patterns[0],
+                                                           "requested": requested}))
+            assert json.loads(stdout) == [[0, 0, 0, 0, 1, 1, 1], ["once"]]
             decisions = ["ask"]  # the changed command received no approval
         assert ("deny" if "deny" in decisions else "ask" if "ask" in decisions else "allow") == decision
 
