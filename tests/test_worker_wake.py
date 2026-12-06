@@ -40,16 +40,22 @@ def _hooks(headless=False):
     return json.loads(argv[argv.index("--settings") + 1])["hooks"]
 
 
+def _line(hook):
+    """A hook's command as one line: on Windows Claude Code starts the program
+    with ``args``, not through a shell string."""
+    return " ".join([hook["command"], *hook.get("args", [])])
+
+
 def _commands(group):
-    return [h["command"] for g in group for h in g["hooks"]]
+    return [_line(h) for g in group for h in g["hooks"]]
 
 
 @pytest.mark.variant("catches a worker launched without the waiter, or losing its report_result Stop hook beside it")
 def test_a_claude_worker_launches_with_the_waiter_beside_its_stop_hook():
     hooks = _hooks()
     for event in ("SessionStart", "Stop"):
-        [waiter] = [h for g in hooks[event] for h in g["hooks"] if wake.EVENT in h["command"]]
-        assert waiter["asyncRewake"] is True and "--agent w1" in waiter["command"]
+        [waiter] = [h for g in hooks[event] for h in g["hooks"] if wake.EVENT in _line(h)]
+        assert waiter["asyncRewake"] is True and "--agent w1" in _line(waiter)
     # The Stop hook that keeps it going until report_result is still there.
     assert any(re.search(r"_hook stop --agent w1$", c) for c in _commands(hooks["Stop"]))
     # A headless worker's runner takes its mail itself: no waiter.
