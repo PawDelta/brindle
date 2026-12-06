@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from brindle import pidctl
+
 # language id, candidate commands (in preference order)
 SERVERS = {
     ".py": ("python", (("pyright-langserver", "--stdio"), ("pylsp",))),
@@ -206,8 +208,11 @@ class LSP:
 
     def __enter__(self):
         # tmux closes a pane with SIGHUP; stopping a worker can use SIGTERM.
+        # Windows has no SIGHUP: stopping a worker there ends its process tree,
+        # the servers with it.
         if threading.current_thread() is threading.main_thread():
-            for sig in (signal.SIGTERM, signal.SIGHUP):
+            hangup = () if pidctl.WINDOWS else (signal.SIGHUP,)
+            for sig in (signal.SIGTERM, *hangup):
                 self.signals[sig] = signal.signal(sig, self._stop)
         return self
 
@@ -282,8 +287,11 @@ class LSP:
                 parsed = urlparse(loc.get("uri") or loc.get("targetUri", ""))
                 if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
                     continue
+                found = unquote(parsed.path)
+                if pidctl.WINDOWS and found[2:3] == ":":     # file:///C:/x has the path /C:/x
+                    found = found[1:]
                 try:
-                    target = self._path(unquote(parsed.path))
+                    target = self._path(found)
                 except PermissionError:
                     continue
                 pos = (loc.get("targetSelectionRange") or loc["range"])["start"]
