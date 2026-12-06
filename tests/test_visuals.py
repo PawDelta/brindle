@@ -1,7 +1,4 @@
 import json
-import os
-import re
-import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,7 +7,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, git, mcp_server, providers, visual_offers, visuals
+from brindle import agents, bus, claude_scratch, git, mcp_server, providers, visual_offers, visuals
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -103,7 +100,6 @@ def test_publish_refuses_each_bad_page(db, session, monkeypatch, caller, html, o
     assert (visuals.store_root(ws.repo_root) / ".gitignore").exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Claude Code's <tmp>/claude-<uid> scratchpads: Windows has no uid, so permission_grants.scratchpads finds none")
 def test_publish_visual_from_a_file(db, session, tmp_path, monkeypatch):
     ws, boss, worker = session
     worktree = tmp_path / "worker"
@@ -115,7 +111,7 @@ def test_publish_visual_from_a_file(db, session, tmp_path, monkeypatch):
     temp_alias = tmp_path / "temp-alias"
     temp_alias.symlink_to(tmp_path, target_is_directory=True)
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(temp_alias))
-    scratchpad = (tmp_path / f"claude-{os.getuid()}" / re.sub(r"[^A-Za-z0-9]", "-", str(worktree))
+    scratchpad = (tmp_path / claude_scratch.folder_name() / claude_scratch.project_names(str(worktree))[0]
                   / "session" / "scratchpad")
     scratchpad.mkdir(parents=True)
     page = worktree / "page.html"
