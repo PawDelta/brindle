@@ -1836,7 +1836,8 @@
    "test_files": [],
    "shares_files_with": [],
    "remaining": 0,
-   "status": "open",
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
    "verified": "history, not current: files-only run 47601858576 found none of this part's bucket failures left; the whole-suite run 47610901598 has 1 again"
   },
   {
@@ -1977,7 +1978,8 @@
     4
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 13,
@@ -2016,7 +2018,8 @@
     2
    ],
    "remaining": 0,
-   "status": "open",
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
    "verified": "long-worktree-paths: files-only run 47607931056 found none left, and the whole-suite run 47610901598 none. The core.longpaths prefix broke 7 tests that fake git (bucket test-git-fakes-long-paths), so the part is open"
   },
   {
@@ -2054,7 +2057,8 @@
     18
    ],
    "remaining": 0,
-   "status": "open",
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
    "verified": "history, not current: files-only run 47591576815 found none of this part's bucket failures left; the whole-suite run 47610901598 has 17 again"
   },
   {
@@ -2088,7 +2092,8 @@
     16
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 19,
@@ -2156,7 +2161,8 @@
    "test_files": [],
    "shares_files_with": [],
    "remaining": 0,
-   "status": "open",
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
    "verified": "history, not current: files-only run 47603102746 found none of this part's bucket failures left; the whole-suite run 47610901598 has 1 again"
   },
   {
@@ -2169,7 +2175,8 @@
    "test_files": [],
    "shares_files_with": [],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 25,
