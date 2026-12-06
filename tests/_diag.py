@@ -1,18 +1,25 @@
 """TEMPORARY diagnostics for the Windows stalls: prints each test's wall time and every
-slow child process to the real stderr (the runner's .log). Not to be merged."""
+slow child process past pytest's capture (the runner's .log). Not to be merged."""
 import subprocess
-import sys
 import time
 
 import pytest
 
+_CONFIG = []
+
 
 def _say(text):
-    print(f"DIAG {text}", file=sys.__stderr__, flush=True)
+    cap = _CONFIG[0].pluginmanager.getplugin("capturemanager")
+    cap.suspend_global_capture(in_=False)
+    try:
+        print(f"DIAG {text}", flush=True)
+    finally:
+        cap.resume_global_capture()
 
 
 @pytest.fixture(autouse=True)
 def _diag(request, monkeypatch):
+    _CONFIG[:] = [request.config]
     start = time.monotonic()
     for name in ("communicate", "wait"):
         real = getattr(subprocess.Popen, name)
@@ -23,7 +30,7 @@ def _diag(request, monkeypatch):
                 return _real(self, *a, **k)
             finally:
                 took = time.monotonic() - t
-                if took > 2:
+                if took > 1:
                     _say(f"{request.node.name}: {_name} of {str(self.args)[:160]} took {took:.1f}s")
 
         monkeypatch.setattr(subprocess.Popen, name, slow)
