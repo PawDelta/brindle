@@ -21,6 +21,7 @@ import pytest
 
 from brindle import app_install, spawn, upgrade
 from brindle.service import sessions
+from platform_marks import no_macos_app
 
 
 def _bundle(tmp_path):
@@ -390,6 +391,7 @@ def test_hooks_after_an_update_verify_once_without_waiting(tmp_path, monkeypatch
         assert (log.read_text(), (fakes / "swap").exists()) == ("checked\n" * checks, False)
 
 
+@no_macos_app
 def test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared(own_app, tmp_path, marks, monkeypatch):
     """A copy fresh from the website's disk image is signed but quarantined:
     macOS judged each hook's start from it again and offered the app to the
