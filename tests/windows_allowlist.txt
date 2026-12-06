@@ -43,9 +43,12 @@ tests/test_cost_estimate.py
 tests/test_cost_visibility.py
 tests/test_coverage_map.py
 tests/test_crdt.py
+tests/test_daemon_install_match.py
 tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
+tests/test_daemon_windows.py
+tests/test_db_reader.py
 tests/test_db_schema_compat.py
 tests/test_decision_own_answers.py
 tests/test_delegation.py
