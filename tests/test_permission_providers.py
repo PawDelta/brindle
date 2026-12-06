@@ -22,6 +22,9 @@ from brindle.permissions import Rule, decide_all, from_codex
 from platform_marks import no_macos_app
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
+# An installed Codex, for code that only checks it is there: a program every platform has (Windows has no /bin/sh).
+INSTALLED_CODEX = sys.executable
+
 
 @pytest.fixture
 def ws(db, workspace_template, tmp_path, monkeypatch):
@@ -425,15 +428,17 @@ def test_hook_invocation_skips_worktree_python(ws, monkeypatch, tmp_path):
 
     venv_bin = os.path.join(ws.path, ".venv", "bin")
     installed_bin = tmp_path / "installed" / "bin"
+    name = "brindle.exe" if sys.platform == "win32" else "brindle"   # Windows runs only what PATHEXT names
     for d in (venv_bin, installed_bin):
         os.makedirs(d, exist_ok=True)
-        exe = os.path.join(d, "brindle")
+        exe = os.path.join(d, name)
         with open(exe, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(exe, 0o755)
     monkeypatch.setattr("sys.executable", os.path.join(venv_bin, "python"))
     monkeypatch.setenv("PATH", os.pathsep.join([venv_bin, str(installed_bin)]))
-    assert providers.brindle_invocation() == [str(installed_bin / "brindle")]
+    [found] = providers.brindle_invocation()
+    assert os.path.normcase(found) == os.path.normcase(installed_bin / name)
 
 
 def test_codex_hook_cli_finds_its_agent_in_the_environment(db, ws, monkeypatch):
@@ -813,7 +818,7 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
     home = os.path.realpath(os.environ["BRINDLE_HOME"])
     for path in ("~/.aws", "~/.ssh", "~/.npmrc", "~/.git-credentials", "~/.docker/config.json", "~/.config/gh"):
         assert table[path] == "deny", path
-    assert {os.path.realpath(p) for p, access in table.items() if access == "deny" and p.startswith("/")} >= {
+    assert {os.path.realpath(p) for p, access in table.items() if access == "deny" and os.path.isabs(p)} >= {
         os.path.join(home, "daemon.json"), os.path.join(home, "brindle-keys"),
         os.path.realpath(credentials.FileStore().path.parent)}
     assert table[build_caches.uv_cache_dir()] == "write"
@@ -952,7 +957,9 @@ def test_trust_written_but_not_verified_is_pending_not_removed(db, ws, monkeypat
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     turn_on(ws)
     codex_hook.trust("codex", codex_hook.inspect("codex"))
-    move_brindle(monkeypatch)  # a new hook: re-trusting writes a new hash
+    # A new hook: re-trusting writes a new hash. (Not move_brindle: on Windows the hook's
+    # command names its fixed codex-hook.ps1 whichever install wrote it, so a reinstall isn't one.)
+    _update_changes_the_hook(monkeypatch)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, time.time()))
     reviewer = worker(db, ws, id_="r1")
     monkeypatch.setattr(codex_hook, "_AppServer", SilentAfterWrite)
@@ -1004,21 +1011,38 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     assert app_launcher in script_text and str(engine) not in script_text
 
 
+def _echo_program(path: Path, text: str) -> Path:
+    """A program at ``path`` that prints ``text``: a shell script, or on Windows a .cmd file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        path = path.with_name(path.name + ".cmd")
+        path.write_text(f"@echo {text}\r\n")
+    else:
+        path.write_text(f"#!/bin/sh\necho {text}\n")
+        path.chmod(0o755)
+    return path
+
+
+def _run_codex_hook() -> str:
+    """What the installed hook runs prints: the codex-hook script, or on Windows the
+    hook's PowerShell command (as Codex runs it), which reads codex-hook as its list."""
+    import subprocess
+    if sys.platform == "win32":
+        argv = ["cmd.exe", "/C", codex_hook._windows_command(codex_hook.EVENT)]
+    else:
+        argv = [str(brindle_home() / "bin" / "codex-hook")]
+    return subprocess.run(argv, capture_output=True, text=True, input="").stdout.strip()
+
+
 def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeypatch):
     """Live: the /Applications app, one run from a mounted disk image and a uv
     CLI each named their own binary in the hook, so each re-trusted over the others."""
     def install(name):
-        exe = tmp_path / name / "bin" / "brindle"
-        exe.parent.mkdir(parents=True)
-        exe.write_text(f"#!/bin/sh\necho {name}\n")
-        exe.chmod(0o755)
+        exe = _echo_program(tmp_path / name / "bin" / "brindle", name)
         monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(exe)])
         return codex_hook.definition(), exe
 
-    def run_hook():
-        import subprocess
-        return subprocess.run([str(brindle_home() / "bin" / "codex-hook")], capture_output=True, text=True).stdout.strip()
-
+    run_hook = _run_codex_hook
     import threading
 
     first, first_exe = install("app")
@@ -1066,6 +1090,17 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         w.join()
     assert advanced == [True]
     second_exe.unlink()   # the disk image is ejected: the app's running sessions still work
+    assert run_hook() == "app"
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="macOS disk images and the older shell-script codex-hook, in folders whose names hold "
+                           "newlines and quotes: Windows has no disk images, its hook was never a shell script, "
+                           "and its file names can't hold those characters")
+def test_a_disk_images_launcher_and_older_hook_scripts_never_shadow_or_drop_an_install(tmp_path, monkeypatch):
+    run_hook = _run_codex_hook
+    first_exe = _echo_program(tmp_path / "app" / "bin" / "brindle", "app")
+    codex_hook._launcher([str(first_exe)])
     assert run_hook() == "app"
 
     # #605: a disk image's app registers through its launcher, which lives in
@@ -1725,7 +1760,7 @@ def test_unreadable_codex_trust_never_gets_reinstalled(ws, monkeypatch):
     from brindle import doctor
     from brindle.service import inbox
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     assert codex_hook.status() == codex_hook.UNREADABLE and inbox._setup_items() == []
     assert codex_hook.launch_warning("codex", ws.path)
     assert doctor.codex_hook_checks(ws.repo_root)[0].level == doctor.WARN
@@ -1776,7 +1811,7 @@ def hook_daemon(ws, monkeypatch):
     """This process as the daemon of this brindle home, with Codex installed and its hook trusted."""
     from brindle.daemon import lifecycle
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     monkeypatch.setattr(codex_hook, "_failed_at", {}, raising=False)
     lifecycle.info_path().parent.mkdir(parents=True, exist_ok=True)
@@ -1928,7 +1963,7 @@ def test_launch_warning_only_when_codex_runs_without_the_hook(ws, monkeypatch):
 def test_doctor_reports_the_codex_hook(ws, monkeypatch):
     from brindle import doctor
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     assert doctor.codex_hook_checks(ws.repo_root) == []  # policy off
     turn_on(ws)
     [c] = doctor.codex_hook_checks(ws.repo_root)
@@ -1945,7 +1980,7 @@ def test_doctor_reports_the_codex_hook(ws, monkeypatch):
 def test_start_trusts_the_hook_and_says_so_once(ws, monkeypatch, capsys):
     from brindle import cli
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     cli._trust_codex_hook(ws.repo_root)
     assert codex_hook.status() == codex_hook.NEW  # policy off: left alone

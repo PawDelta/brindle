@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
-from brindle import agents, guardrails, learned_rules, providers, rule_checks, secrets, tmux, workspaces
+from brindle import agents, guardrails, learned_rules, paths, providers, rule_checks, secrets, tmux, workspaces
 from brindle.db import Agent
 from brindle.pro import license
 from brindle.profiles import (
@@ -260,7 +260,8 @@ def test_scope_globs_semantics():
     assert guardrails.in_scope("tests/api/t.py", ["tests/api/"])
     assert guardrails.in_scope("docs/a.md", ["docs"])
     assert guardrails.in_scope("a/b/c.py", ["**/*.py"]) and guardrails.in_scope("c.py", ["**/*.py"])
-    assert not guardrails.in_scope("SRC/api/x.py", ["src/api/**"])           # case counts
+    # case counts, except on Windows, where any case names the same file (paths.match_key)
+    assert guardrails.in_scope("SRC/api/x.py", ["src/api/**"]) == paths.windows()
     assert not guardrails.in_scope("src/apix/x.py", ["src/api"])             # a directory, not a prefix
     assert not guardrails.in_scope("/etc/x.md", ["*.md"])                     # relative globs stay in the worktree
     assert guardrails.in_scope("./src/api/a.py", ["./src/api/"])
@@ -367,6 +368,8 @@ def test_the_real_new_window_scrubs_secrets_and_applies_env_allow(repo, monkeypa
         return command
 
     monkeypatch.setattr(tmux, "scrubbed", spy)
+    # psmux hands the pane its unset list in the launch file instead (Psmux.pane_argv)
+    monkeypatch.setattr(tmux.Psmux, "pane_argv", lambda self, command, cwd, env, unset, *a: spy(command, unset))
     monkeypatch.setattr(tmux, "_tmux", lambda *a, **k: type("R", (), {"stdout": "%1\n", "returncode": 0})())
     monkeypatch.setattr(tmux, "set_pane_tag", lambda *a, **k: None)
     tmux.new_window("s", "n", str(repo), ["x"], {}, keep=secrets.provider_credentials("claude"),

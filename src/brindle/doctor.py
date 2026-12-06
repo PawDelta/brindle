@@ -757,7 +757,10 @@ def _repo_checks(repo_root: str) -> list[Check]:
                 out.append(Check(OK, "repo config", f"{path}"))
             else:
                 out.append(Check(OK, "repo config", "none (defaults apply; `brindle init` writes a starter)"))
-            if cfg.checks:
+            refused = [r for r in map(spawn.check_refusal, cfg.checks) if r]
+            if refused:
+                out.append(Check(FAIL, "checks", "Fails without running: the check " + refused[0]))
+            elif cfg.checks:
                 out.append(Check(OK, "checks", "; ".join(cfg.checks)))
             else:
                 out.append(Check(WARN, "checks",
