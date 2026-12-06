@@ -1395,8 +1395,12 @@ def fields(db: DB, p: dict) -> dict:
     for r in rows:
         if r["parent_id"] is not None:
             replies.setdefault(r["parent_id"], []).append(r)
+    from brindle import plans
+
+    versions = _version_summaries(p, db.plan_versions(p["id"]))
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
-            "teammate_names": teammate_names(db, p["id"]),
+            "phase": plans.phase(db, p["id"]), "version": next((v for v in versions if not v.get("draft")), None),
+            "versions": versions, "teammate_names": teammate_names(db, p["id"]),
             "revisions": [_revision_dto(r) for r in _history(db, p)],
             "threads": [_thread_dto(t, cur, replies.get(t["id"], []), replica) for t in rows
                         if t["parent_id"] is None],
@@ -1433,14 +1437,49 @@ def discard_draft_revisions(c: sqlite3.Connection, plan_id: str, keep_rev: int, 
         (at, plan_id, keep_rev)).fetchall())
 
 
+def _version_summary(v: dict, latest: bool) -> dict:
+    """Version row ``v`` as a list entry: every version but the latest is ``archived`` (read-only)."""
+    return {"version": v["version"], "rev": v["rev"], "state": v["state"] if latest else "archived",
+            "latest": latest, "asked_by": v["asked_by"], "asked_at": v["asked_at"],
+            # Only the person approves a version (plans.approve_version).
+            "approved_by": PERSON if v["approved_at"] is not None else None,
+            "approved_at": v["approved_at"], "built_at": v["built_at"]}
+
+
+def _version_summaries(p: dict, versions: list[dict]) -> list[dict]:
+    from brindle.plans import _draft_open
+
+    out = [_version_summary(v, v is versions[-1]) for v in reversed(versions)]
+    if _draft_open(p, versions[-1] if versions else None):
+        out.insert(0, {"version": None, "rev": p["rev"], "state": "draft", "draft": True})
+    return out
+
+
 def version_dto(db: DB, plan_id: str, version: Any) -> dict:
     """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
     its state (``archived`` for every version but the latest), who asked, who approved and
     when it built. The reader's version picker lists them (versions_dto)."""
-    raise NotImplementedError("plan versions: version_dto")
+    from brindle.service.dto import PlanVersionDTO
+
+    p = _plan(db, plan_id)
+    n = int(version) if isinstance(version, str) and version.isdigit() else version
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise ServiceError("invalid", "version is a number from 1", 400)
+    versions = db.plan_versions(p["id"])
+    v = next((v for v in versions if v["version"] == n), None)
+    if v is None:
+        raise ServiceError("not_found", f"this plan has no version {n}", 404)
+    r = revision(db, p["id"], v["rev"])
+    return PlanVersionDTO(**_version_summary(v, v is versions[-1]), plan_id=p["id"], lede=r["lede"],
+                          sections=r["sections"],
+                          markdown=r["markdown"], decisions=r["decisions"], split=[], ask=r["ask"],
+                          title=r.get("title")).to_json()
 
 
 def versions_dto(db: DB, plan_id: str) -> list[dict]:
     """Every version of the plan, newest first, the latest marked ``latest``, and the open
     draft (if any) first as ``{"draft": True, "rev"}``."""
-    raise NotImplementedError("plan versions: versions_dto")
+    from brindle.service.dto import PlanVersionSummaryDTO
+
+    p = _plan(db, plan_id)
+    return [PlanVersionSummaryDTO(**e).to_json() for e in _version_summaries(p, db.plan_versions(p["id"]))]

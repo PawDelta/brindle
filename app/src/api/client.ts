@@ -36,6 +36,10 @@ import type {
   PermissionRuleDTO,
   PlanCommentDTO,
   PlanDTO,
+  PlanVersionActionDTO,
+  PlanVersionDTO,
+  PlanVersionSummaryDTO,
+  PlanVersionsDTO,
   PreflightItemDTO,
   ProfileDTO,
   ProviderConnectionDTO,
@@ -532,6 +536,12 @@ export type PlanDeliveryItem = Omit<import("./schema").PlanDeliveryItemDTO, "bod
     before?: string; after?: string; section?: string; request_changes?: boolean; anchor?: { section?: string; decision?: string } };
 };
 export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeliveryItem[] };
+/* A plan's versions (brindle/plan_docs.py): the list newest first with the open draft first, one
+   version read-only, and the reply to an action on one (ask, approve, build, start or discard a draft). */
+export type PlanVersionSummary = PlanVersionSummaryDTO;
+export type PlanVersions = PlanVersionsDTO;
+export type PlanVersion = PlanVersionDTO;
+export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Plan };
 
 /* The person's verdict on the plan revision on screen: approve, or redirect with what to change. */
 export interface PlanVerdict {
@@ -2483,6 +2493,44 @@ export class DaemonClient {
   /* Cancel an open or redirected plan without approving it (brindle/plans.py cancel): a 409 once decided. */
   cancelPlan(id: string, rev: number) {
     return this.postInbox<Plan>(`/plans/${encodeURIComponent(id)}/cancel`, { rev });
+  }
+
+  /* Plan drafts and versions (docs/design/plan-versions.md). Each action answers with the plan id and
+     revision it answers (PlanVersionAction), so a reply for a plan or revision the reader has moved
+     on from can be dropped, and with the plan as it is now. Asking, approving and building are the
+     person's, from the app: a 409 names why not (stale, no_draft, not_latest, not_approved,
+     draft_open, gate_closed). */
+  planVersions(id: string) {
+    return this.get<PlanVersions>(`/plans/${encodeURIComponent(id)}/versions`);
+  }
+
+  /* One version read-only: its frozen text, state, who asked, who approved and when it built. */
+  planVersion(id: string, version: number) {
+    return this.get<PlanVersion>(`/plans/${encodeURIComponent(id)}/versions/${version}`);
+  }
+
+  /* Ask for approval of the draft on screen: freezes it as the next version. */
+  askPlanApproval(id: string, rev: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/ask`, { rev });
+  }
+
+  approvePlanVersion(id: string, version: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/approve`, {});
+  }
+
+  /* Build the latest version once it is approved and no draft is open; releases the plan's held work. */
+  buildPlanVersion(id: string, version: number) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/versions/${version}/build`, {});
+  }
+
+  /* Open a new draft from the latest version; a building version pauses. */
+  startPlanDraft(id: string) {
+    return this.postInbox<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
+  }
+
+  /* Discard the open draft: the plan goes back to its latest version, a paused one resumes. */
+  discardPlanDraft(id: string) {
+    return this.delete<PlanVersionAction>(`/plans/${encodeURIComponent(id)}/draft`, {});
   }
 
   /* The design doc's writes (brindle/plan_docs.py). Each names the revision on screen where the

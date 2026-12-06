@@ -720,6 +720,47 @@ class PlanDraftReviewerDTO(_DTO):
     required: bool
 
 
+class PlanVersionSummaryDTO(_DTO):
+    """One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The
+    open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
+    ``state``: every version but the latest reads ``archived``. ``latest``: the version that
+    approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>."""
+
+    version: int | None = None
+    rev: int
+    state: Literal["draft", "asking", "approved", "building", "paused", "archived"]
+    draft: bool = False
+    latest: bool = False
+    asked_by: str | None = None
+    asked_at: float | None = None
+    approved_by: str | None = None
+    approved_at: float | None = None
+    built_at: float | None = None
+
+
+class PlanVersionsDTO(_DTO):
+    """GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.
+    ``rev``: the plan's current revision as read, so a late reply can be discarded."""
+
+    plan_id: str
+    rev: int
+    versions: list[PlanVersionSummaryDTO]
+
+
+class PlanVersionDTO(PlanVersionSummaryDTO):
+    """A version as the reader shows it, read-only (GET /v1/plans/{id}/versions/{n}): the
+    text frozen when it was asked for approval (``rev`` is that revision's number)."""
+
+    plan_id: str
+    lede: str
+    sections: list[PlanSectionDTO]
+    markdown: str
+    decisions: list[PlanDecisionDTO]
+    split: list[PlanWorkerDTO]
+    ask: str | None = None
+    title: str | None = None
+
+
 class PlanDTO(_DTO):
     """A planning doc (brindle.plans): markdown brindle renders itself, split
     into its ``##`` sections. ``state``: open (the person hasn't decided),
@@ -769,6 +810,37 @@ class PlanDTO(_DTO):
     alongside: list[PlanAlongsideDTO] = []
     # Set while a new draft pauses the version that was building: the reader's banner.
     paused: PlanPausedDTO | None = None
+    # Where the plan is (plans.phase): draft, or its latest version's state. ``version``: that
+    # latest version (None before the first ask); ``versions``: all of them, newest first, the
+    # open draft first (plan_docs.versions_dto). A version's text is read with GET .../versions/{n}.
+    phase: Literal["draft", "asking", "approved", "building", "paused"] = "draft"
+    version: PlanVersionSummaryDTO | None = None
+    versions: list[PlanVersionSummaryDTO] = []
+
+
+class PlanVersionActionDTO(_DTO):
+    """The reply to a version action (ask, approve, build, start or discard a draft):
+    ``plan_id`` and ``rev`` (the plan's current revision after the action) name what it
+    answers, so a reply that arrives after the reader moved on to another plan or revision
+    can be discarded. ``version``: the version it acted on (for a start or discard, the one
+    the draft follows; None on a plan with no version yet). ``phase``: the plan's phase now.
+    ``plan``: the plan as it is now."""
+
+    plan_id: str
+    rev: int
+    version: int | None = None
+    phase: Literal["draft", "asking", "approved", "building", "paused"]
+    # approve: this call approved it; build: this call started the build (False: already building);
+    # start: it opened the draft (False: one was open already).
+    changed: bool = True
+    # build: the earlier versions it archived. discard: the draft revisions kept as discarded history.
+    archived: list[int] = []
+    discarded: list[int] = []
+    # start: the draft's revision, and whether it paused a building version. discard: it resumed one.
+    draft_rev: int | None = None
+    paused: bool = False
+    resumed: bool = False
+    plan: PlanDTO
 
 
 class ShareTeamDTO(_DTO):

@@ -8305,6 +8305,115 @@
           "title": "PlanVerdictDTO",
           "type": "object"
         },
+        "PlanVersionSummaryDTO": {
+          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "properties": {
+            "approved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved At"
+            },
+            "approved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved By"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "asked_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked By"
+            },
+            "built_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Built At"
+            },
+            "draft": {
+              "default": false,
+              "title": "Draft",
+              "type": "boolean"
+            },
+            "latest": {
+              "default": false,
+              "title": "Latest",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "draft",
+                "asking",
+                "approved",
+                "building",
+                "paused",
+                "archived"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "rev",
+            "state"
+          ],
+          "title": "PlanVersionSummaryDTO",
+          "type": "object"
+        },
         "PlanWorkerDTO": {
           "description": "One worker of the proposed split: the files it expects to change and\nthe one test that proves its task done.",
           "properties": {
@@ -8497,6 +8606,18 @@
           ],
           "default": null
         },
+        "phase": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "asking",
+            "approved",
+            "building",
+            "paused"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
         "queued": {
           "title": "Queued",
           "type": "integer"
@@ -8596,6 +8717,25 @@
             }
           ],
           "default": null
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanVersionSummaryDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "versions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanVersionSummaryDTO"
+          },
+          "title": "Versions",
+          "type": "array"
         }
       },
       "required": [
@@ -11203,6 +11343,2720 @@
         "rev"
       ],
       "title": "PlanVerdictDTO",
+      "type": "object"
+    },
+    "PlanVersionActionDTO": {
+      "$defs": {
+        "HeldApprovalDTO": {
+          "properties": {
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "waiting_on": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Waiting On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "rev",
+            "waiting_on"
+          ],
+          "title": "HeldApprovalDTO",
+          "type": "object"
+        },
+        "PlanAlongsideDTO": {
+          "description": "A task the supervisor assigned outside an open plan (assign's\noutside_plan): it ran at once instead of waiting on the plan. ``reason``:\nthe supervisor's. ``can_stop``: Stop still has something to cancel or remove.",
+          "properties": {
+            "can_stop": {
+              "title": "Can Stop",
+              "type": "boolean"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "task_id": {
+              "title": "Task Id",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "title",
+            "state",
+            "reason",
+            "can_stop"
+          ],
+          "title": "PlanAlongsideDTO",
+          "type": "object"
+        },
+        "PlanAnchorDTO": {
+          "description": "Where a thread is anchored (brindle.plan_docs): a text range of a\nsection (``text``: ``quote`` between ``start`` and ``end``), a diagram\nsection, a decision (optionally one option) or a whole section, the\nask, the lede or the split. ``state``: where it is in the current\nrevision: ``current``, ``moved`` (found elsewhere) or ``detached`` (gone).",
+          "properties": {
+            "decision": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Decision"
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "End"
+            },
+            "kind": {
+              "enum": [
+                "text",
+                "diagram",
+                "decision",
+                "section"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "option": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Option"
+            },
+            "quote": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Quote"
+            },
+            "section": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Section"
+            },
+            "start": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Start"
+            },
+            "state": {
+              "default": "current",
+              "enum": [
+                "current",
+                "moved",
+                "detached"
+              ],
+              "title": "State",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "PlanAnchorDTO",
+          "type": "object"
+        },
+        "PlanAnswerDTO": {
+          "description": "An own answer on a decision (brindle.plan_answers): a row someone typed\nunder the options, picked like one. ``locked`` once someone other than\nits author picked it: from then on it stays as written.",
+          "properties": {
+            "at": {
+              "default": 0.0,
+              "title": "At",
+              "type": "number"
+            },
+            "author": {
+              "title": "Author",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "locked": {
+              "default": false,
+              "title": "Locked",
+              "type": "boolean"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "text",
+            "author"
+          ],
+          "title": "PlanAnswerDTO",
+          "type": "object"
+        },
+        "PlanCommentDTO": {
+          "properties": {
+            "section": {
+              "title": "Section",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "section",
+            "text"
+          ],
+          "title": "PlanCommentDTO",
+          "type": "object"
+        },
+        "PlanDTO": {
+          "description": "A planning doc (brindle.plans): markdown brindle renders itself, split\ninto its ``##`` sections. ``state``: open (the person hasn't decided),\nredirected (their comments went back; a new revision is coming) or\napproved. While open or redirected, the plan's own work queues (assigns\nlinked to its split or to a goal milestone); ``alongside`` is the work\nthe supervisor declared outside it, which runs at once.",
+          "properties": {
+            "alongside": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanAlongsideDTO"
+              },
+              "title": "Alongside",
+              "type": "array"
+            },
+            "ask": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Ask"
+            },
+            "can_edit": {
+              "default": false,
+              "title": "Can Edit",
+              "type": "boolean"
+            },
+            "created_at": {
+              "title": "Created At",
+              "type": "number"
+            },
+            "decisions": {
+              "items": {
+                "$ref": "#/$defs/PlanDecisionDTO"
+              },
+              "title": "Decisions",
+              "type": "array"
+            },
+            "draft_reviewers": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDraftReviewerDTO"
+              },
+              "title": "Draft Reviewers",
+              "type": "array"
+            },
+            "gate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanGateDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "lede": {
+              "title": "Lede",
+              "type": "string"
+            },
+            "live": {
+              "default": false,
+              "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
+              "type": "boolean"
+            },
+            "markdown": {
+              "title": "Markdown",
+              "type": "string"
+            },
+            "outbox": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanDeliveryItemDTO"
+              },
+              "title": "Outbox",
+              "type": "array"
+            },
+            "paused": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPausedDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "phase": {
+              "default": "draft",
+              "enum": [
+                "draft",
+                "asking",
+                "approved",
+                "building",
+                "paused"
+              ],
+              "title": "Phase",
+              "type": "string"
+            },
+            "queued": {
+              "title": "Queued",
+              "type": "integer"
+            },
+            "reference": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reference"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "revisions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanRevisionDTO"
+              },
+              "title": "Revisions",
+              "type": "array"
+            },
+            "sections": {
+              "items": {
+                "$ref": "#/$defs/PlanSectionDTO"
+              },
+              "title": "Sections",
+              "type": "array"
+            },
+            "session": {
+              "title": "Session",
+              "type": "string"
+            },
+            "shared": {
+              "default": false,
+              "title": "Shared",
+              "type": "boolean"
+            },
+            "split": {
+              "items": {
+                "$ref": "#/$defs/PlanWorkerDTO"
+              },
+              "title": "Split",
+              "type": "array"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "redirected",
+                "approved",
+                "writing",
+                "superseded",
+                "cancelled",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "team_ended": {
+              "default": false,
+              "title": "Team Ended",
+              "type": "boolean"
+            },
+            "teammate_names": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "title": "Teammate Names",
+              "type": "object"
+            },
+            "threads": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanThreadDTO"
+              },
+              "title": "Threads",
+              "type": "array"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "verdict": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanVerdictDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanVersionSummaryDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "versions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanVersionSummaryDTO"
+              },
+              "title": "Versions",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "session",
+            "title",
+            "rev",
+            "state",
+            "markdown",
+            "lede",
+            "sections",
+            "decisions",
+            "split",
+            "queued",
+            "created_at"
+          ],
+          "title": "PlanDTO",
+          "type": "object"
+        },
+        "PlanDecisionDTO": {
+          "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
+          "properties": {
+            "answers": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanAnswerDTO"
+              },
+              "title": "Answers",
+              "type": "array"
+            },
+            "challenge": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Challenge"
+            },
+            "confirmed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Confirmed"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "mine": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mine"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/PlanOptionDTO"
+              },
+              "title": "Options",
+              "type": "array"
+            },
+            "section": {
+              "default": "open-questions",
+              "title": "Section",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "votes": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "default": {},
+              "title": "Votes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "options"
+          ],
+          "title": "PlanDecisionDTO",
+          "type": "object"
+        },
+        "PlanDeliveryItemDTO": {
+          "properties": {
+            "body": {
+              "additionalProperties": true,
+              "title": "Body",
+              "type": "object"
+            },
+            "client_id": {
+              "title": "Client Id",
+              "type": "string"
+            },
+            "code": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "forbidden",
+                    "stale",
+                    "invalid",
+                    "firewall"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Code"
+            },
+            "state": {
+              "enum": [
+                "waiting",
+                "waiting_on_text",
+                "sending",
+                "refused",
+                "unconfirmed",
+                "sent"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "tail": {
+              "title": "Tail",
+              "type": "string"
+            }
+          },
+          "required": [
+            "client_id",
+            "tail",
+            "state",
+            "body"
+          ],
+          "title": "PlanDeliveryItemDTO",
+          "type": "object"
+        },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        },
+        "PlanGateDTO": {
+          "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
+          "properties": {
+            "approval_held": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HeldApprovalDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "approval_refused": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approval Refused"
+            },
+            "can_hold_approval": {
+              "default": false,
+              "title": "Can Hold Approval",
+              "type": "boolean"
+            },
+            "change_request_threads": {
+              "default": [],
+              "items": {
+                "type": "integer"
+              },
+              "title": "Change Request Threads",
+              "type": "array"
+            },
+            "live": {
+              "default": false,
+              "title": "Live",
+              "type": "boolean"
+            },
+            "live_restore": {
+              "default": false,
+              "title": "Live Restore",
+              "type": "boolean"
+            },
+            "policies": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanGatePolicyDTO"
+              },
+              "title": "Policies",
+              "type": "array"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            },
+            "required": {
+              "title": "Required",
+              "type": "integer"
+            },
+            "reviewers": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanGateRowDTO"
+              },
+              "title": "Reviewers",
+              "type": "array"
+            },
+            "signed": {
+              "title": "Signed",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "waiting",
+                "changes_requested",
+                "conflict",
+                "refused",
+                "ready",
+                "closed"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "unconfirmed": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanUnconfirmedDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "waiting_on": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Waiting On",
+              "type": "array"
+            }
+          },
+          "required": [
+            "state",
+            "required",
+            "signed"
+          ],
+          "title": "PlanGateDTO",
+          "type": "object"
+        },
+        "PlanGatePolicyDTO": {
+          "description": "An org review rule covering a shared plan, which nobody on the doc can\nremove. ``when``: paths, label or any; ``matched``: what in this revision\nset it off; ``needs_kind``: team, role or person; ``eligible``: how many\npeople can meet it today; ``asked_at``: the last Ask again; ``opened_by``:\nwho the rule counts has read the doc.",
+          "properties": {
+            "approvals": {
+              "title": "Approvals",
+              "type": "integer"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "changes_by": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Changes By",
+              "type": "array"
+            },
+            "eligible": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Eligible"
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Label"
+            },
+            "matched": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Matched",
+              "type": "array"
+            },
+            "met_by": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Met By",
+              "type": "array"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "needs_kind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Needs Kind"
+            },
+            "needs_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Needs Name"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "opened_by": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPolicyOpenDTO"
+              },
+              "title": "Opened By",
+              "type": "array"
+            },
+            "org_id": {
+              "title": "Org Id",
+              "type": "string"
+            },
+            "paths": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Paths",
+              "type": "array"
+            },
+            "policy": {
+              "title": "Policy",
+              "type": "string"
+            },
+            "set_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Set At"
+            },
+            "set_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Set By"
+            },
+            "stand_ins": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanPolicyStandInDTO"
+              },
+              "title": "Stand Ins",
+              "type": "array"
+            },
+            "status": {
+              "enum": [
+                "signed_off",
+                "changes_requested",
+                "waiting",
+                "waived"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "waiver": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanPolicyWaiverDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "when": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "When"
+            }
+          },
+          "required": [
+            "org_id",
+            "policy",
+            "name",
+            "approvals",
+            "status"
+          ],
+          "title": "PlanGatePolicyDTO",
+          "type": "object"
+        },
+        "PlanGateRowDTO": {
+          "description": "One row of a plan's build gate: a reviewer (``sub``) or an org review\nrule no one on the list meets (``name``). ``meets``: the rules this\nreviewer's sign-off also counts for. ``met_by``: who met a rule.\n``changes_by``: the rule's signers who have since asked for changes.\n``picked_after``: the Library revision a reviewer approved and then\nchanged a decision pick on (the approval stands); None if they didn't.",
+          "properties": {
+            "changes_by": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Changes By",
+              "type": "array"
+            },
+            "meets": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Meets",
+              "type": "array"
+            },
+            "met_by": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Met By",
+              "type": "array"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "picked_after": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Picked After"
+            },
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "signed_off",
+                "changes_requested",
+                "waiting",
+                "waived"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            },
+            "you": {
+              "default": false,
+              "title": "You",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "required",
+            "status"
+          ],
+          "title": "PlanGateRowDTO",
+          "type": "object"
+        },
+        "PlanOptionDTO": {
+          "description": "One alternative of a plan's decision, as its card shows it: trade-offs\nas + (``pros``) and \u2212 (``cons``) lines, and the files it ``touches``.",
+          "properties": {
+            "cons": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Cons",
+              "type": "array"
+            },
+            "detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Detail"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "label": {
+              "title": "Label",
+              "type": "string"
+            },
+            "pros": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Pros",
+              "type": "array"
+            },
+            "touches": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Touches",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "label"
+          ],
+          "title": "PlanOptionDTO",
+          "type": "object"
+        },
+        "PlanPausedDTO": {
+          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``; None once the next version is asked) opened, so the plan's\nqueued work waits. ``ways_out``: build the next version (ask, approve, build), or discard\nthe draft so ``version`` resumes.",
+          "properties": {
+            "draft_rev": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Draft Rev"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            },
+            "ways_out": {
+              "items": {
+                "enum": [
+                  "build_next",
+                  "discard_draft"
+                ],
+                "type": "string"
+              },
+              "title": "Ways Out",
+              "type": "array"
+            }
+          },
+          "required": [
+            "version",
+            "draft_rev",
+            "ways_out"
+          ],
+          "title": "PlanPausedDTO",
+          "type": "object"
+        },
+        "PlanPolicyOpenDTO": {
+          "description": "Someone a review rule counts who has read the doc, and when they last did.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub"
+          ],
+          "title": "PlanPolicyOpenDTO",
+          "type": "object"
+        },
+        "PlanPolicyStandInDTO": {
+          "description": "Someone an org admin named to sign for a review rule until ``until``.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "By"
+            },
+            "stand_in": {
+              "title": "Stand In",
+              "type": "string"
+            },
+            "until": {
+              "title": "Until",
+              "type": "number"
+            }
+          },
+          "required": [
+            "stand_in",
+            "until"
+          ],
+          "title": "PlanPolicyStandInDTO",
+          "type": "object"
+        },
+        "PlanPolicyWaiverDTO": {
+          "description": "An org admin's waiver of a review rule, for the revision on screen.",
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "by": {
+              "title": "By",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "by",
+            "reason"
+          ],
+          "title": "PlanPolicyWaiverDTO",
+          "type": "object"
+        },
+        "PlanReplyDTO": {
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "number"
+            },
+            "attachments": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Attachments",
+              "type": "array"
+            },
+            "author": {
+              "title": "Author",
+              "type": "string"
+            },
+            "author_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Author Name"
+            },
+            "failed_question_id": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Failed Question Id"
+            },
+            "from_supervisor": {
+              "default": false,
+              "title": "From Supervisor",
+              "type": "boolean"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            },
+            "question": {
+              "default": false,
+              "title": "Question",
+              "type": "boolean"
+            },
+            "sent": {
+              "default": false,
+              "title": "Sent",
+              "type": "boolean"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "author",
+            "text",
+            "at"
+          ],
+          "title": "PlanReplyDTO",
+          "type": "object"
+        },
+        "PlanRevisionDTO": {
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "number"
+            },
+            "author": {
+              "title": "Author",
+              "type": "string"
+            },
+            "changed": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Changed",
+              "type": "array"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "source": {
+              "enum": [
+                "proposal",
+                "edit",
+                "suggestion",
+                "restore",
+                "draft"
+              ],
+              "title": "Source",
+              "type": "string"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Title"
+            }
+          },
+          "required": [
+            "rev",
+            "author",
+            "source",
+            "at"
+          ],
+          "title": "PlanRevisionDTO",
+          "type": "object"
+        },
+        "PlanSectionDTO": {
+          "description": "One section of a plan's revision: what a comment anchors to.\n``kind``: markdown, or a diagram (``markdown`` then holds its mermaid or\nSVG source, and ``caption`` its figure caption).",
+          "properties": {
+            "caption": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Caption"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "default": "markdown",
+              "enum": [
+                "markdown",
+                "mermaid",
+                "svg"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "markdown": {
+              "title": "Markdown",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "markdown"
+          ],
+          "title": "PlanSectionDTO",
+          "type": "object"
+        },
+        "PlanThreadDTO": {
+          "description": "A comment thread, or a suggestion (``before`` becomes ``after`` when\nthe author accepts it). ``sent``: a verdict carried it to the supervisor.",
+          "properties": {
+            "after": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "After"
+            },
+            "anchor": {
+              "$ref": "#/$defs/PlanAnchorDTO"
+            },
+            "at": {
+              "title": "At",
+              "type": "number"
+            },
+            "attachments": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Attachments",
+              "type": "array"
+            },
+            "author": {
+              "title": "Author",
+              "type": "string"
+            },
+            "author_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Author Name"
+            },
+            "before": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Before"
+            },
+            "id": {
+              "title": "Id",
+              "type": "integer"
+            },
+            "kind": {
+              "enum": [
+                "comment",
+                "suggestion"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "question": {
+              "default": false,
+              "title": "Question",
+              "type": "boolean"
+            },
+            "replies": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanReplyDTO"
+              },
+              "title": "Replies",
+              "type": "array"
+            },
+            "resolved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved At"
+            },
+            "resolved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By"
+            },
+            "resolved_by_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Resolved By Name"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "sent": {
+              "default": false,
+              "title": "Sent",
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "open",
+                "resolved",
+                "accepted",
+                "rejected"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "rev",
+            "author",
+            "text",
+            "anchor",
+            "status",
+            "at"
+          ],
+          "title": "PlanThreadDTO",
+          "type": "object"
+        },
+        "PlanUnconfirmedDTO": {
+          "description": "Why the Library couldn't confirm a shared plan's review when the person\ntried to approve it. ``approval_held``: their Approve applies by itself\nonce it can; ``can_stop_sharing``: they may make it a personal doc instead;\n``can_edit_reviewers``: they may change who reviews it (the Library refused\nthe share, ``access_refused``, or the review can't be confirmed).",
+          "properties": {
+            "approval_held": {
+              "default": false,
+              "title": "Approval Held",
+              "type": "boolean"
+            },
+            "can_edit_reviewers": {
+              "default": false,
+              "title": "Can Edit Reviewers",
+              "type": "boolean"
+            },
+            "can_stop_sharing": {
+              "default": false,
+              "title": "Can Stop Sharing",
+              "type": "boolean"
+            },
+            "message": {
+              "title": "Message",
+              "type": "string"
+            },
+            "reason": {
+              "enum": [
+                "offline",
+                "sign_in",
+                "key_unavailable",
+                "library_error",
+                "other_account",
+                "other_org",
+                "access_refused",
+                "text_refused"
+              ],
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "message"
+          ],
+          "title": "PlanUnconfirmedDTO",
+          "type": "object"
+        },
+        "PlanVerdictDTO": {
+          "properties": {
+            "answers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "title": "Answers",
+              "type": "object"
+            },
+            "approved": {
+              "title": "Approved",
+              "type": "boolean"
+            },
+            "at": {
+              "title": "At",
+              "type": "number"
+            },
+            "attachments": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Attachments",
+              "type": "array"
+            },
+            "comments": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanCommentDTO"
+              },
+              "title": "Comments",
+              "type": "array"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "picks": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "title": "Picks",
+              "type": "object"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "approved",
+            "at",
+            "rev"
+          ],
+          "title": "PlanVerdictDTO",
+          "type": "object"
+        },
+        "PlanVersionSummaryDTO": {
+          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "properties": {
+            "approved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved At"
+            },
+            "approved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved By"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "asked_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked By"
+            },
+            "built_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Built At"
+            },
+            "draft": {
+              "default": false,
+              "title": "Draft",
+              "type": "boolean"
+            },
+            "latest": {
+              "default": false,
+              "title": "Latest",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "draft",
+                "asking",
+                "approved",
+                "building",
+                "paused",
+                "archived"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "rev",
+            "state"
+          ],
+          "title": "PlanVersionSummaryDTO",
+          "type": "object"
+        },
+        "PlanWorkerDTO": {
+          "description": "One worker of the proposed split: the files it expects to change and\nthe one test that proves its task done.",
+          "properties": {
+            "after": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "After",
+              "type": "array"
+            },
+            "agent_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent Id"
+            },
+            "files": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Files",
+              "type": "array"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "state": {
+              "default": "queued",
+              "enum": [
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "task_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Task Id"
+            },
+            "test": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Test"
+            },
+            "test_state": {
+              "default": "not run",
+              "enum": [
+                "not run",
+                "failing",
+                "passing"
+              ],
+              "title": "Test State",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "title": "PlanWorkerDTO",
+          "type": "object"
+        }
+      },
+      "description": "The reply to a version action (ask, approve, build, start or discard a draft):\n``plan_id`` and ``rev`` (the plan's current revision after the action) name what it\nanswers, so a reply that arrives after the reader moved on to another plan or revision\ncan be discarded. ``version``: the version it acted on (for a start or discard, the one\nthe draft follows; None on a plan with no version yet). ``phase``: the plan's phase now.\n``plan``: the plan as it is now.",
+      "properties": {
+        "archived": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Archived",
+          "type": "array"
+        },
+        "changed": {
+          "default": true,
+          "title": "Changed",
+          "type": "boolean"
+        },
+        "discarded": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Discarded",
+          "type": "array"
+        },
+        "draft_rev": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Draft Rev"
+        },
+        "paused": {
+          "default": false,
+          "title": "Paused",
+          "type": "boolean"
+        },
+        "phase": {
+          "enum": [
+            "draft",
+            "asking",
+            "approved",
+            "building",
+            "paused"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "plan": {
+          "$ref": "#/$defs/PlanDTO"
+        },
+        "plan_id": {
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "resumed": {
+          "default": false,
+          "title": "Resumed",
+          "type": "boolean"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "plan_id",
+        "rev",
+        "phase",
+        "plan"
+      ],
+      "title": "PlanVersionActionDTO",
+      "type": "object"
+    },
+    "PlanVersionDTO": {
+      "$defs": {
+        "PlanAnswerDTO": {
+          "description": "An own answer on a decision (brindle.plan_answers): a row someone typed\nunder the options, picked like one. ``locked`` once someone other than\nits author picked it: from then on it stays as written.",
+          "properties": {
+            "at": {
+              "default": 0.0,
+              "title": "At",
+              "type": "number"
+            },
+            "author": {
+              "title": "Author",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "locked": {
+              "default": false,
+              "title": "Locked",
+              "type": "boolean"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "text",
+            "author"
+          ],
+          "title": "PlanAnswerDTO",
+          "type": "object"
+        },
+        "PlanDecisionDTO": {
+          "description": "A decision that shapes the plan: its alternatives and the supervisor's pick.",
+          "properties": {
+            "answers": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanAnswerDTO"
+              },
+              "title": "Answers",
+              "type": "array"
+            },
+            "challenge": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Challenge"
+            },
+            "confirmed": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Confirmed"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "mine": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mine"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/PlanOptionDTO"
+              },
+              "title": "Options",
+              "type": "array"
+            },
+            "section": {
+              "default": "open-questions",
+              "title": "Section",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "votes": {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "default": {},
+              "title": "Votes",
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "options"
+          ],
+          "title": "PlanDecisionDTO",
+          "type": "object"
+        },
+        "PlanOptionDTO": {
+          "description": "One alternative of a plan's decision, as its card shows it: trade-offs\nas + (``pros``) and \u2212 (``cons``) lines, and the files it ``touches``.",
+          "properties": {
+            "cons": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Cons",
+              "type": "array"
+            },
+            "detail": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Detail"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "label": {
+              "title": "Label",
+              "type": "string"
+            },
+            "pros": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Pros",
+              "type": "array"
+            },
+            "touches": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Touches",
+              "type": "array"
+            }
+          },
+          "required": [
+            "id",
+            "label"
+          ],
+          "title": "PlanOptionDTO",
+          "type": "object"
+        },
+        "PlanSectionDTO": {
+          "description": "One section of a plan's revision: what a comment anchors to.\n``kind``: markdown, or a diagram (``markdown`` then holds its mermaid or\nSVG source, and ``caption`` its figure caption).",
+          "properties": {
+            "caption": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Caption"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "default": "markdown",
+              "enum": [
+                "markdown",
+                "mermaid",
+                "svg"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "markdown": {
+              "title": "Markdown",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "markdown"
+          ],
+          "title": "PlanSectionDTO",
+          "type": "object"
+        },
+        "PlanWorkerDTO": {
+          "description": "One worker of the proposed split: the files it expects to change and\nthe one test that proves its task done.",
+          "properties": {
+            "after": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "After",
+              "type": "array"
+            },
+            "agent_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent Id"
+            },
+            "files": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Files",
+              "type": "array"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "state": {
+              "default": "queued",
+              "enum": [
+                "queued",
+                "working",
+                "in review",
+                "merged",
+                "cancelled"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "task_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Task Id"
+            },
+            "test": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Test"
+            },
+            "test_state": {
+              "default": "not run",
+              "enum": [
+                "not run",
+                "failing",
+                "passing"
+              ],
+              "title": "Test State",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "title": "PlanWorkerDTO",
+          "type": "object"
+        }
+      },
+      "description": "A version as the reader shows it, read-only (GET /v1/plans/{id}/versions/{n}): the\ntext frozen when it was asked for approval (``rev`` is that revision's number).",
+      "properties": {
+        "approved_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved At"
+        },
+        "approved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved By"
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ask"
+        },
+        "asked_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asked At"
+        },
+        "asked_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asked By"
+        },
+        "built_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Built At"
+        },
+        "decisions": {
+          "items": {
+            "$ref": "#/$defs/PlanDecisionDTO"
+          },
+          "title": "Decisions",
+          "type": "array"
+        },
+        "draft": {
+          "default": false,
+          "title": "Draft",
+          "type": "boolean"
+        },
+        "latest": {
+          "default": false,
+          "title": "Latest",
+          "type": "boolean"
+        },
+        "lede": {
+          "title": "Lede",
+          "type": "string"
+        },
+        "markdown": {
+          "title": "Markdown",
+          "type": "string"
+        },
+        "plan_id": {
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "sections": {
+          "items": {
+            "$ref": "#/$defs/PlanSectionDTO"
+          },
+          "title": "Sections",
+          "type": "array"
+        },
+        "split": {
+          "items": {
+            "$ref": "#/$defs/PlanWorkerDTO"
+          },
+          "title": "Split",
+          "type": "array"
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "asking",
+            "approved",
+            "building",
+            "paused",
+            "archived"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "rev",
+        "state",
+        "plan_id",
+        "lede",
+        "sections",
+        "markdown",
+        "decisions",
+        "split"
+      ],
+      "title": "PlanVersionDTO",
+      "type": "object"
+    },
+    "PlanVersionSummaryDTO": {
+      "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+      "properties": {
+        "approved_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved At"
+        },
+        "approved_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved By"
+        },
+        "asked_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asked At"
+        },
+        "asked_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asked By"
+        },
+        "built_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Built At"
+        },
+        "draft": {
+          "default": false,
+          "title": "Draft",
+          "type": "boolean"
+        },
+        "latest": {
+          "default": false,
+          "title": "Latest",
+          "type": "boolean"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "draft",
+            "asking",
+            "approved",
+            "building",
+            "paused",
+            "archived"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "rev",
+        "state"
+      ],
+      "title": "PlanVersionSummaryDTO",
+      "type": "object"
+    },
+    "PlanVersionsDTO": {
+      "$defs": {
+        "PlanVersionSummaryDTO": {
+          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "properties": {
+            "approved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved At"
+            },
+            "approved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved By"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "asked_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked By"
+            },
+            "built_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Built At"
+            },
+            "draft": {
+              "default": false,
+              "title": "Draft",
+              "type": "boolean"
+            },
+            "latest": {
+              "default": false,
+              "title": "Latest",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "draft",
+                "asking",
+                "approved",
+                "building",
+                "paused",
+                "archived"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "rev",
+            "state"
+          ],
+          "title": "PlanVersionSummaryDTO",
+          "type": "object"
+        }
+      },
+      "description": "GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.\n``rev``: the plan's current revision as read, so a late reply can be discarded.",
+      "properties": {
+        "plan_id": {
+          "title": "Plan Id",
+          "type": "string"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/PlanVersionSummaryDTO"
+          },
+          "title": "Versions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "plan_id",
+        "rev",
+        "versions"
+      ],
+      "title": "PlanVersionsDTO",
       "type": "object"
     },
     "PlanWorkerDTO": {
@@ -15437,6 +18291,115 @@
           "title": "PlanVerdictDTO",
           "type": "object"
         },
+        "PlanVersionSummaryDTO": {
+          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "properties": {
+            "approved_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved At"
+            },
+            "approved_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Approved By"
+            },
+            "asked_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked At"
+            },
+            "asked_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Asked By"
+            },
+            "built_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Built At"
+            },
+            "draft": {
+              "default": false,
+              "title": "Draft",
+              "type": "boolean"
+            },
+            "latest": {
+              "default": false,
+              "title": "Latest",
+              "type": "boolean"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "draft",
+                "asking",
+                "approved",
+                "building",
+                "paused",
+                "archived"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "rev",
+            "state"
+          ],
+          "title": "PlanVersionSummaryDTO",
+          "type": "object"
+        },
         "PlanWorkerDTO": {
           "description": "One worker of the proposed split: the files it expects to change and\nthe one test that proves its task done.",
           "properties": {
@@ -15671,6 +18634,18 @@
           ],
           "default": null
         },
+        "phase": {
+          "default": "draft",
+          "enum": [
+            "draft",
+            "asking",
+            "approved",
+            "building",
+            "paused"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
         "queued": {
           "title": "Queued",
           "type": "integer"
@@ -15799,6 +18774,25 @@
             }
           ],
           "default": null
+        },
+        "version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanVersionSummaryDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "versions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanVersionSummaryDTO"
+          },
+          "title": "Versions",
+          "type": "array"
         }
       },
       "required": [
@@ -17426,6 +20420,14 @@
       "path": "/v1/plans/{id}/decide"
     },
     {
+      "method": "DELETE",
+      "path": "/v1/plans/{id}/draft"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/draft"
+    },
+    {
       "method": "POST",
       "path": "/v1/plans/{id}/edit"
     },
@@ -17552,6 +20554,26 @@
     {
       "method": "POST",
       "path": "/v1/plans/{id}/threads/{tid:int}/resolve"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/plans/{id}/versions"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/ask"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/plans/{id}/versions/{n:int}"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/approve"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/plans/{id}/versions/{n:int}/build"
     },
     {
       "method": "GET",

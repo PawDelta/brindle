@@ -403,25 +403,46 @@ def plan(db: DB, request: Request) -> Any:
     return plans.to_dto(db, p)
 
 
-class _DecidePlan:
+def _decide_plan(db: DB, params: dict, body: dict, reply: Any) -> Any:
     """The person's Approve or Redirect. The daemon serves the app and people,
     never agents (its Guard refuses an agent's process), so this is the person.
     The app's Approve is its one button for approving and building the version on
     screen: plans.decide approves, then plans.build builds, each recorded on its own."""
+    from brindle import approval_sources, plans
+
+    p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
+                     body.get("picks"), body.get("comments"), _get(body, "note"),
+                     approval=approval_sources.PERSON_IN_APP,
+                     attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
+                     then_build=True)
+    return plans.to_dto(db, p)
+
+
+def _build_version(db: DB, params: dict, body: dict, reply: Any) -> Any:
+    """The person's Build on a plan's version (plans.build); the work it releases waits
+    for the reply to be written."""
+    from brindle import approval_sources, plans
+
+    built = plans.build(db, params["id"], params["n"], approval=approval_sources.PERSON_IN_APP, reply=reply)
+    return _version_reply(db, params["id"], built, changed=built["started"], archived=built["archived"])
+
+
+class _PersonPlanAction:
+    """A plan action of the person's that releases the plan's work: it is held until the
+    response is written (plans.ApprovalReply), so a client that never gets the reply starts
+    nothing. ``act(db, params, body, reply)`` does the action and answers with its body."""
+
+    def __init__(self, act: Callable[[DB, dict, dict, Any], Any]) -> None:
+        self.act = act
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        from brindle import approval_sources, plans
+        from brindle import plans
 
         reply = plans.ApprovalReply()
 
         @_endpoint
-        def decide_plan(db: DB, params: dict, body: dict) -> Any:
-            p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
-                             body.get("picks"), body.get("comments"), _get(body, "note"),
-                             approval=approval_sources.PERSON_IN_APP,
-                             attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
-                             then_build=True)
-            return plans.to_dto(db, p)
+        def person_action(db: DB, params: dict, body: dict) -> Any:
+            return self.act(db, params, body, reply)
 
         request = Request(scope, receive, send)
         # Read the body before shielding the action. An abandoned upload
@@ -434,7 +455,7 @@ class _DecidePlan:
             await asyncio.gather(action, return_exceptions=True)
             await asyncio.to_thread(reply.finish)
 
-        action = asyncio.create_task(decide_plan(request))
+        action = asyncio.create_task(person_action(request))
         try:
             response = await asyncio.shield(action)
             await _send_plan_reply(response, scope, receive, send)
@@ -489,6 +510,71 @@ def _plan_now(db: DB, plan_id: str) -> Any:
     from brindle import plans
 
     return plans.to_dto(db, plans.get(db, plan_id))
+
+
+# Plan drafts and versions (docs/design/plan-versions.md). Each action is the person's, guarded
+# like decide: the daemon's Guard refuses agents, and the engine takes PERSON_IN_APP and no
+# other approval source. Each reply names the plan and revision it answers (PlanVersionActionDTO).
+
+
+def _version_reply(db: DB, plan_id: str, got: dict, **extra: Any) -> Any:
+    from brindle import plans
+    from brindle.service.dto import PlanVersionActionDTO
+
+    p = plans.get(db, plan_id)
+    latest = db.latest_plan_version(p["id"])
+    return PlanVersionActionDTO(plan_id=p["id"], rev=p["rev"], phase=plans.phase(db, p["id"]),
+                                version=got.get("version", latest["version"] if latest else None),
+                                plan=plans.to_dto(db, p), **extra).to_json()
+
+
+def plan_ask_for_approval(db: DB, params: dict, body: dict) -> Any:
+    """Ask for approval of the draft on screen (``rev``): freeze it as the next version."""
+    from brindle import approval_sources, plans
+
+    got = plans.ask_for_approval(db, params["id"], body.get("rev"), approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got)
+
+
+def plan_approve_version(db: DB, params: dict, body: dict) -> Any:
+    from brindle import approval_sources, plans
+
+    got = plans.approve_version(db, params["id"], params["n"], approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, changed=got["approved"])
+
+
+def plan_start_draft(db: DB, params: dict, body: dict) -> Any:
+    """Open a new draft from the latest version; a building version pauses."""
+    from brindle import plan_docs, plans
+
+    got = plans.start_draft(db, params["id"], author=plan_docs.PERSON)
+    return _version_reply(db, params["id"], got, changed=got["started"], draft_rev=got["draft_rev"],
+                          paused=got["paused"])
+
+
+def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
+    """Discard the open draft: the plan goes back to its latest version, a paused one resumes."""
+    from brindle import approval_sources, plans
+
+    got = plans.discard_draft(db, params["id"], approval=approval_sources.PERSON_IN_APP)
+    return _version_reply(db, params["id"], got, discarded=got["discarded"], resumed=got["resumed"])
+
+
+@_json
+def plan_versions(db: DB, request: Request) -> Any:
+    from brindle import plan_docs
+    from brindle.service.dto import PlanVersionsDTO
+
+    p = plan_docs._plan(db, request.path_params["id"])
+    return PlanVersionsDTO(plan_id=p["id"], rev=p["rev"],
+                           versions=plan_docs.versions_dto(db, p["id"])).to_json()
+
+
+@_json
+def plan_version(db: DB, request: Request) -> Any:
+    from brindle import plan_docs
+
+    return plan_docs.version_dto(db, request.path_params["id"], request.path_params["n"])
 
 
 @_json
@@ -1370,7 +1456,15 @@ ROUTES = [
     Route("/v1/visuals/{id}/read", _endpoint(mark_read), methods=["POST"]),
     Route("/v1/visuals/{id}/snapshot", _endpoint(snapshot), methods=["POST"]),
     Route("/v1/plans/{id}", plan),
-    Route("/v1/plans/{id}/decide", _DecidePlan(), methods=["POST"], name="decide_plan"),
+    Route("/v1/plans/{id}/decide", _PersonPlanAction(_decide_plan), methods=["POST"], name="decide_plan"),
+    Route("/v1/plans/{id}/versions", plan_versions),
+    Route("/v1/plans/{id}/versions/ask", _endpoint(plan_ask_for_approval), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}", plan_version),
+    Route("/v1/plans/{id}/versions/{n:int}/approve", _endpoint(plan_approve_version), methods=["POST"]),
+    Route("/v1/plans/{id}/versions/{n:int}/build", _PersonPlanAction(_build_version), methods=["POST"],
+          name="build_plan_version"),
+    Route("/v1/plans/{id}/draft", _endpoint(plan_start_draft), methods=["POST"]),
+    Route("/v1/plans/{id}/draft", _endpoint(plan_discard_draft), methods=["DELETE"]),
     Route("/v1/plans/{id}/approval/withdraw", _endpoint(withdraw_plan_approval), methods=["POST"]),
     Route("/v1/plans/{id}/cancel", _endpoint(cancel_plan), methods=["POST"]),
     Route("/v1/plans/{id}/alongside/{task}/stop", _endpoint(stop_alongside), methods=["POST"]),
