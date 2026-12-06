@@ -20,7 +20,7 @@ from weakref import WeakValueDictionary
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from brindle import airgap, bus, sweep_timing
+from brindle import airgap, bus, paths, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +152,9 @@ class Feed:
 
     def __init__(self, db, since: int = 0, repo_root: str | None = None, poller=None,
                  panes=None, git_status=None) -> None:
-        self.db, self.repo_root, self.poller = db, repo_root, poller
+        # The database keeps folders in one spelling (paths.native); a client may spell its filter otherwise.
+        self.db, self.poller = db, poller
+        self.repo_root = None if repo_root is None else paths.native(repo_root)
         self.last = since
         self._panes = panes
         self._git_status = git_status
