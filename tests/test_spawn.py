@@ -112,7 +112,7 @@ def _a_high_load_average_with_idle_cpus_leaves_room(monkeypatch):
     monkeypatch.setattr(spawn, "_cpu_ticks", lambda: next(ticks))
     monkeypatch.setattr(spawn, "_sample", None)
     monkeypatch.setattr(spawn, "WINDOW", 0)
-    monkeypatch.setattr(spawn.os, "getloadavg", lambda: (96.0, 96.0, 96.0))
+    monkeypatch.setattr(spawn.os, "getloadavg", lambda: (96.0, 96.0, 96.0), raising=False)    # Windows has none
     monkeypatch.setattr(spawn, "_cores", lambda: 10)
     monkeypatch.setattr(spawn, "_running", 1)
     assert spawn.room() == pytest.approx(10 - 3.7 - 1)

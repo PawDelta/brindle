@@ -4,7 +4,7 @@ follows its agent, and text that fits a 30-column pane. Everything here runs
 against ``render`` and ``handle_key``, so no curses screen is needed."""
 
 import collections
-import curses
+import sys
 import time
 import types
 
@@ -12,6 +12,8 @@ import pytest
 
 from brindle import autopilot, view, watch, workspaces
 from brindle.db import Agent
+
+curses = watch.curses       # None on Windows, which has no curses: its key codes are the sidebar's
 
 # The sidebar pane is 30 columns; text starts after the selection bar and
 # stops one short of the edge (see watch._loop).
@@ -165,6 +167,7 @@ def test_snapshot_carries_the_sessions_autopilot_and_open_question(db, repo):
     assert (entry()["autopilot"], entry()["asking"]) == (True, "root01")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar: watch.run refuses on Windows (no curses module)")
 def test_watch_wheel_down_scrolls_under_ncurses_mouse_version_1(db, monkeypatch):
     # macOS ncurses 6.0 with mouse version 1: no BUTTON5_PRESSED, and
     # wheel-down is reported as REPORT_MOUSE_POSITION.
@@ -228,6 +231,7 @@ def _quiet_loop(monkeypatch, snapshot):
     monkeypatch.setattr(watch.sidebar_logo, "viewer", lambda: "")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar: watch.run refuses on Windows (no curses module)")
 def test_sidebar_survives_a_resize_that_leaves_a_frame_off_screen_and_an_unexpected_error(
         db, brindle_home, monkeypatch):
     # The desktop app resizes the shared window: a frame drawn past the pane's

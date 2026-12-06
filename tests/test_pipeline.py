@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import sys
 import threading
 import time
@@ -16,7 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import sh
-from brindle import agents, autopilot, bus, cli, cull, gates, pipeline, procs, providers, workspaces
+from brindle import agents, autopilot, bus, cli, cull, gates, pidctl, pipeline, procs, providers, workspaces
 from brindle.config import RepoConfig
 from test_merge_order import add
 from test_pipeline_idempotent import drain
@@ -511,7 +510,7 @@ def test_issue190_the_check_run_before_a_review_outlives_the_reporting_worker(db
     finally:
         if helper is not None:
             with contextlib.suppress(ProcessLookupError):
-                os.kill(helper, signal.SIGKILL)
+                pidctl.kill(helper)
 
 
 @pytest.mark.parametrize("check_run, delay", [("launching", 15)])

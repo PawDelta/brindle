@@ -172,7 +172,7 @@ def test_what_a_close_left_behind_is_ended_and_nothing_else(monkeypatch, case):
     assert set(procs.handed_orphans()) == ended
 
 
-TERM, KILL = signal.SIGTERM, signal.SIGKILL
+TERM, KILL = signal.SIGTERM, 9     # 9: SIGKILL's number, which Windows' signal module has no name for
 SIGNALS = {   # (what happens as a signal reaches a pid, the signals then sent)
     # Its pid came round again before anything was sent.
     "replaced before any signal": ("before", [(5003, TERM), (5003, KILL)]),

@@ -624,8 +624,7 @@ def test_sweep_retries_a_flush_the_pane_blocked(db, ws, monkeypatch):
 
 
 def _keeps_held_and_status_read_creates_nothing(db, brindle_home):
-    import fcntl
-    from brindle import gates
+    from brindle import filelock, gates
 
     assert gates.marked("review", "w1") is False
     assert list((brindle_home / "locks").glob("*")) == []
@@ -636,7 +635,7 @@ def _keeps_held_and_status_read_creates_nothing(db, brindle_home):
         p.write_text("")
         os.utime(p, (old, old))
     with open(held) as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+        filelock.acquire(f, shared=True)
         assert cull.clean_locks(db) == 1
     assert held.exists() and slot.exists() and not free.exists()
 

@@ -1,6 +1,7 @@
 """Selecting and copying chat text (issue #12): pane-scoped mouse copy to the
 system clipboard, the sidebar hide/show toggle, and the bottom layout."""
 
+import sys
 import uuid
 
 import pytest

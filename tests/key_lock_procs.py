@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import fcntl
-
-from brindle import keystore
+from brindle import filelock, keystore
 
 
 def _without_flock(noflock: bool) -> None:
     if noflock:
-        fcntl.flock = lambda fd, op: None
+        filelock.acquire = lambda *args, **kwargs: None
 
 
 def update(name, value, noflock, loaded, go, done):

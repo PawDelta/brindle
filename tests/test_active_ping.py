@@ -1,5 +1,4 @@
 import base64
-import fcntl
 import json
 import os
 import re
@@ -22,7 +21,7 @@ import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 from brindle import (
-    active_ping, agents, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn,
+    active_ping, agents, cli, config, cull, debuglog, filelock, login_shell_env, procs, sidebar_follow, spawn,
     telemetry_region, tmux, usage_events,
 )
 from brindle.daemon import lifecycle, peer
@@ -427,17 +426,17 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     ping.clock.zone = None
     blocked = threading.Event()
     submitter = threading.Thread(target=cli_supervisor_prompt.submit)
-    flock = fcntl.flock
+    acquire = filelock.acquire
 
-    def observe_contention(fd, operation):
+    def observe_contention(file, **kwargs):
         try:
-            return flock(fd, operation)
+            return acquire(file, **kwargs)
         except BlockingIOError:
             if threading.current_thread() is submitter:
                 blocked.set()
             raise
 
-    monkeypatch.setattr(fcntl, "flock", observe_contention)
+    monkeypatch.setattr(filelock, "acquire", observe_contention)
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
     try:
@@ -2231,7 +2230,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
     def logout():
         probe = os.open(auth.lock_path(), os.O_RDWR)
         try:
-            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(probe, blocking=False)
         except BlockingIOError:
             return      # the send holds it through its network wait: the logout would have to wait
         finally:
@@ -2258,7 +2257,7 @@ def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account
         try:
             probe = os.open(auth.lock_path(), os.O_RDWR)
             try:
-                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(probe, blocking=False)
             except BlockingIOError:
                 held.set()
             finally:
@@ -2592,11 +2591,11 @@ def _lock_free(path: Path) -> bool:
     """Whether another holder could take the flock at ``path`` now."""
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except BlockingIOError:
         return False
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return True
     finally:
         os.close(fd)
@@ -2722,7 +2721,7 @@ def test_a_count_a_step_or_an_opt_out_never_waits_past_its_deadline_for_the_stat
         return not running.is_alive()
 
     fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    filelock.acquire(fd)
     try:
         assert finishes(lambda: usage_events.count("worker_started"))
         assert finishes(lambda: active_ping.record_funnel("opened"))
@@ -2917,7 +2916,7 @@ def under_held_state_lock(monkeypatch, *disables):
     held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     workers = [threading.Thread(target=run, args=pair, daemon=True) for pair in zip(disables, done)]
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        filelock.acquire(held)
         for worker in workers:
             worker.start()
         finished = all(event.wait(WAIT) for event in done)
@@ -4172,7 +4171,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     monkeypatch.setattr(active_ping, "NETWORK_DEADLINE" if request_kind == "post" else "ACTIVE_DEADLINE", 0.3)
     _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
     held = os.open(active_ping._dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)
+    filelock.acquire(held)
     if request_kind == "post":
         target, kwargs = active_ping.post, {"route": "/usage", "body": {"install": "a" * 32}}
     else:
@@ -4244,6 +4243,7 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
 def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
     """A long-lived daemon can hand a waiter's FIFO a descriptor past
     select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""
+    import fcntl
     import resource
 
     high = 1500

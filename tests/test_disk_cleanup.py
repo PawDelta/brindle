@@ -924,17 +924,21 @@ def _status(uids: tuple[int, ...] | None = None, gids: tuple[int, ...] | None = 
             cap_prm: int = 0, name: str = "runsvc", ppid: int = 1) -> str:
     """A /proc/<pid>/status: its Name and parent, real, effective, saved and
     filesystem ids (this user's unless given) and capabilities."""
-    uids = uids or (os.getuid(),) * 4
-    gids = gids or (os.getgid(),) * 4
+    uids = uids or (UID,) * 4
+    gids = gids or (GID,) * 4
     return (f"Name:\t{name}\nState:\tR (running)\nPPid:\t{ppid}\nUid:\t{chr(9).join(map(str, uids))}\n"
             f"Gid:\t{chr(9).join(map(str, gids))}\nCapPrm:\t{cap_prm:016x}\nCapEff:\t{cap_prm:016x}\n"
             "NoNewPrivs:\t0\nSeccomp:\t0\n")
 
 
 RUNNER = (2100, 2101, 2102, 2103, 2104)   # pytest and its xdist workers, in the checkout
-UID, GID = os.getuid(), os.getgid()
+# What a /proc scan compares with: Linux's. Windows has no ids, and no /proc to scan; the values
+# there only let the file be collected (the /proc scan test is Linux's, the Windows ones below it are not).
+UID = os.getuid() if hasattr(os, "getuid") else 1000
+GID = os.getgid() if hasattr(os, "getgid") else 1000
+TICKS = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 IDS = f"Uid {UID} {UID} {UID} {UID}, Gid {GID} {GID} {GID} {GID}"
-STARTED = f"started {123456 / os.sysconf('SC_CLK_TCK'):.2f}s after boot, argv[0] Runner.Listener"
+STARTED = f"started {123456 / TICKS:.2f}s after boot, argv[0] Runner.Listener"
 
 
 @pytest.mark.parametrize("scan, refused, kept, logged", [

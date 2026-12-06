@@ -2,12 +2,12 @@ import asyncio
 import dataclasses
 import json
 import os
-import resource
 import shutil
 import signal
 import socket
 import sqlite3
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -1613,13 +1613,20 @@ def test_peer_pid_names_the_unix_socket_caller():
         assert peer.peer_pid(a) == os.getpid()
 
 
+INFINITY = 2**63 - 1    # macOS's resource.RLIM_INFINITY
+
+
 @pytest.mark.parametrize("soft,hard,refused", [
     pytest.param(256, 4096, False, marks=pytest.mark.variant("finite hard descriptor limit")),
-    (256, resource.RLIM_INFINITY, False),
+    (256, INFINITY, False),
     (256, 4096, True), (100000, 100000, False),
 ])
 def test_daemon_start_raises_file_limit_before_binding(monkeypatch, soft, hard, refused):
     limit = [soft, hard]
+    # A ``resource`` of the test's own, which the daemon imports where it runs: Windows has none.
+    resource = SimpleNamespace(RLIMIT_NOFILE=8, RLIM_INFINITY=INFINITY,
+                               getrlimit=lambda which: tuple(limit), setrlimit=None)
+    monkeypatch.setitem(sys.modules, "resource", resource)
 
     def setlimit(which, value):
         if refused:
@@ -1633,12 +1640,11 @@ def test_daemon_start_raises_file_limit_before_binding(monkeypatch, soft, hard, 
         if refused or soft == hard:
             assert limit[0] == soft
         else:
-            assert soft < limit[0] <= (hard if hard != resource.RLIM_INFINITY else 65536)
+            assert soft < limit[0] <= (hard if hard != INFINITY else 65536)
         assert limit[1] == hard
         raise Started()
 
-    monkeypatch.setattr(resource, "getrlimit", lambda which: tuple(limit))
-    monkeypatch.setattr(resource, "setrlimit", setlimit)
+    resource.setrlimit = setlimit
     monkeypatch.setattr(lifecycle, "prepare", prepare)
     with pytest.raises(Started):
         lifecycle.serve()

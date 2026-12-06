@@ -1,13 +1,10 @@
-import fcntl
 import itertools
 import os
-import pty
 import re
 import shlex
 import shutil
 import struct
 import subprocess
-import termios
 import threading
 import time
 from unittest import mock
@@ -1403,6 +1400,10 @@ def test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar(db, root, mon
     # Claude Code, which wipes what it drew when resized, showed a black screen.
     # The stub draws a conversation, wipes it on a resize as Claude Code does,
     # and records the size it drew at.
+    import fcntl
+    import pty
+    import termios    # the person's terminal is a pty: the tmux this runs on is POSIX's
+
     from brindle import cli
 
     saved = tmp_path / "claude-config" / "projects" / "p"

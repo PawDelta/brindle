@@ -4,7 +4,6 @@ brindle's refresh (2026-11-24, plan sharing); an expired token is refreshed
 once for every caller, each waiting no longer than its deadline; and a refused
 refresh signs out once."""
 
-import fcntl
 import os
 import re
 import threading
@@ -14,7 +13,7 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from brindle import keystore, plans, spawn
+from brindle import filelock, keystore, plans, spawn
 from brindle.daemon import app as daemon_app
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials
@@ -95,11 +94,11 @@ def lock_held():
     """Another brindle holds the refresh lock, its keychain reads queued behind a busy machine."""
     auth.lock_path().parent.mkdir(parents=True, exist_ok=True)
     held = os.open(auth.lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)
+    filelock.acquire(held)
     try:
         yield
     finally:
-        fcntl.flock(held, fcntl.LOCK_UN)
+        filelock.release(held)
         os.close(held)
 
 

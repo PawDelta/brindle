@@ -69,11 +69,11 @@ SERVE = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', '
 def fake_serve():
     """A process whose command line reads like `ollama serve`, leading its own
     process group with a child standing in for the model runner."""
-    import os
-    import signal
     import subprocess
     import sys
     import time
+
+    from brindle import pidctl
 
     started = []
 
@@ -90,7 +90,7 @@ def fake_serve():
     yield launch
     for p in started:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            pidctl.kill_tree(p.pid)
         except ProcessLookupError:
             pass
 
