@@ -113,12 +113,16 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
-def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["long", "short"])
+def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch, layout):
     """A worktree an agent made by hand in its session's scratchpad stays
-    while that session runs, and goes (changes saved) once it has ended."""
+    while that session runs, and goes (changes saved) once it has ended.
+    The short layout names the session by a number made from its id."""
     base = tmp_path / "cc-tmp"
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(base))
-    pad = base / claude_scratch.folder_name() / "-Users-someone-proj" / "sess-123" / "scratchpad"
+    where = {"long": ("-Users-someone-proj", "sess-123"),
+             "short": (claude_scratch.SHORT, claude_scratch.session_folder("sess-123"))}[layout]
+    pad = base / claude_scratch.folder_name() / where[0] / where[1] / "scratchpad"
     pad.mkdir(parents=True)
     probe = pad / "probe"
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
@@ -140,7 +144,7 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert "an experiment" in patch.read_text()
 
 
-@pytest.mark.parametrize("record", ["none", "archived"])
+@pytest.mark.parametrize("record", ["none", "archived", "archived-short"])
 def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monkeypatch, record):
     """A session whose agent rows are gone counts as ended only when brindle
     archived them with their removed workspace: a session it has no record
@@ -151,11 +155,14 @@ def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monke
     ws = workspaces.create(db, str(repo), "still-here").workspace
     project = claude_scratch.project_names(os.path.join(ws.path, "sub"))[0]
     pad = base / claude_scratch.folder_name() / project / "sess-456" / "scratchpad"
+    if record == "archived-short":
+        pad = base / claude_scratch.folder_name() / claude_scratch.SHORT / claude_scratch.session_folder("sess-456") \
+            / "scratchpad"
     pad.mkdir(parents=True)
     probe = pad / "probe"
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
-    if record == "archived":
+    if record != "none":
         gone = workspaces.adopt_root(db, str(repo))
         _agent(db, gone.id, id="w9", session_ref="sess-456")
         assert history.archive(db, gone, db.list_agents(gone.id), "workspace removed")
