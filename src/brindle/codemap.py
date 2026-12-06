@@ -39,7 +39,7 @@ import time
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Callable, Iterator
 
-from brindle import filelock, spawn
+from brindle import filelock, pidctl, spawn
 
 if TYPE_CHECKING:
     from brindle.db import Workspace
@@ -541,7 +541,8 @@ def _start_refresh(checkout: str, repo_root: str | None, lock_fd: int) -> Callab
     log = brindle_home() / "graphify.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     proc = spawn.start(
-        ["nice", "-n", "10", "graphify", "update", checkout, "--force"],
+        [*(() if pidctl.WINDOWS else ("nice", "-n", "10")),     # Windows has no nice
+         "graphify", "update", checkout, "--force"],
         cwd=checkout,
         start_new_session=True,
         pass_fds=(lock_fd,) if _HANDS_LOCK_OVER else (),
