@@ -2665,11 +2665,13 @@ def _daemon_listening() -> bool:
     from brindle import procs
     from brindle.daemon import lifecycle
 
+    unix = getattr(socket, "AF_UNIX", None)     # Windows' Python has none
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.setblocking(False)
-            if sock.connect_ex(str(lifecycle.socket_path())) in (0, errno.EAGAIN, errno.EINPROGRESS):
-                return True
+        if unix is not None:
+            with socket.socket(unix, socket.SOCK_STREAM) as sock:
+                sock.setblocking(False)
+                if sock.connect_ex(str(lifecycle.socket_path())) in (0, errno.EAGAIN, errno.EINPROGRESS):
+                    return True
     except OSError:
         pass
     # A TCP-only daemon has no Unix socket. Probe the local port without

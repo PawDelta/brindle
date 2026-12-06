@@ -567,7 +567,8 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields_including_sin
     assert json.loads(body) == {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux",
                                 "new": True, "age": "0", "signed_in": False, "since": 31}
     assert headers == HEADERS
-    assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
+    if os.name == "posix":      # Windows has no mode bits to read: a new file takes its folder's ACL
+        assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
     assert active_ping.NOTICE not in ping.command().stderr
     for _ in range(2):      # the app's own day: once
@@ -786,6 +787,8 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
 
 
 REAL_CONSENT_REQUIRED = telemetry_region.consent_required    # before `ping` stands a region in
+# A system zone outside the consent countries, as the system names it: Windows by its registry key name.
+US_ZONE = "Eastern Standard Time" if sys.platform == "win32" else "America/New_York"
 
 
 def _region(request, monkeypatch, zone, locales):
@@ -1122,7 +1125,7 @@ def test_once_per_person_app_then_cli_on_one_machine_shows_it_once(ping, request
     if cli == "other_home":
         accounts.install("cli")
     else:
-        _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+        _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     result = ping.command()
     assert active_ping.NOTICE not in result.stderr and active_ping.NOTICE_OPT_IN not in result.stderr
     ping.drain()
@@ -1174,7 +1177,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
 
 @pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
 def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, request, monkeypatch):
-    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     ping.command()
     ping.drain()
     assert len(_bodies(ping)) == 1
@@ -1432,6 +1435,7 @@ def test_app_send_leaves_a_contended_claim_to_the_lock_holder(ping):
     pytest.param("launched_after", marks=pytest.mark.variant(
         "a launch after the notice draws a while of its own over the first send's schedule")),
 ])
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and nothing wakes a waiting send (it waits out the real seconds)")
 def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notice(ping, monkeypatch, case):
     """A send waits its trigger's while (the app's 5 to 30 minutes after its
     launch, a command's helper's after its command) when the notice is
@@ -3137,7 +3141,12 @@ TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
 CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
 DESKTOP_APP = "/Applications/brindle.app/Contents/MacOS/brindle-desktop"
 LINUX_DESKTOP_APP = "/usr/bin/brindle-desktop"
-HOST_DESKTOP_APP = DESKTOP_APP if sys.platform == "darwin" else LINUX_DESKTOP_APP
+# Windows: no packaged layout is recognized there yet, so the app stands in as a Cargo build, which is on every OS.
+WINDOWS_DESKTOP_APP = r"C:\src\brindle\app\src-tauri\target\release\brindle-desktop"
+HOST_DESKTOP_APP = {"darwin": DESKTOP_APP, "win32": WINDOWS_DESKTOP_APP}.get(sys.platform, LINUX_DESKTOP_APP)
+# A test of the app's macOS/Linux layout, or of naming a real TCP peer: Windows has neither yet.
+NO_TCP_PEER = pytest.mark.skipif(sys.platform == "win32",
+                                 reason="Windows: the daemon cannot yet name a loopback TCP caller")
 
 
 def _mine(exe, env=None, argv=None, linux=False):
@@ -3632,8 +3641,10 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
 
 
 @pytest.mark.parametrize("caller", [
-    pytest.param("agent", marks=pytest.mark.variant("a brindle agent's process at the far end of a TCP connection")),
-    pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
+    pytest.param("agent", marks=[pytest.mark.variant("a brindle agent's process at the far end of a TCP connection"),
+                                 NO_TCP_PEER]),
+    pytest.param("person", marks=[pytest.mark.variant("the person's own process, found the same way, goes through"),
+                                  NO_TCP_PEER]),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
 ])
@@ -3665,20 +3676,24 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
 
 @pytest.mark.parametrize("platform, transport, chain, pane_failure, expected", [
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], False, 200, id="mac-app-tcp",
-                 marks=pytest.mark.variant("the macOS desktop binary can grant consent over TCP")),
+                 marks=[pytest.mark.variant("the macOS desktop binary can grant consent over TCP"), NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine(LINUX_DESKTOP_APP, linux=True)], False, 200, id="linux-app-unix",
-                 marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
+                 marks=[pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine(f"{LINUX_DESKTOP_APP} (deleted)", linux=True)], False, 200,
                  id="linux-app-upgraded",
-                 marks=pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade")),
+                 marks=[pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
-                 id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
+                 id="appimage", marks=[pytest.mark.variant("the Linux AppImage runs from its mounted image"),
+                                       NO_TCP_PEER]),
     pytest.param("linux", "tcp", [_mine("/tmp/appimage_extracted_a1b2/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-extract-and-run",
-                 marks=pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory")),
+                 marks=[pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine("/home/me/squashfs-root/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-manually-extracted",
-                 marks=pytest.mark.variant("manual extraction puts the image under squashfs-root")),
+                 marks=[pytest.mark.variant("manual extraction puts the image under squashfs-root"), NO_TCP_PEER]),
     pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
                  marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
     pytest.param("darwin", "unix", [_mine("/usr/bin/curl", argv=[DESKTOP_APP]), _mine("/bin/zsh")], False, 403,

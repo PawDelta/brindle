@@ -963,9 +963,24 @@ def handover(
 
 def _is_terminal(stream: TextIO | None) -> bool:
     try:
-        return stream is not None and stream.isatty()
+        if stream is None or not stream.isatty():
+            return False
+        # Windows' isatty() is true of any character device, NUL included: a console has a console mode.
+        return sys.platform != "win32" or _windows_console(stream.fileno())
     except (ValueError, OSError):   # closed
         return False
+
+
+def _windows_console(fd: int) -> bool:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_mode = ctypes.WinDLL("kernel32", use_last_error=True).GetConsoleMode  # type: ignore[attr-defined]
+    get_mode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    get_mode.restype = wintypes.BOOL
+    mode = wintypes.DWORD()
+    return bool(get_mode(msvcrt.get_osfhandle(fd), ctypes.byref(mode)))  # type: ignore[attr-defined]
 
 
 def _stderr_is_terminal() -> bool:
