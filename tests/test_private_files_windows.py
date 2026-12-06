@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -106,17 +107,25 @@ def _provider_home(folder, monkeypatch):      # make_dir: brindle's copy of a CL
     return [where]
 
 
+def _ci_cloud_folder(folder, monkeypatch):    # make_temp_dir: a CI run's folder for its cloud token
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    tokens = ci_federation.StaticCloudToken(ci_federation.BEDROCK, {"AWS_ROLE_ARN": "arn:aws:iam::1:role/r"}, "t")
+    return [Path(tokens.directory)]
+
+
 @pytest.mark.parametrize("make", [
     pytest.param(_archive_folders, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_provider_home, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_ci_cloud_folder, marks=pytest.mark.variant(WINDOWS_ONLY)),
 ])
 def test_a_secret_folder_is_private_without_cpython_making_it_so(make, brindle_home, monkeypatch):
-    """Only CPython 3.12.4+ gives ``mkdir(mode=0o700)`` an ACL of the owner's on Windows; brindle
-    supports older ones, whose folder takes the one above it. So the mode is dropped here, as
-    those would, and the folder must be private by what brindle itself makes."""
+    """Only CPython 3.12.4+ gives ``mkdir(mode=0o700)`` (and so ``tempfile.mkdtemp``) an ACL of
+    the owner's on Windows; brindle supports older ones, whose folder takes the one above it. So
+    the mode is dropped here, as those would, and the folder must be private by what brindle
+    itself makes."""
     if sys.platform == "win32":
-        real_mkdir = Path.mkdir
-        monkeypatch.setattr(Path, "mkdir", lambda self, mode=0o777, **kw: real_mkdir(self, **kw))
+        real_mkdir = os.mkdir      # what Path.mkdir and tempfile.mkdtemp both call
+        monkeypatch.setattr(os, "mkdir", lambda path, mode=0o777, **kw: real_mkdir(path, **kw))
     old = os.umask(0o022)
     try:
         made = make(_loosen(brindle_home), monkeypatch)

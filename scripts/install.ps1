@@ -1,7 +1,7 @@
 # Install brindle on native Windows (preview):
 #   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/PawDelta/brindle/main/scripts/install.ps1 | iex"
 #
-# Installs uv (if missing) and psmux (with winget), then brindle itself with
+# Installs uv (if missing) and psmux (with winget, or from its release page without), then brindle itself with
 # `uv tool install` on an x64 CPython 3.12, puts uv's tool folder on your PATH
 # and runs `brindle doctor`. Needs no admin rights. Safe to run again: it
 # upgrades brindle in place. The POSIX twin is scripts/install.sh.
@@ -48,6 +48,54 @@ function Install-Brindle([string]$Source) {
         }
     }
 
+    # Writes the user's PATH in the registry, unexpanded, so that %VAR% entries stay as they are.
+    function Add-UserPath([string]$Dir) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+        try {
+            $userPath = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+            if (-not (Test-InPath $Dir "$userPath;$machinePath")) {
+                Step "adding $Dir to your PATH"
+                $newPath = $Dir
+                if ($userPath) { $newPath = "$($userPath.TrimEnd(';'));$Dir" }
+                $key.SetValue("Path", $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+                # Writing the registry tells nobody; setting any user variable does.
+                [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", "1", "User")
+                [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", $null, "User")
+            }
+        } finally {
+            $key.Close()
+        }
+    }
+
+    # psmux from its GitHub release, for a machine without winget (a Windows Server, for one).
+    # .github/workflows/ci.yml pins the same version and hash; change them together.
+    function Install-PsmuxZip {
+        $version = "3.4.0"
+        $sha256 = "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721"
+        $url = "https://github.com/psmux/psmux/releases/download/v$version/psmux-v$version-windows-x64.zip"
+        Step "installing psmux $version from $url"
+        # Windows PowerShell 5.1 may not offer TLS 1.2 by default, and draws a slow progress bar.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $zip = Join-Path ([IO.Path]::GetTempPath()) "psmux-$version.zip"
+        $progress = $ProgressPreference
+        $ProgressPreference = "SilentlyContinue"
+        try { Invoke-WebRequest -UseBasicParsing $url -OutFile $zip } finally { $ProgressPreference = $progress }
+        $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+        if ($got -ne $sha256) {
+            Remove-Item $zip -Force -ErrorAction SilentlyContinue
+            throw "the psmux download has SHA256 $got, not the expected $sha256; not installing it"
+        }
+        $dest = Join-Path $env:LOCALAPPDATA "Programs\psmux\$version"
+        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+        Expand-Archive $zip $dest
+        Remove-Item $zip -Force -ErrorAction SilentlyContinue
+        $exe = Get-ChildItem $dest -Recurse -Filter psmux.exe | Select-Object -First 1
+        if (-not $exe) { throw "the psmux download has no psmux.exe in it" }
+        Add-SessionPath $exe.DirectoryName
+        Add-UserPath $exe.DirectoryName
+    }
+
     if ($env:OS -ne "Windows_NT") {
         throw "this installer is for Windows. On macOS, Linux or WSL: curl -fsSL pawdelta.com/brindle/install | sh"
     }
@@ -80,16 +128,20 @@ function Install-Brindle([string]$Source) {
 
     if (-not (Have "psmux")) {
         $install = "winget install --id marlocarlo.psmux -e --source winget"
-        if (-not (Have "winget")) {
-            throw "psmux is missing and so is winget. Install winget (App Installer, from the Microsoft Store), then run: $install"
+        if (Have "winget") {
+            Step "installing psmux (brindle runs every agent in a psmux window)"
+            # The agreements flags: on a machine where winget has never run, it asks, and there is nobody to answer.
+            Invoke-Native { winget install --id marlocarlo.psmux -e --source winget --accept-source-agreements --accept-package-agreements }
+            $code = $LASTEXITCODE
+            Update-SessionPath
+            if (-not (Have "psmux")) {
+                if ($code -eq 0) { throw "psmux was installed but isn't on PATH yet. Open a new terminal and run this again." }
+                Warn "installing psmux with winget failed (exit $code); downloading it from its release page instead"
+            }
         }
-        Step "installing psmux (brindle runs every agent in a psmux window)"
-        Invoke-Native { winget install --id marlocarlo.psmux -e --source winget }
-        $code = $LASTEXITCODE
-        Update-SessionPath
         if (-not (Have "psmux")) {
-            if ($code -ne 0) { throw "installing psmux failed (winget exit $code). Run it yourself, then run this again: $install" }
-            throw "psmux was installed but isn't on PATH yet. Open a new terminal and run this again."
+            try { Install-PsmuxZip } catch { throw "installing psmux failed: $($_.Exception.Message). Install it yourself, then run this again: $install" }
+            if (-not (Have "psmux")) { throw "psmux was installed but isn't on PATH yet. Open a new terminal and run this again." }
         }
     }
 
@@ -109,23 +161,7 @@ function Install-Brindle([string]$Source) {
     $binDir = "$binDir".Trim()
     Add-SessionPath $binDir
 
-    # The user's PATH in the registry, unexpanded, so that %VAR% entries stay as they are.
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
-    try {
-        $userPath = [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
-        if (-not (Test-InPath $binDir "$userPath;$machinePath")) {
-            Step "adding $binDir to your PATH"
-            $newPath = $binDir
-            if ($userPath) { $newPath = "$($userPath.TrimEnd(';'));$binDir" }
-            $key.SetValue("Path", $newPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-            # Writing the registry tells nobody; setting any user variable does.
-            [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", "1", "User")
-            [Environment]::SetEnvironmentVariable("BRINDLE_PATH_REFRESH", $null, "User")
-        }
-    } finally {
-        $key.Close()
-    }
+    Add-UserPath $binDir
 
     if (-not (Have "claude")) {
         Warn "Claude Code isn't installed; the supervisor runs on it by default (or pass --supervisor codex / agy):"

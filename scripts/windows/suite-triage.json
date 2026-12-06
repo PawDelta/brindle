@@ -2074,9 +2074,9 @@
     "tests/test_idle_spawns_sidebar.py"
    ],
    "shares_files_with": [],
-   "remaining": 2,
-   "status": "open",
-   "verified": "history, not current: files-only run 47606003520 found none of this part's bucket failures left in its 28 allowlisted files; the whole-suite run 47610901598, after fix/win-posix-imports is merged, has 28 left"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47653731993: tests/test_daemon_idle_cpu.py and tests/test_idle_spawns_sidebar.py pass whole (3 passed, none skipped)"
   },
   {
    "order": 18,

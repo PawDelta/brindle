@@ -353,6 +353,7 @@ def _short(command: list[str], env: dict[str, str] | None = None) -> list[str]:
     import shlex
     import tempfile
 
+    from brindle import private_file
     from brindle.config import brindle_home
 
     exports = ""
@@ -361,7 +362,7 @@ def _short(command: list[str], env: dict[str, str] | None = None) -> list[str]:
             raise TmuxError(f"not a valid environment variable name: {k!r}")
         exports += f"export {k}={shlex.quote(v)}\n"
     d = brindle_home() / "launch"
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(d)
     fd, path = tempfile.mkstemp(prefix="launch-", suffix=".sh", dir=d)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f'#!/bin/sh\nrm -f "$0"\n{exports}exec {shlex.join(command)}\n')
@@ -2161,10 +2162,11 @@ class Psmux(Dialect):
 
     @staticmethod
     def launch_dir() -> Path:
+        from brindle import private_file
         from brindle.config import brindle_home
 
         d = brindle_home().absolute() / "launch"
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_file.make_dir(d)
         return d
 
     def gated(self, command: list[str]) -> tuple[list[str], str]:
