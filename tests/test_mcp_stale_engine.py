@@ -174,6 +174,7 @@ def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(run=transport, TimeoutExpired=subprocess.TimeoutExpired))
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # the fake answers as tmux, not as psmux
 
         def screen(*a, **k):
             if db.get_agent("boss").provider == "claude":
