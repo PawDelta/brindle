@@ -11,6 +11,13 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
 
+@pytest.fixture(autouse=True)
+def judged_as_off_windows(monkeypatch):
+    """These tests build their own tests/ with no windows_allowlist.txt: the
+    gate reads them as off Windows, on any platform, unless a test says otherwise."""
+    monkeypatch.setattr(gate.windows_allowlist, "WINDOWS", False)
+
+
 def test_a_test_must_cover_something_no_other_test_covers(tmp_path, monkeypatch):
     src = str(tmp_path / "src/brindle/m.py")
     data = CoverageData(str(tmp_path / ".coverage"))
@@ -216,6 +223,19 @@ def test_a_duplicate_in_another_file_is_found_by_the_scoped_run_worth_committing
     monkeypatch.setattr(gate, "changed_test_files", lambda b: ["tests/test_new.py"])
     ids = ["tests/test_new.py::test_dup", "tests/test_new.py::test_skipped"]
     assert gate.scoped_redundant("x", ids) == ([ids[0]], [ids[1]], [])
+
+
+def test_on_windows_only_the_allowlisted_test_files_are_judged(tmp_path, monkeypatch):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("test_listed.py", "test_unlisted.py"):
+        (tests / name).write_text("from brindle import agents\ndef test_x(): agents.go()\n")
+    (tests / "windows_allowlist.txt").write_text("tests/test_listed.py\n")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    monkeypatch.setattr(gate, "_git", lambda *a, **kw: "tests/test_listed.py\ntests/test_unlisted.py\n")
+    monkeypatch.setattr(gate.windows_allowlist, "WINDOWS", True)
+    assert gate.changed_test_files("base") == ["tests/test_listed.py"]
+    assert gate.related_test_files({"go"}, {"agents"}, set(), tests) == ["tests/test_listed.py"]
 
 
 @pytest.mark.variant("the module fallback: the covered function is a main() no test names")
