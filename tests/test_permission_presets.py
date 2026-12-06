@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 
 import pytest
@@ -106,8 +107,9 @@ def test_a_new_store_is_autonomous_and_an_old_one_migrates_to_standard_keeping_i
     permissions.store_path().write_text(json.dumps(v2))
     store = permissions.load_store()
     assert store.preset == "standard"
+    # A repo root is kept resolved: on Windows /r is the current drive's C:\r.
     assert [(r.match, r.repo_root, r.expires) for r in store.rules if r.source != "preset"] == [
-        ("make deploy", "/r", now + 3600)]
+        ("make deploy", os.path.realpath("/r"), now + 3600)]
     (saved,) = store.saved
     assert (saved.id, saved.kind, saved.pattern, saved.level, saved.life, saved.expires, saved.repo, saved.uses_left) == (
         "remembered-a", "push", "* → feature @ origin", "destination", "time", now + 600, root, 1)
@@ -382,8 +384,10 @@ def test_bare_push_asks_only_for_a_protected_target(tmp_path, monkeypatch, comma
 
     def run(args, cwd, **kwargs):
         reads.append((str(cwd), *args))
-        if str(cwd) in ("/origin", "/publish", "/ori\tgin", "/ori\ufffdgin"):
-            target = "stable" if str(cwd) in ("/publish", "/ori\tgin") else "main"
+        # A remote at /origin is the current drive's C:/origin on Windows.
+        remote_folder = re.sub(r"^[A-Za-z]:", "", str(cwd)).replace("\\", "/") if sys.platform == "win32" else str(cwd)
+        if remote_folder in ("/origin", "/publish", "/ori\tgin", "/ori\ufffdgin"):
+            target = "stable" if remote_folder in ("/publish", "/ori\tgin") else "main"
             return subprocess.CompletedProcess(args, 0, f"refs/heads/{target}\n", "")
         if os.path.realpath(cwd) != folder:  # A main-checkout or unresolved -C read cannot resolve this worktree.
             return subprocess.CompletedProcess(args, 1, "", "")
