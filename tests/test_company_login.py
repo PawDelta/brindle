@@ -409,10 +409,10 @@ def hook(tmp_path, monkeypatch):
     """A brindle script to name in the hooks, and the exchange login proves them with."""
     d = tmp_path / "bin"
     d.mkdir()
-    exe = d / "brindle"
+    exe = d / ("brindle.exe" if sys.platform == "win32" else "brindle")     # a program by its extension there
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
-    monkeypatch.setattr(sys, "argv", [str(exe)])
+    monkeypatch.setattr(sys, "argv", [str(d / "brindle")])     # as a console script is named
     checked = []
     monkeypatch.setattr(cloud_credential, "check", lambda cloud, org, **kw: checked.append(cloud))
     return exe, checked
@@ -441,16 +441,16 @@ def test_federated_routes_set_their_hook_and_run_no_cloud_cli(route, expected, a
         assert "sso_" not in text and "region = us-west-2" in text
         line = next(ln for ln in text.splitlines() if ln.startswith("credential_process = "))
         argv = shlex.split(line.removeprefix("credential_process = "))
-        assert argv == [str(exe), "cloud-credential", "aws", "--org", ORG]
+        assert argv == [exe.as_posix(), "cloud-credential", "aws", "--org", ORG]   # C:/... on Windows
         assert os.access(argv[0], os.X_OK)                   # names an executable that exists
         # From the signed app (#605): its launcher, never the bundle's script or python,
         # which a quarantined or half-replaced copy turns into a Gatekeeper prompt.
         from brindle import app_install
-        launcher = exe.with_name("app-launcher")
+        launcher = exe.with_name("app-launcher" + exe.suffix)
         launcher.write_text("#!/bin/sh\n")
         launcher.chmod(0o755)
         monkeypatch.setattr(app_install, "launcher", lambda: str(launcher))
-        assert shlex.split(cloud_credential.hook_command("aws", ORG))[0] == str(launcher)
+        assert shlex.split(cloud_credential.hook_command("aws", ORG))[0] == launcher.as_posix()
     else:
         expected["GOOGLE_APPLICATION_CREDENTIALS" if route == "vertex" else "AZURE_FEDERATED_TOKEN_FILE"] = \
             str(d / ("gcp-credentials.json" if route == "vertex" else "azure-token"))
@@ -458,7 +458,7 @@ def test_federated_routes_set_their_hook_and_run_no_cloud_cli(route, expected, a
     assert expected.items() <= stored.items()                # ENV_NAMES admits them
     if route == "vertex":
         source = json.loads((d / "gcp-credentials.json").read_text())["credential_source"]["executable"]
-        assert shlex.split(source["command"]) == [str(exe), "cloud-credential", "gcp", "--org", ORG]
+        assert shlex.split(source["command"]) == [exe.as_posix(), "cloud-credential", "gcp", "--org", ORG]
         assert source["output_file"] == str(d / "gcp-subject-token.json")
 
 

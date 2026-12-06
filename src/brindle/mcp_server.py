@@ -2729,6 +2729,14 @@ def _wants_reload(reloaded: bool) -> bool:
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
 
 
+def _reload_policy(backend: bool) -> Callable[[bool], bool]:
+    """``wants_reload`` for this server's connection. A backend (a server
+    in front of it started it, mcp_stdio.start_successor) never reloads:
+    that server moves the client on to each new install, and a reload here
+    would only start another process beside this one."""
+    return (lambda reloaded: False) if backend else _wants_reload
+
+
 async def _run_server(read_stream, write_stream) -> None:
     from mcp.server.lowlevel import NotificationOptions
 
@@ -2737,11 +2745,11 @@ async def _run_server(read_stream, write_stream) -> None:
                      server.create_initialization_options(NotificationOptions(tools_changed=True)))
 
 
-async def _serve_stdio(handover) -> None:
+async def _serve_stdio(handover, backend: bool = False) -> None:
     from brindle import mcp_stdio
 
     in_fd, out_fd = mcp_stdio.claim_stdio()
-    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_wants_reload,
+    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_reload_policy(backend),
                                       replace=mcp_stdio.replace, std=True))
 
 
@@ -2825,10 +2833,11 @@ def main() -> None:
     from brindle import mcp_stdio
 
     handover = mcp_stdio.take_handover()    # before anything this process starts inherits it
+    backend = mcp_stdio.take_backend_mark()     # so is this
     unregister = upgrade.register_reloading()   # a newer daemon leaves it to reload itself
     refresher = start_azure_refresher()
     try:
-        anyio.run(_serve_stdio, handover)
+        anyio.run(_serve_stdio, handover, backend)
     except Exception as error:
         _report_server_exit(error)
         raise

@@ -76,12 +76,8 @@ def copy_workspace(template: Template, db: DB, tmp_path: Path) -> Workspace:
     rel_path = os.path.relpath(template.workspace.path, src)
     # Every absolute path git keeps: origin's url, and the two links between
     # the repo and its worktree.
-    for f in [proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
-              tmp_path / rel_path / ".git"]:
-        text = f.read_text()
-        for old in olds:
-            text = text.replace(old, new)
-        f.write_text(text)
+    conftest.rewrite_git_paths([proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
+                                tmp_path / rel_path / ".git"], olds, new)
     ws = replace(template.workspace,
                  repo_root=str(tmp_path / os.path.relpath(template.workspace.repo_root, src)),
                  path=str(tmp_path / rel_path), created_at=time.time())
