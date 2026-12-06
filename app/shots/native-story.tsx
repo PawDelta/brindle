@@ -28,6 +28,9 @@ import "../src/styles.css";
 
 const params = new URLSearchParams(location.search);
 applyTheme(params.get("theme") === "dark" ? "dark" : "light");
+// &bubbles=1: brindle's messages to a worker drawn as bubbles, a render prototype (native-bubbles.css).
+const bubbles = params.get("bubbles") === "1";
+const styled = bubbles ? import("./native-bubbles.css") : Promise.resolve();
 
 type Draft = Parameters<typeof log>[0][number];
 const call = (id: string, name: string, args: Record<string, unknown>, at: number): Draft => ({ type: "tool_call", id, name, arguments: args, at });
@@ -163,7 +166,7 @@ function Frame() {
   // The lead is working from the person's message until its turn ends.
   const busy = shown > 0 && LEAD[shown - 1].type !== "turn_end";
   useEffect(() => {
-    void document.fonts.ready.then(() => {
+    void Promise.all([document.fonts.ready, styled]).then(() => {
       document.documentElement.dataset.ready = "1";
     });
   }, []);
@@ -172,7 +175,7 @@ function Frame() {
   const status = open === "lead1" && busy ? working : idle;
   return (
     <DaemonContext.Provider value={client}>
-      <div id="frame" className="flex bg-canvas font-sans text-ink" style={{ width: 1440, height: 900 }}>
+      <div id="frame" className={`flex bg-canvas font-sans text-ink ${bubbles ? "bubbles" : ""}`} style={{ width: 1440, height: 900 }}>
         <aside className="flex w-[300px] shrink-0 flex-col gap-1 border-r border-line bg-canvas-2 p-3 pt-5">
           <Row id="lead1" label="brindle" sub="Add a farewell line" active={open === "lead1"} />
           {shown >= 3 && <Row id="dev2" label="developer" sub="feat/farewell" active={open === "dev2"} />}

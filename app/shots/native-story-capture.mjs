@@ -2,58 +2,78 @@
    story scene (native-conversation.html?f=story, shots/native-story.tsx) step by step in a real browser.
    For each theme it writes, in a new folder <out>/<theme>-frames-XXXXXX, the frames NNNN.png and
    frames.txt (an ffmpeg concat list, each frame with how long it shows), and the key states as
-   <out>/<theme>-1-lead.png, -2-worker.png, -3-task.png. Then, for each theme:
-     ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=20,scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" tidy-notes-<theme>.gif */
+   <out>/<theme>-1-lead.png, -2-worker.png, -3-task.png.
+   --scene bubbles does the same for the bubble prototype (&bubbles=1, native-bubbles.css): the worker's
+   chat opened, then its Task bubble, with key states <out>/<theme>-bubbles-1-worker.png and
+   -2-task.png, and <out>/<theme>-rows-vs-bubbles.png: the worker's chat in each style, side by side.
+   Then, for each frames.txt:
+     ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=20,scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" <name>.gif */
 
-import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /* A pointer drawn over the page, so the clicks read in the GIF; it takes no clicks itself. */
 const POINTER = `<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 14 L10.5 20.5 L13 19.4 L10.1 13 L16 13 Z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
 
+/* The story page in a fresh context, with what a capture needs to play it and record frames into
+   `dir` (a new folder: nothing that was there before is cleared). */
+async function open(browser, base, out, theme, prefix, query = "", scale = 1) {
+  const dir = mkdtempSync(resolve(out, `${prefix}-frames-`));
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: scale });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => console.log("pageerror", e.message));
+  await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=story${query}`);
+  await page.waitForSelector("html[data-ready]");
+  await page.evaluate((svg) => {
+    const p = document.createElement("div");
+    p.id = "pointer";
+    p.innerHTML = svg;
+    Object.assign(p.style, { position: "fixed", left: "1100px", top: "700px", zIndex: 99, pointerEvents: "none" });
+    document.body.append(p);
+  }, POINTER);
+
+  const list = [];
+  let n = 0;
+  const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  /* One frame, shown for `seconds`; a key frame is also copied to <out>/<prefix>-<key>.png. */
+  const snap = async (seconds, key) => {
+    await settle();
+    const file = resolve(dir, `${String(n++).padStart(4, "0")}.png`);
+    await page.locator("#frame").screenshot({ path: file });
+    list.push(`file '${file}'`, `duration ${seconds}`);
+    if (key) copyFileSync(file, resolve(out, `${prefix}-${key}.png`));
+    return file;
+  };
+  const story = (fn, ...a) => page.evaluate(([fn, a]) => window.story[fn](...a), [fn, a]);
+  /* Glide the pointer to an element's centre over a few frames, then click it for real. */
+  const pointTo = async (locator, frames = 6) => {
+    const box = await locator.boundingBox();
+    const to = { x: box.x + Math.min(box.width / 2, 120), y: box.y + box.height / 2 };
+    const from = await page.evaluate(() => { const p = document.getElementById("pointer"); return { x: parseFloat(p.style.left), y: parseFloat(p.style.top) }; });
+    for (let i = 1; i <= frames; i++) {
+      const t = i / frames, e = t * t * (3 - 2 * t);
+      await page.evaluate(([x, y]) => Object.assign(document.getElementById("pointer").style, { left: `${x}px`, top: `${y}px` }), [from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e]);
+      await snap(0.04);
+    }
+    await page.mouse.click(to.x, to.y);
+  };
+  const toTop = () => page.evaluate(() => { document.querySelector("[data-testid=native-conversation] > div").scrollTop = 0; });
+  /* Writes frames.txt (the last frame named again, as ffmpeg's concat wants) and closes the page;
+     with no frames taken, it only removes the folder it made, which is still empty. */
+  const finish = async () => {
+    await ctx.close();
+    if (n === 0) return void rmdirSync(dir);
+    const frames = resolve(dir, "frames.txt");
+    writeFileSync(frames, `${list.join("\n")}\nfile '${resolve(dir, `${String(n - 1).padStart(4, "0")}.png`)}'\n`);
+    return frames;
+  };
+  return { page, ctx, snap, settle, story, pointTo, toTop, finish };
+}
+
 /* theme: "light" or "dark" (the caller checks); returns the frames.txt written. */
 export async function captureStory(browser, base, out, theme) {
-  // A folder of its own each run: nothing that was there before is cleared.
-  const dir = mkdtempSync(resolve(out, `${theme}-frames-`));
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: 1 });
+  const { page, ctx, snap, settle, story, pointTo, toTop, finish } = await open(browser, base, out, theme, theme);
   try {
-    const page = await ctx.newPage();
-    page.on("pageerror", (e) => console.log("pageerror", e.message));
-    await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=story`);
-    await page.waitForSelector("html[data-ready]");
-    await page.evaluate((svg) => {
-      const p = document.createElement("div");
-      p.id = "pointer";
-      p.innerHTML = svg;
-      Object.assign(p.style, { position: "fixed", left: "1100px", top: "700px", zIndex: 99, pointerEvents: "none" });
-      document.body.append(p);
-    }, POINTER);
-
-    const list = [];
-    let n = 0;
-    const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    /* One frame, shown for `seconds`. */
-    const snap = async (seconds, key) => {
-      await settle();
-      const file = resolve(dir, `${String(n++).padStart(4, "0")}.png`);
-      await page.locator("#frame").screenshot({ path: file });
-      list.push(`file '${file}'`, `duration ${seconds}`);
-      if (key) copyFileSync(file, resolve(out, `${theme}-${key}.png`));
-    };
-    const story = (fn, ...a) => page.evaluate(([fn, a]) => window.story[fn](...a), [fn, a]);
-    /* Glide the pointer to an element's centre over a few frames, then click it for real. */
-    const pointTo = async (locator, frames = 6) => {
-      const box = await locator.boundingBox();
-      const to = { x: box.x + Math.min(box.width / 2, 120), y: box.y + box.height / 2 };
-      const from = await page.evaluate(() => { const p = document.getElementById("pointer"); return { x: parseFloat(p.style.left), y: parseFloat(p.style.top) }; });
-      for (let i = 1; i <= frames; i++) {
-        const t = i / frames, e = t * t * (3 - 2 * t);
-        await page.evaluate(([x, y]) => Object.assign(document.getElementById("pointer").style, { left: `${x}px`, top: `${y}px` }), [from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e]);
-        await snap(0.04);
-      }
-      await page.mouse.click(to.x, to.y);
-    };
-    const toTop = () => page.evaluate(() => { document.querySelector("[data-testid=native-conversation] > div").scrollTop = 0; });
     const texts = await page.evaluate(() => window.story.texts);
 
     // 1. The lead: the person writes and sends; the lead's reply streams; the worker's result lands.
@@ -105,11 +125,61 @@ export async function captureStory(browser, base, out, theme) {
     await toTop();
     await snap(1.8, "3-task");
     await snap(0.6);
-
-    const frames = resolve(dir, "frames.txt");
-    writeFileSync(frames, `${list.join("\n")}\nfile '${resolve(dir, `${String(n - 1).padStart(4, "0")}.png`)}'\n`);
-    return frames;
-  } finally {
+    return await finish();
+  } catch (e) {
     await ctx.close();
+    throw e;
+  }
+}
+
+/* The worker's chat as it opens, in one style: rows (as merged) or bubbles (the prototype), cropped to
+   the conversation's column (the header's name, the column and the message box). */
+async function workerStill(browser, base, out, theme, style) {
+  const { page, story, settle, toTop, finish } = await open(browser, base, out, theme, `${theme}-${style}-still`, style === "bubbles" ? "&bubbles=1" : "", 2);
+  await story("feed", 20);
+  await story("open", "dev2");
+  await page.evaluate(() => document.getElementById("pointer").remove());
+  await settle();
+  await toTop();
+  const png = (await page.screenshot({ clip: { x: 470, y: 0, width: 800, height: 900 } })).toString("base64");
+  await finish();
+  return png;
+}
+
+/* The bubble prototype: the worker's chat in each style side by side, and the bubble version's GIF
+   frames (from the lead, open the worker's chat, then its Task bubble). Returns the frames.txt written. */
+export async function captureBubbles(browser, base, out, theme) {
+  const rows = await workerStill(browser, base, out, theme, "rows");
+  const bubbles = await workerStill(browser, base, out, theme, "bubbles");
+  const sheet = await browser.newContext({ viewport: { width: 1720, height: 1000 }, colorScheme: theme, deviceScaleFactor: 2 });
+  try {
+    const page = await sheet.newPage();
+    const ink = theme === "dark" ? "#dfe7e3" : "#1d2724";
+    const card = (title, png) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${png}"></figure>`;
+    await page.setContent(`<body style="margin:0;background:${theme === "dark" ? "#050807" : "#dfe4e3"};font:500 15px/1.4 Inter,system-ui,sans-serif;color:${ink}">
+      <div id="sheet" style="display:flex;gap:24px;padding:24px;width:fit-content">
+        ${card("Rows (as merged)", rows)}${card("Bubbles (prototype)", bubbles)}
+      </div>
+      <style>figure{margin:0}figcaption{margin:0 0 10px 2px}img{display:block;width:800px;border-radius:10px;box-shadow:0 0 0 1px rgba(0,0,0,.08)}</style></body>`);
+    await page.locator("#sheet").screenshot({ path: resolve(out, `${theme}-rows-vs-bubbles.png`) });
+  } finally {
+    await sheet.close();
+  }
+
+  const { page, ctx, snap, settle, story, pointTo, toTop, finish } = await open(browser, base, out, theme, `${theme}-bubbles`, "&bubbles=1");
+  try {
+    await story("feed", 20);
+    await snap(1.2);
+    await pointTo(page.locator("[data-row=dev2]"), 10);
+    await settle();
+    await toTop();
+    await snap(1.8, "1-worker");
+    await pointTo(page.locator("[data-testid=brindle-line] summary").first(), 10);
+    await toTop();
+    await snap(2, "2-task");
+    return await finish();
+  } catch (e) {
+    await ctx.close();
+    throw e;
   }
 }
