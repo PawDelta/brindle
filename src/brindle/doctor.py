@@ -1261,11 +1261,12 @@ def daemon_checks(home: Path | None = None) -> list[Check]:
     its TCP address when it also listens there (``--tcp``)."""
     import json
 
-    from brindle import config, procs
+    from brindle import config, private_file, procs
 
     path = (home or config.brindle_home()) / "daemon.json"
     try:
-        info = json.loads(path.read_text())
+        with private_file.open_shared(path) as f:     # the daemon may replace it meanwhile
+            info = json.loads(f.read())
         pid = info.get("pid")
     except (OSError, ValueError, AttributeError):
         return [Check(OK, "daemon", "not running")]

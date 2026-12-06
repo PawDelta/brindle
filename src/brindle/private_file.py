@@ -13,10 +13,11 @@ from __future__ import annotations
 import contextlib
 import os
 import stat
+import sys
 import tempfile
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TextIO
 
 from brindle import pidctl
 
@@ -52,6 +53,29 @@ def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) ->
     if pidctl.WINDOWS:
         return _windows_open_no_link(os.fspath(path), flags)
     return os.open(path, flags | os.O_NOFOLLOW, mode)
+
+
+def open_shared(path: str | os.PathLike[str]) -> TextIO:
+    """``path`` opened to read as text, for a file another process replaces while it may
+    be open here (the daemon's ``daemon.json``). Windows refuses to replace or remove a
+    file that someone opened without sharing delete, as ``open`` does; this shares read,
+    write and delete, so the replace goes ahead and this keeps reading what it opened.
+    The platform itself decides, not pidctl.WINDOWS, which tests set to act out Windows."""
+    if sys.platform == "win32":
+        return os.fdopen(_windows_open_shared(os.fspath(path)), encoding="utf-8")
+    return open(path, encoding="utf-8")
+
+
+def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    """``os.replace(src, dst)``, which on Windows also replaces a ``dst`` that readers have
+    open through ``open_shared``. ``os.replace`` there (MoveFileExW) refuses a target that
+    anyone has open, whatever it shares; a rename with POSIX semantics replaces one whose
+    openers all share delete, and they go on reading what they opened. Where the volume
+    can't rename so (FAT, some shares), it is ``os.replace``."""
+    if sys.platform == "win32":
+        _windows_replace(os.fspath(src), os.path.abspath(dst))
+    else:
+        os.replace(src, dst)
 
 
 def make_dir(path: str | os.PathLike[str]) -> None:
@@ -341,6 +365,56 @@ def _windows_open(kernel32, path: str, access: int) -> int:
     if handle == ctypes.c_void_p(-1).value:
         raise _error()
     return handle
+
+
+def _windows_open_shared(path: str) -> int:
+    """A descriptor to read ``path``, opened sharing read, write and delete."""
+    import ctypes
+    import msvcrt
+
+    kernel32, _ = _windows_libraries()
+    handle = kernel32.CreateFileW(path, _GENERIC_READ, _SHARE_ALL, None, _OPEN_EXISTING, _NORMAL, None)
+    if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _error()
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)  # type: ignore[attr-defined]
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
+
+
+_DELETE, _RENAME_INFO_EX = 0x10000, 22               # an access right; FileRenameInfoEx
+_REPLACE_IF_EXISTS, _POSIX_SEMANTICS = 0x1, 0x2      # FILE_RENAME_INFO's flags
+_NO_POSIX_RENAME = (1, 50, 87)     # ERROR_INVALID_FUNCTION, _NOT_SUPPORTED, _INVALID_PARAMETER
+
+
+def _windows_replace(src: str, dst: str) -> None:
+    """``replace`` on Windows: SetFileInformationByHandle(FileRenameInfoEx) on ``src``."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32, _ = _windows_libraries()
+    kernel32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+
+    class RenameInfo(ctypes.Structure):     # FILE_RENAME_INFO, its name ended by a NUL
+        _fields_ = [("flags", wintypes.DWORD), ("root", wintypes.HANDLE), ("length", wintypes.DWORD),
+                    ("name", ctypes.c_wchar * (len(dst) + 1))]
+
+    handle = kernel32.CreateFileW(src, _DELETE, _SHARE_ALL, None, _OPEN_EXISTING, _NORMAL | _REPARSE_ITSELF, None)
+    if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _error()
+    try:
+        info = RenameInfo(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, len(dst) * 2, dst)
+        renamed = kernel32.SetFileInformationByHandle(handle, _RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info))
+        code = ctypes.get_last_error()  # type: ignore[attr-defined]
+    finally:
+        kernel32.CloseHandle(handle)
+    if renamed:
+        return
+    if code in _NO_POSIX_RENAME:
+        os.replace(src, dst)
+        return
+    raise ctypes.WinError(code)  # type: ignore[attr-defined]
 
 
 def _windows_open_no_link(path: str, flags: int) -> int:
