@@ -622,7 +622,7 @@ def main(argv=None) -> int:
         parser.error("--base is required")
 
     if windows_allowlist.allowlisted(ROOT) is not None:
-        print(f"Windows: judging only the test files {windows_allowlist.LIST} lists; the rest can't be collected here")
+        print(f"Windows: judging only the test files that import here; {windows_allowlist.LIST} lists the rest")
     added = new_tests(args.base)
     to_check = [n for n, reason in added.items() if reason is None]
     missing: list[str] = []

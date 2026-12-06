@@ -129,14 +129,14 @@ def test_app_checks_skip_only_when_the_base_leaves_their_paths_unchanged(tmp_pat
     assert not repo_check.unchanged(["app"], base, cwd=tmp_path)
 
 
-def test_windows_pytest_collects_only_the_allowlisted_test_files(tmp_path, monkeypatch, capsys):
+def test_windows_pytest_leaves_out_what_the_known_failures_list_names(tmp_path, monkeypatch, capsys):
     tests = tmp_path / "tests"
     tests.mkdir()
-    (tests / "test_plugin_listed.py").write_text("def test_runs(): pass\n")
+    (tests / "test_plugin_listed.py").write_text("def test_runs(): pass\ndef test_fails_here(): pass\n")
     (tests / "test_plugin_unlisted.py").write_text("import module_windows_lacks\n")
-    (tests / "test_plugin_needs_psmux.py").write_text("import module_windows_lacks\n")
-    (tests / "windows_allowlist.txt").write_text(
-        "# only lines starting tests/\ntests/test_plugin_listed.py\nneeds-psmux tests/test_plugin_needs_psmux.py\n")
+    (tests / "windows_known_failures.txt").write_text(
+        "# a comment\ntests/test_plugin_listed.py::test_fails_here fails\n"
+        "tests/test_plugin_unlisted.py file-does-not-import\n")
     monkeypatch.setattr(allowlist, "WINDOWS", True)
     # the whole suite, the files a scoped check names, and a scoped check naming none that runs here
     for paths, runs in (([tests], True), ([tests / "test_plugin_unlisted.py", tests / "test_plugin_listed.py"], True),
@@ -144,4 +144,6 @@ def test_windows_pytest_collects_only_the_allowlisted_test_files(tmp_path, monke
         status = pytest.main([*map(str, paths), "--collect-only", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
                               "--import-mode=importlib", f"--rootdir={tmp_path}"], plugins=[allowlist])
         assert status == 0
-        assert ("tests/test_plugin_listed.py::test_runs" in capsys.readouterr().out) is runs
+        out = capsys.readouterr().out
+        assert ("tests/test_plugin_listed.py::test_runs" in out) is runs
+        assert "test_fails_here" not in out

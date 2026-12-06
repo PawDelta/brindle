@@ -20,7 +20,7 @@
   "what": "Separate evidence, not the suite result: the files that passed, run again one process per file as the windows-latest runner does it (no psmux on PATH, core.autocrlf=false).",
   "one_process": "184 files of the plain allowlist lines in one pytest process, as ci.yml runs them: 1271 passed, 2 failed, both in test_worker_goal_loop (no psmux), which is why it is the 28th. The 4 files in which no test runs were left out. Nothing went over the 10 second guard.",
   "fail_there": 28,
-  "recorded_in": "tests/windows_allowlist.txt, on lines starting with needs-psmux or needs-autocrlf, which ci.yml's filter skips"
+  "recorded_in": "tests/windows_allowlist.txt, on lines starting with needs-psmux or needs-autocrlf, until the allowlist gave way to tests/windows_known_failures.txt (the test-windows job runs the whole suite, with psmux)"
  },
  "unmasked_pass": {
   "what": "Separate evidence, not the suite result: 37 files whose first obstacle is the tests' own, run with that obstacle taken away (suite_triage.py run --unmask).",
@@ -2332,11 +2332,10 @@
   {
    "order": 15,
    "task": "Install pinned psmux 3.4.0 in the test-windows job, then turn the needs-psmux lines of the allowlist into plain ones",
-   "open_by_reading": "ci.yml's test-windows job still does not install psmux; only the windows-suite job does",
    "buckets": [],
    "files": [
     ".github/workflows/ci.yml",
-    "tests/windows_allowlist.txt"
+    "tests/windows_known_failures.txt"
    ],
    "test_files": [],
    "shares_files_with": [],

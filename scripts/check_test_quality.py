@@ -482,8 +482,8 @@ def main(argv=None) -> int:
     for issue in failures:
         print(issue)
     if listed is not None:
-        print(f"Test quality: Windows: judged only the {len(listed)} test files {windows_allowlist.LIST} lists; "
-              "the rest can't be collected here")
+        print(f"Test quality: Windows: judged only the {len(listed)} test files that import here; "
+              f"{windows_allowlist.LIST} lists the rest")
     print(f"Test quality: {collection.count} tests; {len(failures)} new issue(s); "
           f"{len(issues) - len(new)} grandfathered")
     return int(bool(failures))

@@ -1,8 +1,12 @@
 """Run the whole Python suite on Windows, one pytest process per test file, and triage the failures.
 
 Usage, on the Windows machine in a checkout (a development aid for the native Windows port):
-  suite_triage.py run <results folder> [--jobs N] [--stall SECONDS] [--again] [--ci-like] [file ...]
+  suite_triage.py run <results folder> [--jobs N] [--stall SECONDS] [--again] [--ci-like]
+                      [--part K/N] [--known tests/windows_known_failures.txt] [file ...]
   suite_triage.py report <results folder> <suite-triage.json>
+
+--part runs every Nth test file from the Kth, as the CI jobs split the suite. --known leaves out the
+hangs that list names (known_failures.py) instead of waiting for them, and records them as left out.
 
 `run` writes <results folder>/<file>.json for each test file. Files that already have one are
 skipped, so an interrupted run carries on where it stopped; --again runs the named files anew.
@@ -41,6 +45,8 @@ STALL = 180.0          # seconds a single test may go without finishing
 EVENTS = "BRINDLE_TRIAGE_EVENTS"
 UNMASK = "BRINDLE_TRIAGE_UNMASK"
 SKIPS = "BRINDLE_TRIAGE_SKIPS"
+LEAVE_OUT = "BRINDLE_TRIAGE_LEAVE_OUT"
+WHOLE_FILE = "::<collection or exit>"   # the name a hang outside any test is recorded under
 # The repo's rules refuse these words on any added line, recorded test names and errors included:
 # the report spells them with a star.
 MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I), "ret*y"),
@@ -95,11 +101,18 @@ if os.environ.get(UNMASK):
 
 
 def pytest_collection_modifyitems(items):
-    """Leave out the tests already run, by their whole names: --deselect also takes a name that only starts so."""
+    """Leave out the tests already run, by their whole names: --deselect also takes a name that only starts so.
+    Leave out the known hangs too (their cleaned names), and record them as left out."""
     path = os.environ.get(SKIPS)
     if path:
         skips = set(json.loads(Path(path).read_text(encoding="utf-8")))
         items[:] = [item for item in items if item.nodeid not in skips]
+    path = os.environ.get(LEAVE_OUT)
+    if path:
+        hangs = set(json.loads(Path(path).read_text(encoding="utf-8")))
+        for item in [item for item in items if clean_id(item.nodeid) in hangs]:
+            _event(event="result", test=item.nodeid, outcome="left-out", seconds=0)
+            items.remove(item)
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -204,7 +217,7 @@ def run_file(file: str, out: Path, args) -> dict:
         # A test that took the interpreter down leaves a start with no end too.
         if not open_tests:
             if not ended:
-                hung.append(f"{file}::<collection or exit>")
+                hung.append(file + WHOLE_FILE)
             break
         hung.append(open_tests[-1])
         with events.open("a", encoding="utf-8") as f:
@@ -224,10 +237,31 @@ def run_file(file: str, out: Path, args) -> dict:
     return found
 
 
+def _leave_out(args, out: Path, files: list[str]) -> list[str]:
+    """With --known: the listed hangs go to the plugin to leave out. A file whose collection or exit
+    hangs is not run at all; its result says it was left out. Returns the files still to run."""
+    if not args.known:
+        return files
+    import known_failures   # scripts/windows, beside this file
+    hangs = known_failures.left_out(Path(args.known))
+    (out / "left-out.ids").write_text(json.dumps(hangs), encoding="utf-8")
+    os.environ[LEAVE_OUT] = str(out / "left-out.ids")
+    whole = {test.removesuffix(WHOLE_FILE) for test in hangs if test.endswith(WHOLE_FILE)}
+    for file in sorted(whole & set(files)):
+        (out / f"{file.replace('/', '__')}.json").write_text(json.dumps({
+            "file": file, "exit": 0, "seconds": 0, "hung": [], "tail": [],
+            "tests": {file + WHOLE_FILE: {"outcome": "left-out", "seconds": 0}}}, indent=1), encoding="utf-8")
+    return [f for f in files if f not in whole]
+
+
 def run(args) -> int:
     out = Path(args.results).resolve()      # tests change folder while the plugin writes
     out.mkdir(parents=True, exist_ok=True)
     files = args.files or sorted(p.as_posix() for p in Path("tests").rglob("test_*.py"))
+    if args.part:
+        part, parts = map(int, args.part.split("/"))
+        files = files[part - 1::parts]
+    files = _leave_out(args, out, files)
     todo = [f for f in files if args.again or not (out / (f.replace("/", "__") + ".json")).exists()]
     print(f"{len(todo)} of {len(files)} files to run", flush=True)
     with ThreadPoolExecutor(args.jobs) as pool:
@@ -254,6 +288,11 @@ def _clean(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
+def clean_id(test: str) -> str:
+    """A test's name as tests/windows_known_failures.txt lists it. A parameter can be megabytes."""
+    return _clean(test)[:400]
+
+
 def _fits(match: dict, file: str, test: str, failure: dict) -> bool:
     return (fnmatch.fnmatch(file, match.get("file", "*")) and bool(re.search(match.get("test", ""), test))
             and bool(re.search(match.get("error", ""), failure["error"]))
@@ -274,7 +313,7 @@ def report(args) -> int:
         file, counts = found["file"], _counts(found["tests"])
         failures = []
         for test, result in found["tests"].items():
-            if result["outcome"] in ("passed", "skipped"):
+            if result["outcome"] in ("passed", "skipped", "left-out"):
                 continue
             # A parameter can be megabytes of text, and is in the test's name.
             entry = {"test": _clean(test.split("::", 1)[-1])[:300], "outcome": result["outcome"],
@@ -334,6 +373,8 @@ def main() -> int:
     running.add_argument("--again", action="store_true")
     running.add_argument("--ci-like", action="store_true")
     running.add_argument("--unmask", action="store_true")
+    running.add_argument("--part", help="K/N: with no files named, every Nth test file from the Kth")
+    running.add_argument("--known", help="tests/windows_known_failures.txt: leave out the hangs it lists")
     reporting = commands.add_parser("report")
     reporting.add_argument("results")
     reporting.add_argument("triage")

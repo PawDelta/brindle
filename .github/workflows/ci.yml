@@ -1,6 +1,6 @@
 name: CI
 
-# One Linux job, two macOS shards and a Windows job (an allowlist of test files) on
+# One Linux job, two macOS shards and the whole suite on Windows (held to its known failures) on
 # every pull request and push to main. A push
 # that only changes docs or the desktop app (app/, tested by app.yml) runs
 # nothing. On docs-only or app-only pull requests, the test jobs start and
@@ -190,40 +190,88 @@ jobs:
           # the committed azuredeploy.json (the Deploy to Azure button's template) must match the Bicep
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
 
-  # Native Windows runs only the test files listed in tests/windows_allowlist.txt;
-  # add a file there once it passes on Windows.
-  test-windows:
+  # Native Windows runs the whole suite, in parts, as windows-suite measures it (every test file in a
+  # pytest process of its own, psmux installed, no bash or node on PATH), but leaving out the hangs
+  # tests/windows_known_failures.txt lists. test-windows then holds the results to that list: a failure
+  # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
+  # line). To make the list anew from a run: download the windows-results-* artifacts into one folder
+  # and run `python scripts/windows/known_failures.py write <folder>`.
+  test-windows-part:
     needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check files out as committed (LF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Leave git's line ends to the runner's own config again
+        run: git config --global --unset core.autocrlf
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - name: Install psmux 3.4.0
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\psmux.zip"
+          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
+      - name: Run part of the suite, one process per file
+        shell: pwsh
+        timeout-minutes: 50
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          # As in windows-suite: no bash, sh, node or npm on PATH.
+          $env:PATH = ($env:PATH -split ';' | Where-Object {
+            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$' -and -not [IO.File]::Exists("$_\node.exe")
+          }) -join ';'
+          uv run --no-sync python scripts/windows/suite_triage.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --known tests/windows_known_failures.txt --jobs 2 --stall 60
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-results-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}\suite\*.json
+            ${{ runner.temp }}\suite\*.log
+          if-no-files-found: error
+          retention-days: 14
+
+  test-windows:
+    needs: [changes, test-windows-part]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
     env:
       CODE: ${{ needs.changes.outputs.code }}
-      # Seconds a test may take (tests/conftest.py; 10 elsewhere): four at once on this runner, tests that
-      # take 2 s on a Mac took up to 29 s, and the whole list passed.
-      BRINDLE_TEST_DURATION_LIMIT: "60"
     steps:
       - name: Docs-only change
         if: env.CODE != 'true'
         run: echo "Only docs changed; tests skipped."
-      - name: Check files out as committed (LF)
-        if: env.CODE == 'true'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
         if: env.CODE == 'true'
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v10.2.0
+      - uses: actions/download-artifact@v8
         if: env.CODE == 'true'
         with:
-          python-version: "3.12"
-      - run: uv sync
+          pattern: windows-results-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      # A part that did not finish leaves test files with no result, which the check names.
+      - name: Every failure is a known one, and every known one still fails
         if: env.CODE == 'true'
-      # PowerShell, not bash: Git's sh and Unix tools stay off PATH, as for a Windows user.
-      # In parallel: one at a time the list takes about half an hour on this runner.
-      # -v and the limit: a test that hangs ends the step, and the log names the ones that never ended.
-      - run: uv run pytest (Get-Content tests/windows_allowlist.txt | Where-Object { $_ -like "tests/*" }) -v -n 4 -p no:cacheprovider
-        shell: pwsh
-        timeout-minutes: 40
-        if: env.CODE == 'true'
+        run: python3 scripts/windows/known_failures.py check "$RUNNER_TEMP/results"
 
   test:
     needs: changes
