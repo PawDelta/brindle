@@ -8,6 +8,7 @@ import pytest
 
 from conftest import sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo_template, scratch_db  # noqa: F401
+from portable import exists
 from brindle import agents, autopilot, bus, config, escapes, gates, history, workspaces
 
 REAL_REQUEST_REVIEW = agents.request_review
@@ -33,8 +34,8 @@ def goal(db, repo):
     add(db, ws, "boss", "interactive", "supervisor", status="processing")
     db.add_autopilot("boss")
     # A second milestone that never passes keeps the goal open between checks.
-    autopilot.set_goal(db, "boss", "Settings", [("API", "test -f api.txt", None),
-                                                 ("UI", "test -f never.txt", None)])
+    autopilot.set_goal(db, "boss", "Settings", [("API", exists("api.txt"), None),
+                                                 ("UI", exists("never.txt"), None)])
     return ws
 
 

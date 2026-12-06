@@ -14,6 +14,7 @@ import pytest
 
 from conftest import full_text, sh
 from fast_repo import repo, repo_template  # noqa: F401
+from portable import exists
 from brindle import agents, autopilot, mcp_server, rewind, workspaces
 from brindle.db import Agent
 
@@ -169,7 +170,7 @@ def test_blank_task_is_refused(db, repo, boss):
 
 @pytest.mark.slow("The one real pipeline flow: a worktree, checks, a merge and removal")
 def test_pipeline_review_checks_merge_and_removal(db, repo, boss, reviewers, monkeypatch):
-    configure(repo, review=True, auto_merge_default_branch=True, checks=["test -f new.py"])
+    configure(repo, review=True, auto_merge_default_branch=True, checks=[exists("new.py")])
     wid = started_id(run(mcp_server.assign("developer", "add new.py", branch="feat-p")))
     ws = ws_of(db, repo, "feat-p")
     commit(ws, "new.py")
@@ -180,7 +181,7 @@ def test_pipeline_review_checks_merge_and_removal(db, repo, boss, reviewers, mon
     assert db.pending_count("boss") == 0                      # nothing to bother the supervisor with
 
     review_after_checks(db, ws)                               # the detached step: checks, then the reviewer
-    assert len(reviewers) == 1 and "PASS `test -f new.py`" in reviewers[0].task
+    assert len(reviewers) == 1 and f"PASS `{exists('new.py')}`" in reviewers[0].task
 
     out = reviewer_approves(monkeypatch, reviewers[0].id)
     assert "takes it from here" in out
@@ -264,8 +265,8 @@ def test_depends_on_queues_then_starts_from_the_merged_base(db, repo, boss, revi
 def test_set_goal_get_progress_and_check_milestone(db, repo, boss, monkeypatch):
     db.add_autopilot("boss")
     out = mcp_server.set_goal("ship it", [
-        {"title": "has a.py", "check": "test -f a.py"},
-        {"title": "has b.py", "check": "test -f b.py"},
+        {"title": "has a.py", "check": exists("a.py")},
+        {"title": "has b.py", "check": exists("b.py")},
     ])
     assert "ship it" in out and "has a.py" in out and "has b.py" in out
     assert [m.title for m in db.milestones("boss")] == ["has a.py", "has b.py"]
@@ -290,8 +291,8 @@ def test_set_goal_get_progress_and_check_milestone(db, repo, boss, monkeypatch):
     assert "has a.py" in progress and "has b.py" in progress
 
     # A milestone that keeps its title and check keeps its result when the goal is re-set.
-    mcp_server.set_goal("ship it", [{"title": "has a.py", "check": "test -f a.py"},
-                                    {"title": "has c.py", "check": "test -f c.py"}])
+    mcp_server.set_goal("ship it", [{"title": "has a.py", "check": exists("a.py")},
+                                    {"title": "has c.py", "check": exists("c.py")}])
     assert {m.title: m.status for m in db.milestones("boss")}["has a.py"] == "passed"
 
 

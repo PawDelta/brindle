@@ -9,6 +9,7 @@ from brindle.cli import app
 from brindle.db import Agent, Workspace
 from brindle.usage import Usage
 from test_merge_order import _repo_template, quiet_removal, repo, worktree  # noqa: F401 - fixture
+from portable import exists
 
 
 def add(db, ws, aid, mode="interactive", parent=None, status="processing", since=None):
@@ -25,7 +26,7 @@ def test_check_milestone_writes_check_and_milestone_rows(db, repo, monkeypatch):
     root_ws = workspaces.adopt_root(db, str(repo))
     add(db, root_ws, "boss")
     db.add_autopilot("boss")
-    autopilot.set_goal(db, "boss", "Goal", [("M1", "test -f done.txt", None)])
+    autopilot.set_goal(db, "boss", "Goal", [("M1", exists("done.txt"), None)])
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     (repo / "done.txt").write_text("x")
 

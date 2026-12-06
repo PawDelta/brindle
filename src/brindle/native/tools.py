@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from brindle import pidctl, spawn
 from brindle.native.client import ToolSpec
 from brindle.native.lsp import LSP
 
@@ -280,7 +281,9 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
                  "ignore_case": {"type": "boolean"}},
               "required": ["pattern"]}, grep),
         Tool("Bash", "Run a shell command in the working directory and return its output and exit code. "
-             "Commands can't read stdin.",
+             "Commands can't read stdin." + (f" The shell is cmd.exe (native Windows), not a POSIX shell: "
+                                            f"{spawn.CMD_RULES}. Checks run the same way."
+                                            if pidctl.WINDOWS else ""),
              {"type": "object", "properties": {
                  "command": {"type": "string"},
                  "timeout": {"type": "number", "description": "Seconds (default and cap: the worker's limit)"}},

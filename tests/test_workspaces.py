@@ -15,6 +15,7 @@ from brindle.config import load_repo_config
 from brindle.db import Task, Workspace
 
 from conftest import sh
+from portable import py
 from git_snapshots import fast_host_tools, repo, workspaces_once  # noqa: F401  (fixtures)
 from test_merge_order import add
 
@@ -125,7 +126,9 @@ def test_session_config_setup_comes_from_base_branch(db, repo, monkeypatch):
     # setup and its services' env, check scoping and the review's checks.
     monkeypatch.setattr(services, "entitled", lambda: True)
     monkeypatch.setattr(services, "docker_path", lambda: None)
-    write_config(repo, setup=["echo main:$DB_URL > marker"], checks=["pytest -q"], scoped_checks="off",
+    # setup reads the service's env as cmd.exe and /bin/sh both can (cmd.exe leaves $DB_URL as text)
+    write_config(repo, setup=[py("import os; open('marker','w').write('main:' + os.environ['DB_URL'])")],
+                 checks=["pytest -q"], scoped_checks="off",
                  services=[{"name": "db", "image": "img", "port": 5432, "env": {"DB_URL": "db:{port}"}}])
     sh("git add -A && git commit -qm config && git checkout -qb import/app", repo)
     write_config(repo, setup=["echo app > marker"], checks=[], scoped_checks="infer")

@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import sh
+from portable import exists
 from git_snapshots import fast_host_tools, repo, restore_or_build  # noqa: F401  (fixtures)
 from brindle import agents, autopilot, cli, git, mcp_server, repos, tasks, workspaces
 from brindle.db import Agent
@@ -319,12 +320,12 @@ def test_milestone_check_runs_in_the_attached_repo(db, repo, web, boss):
     db.add_autopilot("boss")
     repos.attach(db, "boss", str(web), "web")
     reply = mcp_server.set_goal("Two repos", [
-        {"title": "Main", "check": "test -f app.py"},
-        {"title": "Web", "check": "@web: test -f web.txt"},
+        {"title": "Main", "check": exists("app.py")},
+        {"title": "Web", "check": f"@web: {exists('web.txt')}"},
     ])
-    assert "@web: test -f web.txt" in reply
+    assert f"@web: {exists('web.txt')}" in reply
     [m_main, m_web] = db.milestones("boss")
-    assert m_web.repo == "web" and m_web.check_cmd == "test -f web.txt"
+    assert m_web.repo == "web" and m_web.check_cmd == exists("web.txt")
 
     autopilot.check_milestones(db, "boss", boss)
     [m_main, m_web] = db.milestones("boss")

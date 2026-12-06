@@ -7,20 +7,22 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import sh
+from portable import append, exists
 from brindle import agents, autopilot, bus, gates, git, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 
-GOALS = """# Settings page
+API_CHECK, UI_CHECK = exists("api.txt"), exists("ui.txt")   # checks cmd.exe runs too
+GOALS = f"""# Settings page
 
 Users can change their name.
 
 ## Settings API
-check: `test -f api.txt`
+check: `{API_CHECK}`
 The endpoint saves the name.
 
 ## Settings UI
-check: test -f ui.txt
+check: {UI_CHECK}
 """
 
 
@@ -38,9 +40,47 @@ def root(db, repo):
     return agent, ws
 
 
-def with_goal(db, checks=("test -f api.txt", "test -f ui.txt")):
+def with_goal(db, checks=(API_CHECK, UI_CHECK)):
     autopilot.set_goal(db, "boss", "Settings page",
                        [(f"Milestone {i}", c, None) for i, c in enumerate(checks, start=1)])
+
+
+@pytest.mark.parametrize("check, refused", [
+    ("uv run pytest -q; ruff check .", True),                 # ; isn't a separator to cmd.exe
+    ("pytest -q --db $DB_URL", True),
+    ("pytest -q --db ${DB_URL}", True),
+    ("grep -q 'two words' notes.txt", True),
+    ("PYTHONPATH=src pytest -q", True),
+    ("! grep -q TODO notes.txt", True),
+    ("pytest -q -k `cat k.txt`", True),
+    ("pytest -q -k $(cat k.txt)", True),
+    ("test -f api.txt", True),
+    ("[ -f api.txt ]", True),
+    ("pytest -q && npm test", False),
+    ("python -c \"import os,sys; sys.exit(not os.path.exists('api.txt'))\"", False),   # ; and ' quoted
+    ("pytest -q 2>&1", False),
+    ("pytest -q -o addopts=", False),                          # = past the first word
+])
+def test_a_check_only_a_posix_shell_runs_is_refused_on_windows(db, root, repo, monkeypatch, check, refused):
+    from brindle import pidctl, spawn
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    started = []
+    monkeypatch.setattr(spawn, "start", lambda *a, **k: started.append(a) or pytest.fail("a refused check ran"))
+    if refused:
+        with pytest.raises(autopilot.AutopilotError):
+            autopilot.set_goal(db, "boss", "Settings page", [("API", check, None)])
+        assert db.milestones("boss") == []
+        autopilot.add_checks(str(repo), [check])
+        assert not (repo / ".brindle" / "config.json").exists()
+        # a check from the config, or set before this rule, fails unrun
+        ok, _ = autopilot.run_check(check, str(repo), {}, 5)
+        assert not ok and started == []
+    else:
+        autopilot.set_goal(db, "boss", "Settings page", [("API", check, None)])
+        assert [m.check_cmd for m in db.milestones("boss")] == [check]
+        autopilot.add_checks(str(repo), [check])
+        assert json.loads((repo / ".brindle" / "config.json").read_text())["checks"] == [check]
 
 
 @pytest.mark.variant("only test asserting omitted milestones survive and drop removes them; "
@@ -330,8 +370,12 @@ def test_no_nudge_while_brindle_asks_the_user_to_approve_checks(db, root, monkey
     assert autopilot.on_stop(db, agent, {}) is not None
 
 
-def test_add_checks_also_allows_their_commands_in_one_step(repo):
+def test_add_checks_also_allows_their_commands_in_one_step(repo, monkeypatch):
     # (#126) One approval writes the check and a narrow allow rule per command.
+    # The allow rules for checks /bin/sh runs: on Windows `;` and `FOO=1` are refused before this.
+    from brindle import spawn
+
+    monkeypatch.setattr(spawn, "check_refusal", lambda command: None)
     (repo / ".claude").mkdir()
     (repo / ".claude" / "settings.local.json").write_text(
         json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "model": "x"}))
@@ -1026,7 +1070,7 @@ def test_gate_requires_an_approval_of_this_commit(db, worker_ws):
 def test_gate_runs_checks_and_refuses_dirty_work(db, worker_ws):
     from pathlib import Path
 
-    assert gates.run(db, worker_ws, RepoConfig(checks=["test -f new.py"]), review_required=False).ok
+    assert gates.run(db, worker_ws, RepoConfig(checks=[exists("new.py")]), review_required=False).ok
     r = gates.run(db, worker_ws, RepoConfig(checks=["false"]), review_required=False)
     assert not r.ok and "Check failed" in r.problem
     (Path(worker_ws.path) / "new.py").write_text("x = 2\n")
@@ -1063,7 +1107,7 @@ def test_a_check_run_waits_for_room_visibly_then_runs(db, worker_ws, monkeypatch
     monkeypatch.setattr(spawn, "pressure", lambda: level[0])
     monkeypatch.setattr(spawn, "_cores", lambda: 10)
     monkeypatch.setattr(gates, "SLOT_POLL", 0)
-    ok, _ = gates.run_checked(db, worker_ws, "touch ran.txt", {}, 60, cancel=cancel, full=True)
+    ok, _ = gates.run_checked(db, worker_ws, append("ran.txt", "ran"), {}, 60, cancel=cancel, full=True)
     waiting = f"checks waiting for room: the machine is busy (load {start_load:.1f} on 10 cores"
     assert len(seen) == (2 if ends == "load falls" else 0)
     assert all(s.startswith(waiting) and not done for s, done in seen), seen
