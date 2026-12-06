@@ -20,6 +20,7 @@ tests/test_bus.py
 tests/test_busy_spawns_daemon.py
 tests/test_check_docs.py
 tests/test_check_new_tests.py
+tests/test_check_scope.py
 tests/test_check_test_quality.py
 tests/test_ci_adapters.py
 tests/test_ci_cloud_init.py
