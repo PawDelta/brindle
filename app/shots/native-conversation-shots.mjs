@@ -14,7 +14,9 @@
      --scene bubbles2               the second round: the rows beside three bubble designs, each with its Task
                                     opened, and the GIF frames of --favourite pill|chat|named (default pill)
      --scene bubbles3               the third round: the Pill beside four calmer takes on it, each with its Task
-                                    opened, and the GIF frames of --favourite round|bare|rail|light (default light) */
+                                    opened, and the GIF frames of --favourite round|bare|rail|light (default light)
+     --scene compare                the rows, A1 (round) and A4 (light), one picture each: <style>-collapsed.png and
+                                    <style>-task-open.png for rows, a1 and a4, cropped to the column alike */
 
 import "../scripts/noBrowser.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,7 +24,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
-import { captureBubbles, captureBubblesV2, captureBubblesV3, captureStory } from "./native-story-capture.mjs";
+import { captureBubbles, captureBubblesV2, captureBubblesV3, captureCompare, captureStory } from "./native-story-capture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -40,7 +42,8 @@ const STORY = SCENES.includes("story");
 const BUBBLES = SCENES.includes("bubbles");
 const BUBBLES2 = SCENES.includes("bubbles2");
 const BUBBLES3 = SCENES.includes("bubbles3");
-const STILLS = SCENES.filter((s) => s !== "story" && !s.startsWith("bubbles"));
+const COMPARE = SCENES.includes("compare");
+const STILLS = SCENES.filter((s) => s !== "story" && s !== "compare" && !s.startsWith("bubbles"));
 const NOTES = option("--notes", "").split(",");
 const column = args.includes("--column");
 
@@ -58,7 +61,9 @@ try {
     if (STORY) console.log(await captureStory(browser, base, out, theme));
     if (BUBBLES) console.log(await captureBubbles(browser, base, out, theme));
     if (BUBBLES2) console.log(await captureBubblesV2(browser, base, out, theme, option("--favourite", "pill")));
-    if (BUBBLES3) console.log(await captureBubblesV3(browser, base, out, theme, option("--favourite", "light")));    const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme, deviceScaleFactor: 2 });
+    if (BUBBLES3) console.log(await captureBubblesV3(browser, base, out, theme, option("--favourite", "light")));
+    if (COMPARE) console.log(await captureCompare(browser, base, out, theme));
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme, deviceScaleFactor: 2 });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => console.log("pageerror", e.message));
     for (const scene of STILLS) {
