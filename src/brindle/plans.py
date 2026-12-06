@@ -2046,7 +2046,11 @@ def phase(db: DB, plan_id: str) -> str:
     ``paused`` while a draft is open and version N is paused under it, else the latest
     version's state (``asking``, ``approved`` or ``building``)."""
     p = _row(db, plan_id)
-    versions = db.plan_versions(p["id"])
+    return phase_of(p, db.plan_versions(p["id"]))
+
+
+def phase_of(p: dict, versions: list[dict]) -> str:
+    """phase() for a caller that already holds the plan's row and its versions, oldest first."""
     latest = versions[-1] if versions else None
     if _draft_open(p, latest):
         states = {v["state"] for v in versions}

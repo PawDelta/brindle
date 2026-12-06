@@ -1397,9 +1397,10 @@ def fields(db: DB, p: dict) -> dict:
             replies.setdefault(r["parent_id"], []).append(r)
     from brindle import plans
 
-    versions = _version_summaries(p, db.plan_versions(p["id"]))
+    rows_of = db.plan_versions(p["id"])
+    versions = _version_summaries(p, rows_of)
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
-            "phase": plans.phase(db, p["id"]), "version": next((v for v in versions if not v.get("draft")), None),
+            "phase": plans.phase_of(p, rows_of), "version": next((v for v in versions if not v.get("draft")), None),
             "versions": versions, "teammate_names": teammate_names(db, p["id"]),
             "revisions": [_revision_dto(r) for r in _history(db, p)],
             "threads": [_thread_dto(t, cur, replies.get(t["id"], []), replica) for t in rows
