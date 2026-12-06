@@ -158,6 +158,7 @@ def test_merge_uploads_the_branch_doc_only_when_it_merges(
     assert len(list(other.rglob("*.md"))) == 2
 
 
+@pytest.mark.variant("it tests conftest's own fixture, whose lines are not measured: an upload ran on into the next test")
 def test_an_upload_still_under_way_is_finished_before_its_test_is_left(tmp_path, monkeypatch):
     """A merge's upload runs on the uploader's own thread, past the end of the test
     that merged: it is finished before the next test, which it would otherwise run

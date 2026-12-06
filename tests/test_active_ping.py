@@ -432,7 +432,8 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
 
 
 @pytest.mark.parametrize("af_unix", [
-    pytest.param(True, id="unix-socket-unanswered"),
+    pytest.param(True, id="unix-socket-unanswered", marks=pytest.mark.variant(
+        "where Unix sockets exist and the daemon's is unanswered, the probe gave up without trying the port")),
     pytest.param(False, id="no-af-unix", marks=pytest.mark.variant(
         "Windows' Python has no socket.AF_UNIX: the probe raised AttributeError before trying the port")),
 ])
