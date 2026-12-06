@@ -2614,14 +2614,11 @@ def _app_view_attached(agent) -> bool:
     """Whether a desktop terminal view is attached to the supervisor's pane."""
     from brindle import tmux
 
-    pane = os.environ.get("TMUX_PANE") or agent.tmux_window
+    # psmux's TMUX_PANE is the same in every session: own_pane packs it with its session's.
+    pane = tmux.DIALECT.own_pane() or agent.tmux_window
     if not pane.startswith("%"):
         return False
-    clients = tmux._tmux("list-clients", "-F", "#{pane_id}\t#{session_name}",
-                         check=False, server=agent.tmux_server)
-    return clients.returncode == 0 and any(
-        line.startswith(f"{pane}\t{tmux.VIEW_PREFIX}") for line in clients.stdout.splitlines()
-    )
+    return tmux.DIALECT.app_view_on(pane, server=agent.tmux_server)
 
 
 @dataclass(frozen=True)

@@ -1897,6 +1897,13 @@ class Dialect:
         """The pane this process runs in, or None."""
         return os.environ.get("TMUX_PANE") or None
 
+    def app_view_on(self, pane: str, server: object = _THIS_SERVER) -> bool:
+        """Whether the app's view of ``pane`` is open: a client on its view session
+        (``VIEW_PREFIX``), whose pane is the one linked in. ``server`` as for capture."""
+        clients = _tmux("list-clients", "-F", "#{pane_id}\t#{session_name}", check=False, server=server)
+        return clients.returncode == 0 and any(
+            line.startswith(f"{pane}\t{VIEW_PREFIX}") for line in clients.stdout.splitlines())
+
 
 class Psmux(Dialect):
     """psmux 3.4.0 (native Windows). Every claim here was tried on Windows 11;
@@ -2521,6 +2528,17 @@ class Psmux(Dialect):
         """The TYPED times of the panes list-panes lists for ``where``."""
         out = _tmux("list-panes", *where, "-F", f"#{{{self.TYPED}}}", check=False, server=server).stdout
         return [float(t) for t in out.split() if t.isdigit()]
+
+    def app_view_on(self, pane: str, server: object = _THIS_SERVER) -> bool:
+        """The app's view (view_command) makes no session: it is a control client on the
+        pane's own, listed as ``client_control_mode`` 1 with that session's name. Its
+        ``pane_id`` is only the session's active pane, so any view of the session counts."""
+        found = _tmux("display-message", "-p", "-t", pane, "#{pane_id}\t#{session_name}", check=False, server=server)
+        at, _, session = found.stdout.strip().partition("\t")
+        if found.returncode != 0 or at != pane or not session:     # a pane that is gone answers as the active one
+            return False
+        clients = _tmux("list-clients", "-F", "#{client_control_mode}\t#{session_name}", check=False, server=server)
+        return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
 
 
 DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()
