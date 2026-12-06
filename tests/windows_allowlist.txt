@@ -9,10 +9,13 @@ tests/test_account_upgrade_enterprise.py
 tests/test_agent_setup_client.py
 tests/test_agent_waiting.py
 tests/test_agy_gemini_key.py
+tests/test_airgap.py
 tests/test_analysis_brief.py
 tests/test_analysis_docs_policy.py
 tests/test_approve_when_signed.py
 tests/test_assembler.py
+tests/test_audit_chain.py
+tests/test_audit_export.py
 tests/test_available_models_report.py
 tests/test_bench_recovery.py
 tests/test_bump_version.py
@@ -59,6 +62,8 @@ tests/test_heavy_escalation.py
 tests/test_import_upload.py
 tests/test_inbox_stale.py
 tests/test_jobs_executor.py
+tests/test_jobs_history.py
+tests/test_jobs_progress.py
 tests/test_joined_team_seat.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py
@@ -76,6 +81,7 @@ tests/test_load_speed_review.py
 tests/test_login_pause.py
 tests/test_mcp_server.py
 tests/test_mcp_servers_kept.py
+tests/test_mcp_stall.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_merge_order.py
@@ -87,6 +93,7 @@ tests/test_mux_windows.py
 tests/test_mvp_demo.py
 tests/test_native_config.py
 tests/test_native_fold.py
+tests/test_native_lsp.py
 tests/test_native_stream.py
 tests/test_needs_you.py
 tests/test_new_session_speed.py
@@ -134,6 +141,7 @@ tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
 tests/test_provider_closing.py
 tests/test_provider_health.py
+tests/test_provider_homes_mcp.py
 tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py

@@ -18,7 +18,9 @@ helpers couldn't write to. Give each kind of run a results folder of its own.
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
 "error": regex, "where": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
 bucket takes are listed under "unbucketed". It also fills each task of "fix_split" with its buckets' test
-files and the tasks it shares a file with, and names the buckets no task has.
+files, the tasks it shares a file with, their "remaining" failures and a "status", and names the buckets
+no task has. A task is "done" when none remain, unless it says under "open_by_reading" why it is still
+open: a cause no test shows.
 
 The driver is also the pytest plugin (-p suite_triage) that writes one JSON line per test.
 """
@@ -305,12 +307,14 @@ def report(args) -> int:
 
 
 def _fill_split(tasks: list[dict], buckets: dict[str, dict]) -> list[str]:
-    """Each task's test files, and the tasks that change a file it changes: merge those in order.
-    Returns the buckets no task has."""
+    """Each task's test files, remaining failures and status, and the tasks that change a file it
+    changes: merge those in order. Returns the buckets no task has."""
     changes = {}
     for task in tasks:
         mine = [buckets[b] for b in task["buckets"]]
         task["test_files"] = sorted({f for b in mine for f in b["test_files"]})
+        task["remaining"] = sum(b["failures"] for b in mine)
+        task["status"] = "open" if task["remaining"] or task.get("open_by_reading") else "done"
         in_tests = mine and all(b["severity"] == "test-only" for b in mine)
         changes[task["order"]] = set(task["files"]) | set(task["test_files"] if in_tests else ())
     for task in tasks:

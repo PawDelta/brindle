@@ -59,7 +59,7 @@ def _locked() -> Iterator[Path]:
     with _LOCK:
         d = private_dir()
         assert d is not None
-        fd = os.open(d / f"{FILE}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = private_file.open_no_link(d / f"{FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             filelock.acquire(fd)
             yield d / FILE
