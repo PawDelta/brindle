@@ -362,7 +362,7 @@ def test_autonomous_starts_claude_without_prompts(db, ws, monkeypatch, preset, p
 
     monkeypatch.setattr(permissions, "decide", lambda *args, **kwargs: 1 / 0)
     assert pre_tool("touch x") == ("deny" if no_prompt else None)
-    assert pre_tool("touch x", agent="gone") == ("deny" if mode in ("auto", "bypassPermissions") else None)
+    assert pre_tool("touch x", agent="gone") == (None if mode in agents.CLAUDE_ASKING_MODES else "deny")
     # Claude always sends JSON: anything else fails the hook, which the launch's onFailure blocks.
     with pytest.raises(ValueError):
         agents.hook_main(db, a.id, "pre-tool", "{not json")
