@@ -34,6 +34,7 @@ tests/test_coordinator.py
 tests/test_cost_centers.py
 tests/test_cost_estimate.py
 tests/test_cost_visibility.py
+tests/test_coverage_map.py
 tests/test_crdt.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
@@ -151,6 +152,7 @@ tests/test_review_queue_delivery.py
 tests/test_reviewer_dedupe.py
 tests/test_role_policy.py
 tests/test_route_health.py
+tests/test_scoped_checks.py
 tests/test_self_serve_setup.py
 tests/test_service_sessions.py
 tests/test_session_move.py
