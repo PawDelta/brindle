@@ -2445,8 +2445,9 @@
     18,
     19
    ],
-   "remaining": 62,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47617921392: none of this part's bucket failures left"
   },
   {
    "order": 23,
