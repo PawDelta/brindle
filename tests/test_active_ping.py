@@ -70,6 +70,28 @@ def _identified(app):
     return call
 
 
+def _kept(argv, kwargs) -> int:
+    """A copy of the reservation a helper's launch hands over (cli._launch_active_ping),
+    kept past the command's own close: its descriptor, or on Windows its handle."""
+    if "pass_fds" in kwargs:
+        return os.dup(kwargs["pass_fds"][0])
+    import _winapi
+
+    me = _winapi.GetCurrentProcess()
+    handle = int(argv[argv.index("_active-ping") + 1])
+    return _winapi.DuplicateHandle(me, handle, me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+
+def _let_go(kept: int) -> None:
+    """Close a copy ``_kept`` made that no helper took."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CloseHandle(kept)
+    else:
+        os.close(kept)
+
+
 REAL_WAIT = active_ping._wait
 REAL_HTTPS = active_ping.http.client.HTTPSConnection
 
@@ -265,7 +287,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
 
     def launch(argv, *args, **kwargs):
         if isinstance(argv, list) and "_active-ping" in argv:
-            pending.append([str(os.dup(kwargs["pass_fds"][0])), *argv[-2:]])
+            pending.append([str(_kept(argv, kwargs)), *argv[-2:]])
             return SimpleNamespace()
         return popen(argv, *args, **kwargs)
 
@@ -373,7 +395,54 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         assert len(senders) == int(daemon and counted)
     finally:
         for args in pending:
-            os.close(int(args[0]))
+            _let_go(int(args[0]))
+
+
+def test_a_daemon_on_tcp_alone_is_found_listening(monkeypatch):
+    """A daemon with no Unix socket (Windows') is found by its loopback port,
+    a connect still in progress included (Winsock's WSAEWOULDBLOCK)."""
+    import socket
+
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        monkeypatch.setattr(lifecycle, "read_info", lambda: {
+            "pid": os.getpid(), "port": server.getsockname()[1], "socket": None})
+        assert active_ping._daemon_listening() is True
+
+
+def test_a_commands_helper_holds_the_reservation_it_was_handed(monkeypatch):
+    """The helper a command starts (for real) is handed the pending send's
+    reservation, and holds it once the command has let go: no other command
+    reserves it meanwhile. Windows hands the handle over, and the helper
+    takes the lock itself."""
+    import socket
+
+    from brindle import providers
+
+    helper = "\n".join([
+        "import os, socket, sys",
+        "from brindle import active_ping",
+        "owned = active_ping._taken_over(int(sys.argv[sys.argv.index('_active-ping') + 1]))",
+        "with socket.create_connection(('127.0.0.1', int(os.environ['RESERVATION_PROBE']))) as told:",
+        "    told.sendall(b'held' if owned is not None else b'none')",
+        "    told.recv(1)",     # until the test has looked
+    ])
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(WAIT)
+        monkeypatch.setenv("RESERVATION_PROBE", str(server.getsockname()[1]))
+        monkeypatch.setattr(providers, "own_invocation", lambda flags=(): [sys.executable, "-c", helper])
+        with active_ping._reserved_pending(count_activity=True) as owned:
+            cli._launch_active_ping(owned)
+        told, _ = server.accept()
+        with told:
+            told.settimeout(WAIT)
+            assert told.recv(4) == b"held"
+            with active_ping._reserved_pending(count_activity=True) as other:
+                assert other is None
+            told.sendall(b".")
 
 
 @pytest.mark.parametrize("app_pane", [
@@ -3515,12 +3584,10 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
     ping.clock.day += timedelta(days=1)
     started = []
 
-    def launch_process(args, *, pass_fds, **kwargs):
-        [owned] = pass_fds
+    def launch_process(args, **kwargs):
         helper_args = args[args.index("_active-ping") + 1:]
-        inherited = os.dup(owned)
-        inherited_args = [str(inherited) if arg == str(owned) else arg for arg in helper_args]
-        started.append((inherited, inherited_args))
+        inherited = _kept(args, kwargs)
+        started.append((inherited, [str(inherited), *helper_args[1:]]))
 
     def run_helper():
         _, args = started.pop(0)
@@ -3528,7 +3595,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
 
     monkeypatch.setattr(cli, "_launch_active_ping", LAUNCH_ACTIVE_PING)
     monkeypatch.setattr(cli, "subprocess", SimpleNamespace(
-        Popen=launch_process, DEVNULL=subprocess.DEVNULL,
+        Popen=launch_process, DEVNULL=subprocess.DEVNULL, STARTUPINFO=getattr(subprocess, "STARTUPINFO", None),
         _args_from_interpreter_flags=subprocess._args_from_interpreter_flags,
     ))
     try:
@@ -3546,7 +3613,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
     finally:
         for owned, _ in started:
-            os.close(owned)
+            _let_go(owned)
 
 
 @contextmanager

@@ -2661,6 +2661,10 @@ def note_supervisor_prompt(db, agent) -> None:
         pass
 
 
+_CONNECTING = frozenset({errno.EINPROGRESS, getattr(errno, "WSAEWOULDBLOCK", errno.EINPROGRESS)})
+PROBE_WAIT = 0.05     # seconds a probe of the daemon's TCP port waits for a loopback handshake
+
+
 def _daemon_listening() -> bool:
     from brindle import procs
     from brindle.daemon import lifecycle
@@ -2688,8 +2692,10 @@ def _daemon_listening() -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)
             result = sock.connect_ex(("127.0.0.1", port))
+            # Still connecting: EINPROGRESS, or Winsock's WSAEWOULDBLOCK, whose
+            # loopback handshake needn't be done the instant select looks.
             return result == 0 or (
-                result == errno.EINPROGRESS and bool(select.select((), (sock,), (), 0)[1])
+                result in _CONNECTING and bool(select.select((), (sock,), (), PROBE_WAIT)[1])
                 and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
             )
     except (OSError, OverflowError, ValueError):
@@ -3689,8 +3695,32 @@ def _send_funnel_steps() -> None:
             floor = _now()
 
 
+HANDOVER_WAIT = 30.0     # seconds a Windows helper waits for its command to let the reservation go
+
+
+def _taken_over(owned: int) -> int | None:
+    """The reservation a command's helper was handed (cli._launch_active_ping):
+    its inherited descriptor, holding the command's lock. Windows hands over
+    the handle instead, and a lock there is its process's own (filelock):
+    the helper takes it as the command lets go, or None when another helper
+    has it by then (that one sends)."""
+    from brindle import pidctl
+
+    if not pidctl.WINDOWS:
+        return owned
+    import msvcrt
+
+    fd = msvcrt.open_osfhandle(owned, os.O_RDWR)  # type: ignore[attr-defined]
+    if filelock.acquire_within(fd, HANDOVER_WAIT):
+        return fd
+    os.close(fd)
+    return None
+
+
 def _main(args: list[str]) -> None:
     owned = int(args[0]) if args and args[0].isdigit() else None
+    if owned is not None and (owned := _taken_over(owned)) is None:
+        return
     count_activity = "--privacy-only" not in args
     if count_activity and owned is not None and len(args) == 3 and args[1] == "--prompt-day":
         try:

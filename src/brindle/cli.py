@@ -1018,9 +1018,24 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # no app, this interpreter with its flags (the packaged launcher's -I -B).
     # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
+    from brindle import pidctl
     from brindle.providers import own_invocation
 
-    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(owned)]
+    handed: dict = {"start_new_session": True, "pass_fds": (owned,)}
+    number = owned
+    if pidctl.WINDOWS:
+        # No descriptor reaches a child there: the reservation's handle is
+        # handed over, it alone, and the helper takes its lock itself
+        # (active_ping._taken_over: a Windows lock is its process's own).
+        import msvcrt
+
+        from brindle import spawn
+
+        number = msvcrt.get_osfhandle(owned)  # type: ignore[attr-defined]
+        os.set_handle_inheritable(number, True)  # type: ignore[attr-defined]
+        handed = {"creationflags": spawn._OWN_CONSOLE, "close_fds": True,
+                  "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [number]})}  # type: ignore[attr-defined]
+    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(number)]
     if prompt_day is not None:
         args.extend(("--prompt-day", prompt_day))
     elif not count_activity:
@@ -1029,7 +1044,7 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # even while the regular process admission gate is full, so this is a plain
     # Popen rather than spawn.detach.
     subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,), cwd=cwd)
+                     stderr=subprocess.DEVNULL, cwd=cwd, **handed)
 
 
 def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = False) -> None:
