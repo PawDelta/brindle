@@ -671,27 +671,26 @@ def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
 @pytest.mark.slow("starts a real tmux session; runs long when the machine is loaded")
-def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws):
+@pytest.mark.parametrize("attempt", [1, 2, 3])  # DIAGNOSTIC, temporary
+def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws, attempt):
+    t0 = time.time()
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)
     tmux._tmux("new-window", "-d", "-t", f"={ws.tmux_session}:", "-n", "extra")  # something the user opened
+    marks = {"spawned": time.time() - t0}
     tmux.send_keys(a.tmux_window, "exit", "Enter")
-    deadline = time.time() + 30
+    marks["sent"] = time.time() - t0
+    deadline = time.time() + 120
     while time.time() < deadline and tmux.has_session(ws.tmux_session):
+        if "paused" not in marks and db.get_agent(a.id).status == "paused":
+            marks["paused"] = time.time() - t0
+        if "window gone" not in marks and a.tmux_window not in tmux._tmux(
+                "list-panes", "-a", "-F", "#{pane_id}", check=False).stdout:
+            marks["window gone"] = time.time() - t0
         time.sleep(0.2)
-    if tmux.has_session(ws.tmux_session):  # DIAGNOSTIC, temporary
-        from brindle.config import brindle_home
-        print("DIAG status", db.get_agent(a.id).status, "window", a.tmux_window)
-        print("DIAG windows", tmux.windows(ws.tmux_session))
-        print("DIAG panes", tmux._tmux("list-panes", "-s", "-t", f"={ws.tmux_session}", "-F",
-                                       "#{pane_id} #{pane_dead} #{pane_current_command} #{window_name}",
-                                       check=False).stdout)
-        print("DIAG agent panes", tmux.agent_panes())
-        print("DIAG in use", agents._sessions_in_use(agents.Closing(a.id, [db.get_agent(a.id)], [], {ws.tmux_session},
-                                                                    ws.tmux_session, ws.repo_root)))
-        log = brindle_home() / "hooks.log"
-        print("DIAG hooks.log", log.read_text(errors="replace")[-3000:] if log.exists() else "(none)")
-        k = tmux._tmux("kill-session", "-t", f"={ws.tmux_session}", check=False)
-        print("DIAG kill", k.returncode, k.stdout, k.stderr, tmux.has_session(ws.tmux_session))
+    marks["session gone" if not tmux.has_session(ws.tmux_session) else "session stays"] = time.time() - t0
+    from brindle.config import brindle_home
+    log = brindle_home() / "hooks.log"
+    assert False, f"DIAG {marks} hooks.log: {log.read_text(errors='replace')[-2000:] if log.exists() else '(none)'}"
     assert not tmux.has_session(ws.tmux_session)
     assert db.get_agent(a.id).status == "paused"
 
