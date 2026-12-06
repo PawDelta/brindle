@@ -1,9 +1,9 @@
-"""Checks for the team chat mock-up (design/team-chat.html).
+"""Checks for the team chat mock-up (design/team-chat/team-chat.html).
 
 With no arguments: exit 0 only if the mock-up carries every data-screen value
 and no src or href attribute points at the network.
 
-With --review: exit 0 only if design/team-chat-review.md exists and has at
+With --review: exit 0 only if design/team-chat/team-chat-review.md exists and has at
 least 12 headings starting "## Task", each followed, before the next heading,
 by a line starting "Outcome:".
 

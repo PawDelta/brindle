@@ -1,6 +1,6 @@
 # Team chat mock-up: independent UI review
 
-Reviewed file: `design/team-chat.html`, as the signed-in user David, by clicking.
+Reviewed file: `design/team-chat/team-chat.html`, as the signed-in user David, by clicking.
 
 **What was actually rendered.** Microsoft Edge, headless, driven over the DevTools protocol with real mouse and key events (Playwright is listed in `app/package.json` but `app/node_modules` does not exist and there is no Node on this machine, so a small Python driver was used instead). Viewport height 900 px in every case.
 
