@@ -97,7 +97,7 @@ function Card({ doc, record, queue, folder, onOpen }: { doc: AnalysisDoc; record
       )}
       {need && (
         <span className="-mx-3 -mb-2.5 mt-0.5 rounded-b-[5px] border-t border-[color-mix(in_srgb,var(--sap)_35%,transparent)] bg-sap-soft px-3 py-1.5 text-xs text-ink">
-          <b className="font-medium text-sap">{need === "review" ? "Approve" : "Changes requested"}</b>
+          <b className="font-medium text-sap">{need === "review" ? "Needs your approval" : "Changes requested"}</b>
           {need === "review" && decide > 0 && ` · ${plural(decide, "decision")} to take`}
         </span>
       )}
