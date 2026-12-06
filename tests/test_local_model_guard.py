@@ -82,7 +82,9 @@ def test_darwin_free_memory_does_not_count_speculative_pages_twice(monkeypatch, 
     import os
     import sys
 
-    page = os.sysconf('SC_PAGE_SIZE')
+    page = os.sysconf('SC_PAGE_SIZE') if hasattr(os, 'sysconf') else 4096
+    if not hasattr(os, 'sysconf'):      # Windows: the page size the faked macOS reads
+        monkeypatch.setattr(os, 'sysconf', lambda name: page, raising=False)
 
     class Mach:
         restype = None

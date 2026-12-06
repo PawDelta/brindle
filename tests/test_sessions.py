@@ -1,13 +1,11 @@
-import fcntl
 import itertools
 import os
-import pty
 import re
 import shlex
 import shutil
 import struct
 import subprocess
-import termios
+import sys
 import threading
 import time
 from unittest import mock
@@ -1396,6 +1394,7 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
 def test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar(db, root, monkeypatch, tmp_path):
     status, chat_rows = "on", 39
     # #264: the resumed conversation was drawn in a detached 80x24 window, then
@@ -1403,6 +1402,10 @@ def test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar(db, root, mon
     # Claude Code, which wipes what it drew when resized, showed a black screen.
     # The stub draws a conversation, wipes it on a resize as Claude Code does,
     # and records the size it drew at.
+    import fcntl
+    import pty
+    import termios    # the person's terminal is a pty: the tmux this runs on is POSIX's
+
     from brindle import cli
 
     saved = tmp_path / "claude-config" / "projects" / "p"

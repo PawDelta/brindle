@@ -1,13 +1,10 @@
 """Ctrl+C in a brindle chat pane must reach the program in it (a raw-mode TUI
 such as Claude Code reads it as a key, not a signal)."""
 
-import fcntl
 import os
-import pty
 import struct
 import subprocess
 import sys
-import termios
 import time
 import uuid
 
@@ -50,11 +47,16 @@ def _wait(path, text, timeout=10.0):
     return False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
 def test_ctrl_c_reaches_the_chat_after_a_drag_left_it_in_copy_mode(session, tmp_path):
     """Root cause of the dead Ctrl+C: a drag in the chat pane enters copy mode
     and, when the release lands outside the pane, never leaves it; there tmux
     binds C-c to cancel, so the chat program never saw the key. Driven through a
     real attached client (mouse and key bytes on a pty), as a terminal would."""
+    import fcntl
+    import pty
+    import termios      # the person's terminal is a pty: Windows has none
+
     out = tmp_path / "out.log"
     prog = tmp_path / "raw.py"
     prog.write_text(RAW_PROGRAM)

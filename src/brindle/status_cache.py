@@ -528,7 +528,7 @@ def _as_watched(s: os.stat_result) -> tuple:
     file, say) reads the same whatever its times, which every process
     writing to it moves: only which device it is counts."""
     if S_ISCHR(s.st_mode) or S_ISBLK(s.st_mode):
-        return (0, 0, 0, s.st_rdev)
+        return (0, 0, 0, getattr(s, "st_rdev", 0))     # Windows' stat has no st_rdev: one device name (NUL) there
     return (s.st_mtime_ns, s.st_ctime_ns, s.st_size, s.st_ino)
 
 
