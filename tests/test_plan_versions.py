@@ -17,6 +17,10 @@ from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import DB, Agent, Task, Workspace
 from brindle.pro import analysis_docs, local_library, shared_docs
 from brindle.service.errors import ServiceError
+from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
+from test_plan_library_versions import VersionedLibrary, asking
+from test_plans import session  # noqa: F401 - fixture
+from test_shared_plan_docs import parts  # noqa: F401 - fixture
 
 PID = "v_00000000000a"
 ROOT = "boss"
@@ -446,6 +450,38 @@ def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock)
     assert states == {1: plans.V_ARCHIVED, 2: plans.V_BUILDING}
     assert plans.pause_notice(db, ROOT) is None
     assert plans.holding(db, ROOT) is None
+
+
+def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(db, parts, backend, monkeypatch):  # noqa: F811
+    """The sign-off a teammate makes on the author's version arrives by the Library sync and is one
+    Inbox item naming the version and the approver; syncing again adds none, the author's own approval
+    is none, and a sign-off the Library withdrew takes its item away."""
+    from brindle.pro import analysis_docs as ad
+
+    pid, _, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    lib = VersionedLibrary(backend, newer=True)
+    asking(db, pid, lib, net, [{"sub": "u_a"}])
+    author = "user_1"       # the signed-in account the share is owned by
+
+    def notices():
+        return [(i.plan_version, i.from_person.sub, i.visual_id, i.kind)
+                for i in plans.approval_inbox_items(db, None, author)]
+
+    lib.sign_offs.append({"rev": 2, "sub": author, "at": 8.0})      # the author's own approval
+    shared_docs.sync(db, pid, **net)
+    assert notices() == []
+
+    lib.sign_offs.append({"rev": 2, "sub": "u_a", "at": 9.0})
+    shared_docs.sync(db, pid, **net)
+    assert notices() == [(1, "u_a", pid, "plan_approved")]
+    shared_docs.sync(db, pid, **net)
+    assert notices() == [(1, "u_a", pid, "plan_approved")]
+    assert plans.approval_inbox_items(db, None, "someone_else") == []       # nobody else's plan
+
+    lib.sign_offs[:] = [s for s in lib.sign_offs if s["sub"] != "u_a"]      # withdrawn at the Library
+    shared_docs.sync(db, pid, **net)
+    assert notices() == []
 
 
 def test_plan_flow_end_to_end_keeps_one_library_row(db, plan, clock, library):

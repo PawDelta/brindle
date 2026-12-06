@@ -354,9 +354,12 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return item.request_id
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
         return json.dumps([item.kind, item.root_id, item.request_id])
+    if item.kind == "plan_approved":
+        # One per plan, version and approver, whatever name the approver is shown under later.
+        return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind"):
+              "visual_kind", "plan_version"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -493,7 +496,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
-                 + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root) + _setup_items()
+                 + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
+                 + _plan_approval_items(db, repo_root) + _setup_items()
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
@@ -677,6 +681,13 @@ def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     from brindle import plans
 
     return [i for i in plans.paused_inbox_items(db, repo_root) if not identity_lock.locked_by(i.root_id)]
+
+
+def _plan_approval_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """A teammate approved a version of the person's own shared plan (plans.approval_inbox_items)."""
+    from brindle import plans
+
+    return [i for i in plans.approval_inbox_items(db, repo_root, _my_sub()) if not identity_lock.locked_by(i.root_id)]
 
 
 def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItemDTO]:

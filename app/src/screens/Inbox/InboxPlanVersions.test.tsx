@@ -13,10 +13,13 @@ afterEach(cleanup);
 
 const session: SessionDTO = { id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship ls --json" };
 
-it.each<[string, InboxItemDTO]>([
-  ["plan", { kind: "plan", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", reason: "plan awaiting approval", detail: "Ship it" }],
-  ["plan_paused", { kind: "plan_paused", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", request_id: "plan_1:4", reason: "A new draft is holding Version 2", detail: "Ship it" }],
-])("the %s card opens the reader on its plan and builds nothing itself", async (kind, item) => {
+/* A teammate's approval of the person's version (plans.approval_inbox_items) is a card of the same
+   kind of reader: it names the version it is about and opens the plan, nothing more. */
+it.each<[string, InboxItemDTO, string | null]>([
+  ["plan", { kind: "plan", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", reason: "plan awaiting approval", detail: "Ship it" }, null],
+  ["plan_paused", { kind: "plan_paused", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", request_id: "plan_1:4", reason: "A new draft is holding Version 2", detail: "Ship it" }, null],
+  ["plan_approved", { kind: "plan_approved", agent_id: "sup1", root_id: "sup1", workspace_id: "proj", visual_id: "plan_1", visual_kind: "plan", request_id: "2:u_maya", plan_version: 2, from_person: { sub: "u_maya", name: "Maya" }, inbox_group: "from_team", reason: "Maya approved Version 2", detail: "Ship it" }, "2"],
+])("the %s card opens the reader on its plan and builds nothing itself", async (kind, item, version) => {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [item] });
   const client = daemon.client();
   const { store, sync } = connectDaemon(daemon, client);
@@ -27,6 +30,7 @@ it.each<[string, InboxItemDTO]>([
     expect(found).toBeTruthy();
     return found!;
   });
+  expect(row.querySelector("[data-plan-version]")?.getAttribute("data-plan-version") ?? null).toBe(version);
   if (!row.dataset.open) fireEvent.click(within(row).getByTestId("row-summary"));
   expect(within(row).queryByRole("button", { name: /^(build|approve|ask for approval)$/i })).toBeNull();
   const open = within(row).getByRole<HTMLButtonElement>("button", { name: "Open plan" });

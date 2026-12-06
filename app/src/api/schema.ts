@@ -757,6 +757,7 @@ export interface InboxItemDTO {
   notice_id?: string | null;
   permission?: PermissionDTO | null;
   plan_offer?: PlanOfferDTO | null;
+  plan_version?: number | null;
   pr_head_sha?: string | null;
   read?: boolean | null;
   reason: string;

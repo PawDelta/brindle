@@ -3873,6 +3873,18 @@
           ],
           "default": null
         },
+        "plan_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Version"
+        },
         "pr_head_sha": {
           "anyOf": [
             {

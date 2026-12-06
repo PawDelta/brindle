@@ -186,6 +186,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
         : [personName(item.from_person), "plan", decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
+    case "plan_approved":
+      return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
     case "access_requested":
       return [<><b>{personName(item.from_person)}</b> asked to {item.access_role}</>];
     case "signoff_progress": {
@@ -696,9 +698,10 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     }
     case "plan":
     case "plan_paused":
+    case "plan_approved":
     case "visual":
       // Every plan card opens its reader, where Build is: no card builds on its own.
-      return opensVisual(item) ? btn(isPlan(item) || item.kind === "plan_paused" ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
+      return opensVisual(item) ? btn(isPlan(item) || item.kind === "plan_paused" || item.kind === "plan_approved" ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
       return btn("Review", onToggle);
     case "plan_offer":

@@ -327,6 +327,7 @@ class InboxItemDTO(_DTO):
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
+    plan_version: int | None = None    # a plan_approved item's: the version ``from_person`` approved
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
