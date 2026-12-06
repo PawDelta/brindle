@@ -566,9 +566,16 @@ class CloudLearner(LearningPlugin):
                 self._send_one(body)
                 self.queue.task_done()
         deadline = time.monotonic() + timeout
-        while self.queue.unfinished_tasks and time.monotonic() < deadline:
-            time.sleep(0.01)
-        return not self.queue.unfinished_tasks
+        # Wait for the sender's task_done instead of polling: a poll that spins
+        # takes the interpreter from the very thread it waits for.
+        done = self.queue.all_tasks_done
+        with done:
+            while self.queue.unfinished_tasks:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                done.wait(left)
+            return not self.queue.unfinished_tasks
 
     # -- suggesting ---------------------------------------------------------------------------
 

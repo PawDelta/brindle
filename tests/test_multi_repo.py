@@ -13,9 +13,9 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import sh
-from portable import exists
+from portable import exists, py
 from git_snapshots import fast_host_tools, repo, restore_or_build  # noqa: F401  (fixtures)
-from brindle import agents, autopilot, cli, git, mcp_server, repos, tasks, workspaces
+from brindle import agents, autopilot, cli, git, mcp_server, paths, repos, tasks, workspaces
 from brindle.db import Agent
 from brindle.pro import license
 from test_task_deps import dependency_rows
@@ -40,6 +40,13 @@ def entitled(monkeypatch):
     monkeypatch.setattr(license, "has", lambda feature: feature == "multi_repo")
 
 
+def marker(name: str, needs: str | None = None) -> str:
+    """A check that leaves ``name`` in the brindle home (``touch "$BRINDLE_HOME/name"``), after
+    requiring the file ``needs`` in its checkout (``test -f needs``), in a line cmd.exe runs too."""
+    require = f"assert os.path.isfile('{needs}'); " if needs else ""
+    return py(f"import os; {require}open(os.path.join(os.environ['BRINDLE_HOME'], '{name}'), 'w').close()")
+
+
 def git_repo(path: Path, name: str, config: dict) -> Path:
     work = path / name
     work.mkdir()
@@ -56,7 +63,7 @@ def web(tmp_path, tmp_path_factory):
     the brindle home, so a test can tell whose checks ran. Built once and copied."""
     return restore_or_build("multi:web", tmp_path, tmp_path_factory, ("web",), lambda: git_repo(tmp_path, "web", {
         "pipeline": False, "overlap": "warn", "review": False,
-        "checks": ['test -f app.py && touch "$BRINDLE_HOME/web-checked"'],
+        "checks": [marker("web-checked", needs="app.py")],
     }))
 
 
@@ -68,7 +75,7 @@ def boss(db, repo, tmp_path, tmp_path_factory, monkeypatch):
         (repo / ".brindle").mkdir(exist_ok=True)
         (repo / ".brindle" / "config.json").write_text(json.dumps({
             "pipeline": False, "overlap": "warn", "review": False,
-            "checks": ['touch "$BRINDLE_HOME/main-checked"'],
+            "checks": [marker("main-checked")],
         }))
         sh("git add -A && git commit -qm config", repo)   # a clean checkout records check shas
 
@@ -205,7 +212,7 @@ def test_assign_into_an_attached_repo_works_checks_and_merges_there(db, repo, we
     worker = db.get_agent(worker_id)
     wws = db.get_workspace(worker.workspace_id)
     assert wws.repo_root == str(web) and wws.base_branch == attached.branch
-    assert Path(wws.path).is_dir() and "/web/" in wws.path
+    assert Path(wws.path).is_dir() and any(paths.same(p, web) for p in Path(wws.path).parents)
     assert (Path(wws.path) / "app.py").read_text() == "print('web')\n"
     assert not [w for w in db.find_workspaces(str(repo)) if w.kind == "worktree"]
     [t] = db.list_tasks(str(web), state="started")

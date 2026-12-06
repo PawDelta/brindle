@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, config, provider_updates as updates, providers_install as installs, tmux
+from brindle import agents, config, pidctl, provider_updates as updates, providers_install as installs, tmux
 from brindle.daemon import org_settings
 from brindle.db import Agent, Workspace
 from brindle.model_availability import Catalog, ModelAvailabilityChecker, provisioning_context
@@ -11,6 +11,9 @@ from brindle.pro import analysis_docs, analysis_policy, auth, license
 from brindle.profiles import Profile
 from brindle.service import inbox
 from test_provider_install import _send
+
+# A CLI on PATH is found by its extension on Windows (shutil.which reads PATHEXT).
+EXE = ".cmd" if pidctl.WINDOWS else ""
 
 
 @pytest.fixture
@@ -28,7 +31,7 @@ def machine(monkeypatch, tmp_path, db):
         path.chmod(0o755)
 
     for provider in ("codex", "claude", "antigravity"):
-        binary(system / installs.CLI[provider], "0.170.0")
+        binary(system / (installs.CLI[provider] + EXE), "0.170.0")
 
     monkeypatch.setattr(installs, "probe_version", lambda path: Path(path).read_text())
     monkeypatch.setattr(updates, "latest_version", lambda provider, installed: state.latest)
@@ -37,7 +40,7 @@ def machine(monkeypatch, tmp_path, db):
                         binary(Path(env["CODEX_INSTALL_DIR"]) / "codex", env["CODEX_RELEASE"]))
     state.sweep = lambda: updates.sweep(db, clock=lambda: state.now)
     state.installed = lambda: installs.probe_version(installs.found("codex"))
-    state.original = system / "codex"
+    state.original = system / ("codex" + EXE)
     return state
 
 
