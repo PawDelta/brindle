@@ -2330,6 +2330,24 @@ def _load(cls, row):
     return cls(**{k: row[k] for k in row.keys() if k in names})
 
 
+def _path_key(text: str | None) -> str | None:
+    return None if text is None else paths.key(text)
+
+
+def _same_path(column: str) -> str:
+    """SQL that compares ``column`` with a ``?`` given as ``_path_arg``: on
+    Windows by ``paths.key`` on both sides, so a row stored in another
+    spelling of the folder (git's C:/..., a lower-case drive, from before
+    folders were kept in one) still matches; elsewhere as text, which can
+    use an index."""
+    return f"path_key({column})=?" if paths.windows() else f"{column}=?"
+
+
+def _path_arg(path: str) -> str:
+    """The value for a ``_same_path`` comparison."""
+    return paths.key(path) if paths.windows() else path
+
+
 def _columns(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
     return {t: frozenset(r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')) for t in tables}
@@ -2590,6 +2608,7 @@ class DB:
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                     factory=_Connection)
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("path_key", 1, _path_key, deterministic=True)
         try:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
@@ -3156,7 +3175,8 @@ class DB:
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
             rows = self.conn.execute(
-                "SELECT * FROM workspaces WHERE repo_root=? ORDER BY created_at", (paths.native(repo_root),)
+                f"SELECT * FROM workspaces WHERE {_same_path('repo_root')} ORDER BY created_at",
+                (_path_arg(repo_root),),
             )
         else:
             rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at")
@@ -3179,14 +3199,9 @@ class DB:
         """The workspace at ``path``, however it is spelled: on Windows a row
         written with the other slashes or drive-letter case still matches
         (``paths.key``)."""
-        row = self.conn.execute("SELECT * FROM workspaces WHERE path=?", (paths.native(path),)).fetchone()
-        if row:
-            return _load(Workspace, row)
-        if not paths.windows():
-            return None
-        want = paths.key(path)
-        rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at").fetchall()
-        return next((_load(Workspace, r) for r in rows if paths.key(r["path"]) == want), None)
+        row = self.conn.execute(f"SELECT * FROM workspaces WHERE {_same_path('path')} ORDER BY created_at",
+                                (_path_arg(path),)).fetchone()
+        return _load(Workspace, row) if row else None
 
     def workspaces_sharing(self, repo_root: str, *, path: str | None = None,
                            branch: str | None = None,
@@ -3194,8 +3209,8 @@ class DB:
         """Registered worktree workspaces of ``repo_root`` on ``path`` or on
         ``branch`` (either matches), other than ``exclude_id``."""
         rows = self.conn.execute(
-            "SELECT * FROM workspaces WHERE repo_root=? AND kind='worktree' ORDER BY created_at",
-            (paths.native(repo_root),),
+            f"SELECT * FROM workspaces WHERE {_same_path('repo_root')} AND kind='worktree' ORDER BY created_at",
+            (_path_arg(repo_root),),
         )
         found = [_load(Workspace, r) for r in rows]
         return [w for w in found if w.id != exclude_id
@@ -3270,12 +3285,12 @@ class DB:
 
     def mark_pool_ready(self, path: str) -> None:
         with self.tx() as c:
-            c.execute("UPDATE pool_entries SET ready=1 WHERE path=?", (paths.native(path),))
+            c.execute(f"UPDATE pool_entries SET ready=1 WHERE {_same_path('path')}", (_path_arg(path),))
 
     def pool_entries(
         self, repo_root: str, base_branch: str | None = None, ready_only: bool = True
     ) -> list[PoolEntry]:
-        clauses, params = ["repo_root=?"], [paths.native(repo_root)]
+        clauses, params = [_same_path("repo_root")], [_path_arg(repo_root)]
         if base_branch:
             clauses.append("base_branch=?")
             params.append(base_branch)
@@ -3289,8 +3304,8 @@ class DB:
 
     def count_pool_entries(self, repo_root: str, base_branch: str) -> int:
         row = self.conn.execute(
-            "SELECT COUNT(*) FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1",
-            (paths.native(repo_root), base_branch),
+            f"SELECT COUNT(*) FROM pool_entries WHERE {_same_path('repo_root')} AND base_branch=? AND ready=1",
+            (_path_arg(repo_root), base_branch),
         ).fetchone()
         return int(row[0])
 
@@ -3299,9 +3314,9 @@ class DB:
         entry, if any, so two concurrent creates never claim the same one."""
         with self.tx() as c:
             row = c.execute(
-                "SELECT * FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1 "
+                f"SELECT * FROM pool_entries WHERE {_same_path('repo_root')} AND base_branch=? AND ready=1 "
                 "ORDER BY created_at LIMIT 1",
-                (paths.native(repo_root), base_branch),
+                (_path_arg(repo_root), base_branch),
             ).fetchone()
             if not row:
                 return None
@@ -3323,21 +3338,19 @@ class DB:
         """Atomically move a pool entry into a durable cleanup reservation."""
         with self.tx() as c:
             row = c.execute(
-                "SELECT * FROM pool_entries WHERE repo_root=? AND path=?",
-                (paths.native(repo_root), paths.native(path)),
+                f"SELECT * FROM pool_entries WHERE {_same_path('repo_root')} AND {_same_path('path')}",
+                (_path_arg(repo_root), _path_arg(path)),
             ).fetchone()
             if row is None:
                 return None
             if c.execute(
-                "SELECT 1 FROM pool_claims WHERE path=? UNION ALL "
-                "SELECT 1 FROM workspaces WHERE path=? LIMIT 1",
-                (path, path),
+                f"SELECT 1 FROM pool_claims WHERE {_same_path('path')} UNION ALL "
+                f"SELECT 1 FROM workspaces WHERE {_same_path('path')} LIMIT 1",
+                (_path_arg(path), _path_arg(path)),
             ).fetchone():
                 return None
-            deleted = c.execute(
-                "DELETE FROM pool_entries WHERE repo_root=? AND path=?",
-                (repo_root, path),
-            )
+            # The row found, as it is stored.
+            deleted = c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))
             if deleted.rowcount != 1:
                 return None
 
@@ -3375,7 +3388,9 @@ class DB:
             updated = c.execute(
                 "UPDATE pool_claims SET state='cleanup_pending' "
                 "WHERE claim_token=? AND state='active' "
-                "AND NOT EXISTS (SELECT 1 FROM workspaces WHERE workspaces.path=pool_claims.path)",
+                "AND NOT EXISTS (SELECT 1 FROM workspaces WHERE "
+                + ("path_key(workspaces.path)=path_key(pool_claims.path))" if paths.windows()
+                   else "workspaces.path=pool_claims.path)"),
                 (claim_token,),
             )
             return updated.rowcount == 1
@@ -3392,9 +3407,9 @@ class DB:
 
     def pool_cleanup_reservation(self, repo_root: str, path: str) -> PoolClaim | None:
         row = self.conn.execute(
-            "SELECT * FROM pool_claims WHERE repo_root=? AND path=? "
+            f"SELECT * FROM pool_claims WHERE {_same_path('repo_root')} AND {_same_path('path')} "
             "AND state IN ('cleanup_pending', 'remove_pending')",
-            (paths.native(repo_root), paths.native(path)),
+            (_path_arg(repo_root), _path_arg(path)),
         ).fetchone()
         return _load(PoolClaim, row) if row else None
 
@@ -3412,8 +3427,8 @@ class DB:
     def pool_claims(self, repo_root: str | None = None) -> list[PoolClaim]:
         if repo_root:
             rows = self.conn.execute(
-                "SELECT * FROM pool_claims WHERE repo_root=? ORDER BY claimed_at",
-                (paths.native(repo_root),),
+                f"SELECT * FROM pool_claims WHERE {_same_path('repo_root')} ORDER BY claimed_at",
+                (_path_arg(repo_root),),
             ).fetchall()
         else:
             rows = self.conn.execute(
@@ -3448,7 +3463,7 @@ class DB:
         may have already removed the row, in which case the worktree now
         belongs to a workspace and must not be discarded."""
         with self.tx() as c:
-            cur = c.execute("DELETE FROM pool_entries WHERE path=?", (paths.native(path),))
+            cur = c.execute(f"DELETE FROM pool_entries WHERE {_same_path('path')}", (_path_arg(path),))
             return cur.rowcount
 
     def record_pool_failure(self, repo_root: str, base_branch: str) -> None:
@@ -3456,21 +3471,22 @@ class DB:
             c.execute(
                 "INSERT INTO pool_failures (repo_root, base_branch, failed_at) VALUES (?,?,?) "
                 "ON CONFLICT(repo_root, base_branch) DO UPDATE SET failed_at=excluded.failed_at",
-                (repo_root, base_branch, time.time()),
+                (paths.native(repo_root), base_branch, time.time()),
             )
 
     def last_pool_failure(self, repo_root: str, base_branch: str) -> float | None:
+        # MAX: an older row may be kept in another spelling of the folder.
         row = self.conn.execute(
-            "SELECT failed_at FROM pool_failures WHERE repo_root=? AND base_branch=?",
-            (repo_root, base_branch),
+            f"SELECT MAX(failed_at) FROM pool_failures WHERE {_same_path('repo_root')} AND base_branch=?",
+            (_path_arg(repo_root), base_branch),
         ).fetchone()
-        return float(row[0]) if row else None
+        return float(row[0]) if row and row[0] is not None else None
 
     def clear_pool_failure(self, repo_root: str, base_branch: str) -> None:
         with self.tx() as c:
             c.execute(
-                "DELETE FROM pool_failures WHERE repo_root=? AND base_branch=?",
-                (repo_root, base_branch),
+                f"DELETE FROM pool_failures WHERE {_same_path('repo_root')} AND base_branch=?",
+                (_path_arg(repo_root), base_branch),
             )
 
     # -- session credentials -----------------------------------------------

@@ -49,7 +49,7 @@ def legacy_pool_dir(repo_root: str, db: DB) -> Path:
 
 def _slug(repo_root: str, path: str) -> str:
     """The slug an entry's placeholder workspace was built with."""
-    if Path(path).parent.parent.parent == worktrees_dir():
+    if paths.same(Path(path).parent.parent.parent, worktrees_dir()):
         return Path(path).parent.parent.name   # a pre-#182 entry: the slug is in its path
     return workspaces._repo_slug(repo_root)
 
@@ -415,10 +415,8 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
                         current_worktrees = git.list_worktrees(repo_root)
                         # Recheck pool branches under the claim lock immediately before removal.
                         current_pool_branches = set(git.list_branches(repo_root, "brindle-pool/*"))
-                        current_branch = next(
-                            (_branch_of(wt) for wt in current_worktrees if paths.same(wt["worktree"], path)),
-                            _own_branch(path),
-                        )
+                        listed = [wt for wt in current_worktrees if paths.same(wt["worktree"], path)]
+                        current_branch = _branch_of(listed[0]) if listed else _own_branch(path)
                         if current_branch is not None and current_branch not in current_pool_branches:
                             continue
                         # And what is in it, read afresh: the sweep's snapshot is older.
