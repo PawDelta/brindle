@@ -1955,6 +1955,13 @@ describe("visual theme", () => {
     { page: "white cards whose dark rules only swap a background picture", css: "@media (prefers-color-scheme:dark){.card{background-image:url(dark.png)}}", card: "board", follows: false },
     // Nor a wider border in the colour the card's border already has.
     { page: "white cards whose dark rules only thicken a border of the same colour", css: "@media (prefers-color-scheme:dark){.card{border:2px solid #d0d7de}}", card: "board", follows: false },
+    // Nor a wider border through a custom property that only holds its width.
+    { page: "white cards whose dark rules only widen a border through a custom property", css: ":root{--width:1px}.card{border:var(--width) solid currentColor}@media (prefers-color-scheme:dark){:root{--width:2px}}", card: "board", follows: false },
+    // A colour repeated in dark is only the same colour where the rule it repeats holds everywhere,
+    // is the card's last word on that border, and is not beaten by a rule the dark one overrides.
+    { page: "a ground darkened in dark as a wide-only rule already does", css: "@media (min-width:1000px){body{background:#181818}}@media (prefers-color-scheme:dark){body{background:#181818}}", card: "board", follows: true },
+    { page: "white cards whose dark border undoes a recoloured one", css: ".card{border-color:#333}@media (prefers-color-scheme:dark){.card{border:2px solid #d0d7de}}", card: "board", follows: true },
+    { page: "white cards whose dark border overrides a stronger rule's colour", css: "div.card{border-color:#333}@media (prefers-color-scheme:dark){.card{border:2px solid #d0d7de !important}}", card: "board", follows: true },
     // Dark rules that take the card's ground away leave the browser's canvas showing: they need its dark scheme.
     { page: "white cards cleared in dark", css: "@media (prefers-color-scheme:dark){.card{background:none}}", card: "board", follows: true },
     // The browser's own colours under a scheme condition are a second palette: they need its dark scheme.
