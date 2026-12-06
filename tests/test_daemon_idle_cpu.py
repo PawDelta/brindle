@@ -74,6 +74,8 @@ def test_a_second_sidebar_for_a_session_does_not_start_while_one_runs(db, tmp_pa
     # All this needs of curses is the wrapper that would draw: a stand-in, so it runs where
     # Python has no curses (Windows) as it does elsewhere.
     monkeypatch.setattr(watch, "curses", SimpleNamespace(wrapper=dashboard))
+    # The sidebar runs on tmux's dialect (psmux's turns it off), which names its pane from TMUX_PANE.
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     tag = {"%1": "root", "%2": "root"}
     for launcher_says_root, tmux_up in ((False, True), (True, False)):
         started.clear(), second.clear()
