@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
-from brindle import agents, guardrails, learned_rules, paths, providers, rule_checks, secrets, tmux, workspaces
+from brindle import agents, guardrails, learned_rules, paths, pidctl, providers, rule_checks, secrets, tmux, workspaces
 from brindle.db import Agent
 from brindle.pro import license
 from brindle.profiles import (
@@ -331,7 +331,12 @@ def test_a_launched_worker_gets_the_composed_prompt_flags_and_env(repo, agents_d
     argv = seen["command"]
     # argv is wrapped to pause the session when the CLI exits: the CLI's own args follow "brindle-agent".
     inner = argv[argv.index("brindle-agent") + 1:] if "brindle-agent" in argv else argv
-    system = flag(inner, "--append-system-prompt")
+    if pidctl.WINDOWS:
+        # Windows starts no command line over 32767 characters, so the composed prompt goes in a file Claude Code reads.
+        assert "--append-system-prompt" not in inner
+        system = Path(flag(inner, "--append-system-prompt-file")).read_text(encoding="utf-8")
+    else:
+        system = flag(inner, "--append-system-prompt")
     base = load_profile("developer", str(repo)).prompt
     assert system.startswith(base.strip())
     for expected in ("API work only.", "House rules apply.", "## Rules: house", "## Rules: security/backend",
