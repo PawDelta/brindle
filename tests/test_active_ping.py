@@ -42,6 +42,8 @@ BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's
 
 
 _MY_UID = os.getuid() if hasattr(os, "getuid") else 1000     # Windows has no uid: a stand-in for a faked process table
+# A case that needs settings exported from the login shell (login_shell_env.load).
+NO_LOGIN_SHELL = pytest.mark.skipif(sys.platform == "win32", reason="Windows: no login shell to read")
 
 
 def seen():
@@ -1937,7 +1939,7 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
     pytest.param("command", marks=pytest.mark.variant("a regular CLI trigger must persist DO_NOT_TRACK on a fresh install")),
     pytest.param("internal command", marks=pytest.mark.variant(
         "a CLI command that bypasses telemetry must still persist DO_NOT_TRACK on a fresh install")),
-    pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell")),
+    pytest.param("daemon", marks=[pytest.mark.variant("the daemon saw it in the login shell"), NO_LOGIN_SHELL]),
     pytest.param("shell air gap", marks=pytest.mark.variant("an air gap seen in the login shell wasn't kept")),
     pytest.param("config air gap", marks=pytest.mark.variant(
         "an air gap in ~/.brindle/config.json, turned off later, wasn't kept"))])
@@ -3910,24 +3912,79 @@ def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
     assert time.monotonic() - started < WAIT / 2
 
 
+def _own_login_shell_read(monkeypatch, windows):
+    """The daemon's read of the login shell (login_shell_env.load) as this
+    test's own, on a platform with a login shell or none (Windows)."""
+    for name in ("_values", "_opt_outs", "_opt_outs_read", "_reader"):
+        monkeypatch.setattr(login_shell_env, name, getattr(login_shell_env, name))
+    monkeypatch.setattr(login_shell_env, "pidctl", SimpleNamespace(WINDOWS=windows))
+
+
+@pytest.mark.parametrize("windows, fault, reads_on, known", [
+    pytest.param(True, None, True, True, id="windows"),
+    pytest.param(True, None, False, False, id="windows-reads-off", marks=pytest.mark.variant(
+        "login_shell_env off must leave the opt-outs unknown on Windows too")),
+    pytest.param(False, "exit", True, False, id="failed-read", marks=pytest.mark.variant(
+        "only the missing login shell counts as answered: a read that failed stays unknown")),
+])
+def test_the_daemons_opt_outs_and_proxies_are_known_once_its_read_answered(monkeypatch, windows, fault, reads_on,
+                                                                          known):
+    """Windows has no login shell: the daemon's read answers at once, finding
+    nothing. A read turned off, or one that failed, leaves them unknown."""
+    from brindle import config
+    from test_login_shell_env import shell
+
+    _own_login_shell_read(monkeypatch, windows)
+    monkeypatch.setattr(config, "login_shell_env_setting", lambda: reads_on)
+    login_shell_env.load(shell({}, fault))
+    assert (login_shell_env.opt_outs_known(), login_shell_env.proxies_known()) == (known, known)
+
+
+@pytest.mark.parametrize("held_by", [
+    None,
+    pytest.param("consent", marks=pytest.mark.variant("a consent region still holds sends on Windows")),
+    *[pytest.param(name, marks=pytest.mark.variant(f"{name} in the Windows daemon's environment must hold sends"))
+      for name in active_ping.OPT_OUTS],
+])
+def test_on_windows_the_daemons_own_environment_governs_its_sends(ping, monkeypatch, held_by):
+    """With no login shell to read (Windows), the app's and a command's sends
+    go once the notice is seen, and an opt-out in the daemon's own
+    environment, or a region that needs an opt-in, keeps every one home."""
+    _own_login_shell_read(monkeypatch, True)
+    login_shell_env.load()
+    if held_by == "consent":
+        monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    elif held_by:
+        monkeypatch.setenv(held_by, "1")
+    ping.app.post("/v1/active-ping/send")
+    ping.drain()
+    assert ping.requests == []      # the notice not seen yet
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.app.post("/v1/active-ping/send")
+    ping.command()
+    ping.drain()
+    assert sorted(body["surface"] for body in _bodies(ping)) == ([] if held_by else ["app", "cli"])
+
+
 _PROXY = "http://who:pw@proxy.corp:3128"
 
 
 @pytest.mark.parametrize("env, shell_exports, goes", [
     pytest.param({"HTTPS_PROXY": _PROXY}, {}, "tunnel", marks=pytest.mark.variant(
         "a CLI process's own authenticated proxy must work without a login-shell proxy")),
-    pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
-        "the daemon reads its proxy from the login shell")),
+    pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=[pytest.mark.variant(
+        "the daemon reads its proxy from the login shell"), NO_LOGIN_SHELL]),
     pytest.param({"HTTPS_PROXY": _PROXY, "NO_PROXY": "pro.example"}, {}, "direct", marks=pytest.mark.variant(
         "a host NO_PROXY names goes direct")),
     pytest.param({"HTTPS_PROXY": "socks5://proxy.corp:1080"}, {}, "nothing", marks=pytest.mark.variant(
         "a proxy it can't speak: nothing sent, never direct")),
-    pytest.param({"NO_PROXY": "other.example"}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
-        "any proxy setting in the daemon's environment hid the login shell's proxy: sent direct")),
-    pytest.param({}, {"https_proxy": "who:pw@proxy.corp:3128"}, "tunnel", marks=pytest.mark.variant(
-        "a lower-case, schemeless proxy from the login shell was dropped: sent direct")),
-    pytest.param({}, {"HTTPS_PROXY": "http://proxy.corp:port"}, "nothing", marks=pytest.mark.variant(
-        "a proxy the login shell names that is no URL was dropped as no launch proxy: sent direct")),
+    pytest.param({"NO_PROXY": "other.example"}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=[pytest.mark.variant(
+        "any proxy setting in the daemon's environment hid the login shell's proxy: sent direct"), NO_LOGIN_SHELL]),
+    pytest.param({}, {"https_proxy": "who:pw@proxy.corp:3128"}, "tunnel", marks=[pytest.mark.variant(
+        "a lower-case, schemeless proxy from the login shell was dropped: sent direct"), NO_LOGIN_SHELL]),
+    pytest.param({}, {"HTTPS_PROXY": "http://proxy.corp:port"}, "nothing", marks=[pytest.mark.variant(
+        "a proxy the login shell names that is no URL was dropped as no launch proxy: sent direct"),
+        NO_LOGIN_SHELL]),
 ])
 def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch, env, shell_exports, goes):
     """HTTPS_PROXY (in either case, from the process, or the daemon's read
