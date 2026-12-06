@@ -77,18 +77,19 @@ export async function captureStory(browser, base, out, theme) {
     const texts = await page.evaluate(() => window.story.texts);
 
     // 1. The lead: the person writes and sends; the lead's reply streams; the worker's result lands.
-    await snap(0.8);
+    // The in-between pauses are short so the whole story stays near 14 s; the key states hold ~1.5 s.
+    await snap(0.5);
     await pointTo(page.locator("textarea"));
     for (let i = 0; i < texts.ASK.length; i += 3) {
       await page.keyboard.type(texts.ASK.slice(i, i + 3));
       await snap(0.05);
     }
-    await snap(0.5);
+    await snap(0.3);
     await page.keyboard.press("Enter");
     await story("feed", 1);
-    await snap(0.5);
+    await snap(0.3);
     await story("feed", 3);
-    await snap(0.6);
+    await snap(0.4);
     for (let k = 8; k < texts.HANDED.length + 8; k += 8) {
       await story("feed", 3, texts.HANDED, k);
       await snap(0.07);
@@ -99,9 +100,9 @@ export async function captureStory(browser, base, out, theme) {
     await story("feed", 8);
     await snap(0.3);
     await story("feed", 12);
-    await snap(0.8);
+    await snap(0.4);
     await story("feed", 15);
-    await snap(0.6);
+    await snap(0.4);
     await story("feed", 17);
     await snap(0.3);
     await story("feed", 20);
@@ -111,12 +112,12 @@ export async function captureStory(browser, base, out, theme) {
     await pointTo(page.locator("[data-row=dev2]"), 8);
     await settle();
     await toTop();
-    await snap(0.6);
+    await snap(0.4);
     const folds = page.locator("[data-testid=folded-work]");
     for (let i = 0; i < (await folds.count()); i++) {
       await pointTo(folds.nth(i), 6);
       await toTop();
-      await snap(0.4);
+      await snap(0.3);
     }
     await snap(1.6, "2-worker");
 
@@ -124,7 +125,7 @@ export async function captureStory(browser, base, out, theme) {
     await pointTo(page.locator("[data-testid=native-conversation] details summary").first(), 8);
     await toTop();
     await snap(1.8, "3-task");
-    await snap(0.6);
+    await snap(0.3);
     return await finish();
   } catch (e) {
     await ctx.close();
