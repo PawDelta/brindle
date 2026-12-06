@@ -12,6 +12,7 @@ tests/test_agy_gemini_key.py
 tests/test_airgap.py
 tests/test_analysis_brief.py
 tests/test_analysis_docs_policy.py
+tests/test_antigravity.py
 tests/test_approve_when_signed.py
 tests/test_ask_user_question.py
 tests/test_assembler.py
@@ -113,6 +114,7 @@ tests/test_new_tests.py
 tests/test_no_commit_report.py
 tests/test_notices.py
 tests/test_open_session_resume_speed.py
+tests/test_opencode_provider.py
 tests/test_org_status.py
 tests/test_org_task_budget.py
 tests/test_packaging.py
@@ -121,6 +123,9 @@ tests/test_permission_asks.py
 tests/test_permission_groups.py
 tests/test_permission_routing.py
 tests/test_permission_substitution.py
+tests/test_permissions_check.py
+tests/test_permissions_shell_regression.py
+tests/test_permissions_windows_paths.py
 tests/test_pidctl.py
 tests/test_pipeline_merge_race.py
 tests/test_pipeline_scratch_files.py

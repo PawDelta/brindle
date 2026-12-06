@@ -203,7 +203,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
             if any(part in SKIP_DIRS for part in p.relative_to(root).parts):
                 continue
             if p.is_file() and readable(p):
-                found.append(str(p.relative_to(root)))
+                found.append(p.relative_to(root).as_posix())    # src/a.py on Windows too, as Read takes it
             if len(found) >= MAX_FILES:
                 found.append(f"[stopped at {MAX_FILES} files; narrow the pattern]")
                 break
@@ -225,7 +225,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
             try:
                 for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
                     if rx.search(line):
-                        hits.append(f"{f.relative_to(root)}:{i}:{line.strip()[:300]}")
+                        hits.append(f"{f.relative_to(root).as_posix()}:{i}:{line.strip()[:300]}")
                         if len(hits) >= MAX_MATCHES:
                             hits.append(f"[stopped at {MAX_MATCHES} matches; narrow the search]")
                             return ToolResult("\n".join(hits))

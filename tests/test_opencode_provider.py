@@ -81,9 +81,10 @@ def test_permission_mode_and_model_map_onto_opencode(brindle_home, tmp_path, mod
         directory.mkdir(parents=True, exist_ok=True)
     escaped = target.parent / "escaped"
     escaped.symlink_to(tmp_path / "outside", target_is_directory=True)
-    replacements = {"/worktree": str(cwd), "/otherworktree": str(target),
-                    "/shared/cache": str(tmp_path / "cache"), "/read only": str(tmp_path / "read only"),
-                    "/escaped": str(escaped)}
+    # As a shell command spells them: C:/x on Windows, where bash drops an unquoted C:\x's backslashes.
+    replacements = {"/worktree": cwd.as_posix(), "/otherworktree": target.as_posix(),
+                    "/shared/cache": (tmp_path / "cache").as_posix(), "/read only": (tmp_path / "read only").as_posix(),
+                    "/escaped": escaped.as_posix()}
     for original, replacement in replacements.items():
         patterns = [command.replace(original, replacement) for command in patterns]
         requested = requested.replace(original, replacement)
@@ -208,11 +209,12 @@ def test_opencode_permission_mode_picks_what_opencode_asks(db, ws, monkeypatch, 
     decisions = [json.loads(call("git branch --list", "o2"))["decision"] for _ in range(2)]
     assert decisions == ["allow", "deny"]
     saved_git("git status")     # only the respelled form needs this one
-    decisions = [json.loads(call(f"git -C {ws.path} status", "o2"))["decision"] for _ in range(2)]
+    here = ws.path.replace(os.sep, "/")    # as bash takes a folder on Windows too (C:/x)
+    decisions = [json.loads(call(f"git -C {here} status", "o2"))["decision"] for _ in range(2)]
     assert decisions == ["allow", "deny"]
-    respelled = saved_git(f"git -C {ws.path} status")
+    respelled = saved_git(f"git -C {here} status")
     permissions.add_rule("bash", "git status", "deny")
-    assert json.loads(call(f"git -C {ws.path} status", "o2"))["decision"] == "deny"
+    assert json.loads(call(f"git -C {here} status", "o2"))["decision"] == "deny"
     assert next(s for s in permissions.load_store().saved if s.id == respelled.id).uses_left == 1
     hidden ="*** Begin Patch\n*** Update File : secret.txt\n*** End Patch"
     for tool, args in (("apply_patch", {"patchText": 1}), ("apply_patch", {"patchText": hidden}), ("", {}), ("bash", {})):
@@ -309,7 +311,8 @@ def test_permission_policy_denies_through_the_plugins_pre_tool_hook(db, ws, brin
     assert answer["decision"] == "deny" and answer["reason"].startswith("brindle:")
     assert json.loads(pre("read", {"filePath": "~/.ssh/id_rsa"}))["decision"] == "deny"
     assert pre("bash", {"command": "git status"}) == ""   # allow and ask leave the call to OpenCode
-    target = os.path.join(ws.repo_root, ".brindle", "worktrees", "created-after-launch")
+    # As bash takes a folder on Windows too (C:/x): to bash an unquoted C:\x is another folder.
+    target = os.path.join(ws.repo_root, ".brindle", "worktrees", "created-after-launch").replace(os.sep, "/")
     os.makedirs(target)
     assert json.loads(pre("bash", {"command": f"git -C {target} status; ls"}))["decision"] == "allow"
     # branch -D discards work: d-git-force denies it in every preset, inside the checkout too.
