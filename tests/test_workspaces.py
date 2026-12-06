@@ -38,6 +38,7 @@ def feature(db, repo, tmp_path, tmp_path_factory):
                            lambda: (workspaces.create(db, str(repo), "feature").workspace,))[0]
 
 
+@pytest.mark.variant("git answers C:/... for a row stored as C:\\...: the workspace was not found on Windows")
 def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     """On Windows git answers C:/... while the row was stored as C:\\..., and
     the drive letter's case varies, or a \\\\?\\ prefix is put before it:

@@ -424,6 +424,7 @@ def test_a_session_whose_clock_stands_still_is_not_quiet(psmux, clock):
 
 
 @workaround
+@pytest.mark.variant("psmux numbers panes per session: TMUX_PANE alone named a pane of session $0")
 def test_a_process_knows_which_sessions_pane_it_is_in(psmux, monkeypatch):
     monkeypatch.setenv("TMUX_PANE", "%1")
     monkeypatch.setenv("PSMUX_SESSION", "brindle_a")

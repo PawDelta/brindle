@@ -288,6 +288,7 @@ def test_a_send_waits_without_fifos(brindle_home, no_posix):
     assert next(checks, None) is None     # it waited, then looked again
 
 
+@pytest.mark.variant("native Windows has no os.getuid: rotating the log raised AttributeError")
 def test_a_log_is_rotated_without_uids(brindle_home, no_posix, monkeypatch):
     monkeypatch.setattr(disk, "retention", lambda: disk.Retention(log_mb=1))
     home = config.brindle_home()
@@ -305,10 +306,12 @@ def test_an_intent_is_kept_without_nofollow(tmp_path, no_posix):
     assert (tmp_path / "slot").read_text() == "1"
 
 
+@pytest.mark.variant("native Windows has no os.fchmod: the archive raised and the workspace could never be removed")
 def test_a_finished_workspace_is_archived_without_fchmod(db, ws, no_posix):
     assert history.archive(db, ws, db.list_agents(ws.id), "workspace removed")     # else it could never be removed
 
 
+@pytest.mark.variant("native Windows has no os.fchmod: saving the sign-in pause raised AttributeError")
 def test_a_signin_pause_is_kept_without_fchmod(brindle_home, no_posix):
     signin_pause._save({"unowned": ["w1"]})
     assert json.loads(signin_pause._path().read_text()) == {"unowned": ["w1"]}

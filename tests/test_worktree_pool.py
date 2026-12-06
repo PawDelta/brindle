@@ -498,7 +498,8 @@ def test_sweep_recovers_claim_after_rebind_before_workspace_registration(db, rep
 
 
 @pytest.mark.parametrize("spelled", [
-    lambda path: path.replace("/", "\\").upper(),
+    pytest.param(lambda path: path.replace("/", "\\").upper(), marks=pytest.mark.variant(
+        "slashes and case differ between the listing and git: the stranger was taken for a pool worktree")),
     pytest.param(lambda path: "J:\\junction\\stranger", marks=pytest.mark.variant(
         "a spelling paths.key can't match (a junction): the checkout's own HEAD must say whose it is")),
 ])

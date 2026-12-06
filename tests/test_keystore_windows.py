@@ -145,7 +145,8 @@ def test_a_tight_store_may_be_owned_by_administrators_or_system_but_no_other_use
         store.load()
 
 
-@pytest.mark.parametrize("which", ["dir", "path"])
+@pytest.mark.parametrize("which", ["dir", pytest.param("path", marks=pytest.mark.variant(
+    "the file itself opened to everyone, in a folder that is still private: only its own ACL shows it"))])
 def test_a_store_someone_else_may_read_is_refused(tmp_path, acls, which):
     store = FileStore(tmp_path / "pro")
     store.save(CREDS)
