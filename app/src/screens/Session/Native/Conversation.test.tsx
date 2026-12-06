@@ -47,18 +47,41 @@ describe("native conversation", () => {
     }
   });
 
-  it("notice is not drawn as the person", () => {
-    // A native lead's turn input from brindle or a worker: the sender is on the event, not in the text.
+  it("brindle notes render as events", () => {
+    const summary = "The farewell line is in app.py. ".repeat(12) + "See task 54af50d5.";
     const events = log([
-      { type: "turn_start", content: "Started worker 0ca045c4.", sender: "brindle" },
+      { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell." },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+      {
+        type: "turn_start",
+        content: "[developer 0ca045c4] Assigned task finished on branch `feat/farewell`: The farewell line is in app.py. (full text: read_messages(message_id=42))",
+        sender: "developer agent 0ca045c4",
+        display_content: `Assigned task finished on branch \`feat/farewell\` (workspace 7e1b09c2): The farewell line is in app.py.\n\n<details><summary>Details</summary>\n\n${summary}\n\n</details>`,
+      },
       { type: "turn_end", reason: "done", steps: 0 },
-      { type: "turn_start", content: "0ca045c4 reported.", sender: "developer agent 0ca045c4" },
-      { type: "turn_end", reason: "done", steps: 0 },
-      { type: "turn_start", content: "How is it going?" },
+      { type: "turn_start", content: "[brindle pipeline] Worker 0ca045c4 needs attention on feat/farewell.", sender: "developer agent 0ca045c4" },
+      { type: "tool_call", id: "r1", name: "Read", arguments: { path: "app.py" } },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 2 },
+      { type: "turn_start", content: "brindle delivered this message: How is it going?", sender: "person" },
     ]);
     render(<Conversation conversation={build(events)} agent="supervisor" />);
-    const from = screen.getAllByTestId("message").map((m) => m.dataset.from);
-    expect(from).toEqual(["brindle", "developer", "you"]);
+    const [started, pipeline] = screen.getAllByTestId("notice");
+    expect(started.textContent).toContain("feat/farewell");
+    expect(started.closest('[data-testid="turn"]')).toBeNull();
+    expect(within(pipeline.closest<HTMLElement>('[data-testid="turn"]')!).getByText("Noted.")).toBeTruthy();
+    const report = screen.getByTestId("worker-report");
+    expect(report.textContent).toContain("feat/farewell");
+    expect(report.textContent).toContain("app.py");
+    expect(report.querySelector("details")?.open).toBe(false);
+    fireEvent.click(report.querySelector("summary")!);
+    expect(report.querySelector("details")?.open).toBe(true);
+    for (const item of [started.querySelector("summary"), pipeline.querySelector("summary"), report]) {
+      expect(item?.textContent).not.toMatch(/0ca045c4|54af50d5/);
+    }
+    const bubble = screen.getByTestId("message");
+    expect(bubble.textContent).toContain("brindle delivered this message:");
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

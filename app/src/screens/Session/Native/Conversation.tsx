@@ -20,7 +20,7 @@ import { HunkLines } from "../SessionDiffEditor";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
 import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
-import { foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Said, type Step, type Turn } from "./turns";
+import { acknowledgementOf, foldOf, isOpen, layout, pendingPermission, stopped, type Conversation as State, type Failure, type Item, type Message, type Said, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
 const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
@@ -170,9 +170,17 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   const resolved = turn.seq < ctx.lastCompleted
     ? work.find((item) => item.kind === "error" && item.error === "CredentialError")
     : undefined;
+  const acknowledgement = turn.prompt?.activity ? acknowledgementOf(turn) : null;
+  if (turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
+    return (
+      <div data-activity="" className="[&+[data-activity]]:-mt-5">
+        <MessageView message={turn.prompt} acknowledgement={acknowledgement?.text} />
+      </div>
+    );
+  }
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
-      {turn.prompt && <Bubble message={turn.prompt} />}
+      {turn.prompt && <MessageView message={turn.prompt} />}
       {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
       {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : answer && <ReplyText reply={answer} />}
       {live && <Prose text={live} tail={<Caret />} />}
@@ -196,7 +204,7 @@ function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx:
     case "said":
       return <ReplyText reply={item} />;
     case "message":
-      return <Bubble message={item} />;
+      return <MessageView message={item} />;
     case "note":
       return <p className="text-[12px] leading-[19px] text-ink-3">{item.text}</p>;
     case "error":
@@ -222,16 +230,55 @@ function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx:
   }
 }
 
-/* What the person said, at the right on a soft fill; a message from another agent is labelled with who and when. */
-function Bubble({ message }: { message: Message }) {
-  return (
-    <div className="flex flex-col items-end gap-1" data-testid="message" data-from={message.from ?? "you"}>
-      {message.from && (
-        <div className="flex items-center gap-1.5 pr-1 text-[12px] text-ink-3">
-          <span className="size-1.5 rounded-full bg-pass" aria-hidden />
-          <span className="text-ink-2">{message.from}</span> reported · {clock(message.at)}
+function MessageView({ message, acknowledgement }: { message: Message; acknowledgement?: string }) {
+  const activity = message.activity;
+  const time = <span className="shrink-0 text-ink-3">· {clock(message.at)}</span>;
+  if (activity?.kind === "notice") {
+    return (
+      <details className="group px-1 py-1 text-[12px] leading-[19px] text-ink-2" data-testid="notice">
+        <summary className="flex cursor-pointer list-none items-baseline gap-1.5 rounded-ctl [&::-webkit-details-marker]:hidden">
+          <span className="size-1.5 shrink-0 -translate-y-px rounded-full bg-ink-3" aria-hidden />
+          <span className="line-clamp-2 min-w-0 break-words">{activity.text}</span>
+          {time}
+          <span className="ml-auto shrink-0 pl-2 text-ink-3 group-hover:text-ink">
+            <span className="group-open:hidden">Show raw</span>
+            <span className="hidden group-open:inline">Hide raw</span>
+          </span>
+        </summary>
+        <pre className={`mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-ctl ${soft} p-2 text-ink-2`}>{activity.raw}</pre>
+        {acknowledgement && <p className="px-2 pt-1 text-ink-3">{acknowledgement}</p>}
+      </details>
+    );
+  }
+  if (activity?.kind === "report") {
+    const { summary, branch } = activity;
+    const long = summary.length > 240 || summary.split("\n").length > 4;
+    const preview = summary.split("\n")[0].slice(0, 160).trimEnd();
+    const summaryClass = "whitespace-pre-wrap break-words text-ink-2";
+    return (
+      <div className={`rounded-card ${soft} px-3 py-2 text-[13px] leading-[20px]`} data-testid="worker-report">
+        <div className="mb-1 flex flex-wrap items-baseline gap-x-1.5">
+          <span className="font-medium text-ink">{message.from} finished</span>
+          {branch && <span className="min-w-0 break-words text-ink-2">on {branch}</span>}
+          {time}
         </div>
-      )}
+        {long ? (
+          <details className="group">
+            <summary className="cursor-pointer list-none rounded-ctl text-ink-3 [&::-webkit-details-marker]:hidden">
+              <span className="group-open:hidden">
+                <span className={`${summaryClass} mb-1 block`}>{preview}…</span>
+                Show full report
+              </span>
+              <span className="hidden group-open:inline">Collapse report</span>
+            </summary>
+            <p className={summaryClass}>{summary}</p>
+          </details>
+        ) : <p className={summaryClass}>{summary}</p>}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col items-end" data-testid="message" data-from="you">
       <div className="max-w-[82%] rounded-card bg-surface-2 px-3.5 py-2">
         <Prose text={message.text} />
       </div>

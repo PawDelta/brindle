@@ -122,8 +122,7 @@ def test_only_the_persons_message_unblocks_autopilot_once(db, root, monkeypatch)
 
 @pytest.mark.variant("bug 8: notices and worker mail must retain their sender in the drawn session")
 def test_lead_notice_records_sender(db, root, monkeypatch):
-    """Bug 8: a lead's turn_start names who sent a notice or a worker's mail,
-    so the drawn view doesn't draw it as the person's; the person's has none."""
+    """The drawn view gets the sender and full report while the lead receives its preview."""
     from test_native_cloud import FakeOpener, as_json
     from test_native_loop import openai_reply
 
@@ -137,20 +136,25 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     supervisor.record_choice(db, "boss", replace(
         load_profile("supervisor"), provider="native", api="openai", base_url="https://model.example/v1",
         model="tiny", api_key_env=None))
+    report = "Assigned task finished on branch `feat/farewell` (workspace abcd1234): Farewell added.\n\n" + "A longer report. " * 30
+    kept = db.enqueue_held("boss", report, "w1")
+    db.mark_delivered(kept)
+    preview = agents.one_line(db, kept, report, "w1")
     # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
     for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
-                  lambda: db.enqueue("boss", "w1 reported.", "w1"),            # a worker's mail
+                  lambda: db.enqueue("boss", preview, "w1"),                 # a worker's report
                   lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
         queue()
         assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
 
     lines = open(db.get_agent("boss").transcript_path, encoding="utf-8").read().splitlines()
     starts = [e for e in map(json.loads, lines) if e["type"] == "turn_start"]
-    assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", None]
+    assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", supervisor.PERSON_SENDER]
+    assert starts[1]["display_content"] == report
     # What the model reads still carries the delivery line, unchanged.
     assert [json.loads(r.data)["messages"][-1]["content"] for r in opener.requests] == [
         f"{supervisor._lead(supervisor._sender(db, s))}\n{body}" for s, body in
-        [(None, "Started worker w1."), ("w1", "w1 reported."), (supervisor.PERSON_SENDER, "How is it going?")]]
+        [(None, "Started worker w1."), ("w1", preview), (supervisor.PERSON_SENDER, "How is it going?")]]
 
 
 class _NoTools:
@@ -433,7 +437,7 @@ def test_new_session_goal_is_the_persons(db, repo, monkeypatch):
     transcript = Path(db.get_agent(started.agent.id).transcript_path)
     [turn] = [e for e in map(json.loads, transcript.read_text().splitlines()) if e["type"] == "turn_start"]
     assert turn["content"] == goal
-    assert turn.get("sender") is None
+    assert turn["sender"] == supervisor.PERSON_SENDER
     assert model_inputs == [f"{supervisor._lead(None)}\n{goal}"]
 
 

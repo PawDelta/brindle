@@ -47,9 +47,9 @@ class InboxInput:
     id: int
     text: str
     prefix: str = ""
-    # Who sent it, for the drawn view only (turn_start's ``sender``): "brindle" for brindle's own
-    # notices, "<profile> agent <id>" for an agent's mail; None for the person's own words.
+    # Who sent it, for the drawn view: "person", "brindle", or "<profile> agent <id>".
     sender: str | None = None
+    display_content: str | None = None
 
 
 @dataclass
@@ -112,7 +112,7 @@ class NativeAgent:
     # -- one turn ------------------------------------------------------------
 
     def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "",
-            sender: str | None = None) -> str:
+            sender: str | None = None, display_content: str | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good. ``prefix``: the line that says who sent queued message
@@ -143,7 +143,7 @@ class NativeAgent:
                 self.pending_message_id = None
             else:
                 self.input_ids.clear()
-                source = InboxInput(message_id, prompt, prefix, sender) if message_id is not None else None
+                source = InboxInput(message_id, prompt, prefix, sender, display_content) if message_id is not None else None
                 self._user(prefix + prompt, "turn_start", source=source)
             opened = True
             for _ in range(self.config.max_steps):
@@ -335,13 +335,17 @@ class NativeAgent:
             self.input_ids.append(source.id)
             message["inbox"] = (source.id, source.prefix)
         self.messages.append(message)
+        view = {}
+        if source is not None and source.sender is not None:
+            view["sender"] = source.sender
+            if source.display_content is not None:
+                view["display_content"] = source.display_content
+            elif kind == "message":
+                view["display_content"] = source.text
         if kind == "turn_start":
-            # What was sent, without the delivery line a supervisor's turn input carries; a notice or
-            # an agent's mail names its sender, so the view doesn't draw it as the person's.
-            sender = {"sender": source.sender} if source and source.sender else {}
-            self._record("turn_start", content=text.removeprefix(source.prefix) if source else text, **sender)
+            self._record("turn_start", content=source.text if source else text, **view)
         else:
-            self._record("note", kind=kind, text=text)
+            self._record("note", kind=kind, text=text, **view)
 
     def _assistant(self, reply: Reply) -> None:
         message = {"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls}

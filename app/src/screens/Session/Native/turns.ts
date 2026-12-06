@@ -12,6 +12,7 @@ export interface Message {
   text: string;
   from: string | null;
   at: number;
+  activity?: { kind: "notice"; text: string; raw: string } | { kind: "report"; branch: string | null; summary: string };
 }
 
 export interface Said {
@@ -106,24 +107,69 @@ export const EMPTY: Conversation = { turns: [], seq: 0, live: "", dseq: 0, backo
    agent wrapped by agents.format_message ("<details><summary>Message from
    <profile> agent <id></summary> ... </details>") and/or after the line
    agents.message_lead types ("brindle delivered this message from <profile> agent <id>:"). */
-export function parseMessage(raw: string, at: number): Message {
-  let text = raw.replace(/\r\n?/g, "\n").trim();
-  let from: string | null = null;
+function parseMessage(raw: string, at: number, sender?: string, display = raw): Message {
+  let text = display.replace(/\r\n?/g, "\n").trim();
+  if (sender === "person") return { kind: "message", text, from: null, at };
+  let from = sender ?? null;
   const lead = /^brindle delivered this message(?: from (.+?))?:\s*\n?/.exec(text);
-  if (lead) {
-    from = lead[1] ? who(lead[1]) : "brindle";
+  if (lead && !sender) {
+    from = lead[1] ?? "brindle";
     text = text.slice(lead[0].length).trim();
+    if (from === "the person running brindle") return { kind: "message", text, from: null, at };
   }
   const wrapped = /^<details><summary>Message from (.+?)<\/summary>\s*([\s\S]*?)\s*<\/details>$/.exec(text);
   if (wrapped) {
-    from = who(wrapped[1]);
+    from ??= wrapped[1];
     text = wrapped[2].replace(/^Reply with the brindle send_message tool[^\n]*\n*/, "").trim();
   }
-  return { kind: "message", text, from, at };
+  // Older logs may only carry the inbox pointer or the notice's original text.
+  const pointer = /^\[([^\]\n]+)\] (.*) \(full text: read_messages\(message_id=\d+\)\)$/.exec(text);
+  if (pointer) {
+    from ??= pointer[1].replace(/ ([0-9a-f]{8})$/i, " agent $1");
+    text = pointer[2];
+  }
+  if (!from) {
+    const report = /^([0-9a-f]{8}) reported on branch /i.exec(text);
+    if (report) from = `agent ${report[1]}`;
+    else if (/^(?:Started worker [0-9a-f]{8} \([^)]+\)|\[brindle(?: [^\]]+)?\] )/i.test(text)) from = "brindle";
+  }
+  if (!from) return { kind: "message", text, from, at };
+  return { kind: "message", text, from: who(from), at, activity: activityOf(text, from, display) };
 }
 
-/* "developer agent 5be07f13" → "developer"; "agent 5be07f13" stays as it is. */
-const who = (sender: string) => sender.replace(/^(\S+) agent \S+$/, "$1");
+const who = (sender: string) => sender.replace(/(?:^| )agent \S+$/, "").trim() || "worker";
+
+function tidy(text: string): string {
+  return text
+    .replace(/\s*\(workspace [0-9a-f-]+\)/gi, "")
+    .replace(/(?<![\w/-])`?\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b`?(?![\w/-]|\.[\w])/gi, "")
+    .replace(/ {2,}/g, " ")
+    .replace(/ +([.,:])/g, "$1")
+    .trim();
+}
+
+function activityOf(text: string, sender: string, raw: string): NonNullable<Message["activity"]> {
+  const details = /\n\s*<details><summary>Details<\/summary>\s*([\s\S]*?)\s*<\/details>$/.exec(text);
+  const head = (details ? text.slice(0, details.index) : text).trim();
+  const started = /^Started worker [\w-]+ \(([^)]+)\)(?: for task [\w-]+)?(?: in workspace [\w-]+)?(?: on branch (\S+?))?\.(?=\s|$)/.exec(head);
+  if (started) {
+    const [, profile, branch] = started;
+    return { kind: "notice", text: `${profile} started${branch ? ` on ${branch}` : ""}`, raw };
+  }
+  const report = /^(?:Assigned task finished|[\w-]+ reported)(?: on branch `?([^`\s:]+)`?(?: \(workspace [^)]+\))?)?:\s*([\s\S]*)$/.exec(head);
+  if (report && sender !== "brindle") {
+    return { kind: "report", branch: report[1] ?? null, summary: tidy(details?.[1] || report[2]) };
+  }
+  const system = sender === "brindle" || /^\[brindle(?: [^\]]+)?\]/i.test(head);
+  const bodyText = tidy(head.replace(/^\[brindle(?: [^\]]+)?\]\s*/i, "")).replace(/`([^`]+)`/g, "$1").replace(/\s+/g, " ");
+  return { kind: "notice", text: system ? bodyText || "Message from brindle" : `${who(sender)} · ${bodyText}`, raw };
+}
+
+export function acknowledgementOf(turn: Turn): Said | null {
+  const [reply] = turn.items;
+  if (turn.reason !== "done" || turn.summarised || turn.items.length !== 1 || reply.kind !== "said" || reply.stopped) return null;
+  return /^(?:noted|acknowledged|got it|ok(?:ay)?|understood|thanks|thank you)[.!]?$/i.test(reply.text.trim()) ? reply : null;
+}
 
 const newTurn = (seq: number, at: number, prompt: Message | null): Turn => ({ seq, prompt, items: [], start: at, end: null, reason: null, summarised: null });
 
@@ -162,9 +208,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     // with it, so it shows once and stays with the live turn even when the stopped one folds away.
     const turns = state.turns.slice();
     const prev = turns[turns.length - 1];
-    let prompt = parseMessage(e.content, e.ts);
-    // A lead's notice or agent mail names its sender on the event; its text has no delivery line.
-    if (e.sender) prompt = { ...prompt, from: e.sender === "brindle" ? "brindle" : who(e.sender) };
+    let prompt = parseMessage(e.content, e.ts, e.sender, e.display_content);
     if (e.resumed && prev) {
       prompt = prev.prompt ?? prompt;
       turns[turns.length - 1] = { ...prev, prompt: null };
@@ -201,7 +245,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
       break;
     }
     case "note":
-      if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts));
+      if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts, e.sender, e.display_content));
       else if (e.kind === "fold") turn.summarised = { at: e.ts, text: e.text };
       else if (e.kind === "max_steps" || e.kind === "stopped") turn.items.push({ kind: "note", text: e.text, at: e.ts });
       // A nudge is the loop talking to its model, not to anyone reading.

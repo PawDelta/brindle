@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -172,8 +173,17 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
 
             autopilot.user_spoke(db, agent)
             visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
-    sender = _sender(db, msg.sender_id)   # resolved once: the model's line and the view's label
-    return TurnInput(InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender), person)
+    sender = _sender(db, msg.sender_id)
+    display_content = None
+    # Interactive deliveries can point to a full copy already kept as read.
+    # Resolve only an earlier message to this lead from the same sender.
+    pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", msg.body)
+    if not person and pointer and (kept_id := int(pointer[1])) < msg.id:
+        kept = db.get_message(agent_id, kept_id)
+        if kept is not None and kept.held and kept.delivered_at is not None and kept.sender_id == msg.sender_id:
+            display_content = kept.body
+    source = InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender or PERSON_SENDER, display_content)
+    return TurnInput(source, person)
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
