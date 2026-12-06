@@ -25,7 +25,7 @@ def running_window(ws):
     """A real (private-socket) tmux pane standing in for an agent's CLI."""
     tmux.ensure_session(ws.tmux_session, ws.path, {})
     return tmux.new_window(ws.tmux_session, "agent", ws.path,
-                           [sys.executable, "-c", "import time; time.sleep(300)"], {})
+                           [sys.executable, "-c", "import threading; threading.Event().wait(300)"], {})
 
 
 @pytest.fixture
