@@ -318,6 +318,7 @@ def test_ask_the_supervisor_routes_to_the_teammates_session(db, parts, monkeypat
 ])
 def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, failed):
     from brindle import agents, antigravity, codex_hook, mcp_server, opencode, preflight, provider_homes, providers
+    from brindle import providers_install
     from brindle.pro import doc_questions as dq
     from brindle.service import sessions
 
@@ -330,6 +331,8 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
     monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
     monkeypatch.setattr(preflight, "turned_off", lambda *a: None)
     monkeypatch.setattr(provider_homes, "decide", lambda *a: "my-provider-home")
+    # Windows reads Claude Code's version before a launch: no CLI is run.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     if provider == "codex":
         monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
         monkeypatch.setattr(codex_hook, "hook_command", lambda: "brindle _hook codex-permission-request")

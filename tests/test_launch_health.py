@@ -1037,7 +1037,8 @@ def test_new_pane_publication_and_early_delivery_schedule_once(db, health, monke
     a = db.get_agent(a.id)
     lh.prepare(db, a, "resumed-account", argv_task=True)
     monkeypatch.setenv("BRINDLE_AGENT_ID", a.id)
-    monkeypatch.setenv("TMUX_PANE", "%new")
+    # The pane this process runs in: TMUX_PANE alone on tmux, psmux also asks its session.
+    monkeypatch.setattr(tmux.DIALECT, "own_pane", lambda: "%new")
     monkeypatch.setattr(tmux, "current_server", lambda: "new-server")
     seen = []
     monkeypatch.setattr(lh, "capture", lambda a: seen.append((a.tmux_window, a.tmux_server)) or "new baseline")

@@ -3,6 +3,7 @@ locks, orphan sessions and servers, empty worktree folders."""
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from brindle.config import brindle_home, worktree_root, worktrees_dir
 from brindle.db import Agent
 
 OLD = time.time() - 3600
+WAITS = [sys.executable, "-c", "input()"]     # a pane that runs until it is killed, on every platform
 
 
 def add_agent(db, ws, agent_id, *, status="done", result="did it", window="%999",
@@ -144,12 +146,12 @@ def test_stale_sidebar_locks_are_removed(db, repo):
 def test_orphan_brindle_sessions_are_killed(db, repo):
     ws = workspaces.create(db, str(repo), "feat-live").workspace
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    pane = tmux.new_window(ws.tmux_session, "agent", ws.path, ["sleep", "60"], {})
+    pane = tmux.new_window(ws.tmux_session, "agent", ws.path, WAITS, {})
     add_agent(db, ws, "live", status="processing", result=None, window=pane)
     tmux.ensure_session("brindle_proj_feat-orphan", str(repo), {})
     tmux.ensure_session("not-brindle", str(repo), {})
     tmux.ensure_session("brindle_proj_devserver", str(repo), {})
-    tmux.new_window("brindle_proj_devserver", "server", str(repo), ["sleep", "60"], {})
+    tmux.new_window("brindle_proj_devserver", "server", str(repo), WAITS, {})
     time.sleep(0.3)  # let the shells start
 
     lines = cull.orphan_sessions(db)

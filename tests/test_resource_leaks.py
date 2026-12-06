@@ -38,6 +38,10 @@ def test_an_app_server_that_never_answers_is_gone_with_its_children(tmp_path, mo
         threading.Event().wait()
     """))
     fake.chmod(0o755)
+    if sys.platform == "win32":     # Windows starts a program by its extension, never by a #! line
+        launcher = tmp_path / "codex.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{fake}" %*\n')
+        fake = launcher
     # Its wait for an answer runs out once the child's pid is published (the
     # line printed after it wakes the wait), not after the real seconds: the
     # file only ever exists complete, so the pid read below is whole. Should it

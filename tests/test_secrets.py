@@ -5,7 +5,8 @@ drop is only logged in report mode and dropped in enforce mode. The
 person's own tmux server is never changed."""
 
 import json
-import shutil
+import socket
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -23,17 +24,20 @@ CLOUD = ("AWS_SHARED_CREDENTIALS_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 
 
 def run_pane(session, cwd, out, **kw):
-    """Launch ``session``'s pane as an agent's and wait for it (tmux wait-for):
-    what its ``env`` printed, by name."""
-    t = shutil.which(tmux._bin())
-    channel = f"brindle-env-{out.name}"
-    tmux.new_window(session, out.name, str(cwd),
-                    ["/bin/sh", "-c", f'env > "$0"; {t} wait-for -S {channel}', str(out)],
-                    # a profile's env.TEAM_SLACK_TOKEN: set by the launch, not inherited
-                    {"BRINDLE_AGENT_ID": "a1", "TEAM_SLACK_TOKEN": "from-profile"},
-                    keep=secrets.provider_credentials("claude"), **kw)
-    tmux._tmux("wait-for", channel)
-    return dict(line.split("=", 1) for line in out.read_text().splitlines() if "=" in line)
+    """Launch ``session``'s pane as an agent's and wait for what its environment
+    held, by name: the pane sends it back on a local socket (Windows has no sh)."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(30)
+        tmux.new_window(session, out.name, str(cwd),
+                        [sys.executable, "-c", "import json, os, socket, sys; socket.create_connection("
+                         "('127.0.0.1', int(sys.argv[1]))).sendall(json.dumps(dict(os.environ)).encode())",
+                         str(server.getsockname()[1])],
+                        # a profile's env.TEAM_SLACK_TOKEN: set by the launch, not inherited
+                        {"BRINDLE_AGENT_ID": "a1", "TEAM_SLACK_TOKEN": "from-profile"},
+                        keep=secrets.provider_credentials("claude"), **kw)
+        conn, _ = server.accept()
+        with conn:
+            return json.loads(b"".join(iter(lambda: conn.recv(65536), b"")))
 
 
 @pytest.mark.parametrize("mode", ["report", "enforce"])
@@ -43,12 +47,16 @@ def test_an_agent_pane_never_sees_the_persons_secrets(tmp_path, monkeypatch, mod
     # agent_env adds MY_TOOL_*; listing SLACK_* gets no secret through.
     (repo / ".brindle" / "config.json").write_text(json.dumps(
         {"agent_env": ["MY_TOOL_*", "SLACK_*"], "agent_env_mode": mode}))
+    ws = SimpleNamespace(repo_root=str(repo), tmux_session="brindle_allow")
     for k, v in PERSONS.items():
         monkeypatch.setenv(k, v)
-        tmux._tmux("set-environment", "-g", k, v)   # the server started from the same shell
-    ws = SimpleNamespace(repo_root=str(repo), tmux_session="brindle_allow")
-    agent_env, enforce = agents._agent_env_policy(ws)
     tmux.ensure_session(ws.tmux_session, str(tmp_path), {})
+    # The server's global environment (psmux: each session's server has its own),
+    # as a server started from the same shell has it.
+    server = tmux._env_scopes(ws.tmux_session)[0]
+    for k, v in PERSONS.items():
+        tmux._tmux("set-environment", *server, k, v)
+    agent_env, enforce = agents._agent_env_policy(ws)
 
     got = run_pane(ws.tmux_session, tmp_path, tmp_path / mode, agent_env=agent_env, enforce=enforce)
     assert not {"SLACK_BOT_TOKEN", "JIRA_API_TOKEN"} & set(got)
@@ -58,7 +66,7 @@ def test_an_agent_pane_never_sees_the_persons_secrets(tmp_path, monkeypatch, mod
     assert {k: got.get(k) for k in CLOUD} == {k: PERSONS[k] for k in CLOUD}
     assert ("STRAY_SETTING" in got) == (mode == "report")
     # The person's own server keeps their variables for their own windows.
-    shown = tmux._tmux("show-environment", "-g").stdout
+    shown = tmux._tmux("show-environment", *server).stdout
     assert "SLACK_BOT_TOKEN=xoxb-secret" in shown and "JIRA_API_TOKEN=jira-secret" in shown
 
     # The launch logs the names the allowlist drops (or would), never values; doctor shows them.
