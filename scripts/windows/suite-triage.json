@@ -2034,7 +2034,8 @@
    "test_files": [],
    "shares_files_with": [],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47649475556: none of this part's bucket failures left"
   },
   {
    "order": 16,
