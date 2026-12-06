@@ -757,7 +757,10 @@ def _repo_checks(repo_root: str) -> list[Check]:
                 out.append(Check(OK, "repo config", f"{path}"))
             else:
                 out.append(Check(OK, "repo config", "none (defaults apply; `brindle init` writes a starter)"))
-            if cfg.checks:
+            refused = [r for r in map(spawn.check_refusal, cfg.checks) if r]
+            if refused:
+                out.append(Check(FAIL, "checks", "Fails without running: the check " + refused[0]))
+            elif cfg.checks:
                 out.append(Check(OK, "checks", "; ".join(cfg.checks)))
             else:
                 out.append(Check(WARN, "checks",
@@ -1261,11 +1264,12 @@ def daemon_checks(home: Path | None = None) -> list[Check]:
     its TCP address when it also listens there (``--tcp``)."""
     import json
 
-    from brindle import config, procs
+    from brindle import config, private_file, procs
 
     path = (home or config.brindle_home()) / "daemon.json"
     try:
-        info = json.loads(path.read_text())
+        with private_file.open_shared(path) as f:     # the daemon may replace it meanwhile
+            info = json.loads(f.read())
         pid = info.get("pid")
     except (OSError, ValueError, AttributeError):
         return [Check(OK, "daemon", "not running")]

@@ -20,7 +20,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
-from brindle import pricing
+from brindle import paths, pricing
 from brindle.db import DB, HistoryEntry
 from brindle.history import tokens_total
 from brindle.pricing import Price
@@ -284,11 +284,12 @@ def profile_stats(db: DB, repo_root: str | None, since: float) -> dict[tuple[str
     """Per (worker profile, weight) results from ``routing_decisions`` made since ``since``."""
     decisions = [d for d in db.list_routing_decisions(repo_root)
                  if d.ts >= since and d.outcome in ("merged", "removed_unmerged")]
-    agents = {(d.repo_root, d.agent_id) for d in decisions if d.outcome == "merged" and d.agent_id}
+    # A decision and its history rows are one repo however each spells the folder (paths.key).
+    agents = {(paths.key(d.repo_root), d.agent_id) for d in decisions if d.outcome == "merged" and d.agent_id}
     spend: dict[tuple[str, str | None], Bucket] = {}
     if agents:
         for p in priced_rows(db, repo_root, 0):
-            key = (p.row.repo_root, p.row.agent_id)
+            key = (paths.key(p.row.repo_root), p.row.agent_id)
             if key in agents:
                 spend.setdefault(key, Bucket()).add(p.dollars, p.tokens, p.free)
     out: dict[tuple[str, str], ProfileStats] = {}
@@ -298,7 +299,7 @@ def profile_stats(db: DB, repo_root: str | None, since: float) -> dict[tuple[str
         s.rounds += d.review_rounds
         if d.outcome == "merged":
             s.merged += 1
-            b = spend.get((d.repo_root, d.agent_id))
+            b = spend.get((paths.key(d.repo_root), d.agent_id))
             if b is not None:
                 s.merged_counted += 1
                 s.merged_spend.dollars += b.dollars

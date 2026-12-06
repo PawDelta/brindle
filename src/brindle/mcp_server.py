@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
-from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pipeline, policy, quota, repos, routing_goal, savings, sessions, tasks, upgrade, workspaces
+from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -110,11 +110,16 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
-        return [t for t in await super().list_tools()
-                if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                and doc_questions.tool_allowed(agent, t.name)]
+        tools = [t for t in await super().list_tools()
+                 if coordinator.refusal(agent, t.name) is None and t.name not in hidden
+                 and doc_questions.tool_allowed(agent, t.name)]
+        if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
+            tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
+                     if t.name in CHECK_TOOLS else t for t in tools]
+        return tools
 
 
+CHECK_TOOLS = ("set_goal", "add_checks", "assign", "handoff")   # each takes a check or a done_when
 VISUAL_TOOLS = ("publish_visual", "list_visuals", "offer_visual", "propose_plan",
                 "reply_plan_thread", "read_plan")   # hidden while the capability is off
 
@@ -986,7 +991,7 @@ def _route_clash(req: _Request, db: DB, caller: Agent, ws: Workspace, profile: s
         outcome = "allowed to start with a warning"
     if clash.cross_session:
         tasks.notify_clash(db, autopilot.root_of(db, caller.id), clash, outcome,
-                           task_key=json.dumps([ws.repo_root, caller.id, task]))
+                           task_key=tasks.clash_task_key(ws.repo_root, caller.id, task))
     return reply, clash.warning
 
 
@@ -2252,6 +2257,9 @@ async def add_checks(checks: list[str], ctx: Context) -> str:
     if any(not c.isprintable() or len(c) > 500 for c in cleaned):
         # A newline or invisible character could fake lines in brindle's dialog.
         return "Each check must be one line of printable text, at most 500 characters."
+    refusal = autopilot.check_refusals(cleaned)
+    if refusal:
+        return refusal   # before the dialog: the person isn't asked about a check that can't run here
     text, rules = autopilot.propose_checks(db, found[0], cleaned)
     try:
         answer = await ctx.elicit(text, _ApproveChecksAndRules if rules else _ApproveChecks)
@@ -2729,6 +2737,14 @@ def _wants_reload(reloaded: bool) -> bool:
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
 
 
+def _reload_policy(backend: bool) -> Callable[[bool], bool]:
+    """``wants_reload`` for this server's connection. A backend (a server
+    in front of it started it, mcp_stdio.start_successor) never reloads:
+    that server moves the client on to each new install, and a reload here
+    would only start another process beside this one."""
+    return (lambda reloaded: False) if backend else _wants_reload
+
+
 async def _run_server(read_stream, write_stream) -> None:
     from mcp.server.lowlevel import NotificationOptions
 
@@ -2737,11 +2753,11 @@ async def _run_server(read_stream, write_stream) -> None:
                      server.create_initialization_options(NotificationOptions(tools_changed=True)))
 
 
-async def _serve_stdio(handover) -> None:
+async def _serve_stdio(handover, backend: bool = False) -> None:
     from brindle import mcp_stdio
 
     in_fd, out_fd = mcp_stdio.claim_stdio()
-    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_wants_reload,
+    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_reload_policy(backend),
                                       replace=mcp_stdio.replace, std=True))
 
 
@@ -2825,10 +2841,11 @@ def main() -> None:
     from brindle import mcp_stdio
 
     handover = mcp_stdio.take_handover()    # before anything this process starts inherits it
+    backend = mcp_stdio.take_backend_mark()     # so is this
     unregister = upgrade.register_reloading()   # a newer daemon leaves it to reload itself
     refresher = start_azure_refresher()
     try:
-        anyio.run(_serve_stdio, handover)
+        anyio.run(_serve_stdio, handover, backend)
     except Exception as error:
         _report_server_exit(error)
         raise

@@ -6,6 +6,7 @@ import asyncio
 import re
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,7 +63,8 @@ def helpers(monkeypatch):
     def popen(argv, *a, **k):
         if isinstance(argv, list) and any(x in argv for x in ("_flush", "_after-launch", "_launch-health")):
             started.append(argv)
-            return None
+            # What a started process has: spawn.start looks at its stdin on Windows.
+            return SimpleNamespace(pid=0, returncode=None, stdin=None, stdout=None, stderr=None)
         return real(argv, *a, **k)
 
     monkeypatch.setattr(subprocess, "Popen", popen)

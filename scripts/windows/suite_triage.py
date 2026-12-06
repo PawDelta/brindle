@@ -1,12 +1,13 @@
 """Run the whole Python suite on Windows, one pytest process per test file, and triage the failures.
 
 Usage, on the Windows machine in a checkout (a development aid for the native Windows port):
-  suite_triage.py run <results folder> [--jobs N] [--again] [--ci-like] [file ...]
+  suite_triage.py run <results folder> [--jobs N] [--stall SECONDS] [--again] [--ci-like] [file ...]
   suite_triage.py report <results folder> <suite-triage.json>
 
 `run` writes <results folder>/<file>.json for each test file. Files that already have one are
 skipped, so an interrupted run carries on where it stopped; --again runs the named files anew.
-A test that makes no progress before the stall deadline is recorded as hung, its process tree is
+A test that makes no progress before the stall deadline (--stall: 180 seconds, for the emulated VM;
+the CI job gives 60) is recorded as hung, its process tree is
 stopped, and the file is run again without it and the tests already finished. --ci-like hides
 psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI runner. --unmask
 takes away two obstacles that are the tests' own, to see what they hide: a test file that imports
@@ -15,9 +16,13 @@ helpers couldn't write to. Give each kind of run a results folder of its own.
 
 `report` refreshes "files" and "totals" in suite-triage.json from the results, and sorts every
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
-"error": regex, "where": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
+"error": regex, "where": regex}, each optional; "where" is "path:line in function", and a bucket
+matches the function ("file.py:<any number> in name"), never the line, which moves with every edit above it. The buckets
+themselves are written by hand and kept. Failures no
 bucket takes are listed under "unbucketed". It also fills each task of "fix_split" with its buckets' test
-files and the tasks it shares a file with, and names the buckets no task has.
+files, the tasks it shares a file with, their "remaining" failures and a "status", and names the buckets
+no task has. A task is "done" when none remain, unless it says under "open_by_reading" why it is still
+open: a cause no test shows.
 
 The driver is also the pytest plugin (-p suite_triage) that writes one JSON line per test.
 """
@@ -65,13 +70,14 @@ def _first_error(report) -> str:
 
 
 def _where(report) -> str:
-    """The innermost frame inside src/brindle, else inside tests, else the crash site."""
-    frames = re.findall(r"^(\S*?(?:src|tests)[\\/]\S+?\.py):(\d+):", str(report.longrepr or ""), re.M)
-    product = [f"{path}:{line}" for path, line in frames if "brindle" in re.split(r"[\\/]", path)[-3:]
-               or re.search(r"src[\\/]brindle", path)]
+    """The innermost frame inside src/brindle, else inside tests, else the crash site:
+    "path:line in function". Buckets match the function, which stays put when code above it moves."""
+    frames = re.findall(r"^(\S*?(?:src|tests)[\\/]\S+?\.py):(\d+): in (\S+)", str(report.longrepr or ""), re.M)
+    product = [f"{path}:{line} in {func}" for path, line, func in frames
+               if "brindle" in re.split(r"[\\/]", path)[-3:] or re.search(r"src[\\/]brindle", path)]
     crash = getattr(getattr(report, "longrepr", None), "reprcrash", None)
     last = f"{crash.path}:{crash.lineno}" if crash else ""
-    inner = (product or [f"{path}:{line}" for path, line in frames] or [last])[-1].replace("\\", "/")
+    inner = (product or [f"{path}:{line} in {func}" for path, line, func in frames] or [last])[-1].replace("\\", "/")
     return re.sub(r"^.*?(?=(?:src/brindle|tests)/)", "", inner)
 
 
@@ -143,9 +149,9 @@ def _stop_tree(pid: int) -> None:
     subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
 
 
-def _wait(proc: subprocess.Popen, events: Path) -> bool:
+def _wait(proc: subprocess.Popen, events: Path, stall: float) -> bool:
     """True once the process ended, False when nothing was recorded before the stall deadline."""
-    seen, deadline = -1, time.monotonic() + STALL
+    seen, deadline = -1, time.monotonic() + stall
     while True:
         try:
             proc.wait(1)
@@ -153,7 +159,7 @@ def _wait(proc: subprocess.Popen, events: Path) -> bool:
         except subprocess.TimeoutExpired:
             size = events.stat().st_size if events.exists() else 0
             if size != seen:
-                seen, deadline = size, time.monotonic() + STALL
+                seen, deadline = size, time.monotonic() + stall
             elif time.monotonic() > deadline:
                 return False
 
@@ -190,7 +196,7 @@ def run_file(file: str, out: Path, args) -> dict:
         with log.open("ab") as output:
             proc = subprocess.Popen(base, env={**env, SKIPS: str(skips)},
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
-            ended = _wait(proc, events)
+            ended = _wait(proc, events, args.stall)
             if not ended:
                 _stop_tree(proc.pid)
                 proc.wait()
@@ -304,12 +310,14 @@ def report(args) -> int:
 
 
 def _fill_split(tasks: list[dict], buckets: dict[str, dict]) -> list[str]:
-    """Each task's test files, and the tasks that change a file it changes: merge those in order.
-    Returns the buckets no task has."""
+    """Each task's test files, remaining failures and status, and the tasks that change a file it
+    changes: merge those in order. Returns the buckets no task has."""
     changes = {}
     for task in tasks:
         mine = [buckets[b] for b in task["buckets"]]
         task["test_files"] = sorted({f for b in mine for f in b["test_files"]})
+        task["remaining"] = sum(b["failures"] for b in mine)
+        task["status"] = "open" if task["remaining"] or task.get("open_by_reading") else "done"
         in_tests = mine and all(b["severity"] == "test-only" for b in mine)
         changes[task["order"]] = set(task["files"]) | set(task["test_files"] if in_tests else ())
     for task in tasks:
@@ -325,6 +333,7 @@ def main() -> int:
     running.add_argument("results")
     running.add_argument("files", nargs="*")
     running.add_argument("--jobs", type=int, default=2)
+    running.add_argument("--stall", type=float, default=STALL, help="seconds a test may go without finishing")
     running.add_argument("--again", action="store_true")
     running.add_argument("--ci-like", action="store_true")
     running.add_argument("--unmask", action="store_true")

@@ -197,6 +197,23 @@ def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
         raise _hung(base, args) from None
 
 
+def _redacted(args: tuple[str, ...]) -> list[str]:
+    """``args`` as an error may show them: the values given with ``-e
+    NAME=VALUE`` and ``set-environment NAME VALUE`` can be secrets, so only
+    the names stay."""
+    out = [f"{a.partition('=')[0]}=***" if before == "-e" and "=" in a else a
+           for before, a in zip(("", *args), args)]
+    start = 0
+    for end in [*(i for i, a in enumerate(args) if a == ";"), len(args)]:
+        if args[start:end][:1] == ("set-environment",):
+            i = start + 1
+            while i < end and args[i].startswith("-"):
+                i += 2 if re.fullmatch(r"-[Fhgru]*t", args[i]) else 1     # -t takes the next argument
+            out[i + 1:end] = ["***"] * len(out[i + 1:end])      # everything after the name
+        start = end + 1
+    return out
+
+
 def _tmux(*args: str, input: str | None = None, check: bool = True,
           server: object = _THIS_SERVER,
           authorize: Callable[[], None] | None = None) -> subprocess.CompletedProcess:
@@ -207,7 +224,7 @@ def _tmux(*args: str, input: str | None = None, check: bool = True,
     base = _base() if server is _THIS_SERVER else _argv(server)  # type: ignore[arg-type]
     proc = DIALECT.run(base, args, input, authorize)
     if check and proc.returncode != 0:
-        raise TmuxError(f"tmux {' '.join(args)}: {proc.stderr.strip()}")
+        raise TmuxError(f"tmux {' '.join(_redacted(args))}: {proc.stderr.strip()}")
     return proc
 
 
@@ -1399,7 +1416,10 @@ def kill_server() -> None:
 
 
 def socket_dir() -> Path:
-    """Where tmux keeps its named sockets (``tmux -L <name>``)."""
+    """Where tmux keeps its named sockets (``tmux -L <name>``). OSError on
+    Windows, where psmux keeps no socket files (``Psmux`` answers instead)."""
+    if not hasattr(os, "getuid"):
+        raise OSError("Windows has no tmux socket directory")
     return Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
 
 
@@ -1676,7 +1696,9 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
                  server=server).stdout
     if join and isinstance(DIALECT, Psmux):
         width = _tmux("display-message", "-p", "-t", target, "#{pane_width}", server=server).stdout.strip()
-        return DIALECT.join(text, int(width))
+        # psmux answers an empty field for a pane it doesn't have (tmux errors): with no
+        # width there is no wrapping to undo, so the rows stay as captured.
+        return DIALECT.join(text, int(width)) if width.isdigit() else text
     return text
 
 
@@ -1856,6 +1878,9 @@ class Dialect:
 
     binary = "tmux"
     sidebar = True                              # the in-terminal sidebar, its key tables, hooks and theme work
+    # Whether killing a pane (or its window or session) ends every process started from it, one that
+    # left its session and terminal too: tmux only hangs the pane up, psmux ends the process tree.
+    kills_pane_tree = False
     shells: frozenset[str] = frozenset()        # more names a bare shell goes by (SHELLS)
     inherited_window_size = ""                  # what show-options -w prints for a window that sets no window-size
 
@@ -1887,6 +1912,7 @@ class Psmux(Dialect):
 
     binary = "psmux"
     sidebar = False
+    kills_pane_tree = True
     shells = frozenset({"powershell", "pwsh", "cmd"})
     inherited_window_size = "latest"
 
@@ -1947,6 +1973,7 @@ class Psmux(Dialect):
             if window is None:
                 return subprocess.CompletedProcess(cmd, 1, "", f"can't find pane: {args[at]}")
             args[at] = window
+        gone = args[args.index("-t") + 1] if name == "kill-window" and "-t" in args[:-1] else ""
         if name == "if-shell":
             args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
                     for a in args]
@@ -1959,6 +1986,8 @@ class Psmux(Dialect):
         if name == "set-option" and "default-size" in args[:-1]:
             args[args.index("default-size")] = "@brindle_size"
         fmt = self.format_at(name, args)
+        if gone.startswith("@"):
+            return self._killed(base, (name, *args), gone, input, authorize)
         if fmt is None:
             return self._send(base, (name, *args), input, authorize)
         if name == "new-window":
@@ -1981,6 +2010,21 @@ class Psmux(Dialect):
     def _send(base: list[str], cmd: tuple[str, ...], input: str | None,
               authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
         return _start(base, cmd, input) if authorize is None else _start(base, cmd, input, authorize=authorize)
+
+    def _killed(self, base: list[str], cmd: tuple[str, ...], window: str, input: str | None,
+                authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """kill-window of ``window`` (its packed id), answered once it no longer lists: psmux
+        answers before the window is gone, as it does for a killed pane (``discard_gated_launch``),
+        and a caller that lists again right after (agents.settle_panes) would find it still there."""
+        from threading import Event
+
+        proc = self._send(base, cmd, input, authorize)
+        for _ in range(self.GONE_LOOKS if proc.returncode == 0 else 0):
+            listing = self.send(base, ("list-panes", "-a", "-F", "#{window_id}"), None, None)
+            if listing.returncode != 0 or window not in listing.stdout.split():     # no server left: gone too
+                break
+            Event().wait(self.GATE_POLL)
+        return proc
 
     def _close_pane(self, base: list[str], target: str,
                     authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
@@ -2094,7 +2138,8 @@ class Psmux(Dialect):
         would change (``$``, ``&``, a backtick) is a TmuxError."""
         import base64
         import json
-        import tempfile
+
+        from brindle import private_file
 
         if set("$&`").intersection(sys.executable):
             raise TmuxError(f"psmux can't start {sys.executable}: its path has a $, & or backtick in it")
@@ -2103,7 +2148,7 @@ class Psmux(Dialect):
             gate, command = command[1], command[2:]
         spec = {"argv": command, "cwd": cwd, "env": env, "unset": sorted(unset), "gate": gate,
                 "bin": shutil.which(_bin()) or _bin(), "server": current_server()}
-        fd, path = tempfile.mkstemp(prefix="launch-", suffix=".json", dir=self.launch_dir())
+        fd, path = private_file.create_temp(self.launch_dir(), "launch-")     # its env may hold keys
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(spec, f)
         agent = tag[1] if tag and tag[0] == AGENT_TAG else "-"

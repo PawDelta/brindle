@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::daemon::{answers_meta, parse_info, DaemonInfo, START_LOG};
+use crate::daemon::{answers_meta, parse_info, read_info_text, DaemonInfo, START_LOG};
 
 /// Distributions other tools install for themselves, with no brindle in them.
 const NOT_FOR_PEOPLE: [&str; 2] = ["docker-desktop", "rancher-desktop"];
@@ -116,7 +116,7 @@ impl Target {
 /// Only its port is any use from Windows: the socket it names is a Linux
 /// path, dropped so the connection goes over TCP.
 pub fn running_at(path: &Path) -> Option<DaemonInfo> {
-    let mut info = parse_info(&std::fs::read_to_string(path).ok()?).ok()?;
+    let mut info = parse_info(&read_info_text(path).ok()?).ok()?;
     info.socket = None;
     let port = info.port?;
     answers_meta(port, &info.token).then_some(info)
@@ -126,7 +126,7 @@ pub fn running_at(path: &Path) -> Option<DaemonInfo> {
 /// daemon that exits removes it, so a port it gave up (which any local
 /// process may take) isn't sent to again on the strength of a cached find.
 pub fn still_named_at(path: &Path, info: &DaemonInfo) -> bool {
-    std::fs::read_to_string(path)
+    read_info_text(path)
         .ok()
         .and_then(|text| parse_info(&text).ok())
         .is_some_and(|now| now.port.is_some() && now.port == info.port && now.token == info.token)
@@ -136,7 +136,7 @@ pub fn still_named_at(path: &Path, info: &DaemonInfo) -> bool {
 /// port, which a Windows app can't reach (it may be stale: only a failed
 /// start asks).
 pub fn socket_only_at(path: &Path) -> bool {
-    std::fs::read_to_string(path)
+    read_info_text(path)
         .ok()
         .and_then(|text| parse_info(&text).ok())
         .is_some_and(|info| info.port.is_none())

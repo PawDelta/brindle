@@ -480,7 +480,7 @@ def _argv0(d: Path) -> str:
     return os.path.basename(argv0) or "?"
 
 
-def _excused(d: Path, ignore: frozenset[str] = frozenset()) -> bool:
+def _excused(d: Path, ignore: frozenset[str] = frozenset()) -> bool:  # posix-only: only cwds' /proc walk calls it, past its Windows raise
     """Whether the process at ``d`` (``/proc/<pid>``), whose folder this user
     was refused, can be left out of ``cwds``:
 
@@ -535,7 +535,7 @@ def _name(d: Path) -> str:
         return "?"
 
 
-def _describe(d: Path, status: dict[str, list[str]]) -> str:
+def _describe(d: Path, status: dict[str, list[str]]) -> str:  # posix-only: only _excused calls it
     """What the process at ``d`` is, for a log: its pid, Name, State, parent
     (pid and Name), ids, CapEff, NoNewPrivs, Seccomp, start (seconds since
     boot) and the basename of argv[0]. Nothing else of its command line and
@@ -761,9 +761,13 @@ def _handed_path() -> Path:
     return brindle_home() / HANDED
 
 
-def birth_of(pid: int) -> str | None:
+def birth_of(pid: int, steady: bool = False) -> str | None:
     """The birth of the process ``pid`` is now (as lineage gives it), read
-    for it alone; None when no process has that pid."""
+    for it alone; None when no process has that pid.
+
+    ``steady``: the same string whoever reads it, for a birth one process
+    records and another compares. It matters on macOS, where ps writes the date
+    in the caller's locale and timezone; such a birth isn't lineage's."""
     if pidctl.WINDOWS:
         try:
             return _windows_birth(pidctl.windows_began(pid))
@@ -779,7 +783,8 @@ def birth_of(pid: int) -> str | None:
         except (OSError, IndexError):
             return None
         return f"{boot}:{after[19]}" if len(after) > 19 else None
-    started = spawn.read(["ps", "-o", "lstart=", "-p", str(int(pid))], timeout=PS_LIMIT).stdout.split()
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"} if steady else None
+    started = spawn.read(["ps", "-o", "lstart=", "-p", str(int(pid))], env=env, timeout=PS_LIMIT).stdout.split()
     return " ".join(started) if len(started) == 5 else None
 
 

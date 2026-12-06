@@ -3,6 +3,7 @@ profile's allowed_tools cover, so a worker isn't stuck on a prompt for
 `cd sub && git status`. Everything else is left to Claude Code."""
 
 import json
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,6 @@ from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import ClaudeCode, LaunchContext
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
-
 
 @pytest.fixture
 def ws(db, workspace_template, tmp_path):
@@ -34,7 +34,8 @@ def bash(command):
 @pytest.mark.variant("in-worktree absolute and relative cd chains must remain covered")
 def test_cd_into_the_worktree_counts_as_covered(db, ws):
     a = worker(db, ws)
-    assert agents.handle_hook(db, a.id, "pre-tool", bash(f"cd {ws.path} && git status")) is not None
+    # Bash reads backslashes as escapes: a Windows worker's cd names the folder with slashes.
+    assert agents.handle_hook(db, a.id, "pre-tool", bash(f"cd {Path(ws.path).as_posix()} && git status")) is not None
     (Path(ws.path) / "src").mkdir(exist_ok=True)
     assert agents.handle_hook(db, a.id, "pre-tool", bash("cd src && pytest -q")) is not None
 
@@ -300,9 +301,16 @@ def test_worker_file_tools_are_denied_the_credential_stores():
         argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer"), "go", mode=mode))
         return json.loads(argv[argv.index("--settings") + 1])
 
+    def absolute(path):     # a rule's "//": one more "/" first, and C:\Users\x is //c/Users/x
+        text = str(path)
+        if sys.platform == "win32":
+            text = "/" + text[0].lower() + text[2:].replace("\\", "/")
+        return "/" + text
+
     denied = set(settings("assign")["permissions"]["deny"])
     assert {"Read(~/.ssh)", "Read(~/.ssh/**)", "Edit(~/.aws/**)", "Read(~/.docker/config.json)",
-            f"Read(/{lifecycle.info_path()})", f"Edit(/{lifecycle.info_path().parent / 'pro'}/**)"} <= denied
+            f"Read({absolute(lifecycle.info_path())})",
+            f"Edit({absolute(lifecycle.info_path().parent / 'pro')}/**)"} <= denied
     assert "AskUserQuestion" in denied      # a question in a pane nobody watches stalls the worker
     assert "permissions" not in settings("interactive")
 
@@ -360,6 +368,67 @@ def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
     assert len(loads) == 1
     permissions.add_rule("edit", "*secret.py", "deny", "glob")
     assert json.loads(hook())["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("route", [
+    pytest.param("fast path", marks=pytest.mark.variant(
+        "the command Claude Code runs: entry's fast path let a failed check exit 1, and the call ran")),
+    pytest.param("typer", marks=pytest.mark.variant("cli.hook catches failures on its own, apart from entry's fast path")),
+    pytest.param("no agent", marks=pytest.mark.variant("a hook with no agent id printed nothing, so Claude Code ran the call")),
+    pytest.param("unknown agent", marks=pytest.mark.variant(
+        "an agent missing from the DB was refused only in auto or bypassPermissions, so acceptEdits ran the edit")),
+    "opencode",
+    pytest.param("opencode unknown agent", marks=pytest.mark.variant(
+        "an agent missing from the DB got no answer outside unasked launches, so OpenCode's own rules could run it")),
+])
+def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
+    """Claude Code runs a call its PreToolUse hook gives no answer for (or
+    fails, by default) as its own mode decides: under acceptEdits, auto or
+    bypassPermissions with none of brindle's guardrails. So a check that
+    raises, or a hook whose agent it doesn't know, prints a deny, naming only
+    the exception's type: its message can hold a path or a secret. OpenCode's
+    own rules may run a call unasked too, in any launch."""
+    import io
+    import sys
+
+    from typer.testing import CliRunner
+
+    from brindle import entry, guardrails, opencode
+    from brindle.cli import app
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("/Users/someone/.ssh/id_rsa")
+
+    monkeypatch.setattr(guardrails, "tool_denial", broken)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+    a = worker(db, ws)
+    payload = json.dumps({"session_id": "s", "permission_mode": "acceptEdits", "tool_name": "Write",
+                          "tool_input": {"file_path": f"{ws.path}/app.py", "content": "x"}})
+    if route in ("fast path", "unknown agent"):
+        monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent",
+                                          a.id if route == "fast path" else "gone"])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+        with pytest.raises(SystemExit) as done:
+            entry.main()
+        assert done.value.code == 0
+        out = capsys.readouterr().out
+    elif route.startswith("opencode"):
+        monkeypatch.delenv(opencode.UNASKED_ENV, raising=False)   # a launch where OpenCode's own rules decide
+        monkeypatch.setattr(agents, "permission_request_decision", broken)
+        res = CliRunner().invoke(app, ["_hook", "opencode-pre-tool", "--agent", a.id if route == "opencode" else "gone"],
+                                 input=json.dumps({"tool": "edit", "args": {"filePath": f"{ws.path}/app.py"}}))
+        assert res.exit_code == 0
+        answer = json.loads(res.stdout)
+        assert answer["decision"] == "deny" and ".ssh" not in answer["reason"]
+        return
+    else:
+        res = CliRunner().invoke(app, ["_hook", "pre-tool", *(["--agent", a.id] if route == "typer" else [])],
+                                 input=payload)
+        assert res.exit_code == 0
+        out = res.stdout
+    answer = json.loads(out)["hookSpecificOutput"]
+    assert (answer["hookEventName"], answer["permissionDecision"]) == ("PreToolUse", "deny")
+    assert ".ssh" not in answer["permissionDecisionReason"]
 
 
 @pytest.mark.variant("incident #159: MCP CONNECT_TIMEOUT under load")

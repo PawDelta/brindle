@@ -963,9 +963,24 @@ def handover(
 
 def _is_terminal(stream: TextIO | None) -> bool:
     try:
-        return stream is not None and stream.isatty()
+        if stream is None or not stream.isatty():
+            return False
+        # Windows' isatty() is true of any character device, NUL included: a console has a console mode.
+        return sys.platform != "win32" or _windows_console(stream.fileno())
     except (ValueError, OSError):   # closed
         return False
+
+
+def _windows_console(fd: int) -> bool:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_mode = ctypes.WinDLL("kernel32", use_last_error=True).GetConsoleMode  # type: ignore[attr-defined]
+    get_mode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    get_mode.restype = wintypes.BOOL
+    mode = wintypes.DWORD()
+    return bool(get_mode(msvcrt.get_osfhandle(fd), ctypes.byref(mode)))  # type: ignore[attr-defined]
 
 
 def _stderr_is_terminal() -> bool:
@@ -1003,9 +1018,24 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # no app, this interpreter with its flags (the packaged launcher's -I -B).
     # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
+    from brindle import pidctl
     from brindle.providers import own_invocation
 
-    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(owned)]
+    handed: dict = {"start_new_session": True, "pass_fds": (owned,)}
+    number = owned
+    if pidctl.WINDOWS:
+        # No descriptor reaches a child there: the reservation's handle is
+        # handed over, it alone, and the helper takes its lock itself
+        # (active_ping._taken_over: a Windows lock is its process's own).
+        import msvcrt
+
+        from brindle import spawn
+
+        number = msvcrt.get_osfhandle(owned)  # type: ignore[attr-defined]
+        os.set_handle_inheritable(number, True)  # type: ignore[attr-defined]
+        handed = {"creationflags": spawn._OWN_CONSOLE, "close_fds": True,
+                  "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [number]})}  # type: ignore[attr-defined]
+    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(number)]
     if prompt_day is not None:
         args.extend(("--prompt-day", prompt_day))
     elif not count_activity:
@@ -1014,7 +1044,7 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # even while the regular process admission gate is full, so this is a plain
     # Popen rather than spawn.detach.
     subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,), cwd=cwd)
+                     stderr=subprocess.DEVNULL, cwd=cwd, **handed)
 
 
 def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = False) -> None:
@@ -3638,8 +3668,8 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         except Exception:  # noqa: BLE001
             agent_id = None
     if not agent_id:
-        if event == agents.CODEX_PRE_TOOL:   # no output runs the call: brindle couldn't check it
-            typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        if event in agents.PRE_TOOL_EVENTS:   # no output runs the call: brindle couldn't check it
+            typer.echo(agents.pre_tool_failure(event))
         return
     # Codex's notify passes the JSON as an argument; Claude Code's hooks use stdin.
     text = payload if payload is not None else sys.stdin.read()
@@ -3651,12 +3681,14 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
         raise typer.Exit(wake.main(_helper_db(), agent_id))
-    if event in agents.PERMISSION_EVENTS:
-        try:  # any failure means no output: the person is asked as usual
+    if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
+        # A permission request's failure means no output: the person is asked as
+        # usual. Before a call, no output (or a failed hook) runs it: a deny.
+        try:
             out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
-        except Exception:  # noqa: BLE001
-            if event == agents.CODEX_PRE_TOOL:
-                typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        except Exception as e:  # noqa: BLE001
+            if event in agents.PRE_TOOL_EVENTS:
+                typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
         out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)

@@ -53,11 +53,11 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     process (the daemon saving a theme) read config.json, then this one wrote
     ``active_ping: false``, then the other replaced the file with its copy,
     and the ping came back on. Every process's writer lock keeps both."""
-    import fcntl
     import json
     import multiprocessing
 
     import config_lock_procs
+    from brindle import filelock
 
     path = config.user_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,17 +65,17 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     ctx = multiprocessing.get_context("spawn")
     have_read, go, done = ctx.Event(), ctx.Event(), ctx.Event()
     other = ctx.Process(target=config_lock_procs.stale_setting_write, args=(have_read, go, done))
-    real_flock = fcntl.flock
+    real_acquire = filelock.acquire
 
-    def flock(fd, op):
+    def acquire(file, *, shared=False, blocking=True):
         # This process found the other holding the file: let it finish its write.
         try:
-            real_flock(fd, op | fcntl.LOCK_NB)
+            real_acquire(file, shared=shared, blocking=False)
         except BlockingIOError:
             go.set()
-            real_flock(fd, op)
+            real_acquire(file, shared=shared, blocking=blocking)
 
-    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(filelock, "acquire", acquire)
     other.start()
     try:
         assert have_read.wait(30), "the other process never read the settings"

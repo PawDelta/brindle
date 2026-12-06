@@ -3,9 +3,11 @@ payloads as brindle Requests, their answers, the one-time Codex hook trust, and
 the copy of brindle's rules kept in agy's own settings."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -17,7 +19,11 @@ from brindle.cli import app
 from brindle.config import brindle_home, set_local
 from brindle.db import Agent
 from brindle.permissions import Rule, decide_all, from_codex
+from platform_marks import no_macos_app
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
+
+# An installed Codex, for code that only checks it is there: a program every platform has (Windows has no /bin/sh).
+INSTALLED_CODEX = sys.executable
 
 
 @pytest.fixture
@@ -422,15 +428,17 @@ def test_hook_invocation_skips_worktree_python(ws, monkeypatch, tmp_path):
 
     venv_bin = os.path.join(ws.path, ".venv", "bin")
     installed_bin = tmp_path / "installed" / "bin"
+    name = "brindle.exe" if sys.platform == "win32" else "brindle"   # Windows runs only what PATHEXT names
     for d in (venv_bin, installed_bin):
         os.makedirs(d, exist_ok=True)
-        exe = os.path.join(d, "brindle")
+        exe = os.path.join(d, name)
         with open(exe, "w") as f:
             f.write("#!/bin/sh\n")
         os.chmod(exe, 0o755)
     monkeypatch.setattr("sys.executable", os.path.join(venv_bin, "python"))
     monkeypatch.setenv("PATH", os.pathsep.join([venv_bin, str(installed_bin)]))
-    assert providers.brindle_invocation() == [str(installed_bin / "brindle")]
+    [found] = providers.brindle_invocation()
+    assert os.path.normcase(found) == os.path.normcase(installed_bin / name)
 
 
 def test_codex_hook_cli_finds_its_agent_in_the_environment(db, ws, monkeypatch):
@@ -551,6 +559,20 @@ def hook_command_of(flag):
     import re
 
     return json.loads(re.search(r'command=("(?:[^"\\]|\\.)*")', flag).group(1))
+
+
+def hook_script_of(command):
+    """The script inside a Windows hook command."""
+    return base64.b64decode(command.split()[-1]).decode("utf-16-le")
+
+
+def hook_event_of(command):
+    """The event a hook command runs ``brindle _hook`` with."""
+    import re
+
+    if " -EncodedCommand " in command:
+        return re.search(r"\$brindleEvent = '([^']+)'", hook_script_of(command))[1]
+    return command.rsplit(" ", 1)[1]
 
 
 class FakeAppServer:
@@ -731,7 +753,7 @@ def test_codex_pre_tool_hook_denies_what_codex_runs_without_asking(db, ws, monke
     hook = hook_command_of(flag)
     assert codex_hook.status() == codex_hook.TRUSTED   # trusted with the PermissionRequest hook
     payload = {**codex_payload("Bash", {"command": command}, ws.path), "hook_event_name": "PreToolUse"}
-    out = agents.hook_main(db, a.id, hook.rsplit(" ", 1)[1], json.dumps(payload), trusted=False)
+    out = agents.hook_main(db, a.id, hook_event_of(hook), json.dumps(payload), trusted=False)
     assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
 
 
@@ -796,7 +818,7 @@ def test_codex_sandbox_denies_reading_credentials(ws, tmp_path, monkeypatch, pol
     home = os.path.realpath(os.environ["BRINDLE_HOME"])
     for path in ("~/.aws", "~/.ssh", "~/.npmrc", "~/.git-credentials", "~/.docker/config.json", "~/.config/gh"):
         assert table[path] == "deny", path
-    assert {os.path.realpath(p) for p, access in table.items() if access == "deny" and p.startswith("/")} >= {
+    assert {os.path.realpath(p) for p, access in table.items() if access == "deny" and os.path.isabs(p)} >= {
         os.path.join(home, "daemon.json"), os.path.join(home, "brindle-keys"),
         os.path.realpath(credentials.FileStore().path.parent)}
     assert table[build_caches.uv_cache_dir()] == "write"
@@ -935,7 +957,9 @@ def test_trust_written_but_not_verified_is_pending_not_removed(db, ws, monkeypat
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     turn_on(ws)
     codex_hook.trust("codex", codex_hook.inspect("codex"))
-    move_brindle(monkeypatch)  # a new hook: re-trusting writes a new hash
+    # A new hook: re-trusting writes a new hash. (Not move_brindle: on Windows the hook's
+    # command names its fixed codex-hook.ps1 whichever install wrote it, so a reinstall isn't one.)
+    _update_changes_the_hook(monkeypatch)
     db.add_agent(Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, time.time()))
     reviewer = worker(db, ws, id_="r1")
     monkeypatch.setattr(codex_hook, "_AppServer", SilentAfterWrite)
@@ -954,7 +978,7 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     venv = tmp_path / "tool" / "bin"
     venv.mkdir(parents=True)
     script = venv / "brindle"
-    script.write_text("#!/bin/sh\n")
+    script.write_text("")   # no shebang: Windows has no interpreter at the path one would name
     script.chmod(0o755)
     shim = tmp_path / "local-bin"
     shim.mkdir()
@@ -987,21 +1011,38 @@ def test_every_brindle_process_names_the_hook_the_same(tmp_path, monkeypatch):
     assert app_launcher in script_text and str(engine) not in script_text
 
 
+def _echo_program(path: Path, text: str) -> Path:
+    """A program at ``path`` that prints ``text``: a shell script, or on Windows a .cmd file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        path = path.with_name(path.name + ".cmd")
+        path.write_text(f"@echo {text}\r\n")
+    else:
+        path.write_text(f"#!/bin/sh\necho {text}\n")
+        path.chmod(0o755)
+    return path
+
+
+def _run_codex_hook() -> str:
+    """What the installed hook runs prints: the codex-hook script, or on Windows the
+    hook's PowerShell command (as Codex runs it), which reads codex-hook as its list."""
+    import subprocess
+    if sys.platform == "win32":
+        argv = ["cmd.exe", "/C", codex_hook._windows_command(codex_hook.EVENT)]
+    else:
+        argv = [str(brindle_home() / "bin" / "codex-hook")]
+    return subprocess.run(argv, capture_output=True, text=True, input="").stdout.strip()
+
+
 def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeypatch):
     """Live: the /Applications app, one run from a mounted disk image and a uv
     CLI each named their own binary in the hook, so each re-trusted over the others."""
     def install(name):
-        exe = tmp_path / name / "bin" / "brindle"
-        exe.parent.mkdir(parents=True)
-        exe.write_text(f"#!/bin/sh\necho {name}\n")
-        exe.chmod(0o755)
+        exe = _echo_program(tmp_path / name / "bin" / "brindle", name)
         monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(exe)])
         return codex_hook.definition(), exe
 
-    def run_hook():
-        import subprocess
-        return subprocess.run([str(brindle_home() / "bin" / "codex-hook")], capture_output=True, text=True).stdout.strip()
-
+    run_hook = _run_codex_hook
     import threading
 
     first, first_exe = install("app")
@@ -1013,11 +1054,11 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     # launcher and is about to replace it when the app's whole update runs.
     # Unlocked, the dmg's write drops the app; locked, the app waits its turn.
     (brindle_home() / "bin" / "codex-hook").unlink()
-    import fcntl
+    from brindle import filelock
 
     dmg_has_read, app_met_the_dmg = threading.Event(), threading.Event()
     advanced = []
-    real_mkstemp, real_flock = codex_hook.tempfile.mkstemp, fcntl.flock
+    real_mkstemp, real_acquire = codex_hook.tempfile.mkstemp, filelock.acquire
 
     def mkstemp_after_read(*args, **kwargs):
         if threading.current_thread().name == "dmg":
@@ -1026,13 +1067,13 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
             advanced.append(app_met_the_dmg.wait(30))
         return real_mkstemp(*args, **kwargs)
 
-    def flock_probing_contention(fd, op):
-        if threading.current_thread().name == "app" and op == fcntl.LOCK_EX:
+    def acquire_probing_contention(file, *, shared=False, blocking=True):
+        if threading.current_thread().name == "app" and blocking and not shared:
             try:
-                return real_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return real_acquire(file, blocking=False)
             except BlockingIOError:   # the real lock is held by the dmg writer
                 app_met_the_dmg.set()
-        return real_flock(fd, op)
+        return real_acquire(file, shared=shared, blocking=blocking)
 
     def app_registers():
         dmg_has_read.wait()
@@ -1040,7 +1081,7 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         app_met_the_dmg.set()   # without a lock it completed its whole update instead
 
     monkeypatch.setattr(codex_hook.tempfile, "mkstemp", mkstemp_after_read)
-    monkeypatch.setattr(fcntl, "flock", flock_probing_contention)
+    monkeypatch.setattr(filelock, "acquire", acquire_probing_contention)
     writers = [threading.Thread(target=codex_hook._launcher, args=([str(second_exe)],), name="dmg"),
                threading.Thread(target=app_registers, name="app")]
     for w in writers:
@@ -1049,6 +1090,17 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         w.join()
     assert advanced == [True]
     second_exe.unlink()   # the disk image is ejected: the app's running sessions still work
+    assert run_hook() == "app"
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="macOS disk images and the older shell-script codex-hook, in folders whose names hold "
+                           "newlines and quotes: Windows has no disk images, its hook was never a shell script, "
+                           "and its file names can't hold those characters")
+def test_a_disk_images_launcher_and_older_hook_scripts_never_shadow_or_drop_an_install(tmp_path, monkeypatch):
+    run_hook = _run_codex_hook
+    first_exe = _echo_program(tmp_path / "app" / "bin" / "brindle", "app")
+    codex_hook._launcher([str(first_exe)])
     assert run_hook() == "app"
 
     # #605: a disk image's app registers through its launcher, which lives in
@@ -1137,6 +1189,7 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     assert run_hook() == "app"
 
 
+@no_macos_app
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")
 def test_bundle_smoke_runs_codex_launcher(tmp_path, monkeypatch, bundled):
@@ -1187,6 +1240,64 @@ def test_codex_hook_ignores_a_relocated_console_scripts_missing_interpreter(tmp_
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
     monkeypatch.setattr("brindle.providers.engine_invocation", lambda: [str(script)])
     assert codex_hook._stable_invocation() == [str(py), "-P", "-m", "brindle"]
+
+
+def test_windows_hook_keeps_every_install_under_one_command(tmp_path, monkeypatch):
+    monkeypatch.setattr("brindle.paths.windows", lambda: True)
+    commands, exes = [], []
+    for name in ("app", "cli"):
+        exe = tmp_path / name / "brindle"
+        exe.parent.mkdir()
+        exe.write_text("")
+        exe.chmod(0o755)
+        exes.append([str(exe)])
+        monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: exes[-1])
+        commands.append(codex_hook.hook_command())
+    assert commands[0] == commands[1]
+    listed = (brindle_home() / "bin" / "codex-hook").read_text(encoding="utf-8")
+    assert [argv for argv, _ in codex_hook._installs(listed)] == exes[::-1]
+    # The PreToolUse hook runs its own event and denies in that event's shape.
+    pre = codex_hook.pre_tool_command(commands[0])
+    assert (hook_event_of(commands[0]), hook_event_of(pre)) == (codex_hook.EVENT, codex_hook.PRE_TOOL_EVENT)
+    assert "PreToolUse" in hook_script_of(pre) and "PermissionRequest" not in hook_script_of(pre)
+
+
+@pytest.mark.variant("runs the real command under each shell Codex may use, so a command that shell mangles or a "
+                     "failure answered as allow shows here; the coverage run isn't on Windows and can't measure it")
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows hook is run by PowerShell")
+@pytest.mark.slow("starts PowerShell once per answer")
+@pytest.mark.parametrize("shell", ["cmd", "powershell"])
+def test_windows_codex_hook_answers_and_denies_when_it_cannot_run(tmp_path, monkeypatch, shell):
+    """The command as Codex runs it on Windows (codex-rs/hooks/src/engine/command_runner.rs,
+    build_command): ``cmd.exe /C``, or PowerShell ``-Command`` with its exit-code lines."""
+    from brindle import spawn
+
+    # Everything a shell would expand or end a string at, in the path the command carries.
+    monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "it's a ’home’ $x `n %TEMP% & more"))
+    engine = tmp_path / "an engine.py"
+    engine.write_text("import json, sys\n"
+                      "print(json.dumps([sys.argv[1:], sys.stdin.read()]))\n", encoding="utf-8")
+    monkeypatch.setattr(codex_hook, "_stable_invocation", lambda: [sys.executable, str(engine)])
+    command = codex_hook.pre_tool_command(codex_hook.hook_command())
+
+    def answer():
+        wrapped = f"{command}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+        line = ["cmd.exe", "/C", command] if shell == "cmd" else ["powershell.exe", "-NoProfile", "-Command", wrapped]
+        ran = spawn.action(line, input='{"command": "café"}'.encode(), text=False)
+        assert ran.returncode == 0, ran.stderr
+        return json.loads(ran.stdout)
+
+    def denied():
+        return answer()["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    assert answer() == [["_hook", "codex-pre-tool"], '{"command": "café"}']
+    engine.write_text("print('{}')\nraise SystemExit(1)\n", encoding="utf-8")
+    assert denied()     # it failed, whatever it printed first
+    engine.unlink()
+    (brindle_home() / "bin" / "codex-hook").write_text("", encoding="utf-8")
+    assert denied()     # no install left to run
+    (brindle_home() / "bin" / "codex-hook.ps1").unlink()
+    assert denied()     # not even the script
 
 
 def test_codex_hook_trust_is_per_codex_home(ws, monkeypatch, tmp_path):
@@ -1649,7 +1760,7 @@ def test_unreadable_codex_trust_never_gets_reinstalled(ws, monkeypatch):
     from brindle import doctor
     from brindle.service import inbox
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     assert codex_hook.status() == codex_hook.UNREADABLE and inbox._setup_items() == []
     assert codex_hook.launch_warning("codex", ws.path)
     assert doctor.codex_hook_checks(ws.repo_root)[0].level == doctor.WARN
@@ -1700,7 +1811,7 @@ def hook_daemon(ws, monkeypatch):
     """This process as the daemon of this brindle home, with Codex installed and its hook trusted."""
     from brindle.daemon import lifecycle
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     monkeypatch.setattr(codex_hook, "_failed_at", {}, raising=False)
     lifecycle.info_path().parent.mkdir(parents=True, exist_ok=True)
@@ -1823,7 +1934,7 @@ def test_a_hook_the_person_turned_off_is_asked_about_and_comes_back_only_when_th
 def test_a_hook_trust_cant_land_inside_a_project_trusts_rewrite(ws, monkeypatch):
     """trust_codex_project rewrites config.toml from text it read under this lock:
     a hook trust written in between was lost, and read as a person removing it."""
-    import fcntl
+    from brindle import filelock
 
     (brindle_home() / "locks").mkdir(parents=True, exist_ok=True)
 
@@ -1832,7 +1943,7 @@ def test_a_hook_trust_cant_land_inside_a_project_trusts_rewrite(ws, monkeypatch)
             if method == "config/batchWrite":
                 with open(brindle_home() / "locks" / "codex-trust.lock", "a+") as lock:
                     with pytest.raises(BlockingIOError):
-                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        filelock.acquire(lock, blocking=False)
             return super().call(method, params)
 
     monkeypatch.setattr(codex_hook, "_AppServer", Checking)
@@ -1852,7 +1963,7 @@ def test_launch_warning_only_when_codex_runs_without_the_hook(ws, monkeypatch):
 def test_doctor_reports_the_codex_hook(ws, monkeypatch):
     from brindle import doctor
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     assert doctor.codex_hook_checks(ws.repo_root) == []  # policy off
     turn_on(ws)
     [c] = doctor.codex_hook_checks(ws.repo_root)
@@ -1869,7 +1980,7 @@ def test_doctor_reports_the_codex_hook(ws, monkeypatch):
 def test_start_trusts_the_hook_and_says_so_once(ws, monkeypatch, capsys):
     from brindle import cli
 
-    monkeypatch.setattr("brindle.providers.codex_binary", lambda: "/bin/sh")
+    monkeypatch.setattr("brindle.providers.codex_binary", lambda: INSTALLED_CODEX)
     monkeypatch.setattr(codex_hook, "_AppServer", FakeAppServer)
     cli._trust_codex_hook(ws.repo_root)
     assert codex_hook.status() == codex_hook.NEW  # policy off: left alone

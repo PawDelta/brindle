@@ -5,6 +5,7 @@ branch kept; the person's own checkouts are never touched."""
 import dataclasses
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -41,7 +42,11 @@ def test_kept_merged_workspace_goes_once_nothing_is_in_it(db, repo, tmp_path, pr
     changes keeps the worktree, and the patch, the only copy left."""
     ws = workspaces.create(db, str(repo), "kept-at-merge").workspace
     marker = tmp_path / "torn-down"
-    teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
+    # A teardown runs in the platform's shell (spawn.shell_line): cmd.exe on Windows.
+    if sys.platform == "win32":
+        teardown = "del notes.txt" if holder == "teardown-deletes" else f'type nul > "{marker}"'
+    else:
+        teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
     configured = workspaces.config_for
     monkeypatch.setattr(workspaces, "config_for",
                         lambda *a: dataclasses.replace(configured(*a), teardown=[teardown]))
@@ -108,6 +113,7 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude Code's <tmp>/claude-<uid> scratchpads: Windows has no uid, so worktree_cleanup._tmp_base finds none")
 def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch):
     """A worktree an agent made by hand in its session's scratchpad stays
     while that session runs, and goes (changes saved) once it has ended."""
@@ -135,6 +141,7 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert "an experiment" in patch.read_text()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude Code's <tmp>/claude-<uid> scratchpads: Windows has no uid, so worktree_cleanup._tmp_base finds none")
 @pytest.mark.parametrize("record", ["none", "archived"])
 def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monkeypatch, record):
     """A session whose agent rows are gone counts as ended only when brindle
@@ -162,6 +169,7 @@ def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monke
     assert probe.exists() == (record == "none")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude Code's <tmp>/claude-<uid> scratchpads: Windows has no uid, so worktree_cleanup._tmp_base finds none")
 def test_sweep_skips_a_repo_root_removed_after_discovery_and_still_sweeps_the_others(
         db, repo, tmp_path, monkeypatch, caplog):
     """A repo root that is listed as known but whose folder is removed before

@@ -7186,6 +7186,12 @@
             "code": {
               "anyOf": [
                 {
+                  "enum": [
+                    "forbidden",
+                    "stale",
+                    "invalid",
+                    "firewall"
+                  ],
                   "type": "string"
                 },
                 {
@@ -8706,6 +8712,12 @@
         "code": {
           "anyOf": [
             {
+              "enum": [
+                "forbidden",
+                "stale",
+                "invalid",
+                "firewall"
+              ],
               "type": "string"
             },
             {
@@ -14148,6 +14160,12 @@
             "code": {
               "anyOf": [
                 {
+                  "enum": [
+                    "forbidden",
+                    "stale",
+                    "invalid",
+                    "firewall"
+                  ],
                   "type": "string"
                 },
                 {
@@ -16733,6 +16751,10 @@
     {
       "method": "POST",
       "path": "/v1/engine/restart"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/engine/stop"
     },
     {
       "method": "POST",

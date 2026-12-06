@@ -15,7 +15,7 @@ from collections import Counter
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, autopilot, git, session_sync, status_cache, tmux
 from brindle.daemon import events, session_review
 from brindle.db import Agent
@@ -28,12 +28,23 @@ REPO_NAMES = {"main", "origin/main", "refs/heads", "refs/heads/main", "refs/remo
               "refs/remotes/origin/HEAD"}
 
 
+def _git_args(argv: list[str]) -> list[str] | None:
+    """What ``argv`` asks of git, after the options before it (``-C <dir>``, and on
+    Windows ``-c core.longpaths=true``); None when it is not git."""
+    if argv[0] != "git":
+        return None
+    args = list(argv[1:])
+    while args[:1] in (["-C"], ["-c"]):
+        args = args[2:]
+    return args
+
+
 def _repo_question(argv: list[str], names: dict[str, str]) -> str | None:
     """``argv`` as a question about the repo (it names nothing but the base
     branch and origin, by name or by commit), or None: one about a checkout."""
-    if argv[0] != "git":
+    args = _git_args(argv)
+    if args is None:
         return None
-    args = argv[3:] if argv[1] == "-C" else argv[1:]
     words = [names.get(a, a) for a in args if not a.startswith("-")]
     if words[0] in REPO_QUESTIONS and all(w in REPO_NAMES for w in words[1:]):
         return " ".join(words)
@@ -78,8 +89,7 @@ def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, rep
     monkeypatch.setattr(session_sync.time, "monotonic", lambda: clock[0])
     other = tmp_path / "other"
     shutil.copytree(_repo_template / "proj", other, symlinks=True)
-    cfg = other / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([other / ".git" / "config"], str(_repo_template), str(tmp_path))
 
     def main_moves(name: str) -> None:
         (other / name).write_text("main\n")
@@ -147,7 +157,7 @@ def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, rep
     asked = Counter(q for argv, _cwd in started if (q := _repo_question(argv, names)))
     assert asked == {"merge-base main origin/main": 1}      # which is ahead: git's to say, once
     # Readiness compares each active session with the new target once.
-    patches = Counter(argv[-2] for argv, _cwd in started if argv[1:3] == ["diff", "--quiet"]
+    patches = Counter(argv[-2] for argv, _cwd in started if (_git_args(argv) or [])[:2] == ["diff", "--quiet"]
                       and argv[-2].startswith(f"{target}..."))
     assert patches == {f"{target}...{head}": 1 for head in heads}
     # What the sync merge itself adds still stands. Only comparisons with the new target may read trees.

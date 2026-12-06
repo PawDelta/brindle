@@ -20,6 +20,9 @@ from brindle import db as brindle_db
 from brindle import mcp_server, mcp_stdio, upgrade
 from brindle.db import DB, SCHEMA_VERSION
 
+# These hand the connection over by exec'ing the new install, which Windows can't do.
+exec_in_place = pytest.mark.skipif(sys.platform == "win32", reason="Windows has no exec in place")
+
 
 @pytest.mark.parametrize("finding", ["identity-lock", "reviewer-fallback"])
 def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
@@ -171,6 +174,7 @@ def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(run=transport, TimeoutExpired=subprocess.TimeoutExpired))
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # the fake answers as tmux, not as psmux
 
         def screen(*a, **k):
             if db.get_agent("boss").provider == "claude":
@@ -396,8 +400,10 @@ def _send(fd, *messages):
 async def _answers(fd, until_id) -> list[dict]:
     got, buf = [], b""
     while until_id not in [r.get("id") for r in got]:
-        await anyio.wait_readable(fd)
-        *lines, buf = (buf + os.read(fd, 65536)).split(b"\n")
+        # Read in a thread: Windows can't wait on a pipe (anyio's wait takes only sockets there).
+        reading = mcp_stdio._in_thread(os.read, fd, 65536)
+        await asyncio.wait({reading})
+        *lines, buf = (buf + reading.result()).split(b"\n")
         got += [json.loads(line) for line in lines if line]
     return got
 
@@ -420,6 +426,7 @@ def _modern(id, method, **params):
 LISTEN = {"id": "listen:0", "method": "subscriptions/listen", "notifications": {"toolsListChanged": True}}
 
 
+@exec_in_place
 @pytest.mark.parametrize("replacement_knows_the_column, modern", [
     pytest.param(True, False, marks=pytest.mark.variant("#344: legacy connection across schema reload")),
     (False, False), (True, True)])
@@ -482,6 +489,7 @@ def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypat
     assert len(acks) == int(modern)
 
 
+@exec_in_place
 def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
     """No call has to come in, and no daemon has to start: an idle server
     that sees its install change on its next look execs the new one."""
@@ -509,6 +517,7 @@ def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
     assert json.loads(handover.initialize)["method"] == "initialize" and handover.initialized
 
 
+@exec_in_place
 def test_an_update_that_completes_during_a_failed_reload_is_reloaded_onto(monkeypatch):
     """The first attempt found the install half-written; by the time its
     check failed the update had finished. That finished install is tried
@@ -541,6 +550,7 @@ def test_an_update_that_completes_during_a_failed_reload_is_reloaded_onto(monkey
     assert attempts == ["half-written", "complete"] and old.replaced
 
 
+@exec_in_place
 def test_a_call_after_an_update_is_not_held_behind_a_long_call_in_flight(monkeypatch):
     """A handoff blocks for minutes; a call made after the install changed
     is answered here once the short hold runs out, not after the handoff.
@@ -636,10 +646,11 @@ class _Client:
         return result["content"][0]["text"]
 
 
+@exec_in_place
 @pytest.mark.variant("real incident: the app updater moved the running engine's bundle away mid-session")
 @pytest.mark.slow("execs a real brindle mcp reload through a moved install; about 10 s on CI's macOS runners")
 @pytest.mark.parametrize("mid_call, old_deleted", [(False, False), (True, False), (False, True)])
-def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_path, mid_call, old_deleted):
+def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_path, mid_call, old_deleted):  # posix-only: exec_in_place skips it on Windows
     """The app updater renames the running app away (to a tauri_updated_app
     temp dir, later deleted) and puts the new one at its path. The server a
     session started from the old app answers the next call from the new

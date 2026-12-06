@@ -326,23 +326,28 @@ class SnapshotView:
         self.lock = threading.Lock()
         self.key: tuple[str | None, int, bool] | None = None
         self.at = 0.0
-        self.began = 0.0    # when the rendering ``rows`` holds began
+        # Renderings begun so far, and which of them ``rows`` holds. A count,
+        # not a time: Windows' clock ticks every 15.6 ms, and a rendering begun
+        # in the tick a reader arrived in read as begun before it.
+        self.begun = 0
+        self.held = 0
         self.rows: list[dict] | None = None
 
     def read(self, db: DB, repo: str | None, read_screens: bool = True) -> list[dict]:
-        arrived = time.monotonic()
+        arrived, seen = time.monotonic(), self.begun
         with self.lock:
             waited = time.monotonic() - arrived
             if (self.rows is not None and self.key is not None and self.key[0] == repo
-                    and self.key[2] == read_screens and self.began > arrived):
+                    and self.key[2] == read_screens and self.held > seen):
                 _log_read(waited, None, read_screens)
                 return self.rows
             newest = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
             key = (repo, newest, read_screens)
             if self.rows is None or self.key != key or time.monotonic() - self.at >= 0.25:
                 began = time.monotonic()
+                self.begun += 1
                 self.rows = _snapshot_rows(db, repo, read_screens)
-                self.key, self.at, self.began = key, time.monotonic(), began
+                self.key, self.at, self.held = key, time.monotonic(), self.begun
                 _log_read(waited, self.at - began, read_screens)
             else:
                 _log_read(waited, None, read_screens)
@@ -1000,9 +1005,11 @@ _usable_cache = _UsableCache()
 
 
 def _usable_answer(db: DB, repo: str) -> dict:
+    from brindle import paths
     from brindle.service import sessions as svc
 
-    known = db.conn.execute("SELECT 1 FROM workspaces WHERE repo_root=? LIMIT 1", (repo,)).fetchone()
+    known = db.conn.execute(f"SELECT 1 FROM workspaces WHERE {paths.sql_same('repo_root')} LIMIT 1",
+                            (paths.sql_arg(repo),)).fetchone()
     root = repo if known else git.main_repo_root(repo)   # a repo brindle knows needs no git to name it
     usable = svc.usable_providers(root)
     return {"usable": usable, "default": usable[0] if usable else None}

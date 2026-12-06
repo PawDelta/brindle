@@ -5,6 +5,7 @@ A module imports ``repo`` (overriding conftest's) and ``fast_host_tools``."""
 import dataclasses
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 
 _SAVED: dict[str, tuple[Path, str, object]] = {}   # key -> (copy, tmp_path it was built in, build's value)
 _GIT_BIN: list[Path | None] = []
@@ -29,9 +30,17 @@ def _path_records(root: Path):
             yield from Path(top, ".git").glob("worktrees/*/gitdir")
 
 
+def _remove(path: Path) -> None:
+    if os.name == "nt":     # git's objects are read-only, which Windows won't delete
+        for top, _, files in os.walk(path):
+            for f in files:
+                os.chmod(os.path.join(top, f), stat.S_IWRITE)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def _copy(src: Path, dst: Path, names) -> None:
     for name in names:
-        shutil.rmtree(dst / name, ignore_errors=True)
+        _remove(dst / name)
         # Not lock files: git's background maintenance can remove one mid-copy, and none belongs in a snapshot.
         shutil.copytree(src / name, dst / name, symlinks=True, ignore=shutil.ignore_patterns("*.lock"))
 
@@ -58,9 +67,7 @@ def restore_or_build(key: str, tmp_path: Path, factory, names, build, on_copy=la
         return value
     saved, old, value = _SAVED[key]
     _copy(saved, tmp_path, names)
-    for record in _path_records(tmp_path):
-        if record.is_file() and old in (text := record.read_text()):
-            record.write_text(text.replace(old, str(tmp_path)))
+    rewrite_git_paths([record for record in _path_records(tmp_path) if record.is_file()], old, tmp_path)
     return on_copy(_relocate(value, old, str(tmp_path)))
 
 

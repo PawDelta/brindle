@@ -7,6 +7,7 @@ git's own stderr, and a hung git process can't hang the orchestrator.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,6 +78,12 @@ class GitToolsMissing(GitError):
     its own type so every layer can say what to install instead of "not a repo"."""
 
 
+def long_paths_config() -> list[str]:
+    """``-c`` words that let git on Windows hold a path over 260 characters (a
+    worktree under a long branch name); nothing elsewhere."""
+    return ["-c", "core.longpaths=true"] if pidctl.WINDOWS else []
+
+
 def run(args: list[str], cwd: str | Path, check: bool = True,
         timeout: int | float | None = None, input: str | None = None) -> subprocess.CompletedProcess:
     return run_env(args, cwd, None, check=check, timeout=timeout, input=input)
@@ -104,7 +112,7 @@ def run_env(args: list[str], cwd: str | Path, env: dict[str, str] | None,
     if not reading:
         invalidate_branches()
     try:
-        proc = start(["git", *args], cwd=cwd, env=env, input=data, timeout=to, **detached)
+        proc = start(["git", *long_paths_config(), *args], cwd=cwd, env=env, input=data, timeout=to, **detached)
         if as_bytes:
             proc = subprocess.CompletedProcess(proc.args, proc.returncode,
                                                (proc.stdout or b"").decode("utf-8", "replace"),
@@ -930,6 +938,56 @@ def sanitize_branch(name: str, max_len: int = 100) -> str:
 
 def slug(branch: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", branch).strip("-").lower()
+
+
+WINDOWS_NAMES = pidctl.WINDOWS    # whether a branch's worktree folder must be a name Windows can hold
+_WINDOWS_DEVICE =re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", re.IGNORECASE)
+_WINDOWS_FORBIDDEN = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+
+
+WINDOWS_WORKTREE_LIMIT = 200    # git on Windows fails "'$GIT_DIR' too big" for a worktree folder past ~210 characters (measured on its runner); core.longpaths doesn't lift it
+
+
+def worktree_folder(parent: str | Path, branch: str) -> str:
+    """The folder, relative to ``parent`` (the worktree root), for ``branch``'s
+    worktree: the branch's name. On Windows, when that would put the folder's
+    whole path past what git can open, the last part is cut and given a hash, so
+    two long names stay two folders."""
+    if not WINDOWS_NAMES:
+        return branch
+    head, _, last = branch.rpartition("/")
+    room = WINDOWS_WORKTREE_LIMIT - len(str(parent)) - len(head) - 2
+    if len(last) <= room:
+        return branch
+    mark = hashlib.sha1(branch.encode()).hexdigest()[:8]
+    cut = f"{last[:max(room - len(mark) - 1, 1)].rstrip('.- ')}-{mark}"
+    return f"{head}/{cut}" if head else cut
+
+
+def windows_branch_problem(branch: str, existing: Iterable[str] = ()) -> str | None:
+    """Why Windows can't hold a worktree folder named ``branch`` (one folder per
+    ``/``-part), or None. Only on Windows: elsewhere every name is fine. ``existing``
+    are the branch names and worktree folders already there: a new name that
+    differs from one only by case would share its folder (an identical name is the
+    same branch, not a clash)."""
+    if not WINDOWS_NAMES:
+        return None
+    parts = branch.split("/")
+    for part in parts:
+        if _WINDOWS_DEVICE.fullmatch(part):
+            return f"{part!r} is a device name"
+        if part.endswith((".", " ")):
+            return f"{part!r} ends in a dot or space"
+        if bad := _WINDOWS_FORBIDDEN.search(part):
+            return f"{part!r} has {bad.group()!r}, which a file name can't hold"
+    for name in existing:
+        theirs = name.split("/")
+        for mine, other in zip(parts, theirs):
+            if mine != other:
+                if mine.casefold() == other.casefold():
+                    return f"{name!r} is already there and differs only by case"
+                break
+    return None
 
 
 # -- worktrees -------------------------------------------------------------

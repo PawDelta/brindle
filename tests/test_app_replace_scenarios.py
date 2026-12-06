@@ -158,6 +158,9 @@ class App:
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """brindle running from a complete stand-in app it has vouched for."""
+    if sys.platform == "win32":
+        pytest.skip("app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, "
+                    "dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)")
     home = tmp_path / "home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
     path = str(tmp_path / "Applications" / "brindle.app")
@@ -539,6 +542,9 @@ def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
     publish the stamp, and see that same run start the new engine. The stamp
     starts as a FIFO, so the launcher's first read of it is the signal; that
     read gets the old copy's stamp, and the stamp is a plain file from then on."""
+    if sys.platform == "win32":
+        pytest.skip("os.mkfifo: Windows has no FIFOs to watch the launcher's first look at the stamp through "
+                    "(and its launcher is a /bin/sh script)")
     e2e = _e2e()
     stamp = app_install.stamp_path(app.path)
     stale = stamp.read_text()
@@ -557,6 +563,8 @@ def _waits_then_reaches_the_new_engine(app: App, argv: list[str]) -> bool:
 
 @pytest.mark.variant("exercises child cleanup when vouching fails while the launcher is reading the FIFO")
 def test_a_failed_update_vouch_reaps_the_launcher(app, tmp_path, monkeypatch):
+    if sys.platform == "win32":
+        pytest.skip("os.mkfifo, /bin/cat and SIGKILL: Windows has no FIFOs, and its launcher is no /bin/sh script")
     e2e = _e2e()
     monkeypatch.setattr(sys.modules[__name__], "_e2e", lambda: e2e)
     start = e2e.start

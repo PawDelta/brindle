@@ -372,6 +372,8 @@ def test_a_session_recovery_opens_its_windows_in_a_few_tmux_calls(db, tmp_path, 
     take a handful of tmux processes each."""
     fake = FakeTmux()
     monkeypatch.setattr(tmux, "_start", fake.start)
+    # FakeTmux answers as tmux, not as psmux, which runs a chain one command per process anyway
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     path = tmp_path / "s"
     path.mkdir()
     ws = Workspace(id="ws-s", repo_root=str(tmp_path), name="s", kind="worktree", branch="s", base_branch="main",
@@ -508,6 +510,7 @@ def test_resume_shared_catalog_coalesces_codex_discovery(db, tmp_path, monkeypat
     lifecycle._record_resume([{"id": "s", "server": here}])
     fake_tmux = FakeTmux()
     monkeypatch.setattr(tmux, "_start", fake_tmux.start)
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # FakeTmux answers as tmux, not as psmux
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     monkeypatch.setattr(spawn, "wait_for_room", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "settle_panes", lambda db_, candidates, **kw: {"s"})

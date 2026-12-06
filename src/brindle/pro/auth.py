@@ -796,9 +796,11 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
 def _user_home() -> Path:
     """The account's own home directory, from the password database: not
     ``$HOME``, which a sandboxed or test process may have pointed elsewhere."""
+    if not hasattr(os, "getuid"):     # Windows: the profile directory, which is the account's home there
+        return Path.home()
     try:
         import pwd
-    except ImportError:     # Windows: the profile directory, which is the account's home there
+    except ImportError:
         return Path.home()
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
@@ -831,12 +833,8 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
     that needed a fresh token failed with lock_timeout before it was sent.
     A daemon request waiting to acquire the lock also stops at its deadline."""
     path = lock_path()
-    old = os.umask(0o077)
-    try:
-        private_file.make_dir(path.parent)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    finally:
-        os.umask(old)
+    private_file.make_dir(path.parent)
+    fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + timeout
         request = spawn.current()
@@ -1141,12 +1139,13 @@ def _bump_lock_generation() -> None:
     # The fallback when the marker can't be replaced (its folder can't be
     # written to): the refresh lock's own file, which every caller here holds
     # open for writing (refresh_lock), gets a fresh generation, written in
-    # place at a fixed length.
+    # place at a fixed length, from the start of this descriptor of its own (no
+    # os.pwrite: Windows has none).
     import secrets
 
-    fd = os.open(lock_path(), os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = private_file.open_no_link(lock_path(), os.O_WRONLY)
     try:
-        os.pwrite(fd, secrets.token_hex(8).encode(), 0)
+        os.write(fd, secrets.token_hex(8).encode())
     finally:
         os.close(fd)
 

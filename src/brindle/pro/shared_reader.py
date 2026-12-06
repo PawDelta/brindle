@@ -457,13 +457,12 @@ def restore(doc_id: str, rev: Any, from_rev: Any, *, client=None, store=None) ->
         return ad._call("POST", sd._path(doc_id, tail), {"rev": rev, **body}, client=client, store=store)
 
     if live:     # into the open draft: the Library makes the revision from the earlier one itself
-        sent = {"from_rev": from_rev}
-        status, restored = write("/restore", sent)
+        status, restored = write("/restore", {"from_rev": from_rev})
     else:
         old = ad.api("GET", sd._path(doc_id, f"/revisions/{from_rev}"), client=client, store=store)
-        status, restored, sent = sd._write_revision(write, old, client)
+        status, restored, _ = sd._write_revision(write, old, client)
     if status != 200:
-        raise ad.Refused.from_response(status, restored, {"rev": rev, **sent})
+        raise ad.Refused.from_response(status, restored)
     return _dto(doc_id, _titled(doc_id, restored, client, store), me)
 
 

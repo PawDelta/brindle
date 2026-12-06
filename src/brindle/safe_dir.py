@@ -57,6 +57,13 @@ class Dir:
         """``os.open`` of ``name`` here, never following it if it is a link."""
         raise NotImplementedError
 
+    def create_private(self, name: str) -> int:
+        """A descriptor to write the new file ``name`` here, private to this user
+        (0600; on Windows an ACL of its own: see private_file). FileExistsError if
+        there is one, or a link, in its place."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        return self.open(name, flags, 0o600)  # mode-ok: Windows has its own (_PathDir.create_private)
+
     def lstat(self, name: str) -> os.stat_result:
         raise NotImplementedError
 
@@ -98,7 +105,7 @@ def _classify(name: str, parent: int, exc: OSError) -> OSError:
     return LinkError() if linked else exc
 
 
-class _FdDir(Dir):
+class _FdDir(Dir):  # posix-only: open_root makes one only where has_dir_fd() finds O_DIRECTORY, O_NOFOLLOW and dir_fd
     def __init__(self, fd: int) -> None:
         self.fd = fd
 
@@ -230,6 +237,19 @@ class _PathDir(Dir):
         return child
 
     def open(self, name: str, flags: int, mode: int = 0o777) -> int:
+        return self._checked(name, flags, lambda path: os.open(
+            path, flags | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0), mode))
+
+    def create_private(self, name: str) -> int:
+        # The platform itself decides, not pidctl.WINDOWS, which tests set to act out Windows.
+        if sys.platform != "win32":
+            return super().create_private(name)
+        from brindle import private_file
+
+        return self._checked(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, private_file.create)
+
+    def _checked(self, name: str, flags: int, opener) -> int:
+        """``opener(path)`` for ``name`` here, its handle checked to be the file named."""
         path = self._name(name)
         try:
             linked, existed = _is_link(os.lstat(path)), True
@@ -237,7 +257,7 @@ class _PathDir(Dir):
             linked = existed = False
         if linked:
             raise LinkError()
-        fd = os.open(path, flags | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0), mode)
+        fd = opener(path)
         try:
             # The handle itself must be the file named here: a link or a folder
             # swapped in between the check and the open shows up as another path.

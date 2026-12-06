@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, TextIO
 
-from brindle import airgap, config, filelock, private_file
+from brindle import airgap, config, filelock, pidctl, private_file
 
 log = logging.getLogger(__name__)
 
@@ -194,22 +194,60 @@ def _read_json(path: Path) -> dict | None:
 _SAFE_PATH = re.compile(r"[\w ./@+=:,-]+")
 
 
-def _vet(path: str, what: str) -> None:
-    """``path`` must be absolute, plain text the cloud SDKs can't misread (they
-    run the hook through a shell or a command splitter), an existing executable
-    file, and in no world-writable place."""
+_RUNNABLE = (".COM", ".EXE", ".BAT", ".CMD")     # Windows' own, when PATHEXT is unset
+
+
+def _windows_program(path: str, what: str) -> str:
+    """The file Windows runs for ``path``: ``path`` itself, else ``path`` with each
+    PATHEXT extension (how ``...\\Scripts\\brindle`` is ``brindle.exe``), and only a
+    regular file whose extension is a runnable one: Windows' execute bit."""
+    runnable = [e.upper() for e in os.environ.get("PATHEXT", "").split(";") if e.startswith(".")] or _RUNNABLE
+    for p in (path, *(path + e.lower() for e in runnable)):
+        if os.path.isfile(p) and os.path.splitext(p)[1].upper() in runnable:
+            return p
+    if os.path.exists(path):
+        raise CredentialError(f"{what} isn't a program Windows runs (none of {';'.join(runnable)}): {path}")
+    raise CredentialError(f"{what} doesn't exist: {path}")
+
+
+def _vet(path: str, what: str) -> str:
+    """``path`` as the hook's command line has it, once it is absolute, plain
+    text the cloud SDKs can't misread (they run the hook through a shell or a
+    command splitter), an existing executable file, and in no place others
+    may change (world-writable; on Windows, by its ACL). Windows takes
+    ``C:/...``: there it is written with forward slashes, so no backslash
+    need be let onto the line, and as the program file it names, extension
+    and all (see _windows_program)."""
+    if pidctl.WINDOWS:
+        path = path.replace("\\", "/")
     if not os.path.isabs(path):
         raise CredentialError(f"{what} isn't an absolute path: {path!r}")
     if not _SAFE_PATH.fullmatch(path):
         raise CredentialError(f"{what} has characters that can't be put on a credential command line")
+    if pidctl.WINDOWS:
+        path = _windows_program(path, what)
+        if not _SAFE_PATH.fullmatch(path):     # an odd PATHEXT entry
+            raise CredentialError(f"{what} has characters that can't be put on a credential command line")
     real = os.path.realpath(path)
     if not os.path.exists(real):
         raise CredentialError(f"{what} doesn't exist: {path}")
-    if not os.path.isfile(real) or not os.access(real, os.X_OK):
+    if not os.path.isfile(real) or not (pidctl.WINDOWS or os.access(real, os.X_OK)):
         raise CredentialError(f"{what} isn't an executable file: {path}")
     for p in {path, real, os.path.dirname(path), os.path.dirname(real)}:
-        if os.stat(p).st_mode & 0o002:
-            raise CredentialError(f"{what} is in or is world-writable ({p}); refusing to put it in a credential hook")
+        if pidctl.WINDOWS:     # its modes say nothing there (0o777): its ACL does
+            try:
+                others = private_file.other_writers(p)
+            except private_file.NotPrivate as e:
+                raise CredentialError(f"{what}: who may change {p} can't be told ({e}); "
+                                      "refusing to put it in a credential hook") from None
+            if others:
+                raise CredentialError(f"{what} is in or is a place others may change: {p} may be changed "
+                                      f"by {', '.join(map(private_file.account, others))}; refusing to put "
+                                      "it in a credential hook")
+        elif os.stat(p).st_mode & 0o002:
+            raise CredentialError(f"{what} is in or is a place others may change ({p}); "
+                                  "refusing to put it in a credential hook")
+    return path
 
 
 def hook_argv(argv0: str | None = None, python: str | None = None) -> list[str]:
@@ -224,14 +262,12 @@ def hook_argv(argv0: str | None = None, python: str | None = None) -> list[str]:
     # -P: not a brindle/ in the hook's cwd
     own = [python, "-P", "-m", "brindle"] if python else own_invocation()
     if len(own) == 1:
-        _vet(own[0], "brindle's launcher")
-        return own
+        return [_vet(own[0], "brindle's launcher")]
     raw = sys.argv[0] if argv0 is None else argv0
-    if raw and Path(raw).name == "brindle":
-        _vet(raw, "the brindle command")
-        return [raw]
-    _vet(own[0], "the Python interpreter")
-    return own
+    # Windows' console script is brindle.exe (its case as you like); _vet refuses one Windows doesn't run.
+    if raw and (Path(raw).name == "brindle" or (pidctl.WINDOWS and Path(raw).stem.lower() == "brindle")):
+        return [_vet(raw, "the brindle command")]
+    return [_vet(own[0], "the Python interpreter"), *own[1:]]
 
 
 def hook_command(cloud: str, org_id: str, argv0: str | None = None, python: str | None = None) -> str:
@@ -385,11 +421,7 @@ def aws_identity(org_id: str) -> tuple[str, str] | None:
 @contextlib.contextmanager
 def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
     """An exclusive lock on the org's directory, so concurrent hooks mint once."""
-    old = os.umask(0o077)
-    try:
-        fd = os.open(d / LOCK_FILE, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    finally:
-        os.umask(old)
+    fd = private_file.open_no_link(d / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + timeout
         while True:

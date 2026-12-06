@@ -37,10 +37,101 @@ def run_scenario(request, scenario, params=None):
                        for n in inspect.signature(scenario).parameters})
 
 
+def _windows_sh() -> str | None:
+    """A POSIX sh on Windows: one on PATH, else the one Git for Windows ships
+    beside its git (brindle needs Git for Windows there, sh or not on PATH)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    for parent in Path(git).resolve().parents if git else ():
+        for rel in ("bin/sh.exe", "usr/bin/sh.exe"):
+            if (parent / rel).is_file():
+                return str(parent / rel)
+    return None
+
+
+_SH = [_windows_sh()] if _WINDOWS else []
+
+
+def _sh_line(cmd: str):
+    """``cmd`` as ``sh`` runs it: the platform shell is sh, except on Windows
+    (cmd.exe), where the line goes to sh itself with each Windows path in it
+    written with forward slashes, which sh leaves alone and git reads."""
+    if not _WINDOWS:
+        return cmd
+    if not _SH[0]:
+        pytest.skip("no POSIX sh (Git for Windows) for a test's shell line")
+    return [_SH[0], "-c", re.sub(r"\b[A-Za-z]:\\[^\s'\"&|;<>()]*", lambda m: m[0].replace("\\", "/"), cmd)]
+
+
 def sh(cmd: str, cwd: Path) -> str:
     return subprocess.run(
-        cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True
+        _sh_line(cmd), shell=not _WINDOWS, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
+
+
+# A stand-in agent CLI that says it is a Claude Code new enough for brindle on
+# Windows (providers.ClaudeCode._require_exec_hooks), and the script of one.
+_STUB_VERSION = "2.1.999 (Claude Code)"
+_ANSWER_VERSION = f"import sys\nif sys.argv[1:] == ['--version']:\n    print({_STUB_VERSION!r})\n    sys.exit(0)\n"
+
+
+def _windows_program(path: Path, script: str) -> Path:
+    """``path`` with ``.exe``, a program that runs ``script`` (Python) with
+    this interpreter. Windows starts it the way it starts claude.exe: no
+    cmd.exe in between, which a .cmd needs and which would re-read its
+    arguments. It is pip's script launcher, from the pip wheel every Python
+    keeps for ensurepip, with the script after it as distlib's ScriptMaker
+    writes one (the launcher runs this file, a zip with __main__.py, with
+    the Python its #! line names). Without that wheel: a .cmd, which only
+    answers ``--version`` (with no argument of the caller's in its line)."""
+    import ensurepip
+    import io
+    import platform
+    import zipfile
+
+    wheel = next(Path(ensurepip.__file__).parent.glob("_bundled/pip-*.whl"), None)
+    if wheel is None:
+        cmd = path.with_suffix(".cmd")
+        cmd.write_text(f"@echo {_STUB_VERSION}\n")
+        return cmd
+    name = "t64-arm.exe" if platform.machine().lower() in ("arm64", "aarch64") else "t64.exe"
+    with zipfile.ZipFile(wheel) as zf:
+        launcher = zf.read(f"pip/_vendor/distlib/{name}")
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("__main__.py", script)
+    python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    exe = path.with_suffix(".exe")
+    exe.write_bytes(launcher + f"#!{python}\r\n".encode() + archive.getvalue())
+    return exe
+
+
+def _spellings(path) -> tuple[str, str, str]:
+    """The ways git may have written ``path`` in its records: with each
+    backslash doubled (.git/config quotes them), as given, and with forward
+    slashes (gitdir files, and sh lines on Windows). All one on POSIX."""
+    text = os.fspath(path)
+    return text.replace("\\", "\\\\"), text, text.replace("\\", "/")
+
+
+def rewrite_git_paths(files, olds, new) -> None:
+    """In each of git's ``files`` (a config, a ``gitdir``, a worktree's ``.git``
+    file), every spelling of each of ``olds`` made ``new``, spelled alike."""
+    olds = [olds] if isinstance(olds, (str, os.PathLike)) else olds
+    pairs = dict.fromkeys(pair for old in olds for pair in zip(_spellings(old), _spellings(new)))
+    for f in files:
+        text = before = Path(f).read_text(encoding="utf-8")
+        for spelling, replacement in pairs:
+            text = text.replace(spelling, replacement)
+        if text == before:
+            continue
+        # "r+", not "w": Git for Windows marks a worktree's .git file hidden,
+        # and Windows refuses to open a hidden file with "w".
+        with open(f, "r+", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.truncate()
 
 
 def _reap_dead_test_servers() -> None:
@@ -155,6 +246,28 @@ def ambient_brindle_env(monkeypatch):
     settings) are set after the cleanup, not wiped by it."""
     for name in AMBIENT_BRINDLE_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def home_moves_userprofile(monkeypatch):
+    """On Windows, Path.home() reads USERPROFILE, not HOME: a test's
+    ``monkeypatch.setenv("HOME", ...)`` (or delenv) moves USERPROFILE with it,
+    so the fake home is the one the code under test finds."""
+    if not _WINDOWS:
+        return
+    setenv, delenv = monkeypatch.setenv, monkeypatch.delenv
+
+    def setenv_home(name, value, prepend=None):
+        setenv(name, value, prepend)
+        if name == "HOME":
+            setenv("USERPROFILE", value)
+
+    def delenv_home(name, raising=True):
+        delenv(name, raising)
+        if name == "HOME":
+            delenv("USERPROFILE", raising=False)
+
+    monkeypatch.setenv, monkeypatch.delenv = setenv_home, delenv_home
 
 
 @pytest.fixture(autouse=True)
@@ -352,6 +465,27 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = 1
 
 
+def _reap_own_psmux_servers() -> None:
+    """On Windows, stop the psmux server the test that just ended ran its
+    panes on (its ``brindle-test-<pid>-<n>``): psmux runs a server process per
+    session, plus a ``__warm__`` spare, and kill-server ends them and their
+    panes. Left running, a file's tests pile up servers and stand-in panes
+    until it ends. Only a name this process made, and only while ~/.psmux
+    still has files for it (its spare's count), read again just before."""
+    from brindle import tmux
+
+    prefix = f"brindle-test-{os.getpid()}-"
+    while _TEST_SERVER:
+        name = _TEST_SERVER.pop()
+        if not name.startswith(prefix):
+            continue
+        try:
+            if any(server == name for server, _, _ in tmux.DIALECT.server_files()):
+                tmux.reap_server(name)
+        except (OSError, tmux.TmuxError):
+            pass
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item, nextitem):
     """Each test's sessions end with it, so none outlive the test that made
@@ -364,7 +498,7 @@ def pytest_runtest_teardown(item, nextitem):
     yield
     _START_TEST_SERVER.clear()
     if _WINDOWS:
-        _TEST_SERVER.clear()
+        _reap_own_psmux_servers()
         return
     while _TEST_SERVER:
         name = _TEST_SERVER.pop()
@@ -384,17 +518,20 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 @pytest.fixture(autouse=True)
-def no_real_agent_cli(tmp_path, monkeypatch):
+def no_real_agent_cli(tmp_path, monkeypatch, _claude_stub_dir):
     """A test must never start the real claude/codex, in a tmux pane (it would
     outlive the run as an orphan) or as a subprocess: any process launch whose
     argv names one that doesn't resolve under the test's tmp_path raises. A test
-    that needs a live agent pane uses the fake_agent_cli fixture."""
+    that needs a live agent pane uses the fake_agent_cli fixture. The one
+    exception is asking claude_installed's stand-in its version, which brindle
+    does before every launch on Windows."""
     from brindle import providers, tmux
 
     # A test's env must not point at a real binary unless it sets that itself.
     monkeypatch.delenv("BRINDLE_CLAUDE_BIN", raising=False)
     monkeypatch.delenv("BRINDLE_CODEX_BIN", raising=False)
     root = tmp_path.resolve()
+    installed = _claude_stub_dir.resolve()
 
     def executable(argv):
         """The program an argv runs, past env's -u VAR, KEY=VAL and --."""
@@ -411,8 +548,10 @@ def no_real_agent_cli(tmp_path, monkeypatch):
         return argv[i] if i < len(argv) else ""
 
     def refuse(exe, argv):
-        found = shutil.which(exe) or exe
-        if not Path(found).resolve().is_relative_to(root):
+        found = Path(shutil.which(exe) or exe).resolve()
+        if found.parent == installed and exe in argv and argv[argv.index(exe) + 1:] == ["--version"]:
+            return
+        if not found.is_relative_to(root):
             raise AssertionError(
                 f"{os.environ.get('PYTEST_CURRENT_TEST')} would launch the real {exe!r}: {argv[:6]}; "
                 "use the fake_agent_cli fixture")
@@ -474,11 +613,18 @@ def fake_agent_cli(tmp_path, monkeypatch):
     need an agent's pane to be live; the private tmux server's teardown kills
     it. Without the box each launch's after_launch waited out its 30 seconds,
     and tests that spawn twice took a minute. Echo is off so a pasted message
-    doesn't read as a draft left in the box."""
+    doesn't read as a draft left in the box. On Windows it is a program
+    (_windows_program) that also answers ``--version``, as brindle asks there
+    before a launch."""
     stub = tmp_path / "agent-cli-stub"
-    stub.write_text("#!/bin/sh\nstty -echo 2>/dev/null\n"
+    stub.write_text(encoding="utf-8", data="#!/bin/sh\nstty -echo 2>/dev/null\n"
                     "printf '❯ \\n? for shortcuts\\n› \\n  100%% context left\\n'\nexec sleep 600\n")
     stub.chmod(0o755)
+    if _WINDOWS:
+        # Echo needs no turning off there: the stub reads no input, so the console echoes none.
+        stub = _windows_program(stub, _ANSWER_VERSION + (
+            "import threading\nprint('\\u276f \\n? for shortcuts\\n\\u203a \\n  100% context left', flush=True)\n"
+            "threading.Event().wait(600)\n"))
     monkeypatch.setenv("BRINDLE_CLAUDE_BIN", str(stub))
     monkeypatch.setenv("BRINDLE_CODEX_BIN", str(stub))
 
@@ -837,10 +983,14 @@ def cli_sign_in_unknown(monkeypatch):
 @pytest.fixture(scope="session")
 def _claude_stub_dir(tmp_path_factory):
     path = tmp_path_factory.mktemp("installed-clis")
-    # Windows finds a program by its extension.
-    stub = path / ("claude.cmd" if _WINDOWS else "claude")
-    stub.write_text("@exit /b 1\n" if _WINDOWS else "#!/bin/sh\nexit 1\n")
-    stub.chmod(0o755)
+    if _WINDOWS:
+        # A claude.exe found on PATH as brindle finds one, whose version brindle
+        # reads before every launch there (no_real_agent_cli allows only that).
+        _windows_program(path / "claude", _ANSWER_VERSION + "sys.exit(1)\n")
+    else:
+        stub = path / "claude"
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o755)
     # macOS's /usr/bin/git is a shim that looks up the developer tools on
     # every run (about 55ms a call, against 20ms for the git it runs): put
     # that same git here, first on the tests' PATH. Nothing changes elsewhere.
@@ -864,7 +1014,7 @@ def claude_installed(_claude_stub_dir, monkeypatch):
     provider CLIs): the baseline profiles run on it, so a reviewer or a
     profile on claude isn't refused as unusable. A test that wants it missing
     sets PATH itself. The stub is outside tmp_path, so no_real_agent_cli still
-    refuses to launch it."""
+    refuses to launch it, and only lets it be asked its version."""
     monkeypatch.setenv("PATH", f"{_claude_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 

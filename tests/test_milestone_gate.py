@@ -2,7 +2,7 @@
 task serves a goal milestone runs that milestone's check, in full, on the
 exact code that merges, under the base lock; a failure blocks the merge,
 a pass is recorded at the merged commit. Runs the real ``pipeline.merge``
-on real worktrees; the checks are tiny shell scripts that log each run."""
+on real worktrees; the checks are tiny commands that log each run (``ran``), written so cmd.exe runs them too."""
 import json
 import os
 import time
@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 
 from conftest import sh
 from fast_repo import repo, repo_template  # noqa: F401
+from portable import append, py
 from brindle import autopilot, cli, gates, git, pipeline, repos, tasks, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Task
@@ -29,9 +30,12 @@ def session(db, repo, tmp_path, monkeypatch):
     log = tmp_path / "checks.log"   # outside the worktrees, so a run leaves them clean
     bin_dir = tmp_path / "bin"      # a stand-in `pytest`: fast, and logs that it ran
     bin_dir.mkdir()
-    (bin_dir / "pytest").write_text(f"#!/bin/sh\necho pytest >> {log}\n")
-    (bin_dir / "pytest").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    if os.name == "nt":   # what cmd.exe, which runs the check there, finds for `pytest`; it takes no arguments
+        (bin_dir / "pytest.bat").write_text(f'@echo pytest>> "{log}"\n')
+    else:
+        (bin_dir / "pytest").write_text(f"#!/bin/sh\necho pytest >> {log}\n")
+        (bin_dir / "pytest").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     (repo / ".brindle").mkdir(exist_ok=True)
     (repo / ".brindle" / "config.json").write_text(json.dumps(
         {"checks": [], "review": False, "auto_merge_default_branch": True}))
@@ -91,13 +95,21 @@ def runs(log: Path) -> int:
     return len(log.read_text().splitlines()) if log.exists() else 0
 
 
+def ran(log: Path, *paths: str, make: str | None = None) -> str:
+    """A check, as cmd.exe and /bin/sh both run it, that logs its run to
+    ``log``, writes ``make`` if given, and passes only if all of ``paths`` exist."""
+    made = f"open('{make}','w').write('x'); " if make else ""
+    return py(f"import os,sys; open(r'{log}','a').write('ran' + chr(10)); {made}"
+              f"sys.exit(not all(os.path.exists(p) for p in {list(paths)!r}))")
+
+
 def milestone(db, title):
     return next(m for m in db.milestones("boss") if m.title == title)
 
 
 def test_failing_milestone_check_blocks_the_merge(db, repo, session):
     goal, part, log = session
-    goal(("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    goal(("Greeting file exists", ran(log, "greeting.txt")))
     ws = part("feat-a", {"app.py": "print('a')\n"}, "Greeting file exists")
 
     text = pipeline.merge(db, db.get_agent("boss"), ws)
@@ -111,7 +123,7 @@ def test_failing_milestone_check_blocks_the_merge(db, repo, session):
 @pytest.mark.variant("a gated pass must be recorded at the merged sha, or the milestone re-runs after merge")
 def test_passing_milestone_check_merges_and_records_the_merged_sha(db, repo, session):
     goal, part, log = session
-    goal(("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    goal(("Greeting file exists", ran(log, "greeting.txt")))
     ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
 
     text = pipeline.merge(db, db.get_agent("boss"), ws)
@@ -126,7 +138,7 @@ def test_passing_milestone_check_merges_and_records_the_merged_sha(db, repo, ses
 
 def test_untracked_file_the_check_would_see_blocks_the_merge(db, repo, session):
     goal, part, log = session
-    goal(("Fixture present", f"echo ran >> {log}; test -f fixture.txt"))
+    goal(("Fixture present", ran(log, "fixture.txt")))
     ws = part("feat-a", {"app.py": "print('a')\n"}, "Fixture present")
     (Path(ws.path) / "fixture.txt").write_text("left lying here, never committed\n")
 
@@ -141,7 +153,7 @@ def test_rejection_recorded_while_the_milestone_check_runs_blocks_the_merge(db, 
     (repo / ".brindle" / "config.json").write_text(json.dumps(
         {"checks": [], "review": True, "auto_merge_default_branch": True}))
     sh("git commit -qam review", repo)
-    cmd = f"echo ran >> {log}; test -f greeting.txt"
+    cmd = ran(log, "greeting.txt")
     goal(("Greeting file exists", cmd))
     ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
     db.add_review(ws.id, gates.head(ws), "rev0", True, "lgtm")
@@ -174,7 +186,7 @@ def test_milestone_check_runs_in_full_on_a_branch_that_changes_nothing_it_covers
 @pytest.mark.variant("an integration milestone gated on one branch loops the worker")
 def test_integration_milestone_runs_only_when_its_last_part_merges(db, repo, session):
     goal, part, log = session
-    goal(("Both halves land", f"echo ran >> {log}; test -f a.txt && test -f b.txt"))
+    goal(("Both halves land", ran(log, "a.txt", "b.txt")))
     a = part("feat-a", {"a.txt": "a\n"}, "Both halves land")
     b = part("feat-b", {"b.txt": "b\n"}, "Both halves land")
 
@@ -195,7 +207,7 @@ def test_integration_milestone_across_repos_is_checked_when_its_last_part_merges
     # attached repo. The last part to merge triggers the check, wherever it is.
     goal, part, log = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
-    goal(("Both halves land", f"echo ran >> {log}; test -f a.txt"))
+    goal(("Both halves land", ran(log, "a.txt")))
     a = part("feat-a", {"a.txt": "a\n"}, "Both halves land")
     b = part("feat-b", {"b.txt": "b\n"}, "Both halves land", in_repo=web, base=branch)
     first, second = (b, a) if last == "here" else (a, b)
@@ -215,7 +227,7 @@ def test_integration_parts_merging_together_in_two_repos_still_start_the_check(
     # this one is in its gates, so this one looked while the other was pending.
     goal, part, log = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
-    goal(("Both halves land", f"echo ran >> {log}; test -f a.txt"))
+    goal(("Both halves land", ran(log, "a.txt")))
     a = part("feat-a", {"a.txt": "a\n"}, "Both halves land")
     part("feat-b", {"b.txt": "b\n"}, "Both halves land", in_repo=web, base=branch)
     real = tasks.on_merged
@@ -235,7 +247,7 @@ def test_completing_check_queued_behind_a_running_check_starts_when_it_finishes(
         db, repo, session, detached, tmp_path, monkeypatch):
     goal, part, log = session
     web, branch = attach_web(db, tmp_path, monkeypatch)
-    goal(("Web lands", f"echo ran >> {log}"), ("Other", f"echo other >> {log}"))
+    goal(("Web lands", append(log, "ran")), ("Other", append(log, "other")))
     b = part("feat-b", {"b.txt": "b\n"}, "Web lands", in_repo=web, base=branch)
     autopilot.set_checking(db, "boss", True)   # the supervisor's check of milestone 2 is under way
 
@@ -294,7 +306,7 @@ def test_a_check_that_outlived_its_claim_leaves_the_newer_one_its_session(db, re
 
 def test_milestone_check_that_leaves_the_file_it_relies_on_blocks_the_merge(db, repo, session):
     goal, part, log = session
-    goal(("Made file", f"echo ran >> {log}; echo x > made.txt; test -f made.txt"))
+    goal(("Made file", ran(log, "made.txt", make="made.txt")))
     ws = part("feat-a", {"app.py": "print('a')\n"}, "Made file")
 
     assert pipeline.merge(db, db.get_agent("boss"), ws).startswith("Not merged")
@@ -309,7 +321,7 @@ def test_attached_milestone_with_a_matching_sha_is_revalidated_not_taken_as_curr
     monkeypatch.setattr(autopilot, "workspace_config", lambda *a, **k: RepoConfig(recheck="merge"))
     goal, part, log = session
     attach_web(db, tmp_path, monkeypatch)
-    goal(("Web part", "true", "web"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    goal(("Web part", "true", "web"), ("Greeting file exists", ran(log, "greeting.txt")))
     web_part = milestone(db, "Web part")
     real = db.record_check
 
@@ -333,7 +345,7 @@ def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechec
     # goal, so check_milestone's own run (which reuses 2's pass) settles it.
     monkeypatch.setattr(autopilot, "workspace_config", lambda *a, **k: RepoConfig(recheck="merge"))
     goal, part, log = session
-    goal(("First", f"echo first >> {log}"), ("Greeting file exists", f"echo ran >> {log}; test -f greeting.txt"))
+    goal(("First", append(log, "first")),("Greeting file exists", ran(log, "greeting.txt")))
     db.record_check(milestone(db, "First").id, True, "ok", git.out(["rev-parse", "HEAD"], repo))
     ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
 
@@ -347,7 +359,7 @@ def test_final_milestone_after_one_passed_at_an_older_commit_has_its_goal_rechec
 def test_slow_milestone_check_runs_before_the_lock_and_again_only_if_the_base_moved(
         db, repo, session, monkeypatch, base_moves, expected_runs):
     goal, part, log = session
-    cmd = f"echo ran >> {log}; test -f greeting.txt"
+    cmd = ran(log, "greeting.txt")
     goal(("Greeting file exists", cmd))
     ws = part("feat-a", {"greeting.txt": "hi\n"}, "Greeting file exists")
     db.set_check_duration(str(repo), cmd, 120.0)   # its last run took two minutes

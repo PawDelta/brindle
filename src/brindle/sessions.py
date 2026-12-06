@@ -211,7 +211,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         old_ms = db.milestones(old_root_id)
         pilot.set_goal(db, new.id, ap.goal,
                        [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
-                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)])
+                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True)
         for prev, m in zip(old_ms, db.milestones(new.id)):
             if prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
@@ -250,8 +250,8 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         # A queued task for the session's own repo is cut from the new
         # supervisor's checkout; one for an attached repo keeps its own.
         c.execute("UPDATE tasks SET caller_id=?, caller_ws_id=? WHERE caller_id=? "
-                  "AND state IN ('pending', 'started') AND repo_root=?",
-                  (new.id, dest.id, old_root_id, dest.repo_root))
+                  f"AND state IN ('pending', 'started') AND {paths.sql_same('repo_root')}",
+                  (new.id, dest.id, old_root_id, paths.sql_arg(dest.repo_root)))
         c.execute("UPDATE tasks SET caller_id=? WHERE caller_id=? AND state IN ('pending', 'started')",
                   (new.id, old_root_id))
         # The attached repos (brindle.repos) move across with the session.

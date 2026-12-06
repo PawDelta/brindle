@@ -197,6 +197,15 @@ def test_files_are_private(brindle_home):
     ex.emit(ev())
     ex.flush()
     for p in (ex.store.state_path, ex.store.spool_path):
+        if sys.platform == "win32":     # no modes there: its ACL names this user alone
+            from brindle import private_file
+
+            fd = os.open(p, os.O_RDONLY)
+            try:
+                private_file.check_file(fd)
+            finally:
+                os.close(fd)
+            continue
         assert stat.S_IMODE(os.stat(p).st_mode) == 0o600, p.name
 
 

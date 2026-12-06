@@ -49,7 +49,8 @@ def asks(tmp_path, monkeypatch):
     seen = tmp_path / "asked"
     asker = _script(tmp_path / "asker", f'echo "$*" >> "{seen}"')
     home_config = tmp_path / "gitconfig"
-    home_config.write_text(f'[credential]\n\thelper = !{asker}\n[core]\n\taskPass = {asker}\n'
+    # Forward slashes: git reads a backslash in a config value as an escape (Windows paths).
+    home_config.write_text(f'[credential]\n\thelper = !{asker.as_posix()}\n[core]\n\taskPass = {asker.as_posix()}\n'
                            f'[user]\n\tname = n\n\temail = a@b.c\n')
     for name, value in (("GIT_CONFIG_GLOBAL", str(home_config)), ("GIT_CONFIG_NOSYSTEM", "1"),
                         ("GIT_ASKPASS", str(asker)), ("SSH_ASKPASS", str(asker)),
@@ -75,7 +76,7 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     # As `gh auth setup-git` writes it: a helper for that host only.
-    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker}\n')
+    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker.as_posix()}\n')
     last_fetched = sh("git rev-parse origin/main", repo)
     config.set_local(str(repo), "delete_pushed_branches", True)
     sh(f"git remote set-url origin {url}/private", repo)
@@ -102,20 +103,25 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     ssh_log = tmp_path / "ssh-log"
     fakes = tmp_path / "fakes"
     fakes.mkdir()
-    fake_body = (f'( : < /dev/tty ) 2>/dev/null && echo HAS-A-TERMINAL >> "{ssh_log}"\n'
-                 f'echo "$@" >> "{ssh_log}"\nfor last; do :; done\neval "$last"')
-    fake_ssh, wrapper, plink = (_script(fakes / name, fake_body) for name in ("ssh", "wrapper", "plink"))
+    windows = sys.platform == "win32"
+    # git runs an ssh command through sh, Git for Windows' too: paths in it go with forward slashes.
+    # A Windows folder can't follow the host in an ssh:// URL, so there the fake serves the one origin.
+    serve = f'git-upload-pack "{public.as_posix()}"' if windows else 'eval "$last"'
+    fake_body = (f'( : < /dev/tty ) 2>/dev/null && echo HAS-A-TERMINAL >> "{ssh_log.as_posix()}"\n'
+                 f'echo "$@" >> "{ssh_log.as_posix()}"\nfor last; do :; done\n{serve}')
+    fake_ssh, wrapper, plink = (_script(fakes / name, fake_body).as_posix() for name in ("ssh", "wrapper", "plink"))
     alias = fakes / "alias"
     alias.symlink_to(fake_ssh)
-    ssh_url = f"ssh://example.invalid{public}"
+    alias = alias.as_posix()
+    ssh_url = f"ssh://example.invalid/{public.name}" if windows else f"ssh://example.invalid{public}"
     for origin, ssh_command, bare_ssh, expected in (
             (f"{url}/public", None, None, None),
             (ssh_url, f"{fake_ssh} -o BatchMode=no", None, "-o BatchMode=yes -o BatchMode=no"),
             (ssh_url, f"{alias} -F /dev/null -o BatchMode=no", None, "-o BatchMode=yes -F /dev/null -o BatchMode=no"),
             (ssh_url, f"/usr/bin/env PROBE=1 {fake_ssh} -F /dev/null", None, "-o BatchMode=yes -F /dev/null"),
             (ssh_url, f"{wrapper} --flag", None, "--flag -o BatchMode=yes"),
-            (ssh_url, str(plink), None, ""),
-            (ssh_url, None, str(fake_ssh), "-o BatchMode=yes")):
+            (ssh_url, plink, None, ""),
+            (ssh_url, None, fake_ssh, "-o BatchMode=yes")):
         sh(f"git remote set-url origin {origin}", repo)
         new = sh(f"git commit -q --allow-empty -m next && git push -q {public} HEAD:refs/heads/main"
                  " && git rev-parse HEAD", repo)
@@ -134,6 +140,8 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
         elif expected == "":    # takes no -o
             assert "BatchMode" not in ssh_log.read_text()
     server.shutdown()
+    if windows:
+        return      # Windows has no pty to start brindle from, nor a /dev/tty for ssh to ask at
 
     # Started from a terminal, whatever ssh runs has none to ask at (under any name, BatchMode or not).
     inner = tmp_path / "from_a_terminal.py"
@@ -205,6 +213,9 @@ def gh_with_private_origin(tmp_path, asks, monkeypatch):
 ])
 def test_background_fetch_uses_signed_in_gh_for_github(tmp_path, asks, gh_with_private_origin, monkeypatch, hosts,
                                                      signs_in, real_sandbox, moved_before_git_starts):
+    if signs_in and sys.platform == "win32":
+        pytest.skip("a background fetch signs in through gh only inside Apple's sandbox-exec "
+                    "(git._background_gh_helper), which Windows doesn't have")
     origin = gh_with_private_origin
     repo = origin.repo
     origin.hosts.write_text(hosts)
@@ -281,8 +292,13 @@ def test_agent_panes_sign_in_to_github_through_gh_without_the_keychain_helper(db
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     signed_in = tmp_path / "signed-in"
-    _script(bin_dir / "gh", f'case "$1 $2" in\n"config get") [ -f "{signed_in}" ] && echo me ;;\n'
-                            '"auth git-credential") [ "$3" = get ] && printf "username=me\\npassword=from-gh\\n" ;;\nesac')
+    if sys.platform == "win32":     # found by its extension, and run by Python and by git's sh alike
+        (bin_dir / "gh.cmd").write_text(
+            f'@echo off\r\nif "%1 %2"=="config get" (if exist "{signed_in}" echo me)\r\n'
+            'if "%1 %2 %3"=="auth git-credential get" (echo username=me& echo password=from-gh)\r\n')
+    else:
+        _script(bin_dir / "gh", f'case "$1 $2" in\n"config get") [ -f "{signed_in}" ] && echo me ;;\n'
+                                '"auth git-credential") [ "$3" = get ] && printf "username=me\\npassword=from-gh\\n" ;;\nesac')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(agents, "_KEYCHAIN_HELPER_PLATFORM", True)
     monkeypatch.setattr(git, "gh_credential_helper", _real_gh_lookup)
@@ -334,17 +350,20 @@ def test_branch_exists_is_cached(tmp_path, monkeypatch):
     listings: list[int] = []
     snapshot_taken, mutation_done = threading.Event(), threading.Event()
 
+    git_argv = ["git", *git.long_paths_config()]     # git -c core.longpaths=true ... on Windows
+
     def fake_read(argv, **kw):
-        assert argv[:2] == ["git", "for-each-ref"]
+        assert argv[:len(git_argv) + 1] == [*git_argv, "for-each-ref"]
         listings.append(1)
         seen = sorted(names)    # the snapshot, taken before any mutation
         if len(listings) == 1:
             snapshot_taken.set()
             assert mutation_done.wait(5)
-        return subprocess.CompletedProcess(argv, 0, "".join(f"refs/heads/{n}\n" for n in seen), "")
+        listing = "".join(f"refs/heads/{n}\n" for n in seen)
+        return subprocess.CompletedProcess(argv, 0, listing if kw.get("text", True) else listing.encode(), "")
 
     def fake_action(argv, **kw):
-        assert argv == ["git", "branch", "feat"]
+        assert argv == [*git_argv, "branch", "feat"]
         names.add("feat")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -375,6 +394,9 @@ def test_git_output_keeps_its_carriage_returns_on_windows(tmp_path, monkeypatch)
     assert git.run(["cat-file", "-p", stored.stdout.decode().strip()], tmp_path).stdout == "one\r\ntwo\r\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Apple's Command Line Developer Tools are macOS's: spawn.ensure_git checks for them only "
+                           "on darwin, and the fake xcode-select is a shell script Windows can't start")
 def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 

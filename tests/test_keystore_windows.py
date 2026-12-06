@@ -38,8 +38,13 @@ class _FakeAcls:
         monkeypatch.setattr(os, "mkdir", mkdir)
         monkeypatch.setattr(pidctl, "WINDOWS", True)
         for name, fake in (("_windows_create", self.create), ("_windows_make_dir", self.make_dir),
-                           ("_windows_acl", self.read), ("_windows_protect", self.protect)):
+                           ("_windows_acl", self.read), ("_windows_protect", self.protect),
+                           ("_windows_open_no_link", self.open_no_link)):
             monkeypatch.setattr(private_file, name, fake, raising=False)
+
+    @staticmethod
+    def open_no_link(path, flags):     # posix-only: the fake stands in for Windows on other hosts; a file it makes has no ACL of its own
+        return os.open(path, flags | os.O_NOFOLLOW, 0o666)
 
     def _key(self, target):
         return (os.fstat(target) if isinstance(target, int) else os.lstat(target)).st_ino
@@ -49,7 +54,7 @@ class _FakeAcls:
         if own:
             self.owners.pop(self._key(target), None)
 
-    def create(self, path):
+    def create(self, path):     # posix-only: the acls fixture makes a _FakeAcls only off Windows
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         os.fchmod(fd, 0o666)
         self.protect(fd, own=True)

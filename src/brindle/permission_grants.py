@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
 from brindle import permissions, spawn
+from brindle import paths as pathkeys
 from brindle.permissions import (
     LEVELS,
     PUSH_ARROW,
@@ -81,13 +82,14 @@ def ask_keys(req: Request) -> list[str]:
 def ask_key(req: Request) -> str:
     """What a saved action's pattern is matched against: a push's "source →
     destination @ remote" (the first, when a command pushes several), a
-    file's path relative to the worktree, the command, the URL or the tool name."""
+    file's path relative to the worktree, the command, the URL or the tool name.
+    A path has forward slashes on Windows too, as saved patterns (``src/**``) are written."""
     kind = grant_kind(req)
     if kind == "push":
         return permissions.push_calls(req.command or "")[0].key()
     if req.kind in permissions.PATH_KINDS:
         pattern = permissions.learnable_pattern(req)
-        return pattern[1] if pattern else (req.path or "")
+        return pathkeys.slashed(pattern[1] if pattern else (req.path or ""))
     if req.kind == "bash":
         return " ".join((req.command or "").split())
     if req.kind == "fetch":
@@ -293,14 +295,15 @@ def scratchpads(req: Request) -> list[str]:
 
 
 def _runs_in(cwd: str, roots: list[str]) -> bool:
-    real = os.path.realpath(cwd)
+    real = permissions._realpath(cwd)
     return any(real == os.path.realpath(r) or permissions._inside(real, r) for r in roots)
 
 
 def _holds_root(path: str, roots: list[str]) -> bool:
-    """``path`` is one of ``roots`` or a folder holding one, as written or resolved."""
-    return any(f(r) == f(path) or f(r).startswith(f(path).rstrip(os.sep) + os.sep)
-               for f in (os.path.normpath, os.path.realpath) for r in roots)
+    """``path`` is one of ``roots`` or a folder holding one, as written or
+    resolved; on Windows in any of a folder's spellings (paths.match_key)."""
+    return any(pathkeys.match_key(f(r)) == pathkeys.match_key(f(path)) or pathkeys.below(f(r), f(path)) is not None
+               for f in (os.path.normpath, permissions._realpath) for r in roots)
 
 
 def _changeable(path: str, roots: list[str]) -> bool:
@@ -310,12 +313,14 @@ def _changeable(path: str, roots: list[str]) -> bool:
     if _holds_root(path, roots):
         return False
     protected = {d.casefold() for d in permissions.AGY_PROTECTED_DIRS}
-    for f in (os.path.normpath, os.path.realpath):
-        p, rs = f(path), [f(r) for r in roots]
-        inside = [r for r in rs if p.startswith(r + os.sep)]
+    for f in (os.path.normpath, permissions._realpath):
+        p = f(path)
+        inside = [rel for r in roots if (rel := pathkeys.below(p, f(r))) is not None]
         if not inside:
             return False
-        if protected & {part.casefold() for part in os.path.relpath(p, max(inside, key=len)).split(os.sep)}:
+        # The root it is in is the innermost: the one it lies fewest folders below.
+        parts = min((re.split(r"[\\/]" if pathkeys.windows() else "/", rel) for rel in inside), key=len)
+        if protected & {part.casefold() for part in parts}:
             return False
     return True
 
@@ -665,6 +670,10 @@ def scope_matches(kind: str, pattern: str, key: str, loose: bool = False, req: R
             head = pattern[:-2].split()
             return key.split()[:len(head)] == head
         return pattern == key or fnmatch.fnmatchcase(key, pattern)
+    if kind in permissions.PATH_KINDS and pathkeys.windows():
+        # Each spelling of one file meets the pattern alike (paths.match_key): SRC\Auth\x.ts
+        # is src/auth/x.ts, so a saved deny of src/auth/** holds for it.
+        key, pattern = pathkeys.match_key(key), pathkeys.match_key(pattern, pattern=True)
     return key == pattern or fnmatch.fnmatchcase(key, pattern)
 
 

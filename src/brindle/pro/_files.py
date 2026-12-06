@@ -32,7 +32,7 @@ def private_dir(create: bool = True) -> Path | None:
 def read_private(path: Path, limit: int) -> bytes | None:
     """The file's bytes (at most ``limit``), or None if it doesn't exist."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = private_file.open_no_link(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     except OSError as e:
@@ -48,24 +48,20 @@ def read_private(path: Path, limit: int) -> bytes | None:
 def write_private(path: Path, data: bytes) -> None:
     """Atomically replace ``path`` with ``data``, created 0600."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    old = os.umask(0o077)
     try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = private_file.create(tmp)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
         try:
             os.unlink(tmp)
         except FileNotFoundError:
             pass
-        fd = private_file.create(tmp)
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
-    finally:
-        os.umask(old)
+        raise

@@ -388,11 +388,11 @@ def _disk_cache_path(create: bool = True):
 def _disk_cache_lock():
     """The cross-process lock that orders cache writes against
     invalidations; yields the private directory."""
-    from brindle import filelock
+    from brindle import filelock, private_file
     from brindle.pro._files import private_dir
 
     d = private_dir()
-    fd = os.open(d / f"{DISK_CACHE_FILE}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = private_file.open_no_link(d / f"{DISK_CACHE_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         filelock.acquire(fd)
         yield d

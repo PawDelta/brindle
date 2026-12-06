@@ -241,15 +241,21 @@ def test_a_folder_is_trusted_on_windows_where_no_directory_opens(tmp_path, claud
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
 
 
-@pytest.mark.variant("failed trust write preserves config")
-def test_trust_cleans_up_its_temp_file_when_the_write_fails(tmp_path, claude_config, monkeypatch):
+@pytest.mark.parametrize("target, name", [
+    pytest.param(os, "replace", id="write",
+                 marks=pytest.mark.variant("failed trust write preserves config")),
+    # Claude Code's lock directory is made, then can't be held: it must not stay for Claude Code to wait out.
+    pytest.param(providers._ClaudeLock, "__init__", id="lock",
+                 marks=pytest.mark.variant("failed hold on Claude Code's lock leaves no lock directory")),
+])
+def test_trust_cleans_up_what_it_made_when_it_fails(tmp_path, claude_config, monkeypatch, target, name):
     config = claude_config / ".claude.json"
     before = config.read_text()
 
-    def fail(src, dst):
+    def fail(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(target, name, fail)
     assert trust_folder(str(tmp_path)) is False
     assert config.read_text() == before
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
@@ -299,7 +305,9 @@ def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, sl
     assert ["_cull", "--repo", ws.repo_root] in [argv[4:] for argv in detached]
     # Each subprocess start waits on costs wall time: about 30 now, 83 before.
     assert len(calls) <= 40, calls
-    assert len([c for c in calls if "window-style" in " ".join(c)]) == 1   # one batched tmux call
+    styled = [c for c in calls if "window-style" in " ".join(c)]
+    # One batched tmux call; psmux takes a chain a command at a time and is sent no window styles.
+    assert len(styled) == (0 if isinstance(tmux.DIALECT, tmux.Psmux) else 1)
     assert not any("ls-remote" in c for c in calls)     # no network probe for the default branch
 
 
@@ -1037,7 +1045,8 @@ def test_new_pane_publication_and_early_delivery_schedule_once(db, health, monke
     a = db.get_agent(a.id)
     lh.prepare(db, a, "resumed-account", argv_task=True)
     monkeypatch.setenv("BRINDLE_AGENT_ID", a.id)
-    monkeypatch.setenv("TMUX_PANE", "%new")
+    # The pane this process runs in: TMUX_PANE alone on tmux, psmux also asks its session.
+    monkeypatch.setattr(tmux.DIALECT, "own_pane", lambda: "%new")
     monkeypatch.setattr(tmux, "current_server", lambda: "new-server")
     seen = []
     monkeypatch.setattr(lh, "capture", lambda a: seen.append((a.tmux_window, a.tmux_server)) or "new baseline")
