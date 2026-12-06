@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import subprocess
+import sys
 import time
 import types
 from pathlib import Path
@@ -15,8 +16,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from brindle import (agents, config, cull, disk, doctor, git, history, paths, pipeline, pool, procs, sessions,
-                     spawn, tasks, tmux,
+from brindle import (agents, config, cull, disk, doctor, git, history, paths, pidctl, pipeline, pool, private_file,
+                     procs, sessions, spawn, tasks, tmux,
                      workspaces)
 from brindle.cli import app
 from brindle.daemon import routes_actions
@@ -26,6 +27,7 @@ from conftest import sh
 from git_snapshots import fast_host_tools, repo, restore_or_build, workspaces_once  # noqa: F401  (fixtures)
 
 DAY = 86400
+OK = "exit 0"   # a setup or teardown command that succeeds, in sh and in cmd.exe (where `true` isn't a program)
 
 
 @pytest.mark.parametrize("metadata", [None, {"repo_root": None}, {"branch": []},
@@ -401,7 +403,7 @@ def test_removal_across_volumes(db, repo, monkeypatch, why, force, dirty):
         error = errno.EXDEV if why == "mount" else errno.ENOSYS
         monkeypatch.setattr(trash, "ctypes", types.SimpleNamespace(
             CDLL=lambda *a, **k: libc, c_char_p=None, c_int=None, c_uint=None, get_errno=lambda: error))
-        if why == "no-syscall":
+        if why == "no-syscall" or sys.platform == "win32":     # Windows has no libc rename to refuse: Linux's, faked
             monkeypatch.setattr(trash, "sys", types.SimpleNamespace(platform="linux"))
     if dirty and not force:
         with pytest.raises(git.GitError):
@@ -532,8 +534,8 @@ def test_automatic_cleanup_keeps_a_worktree_something_else_is_live_in(db, shippe
                         if name == "someone-else" and other == "pane" else [])
     held = None
     if other == "process":   # a dev server started by hand, outside any pane
-        held = subprocess.Popen(["/bin/sh", "-c", "read line"], cwd=ws.path, stdin=subprocess.PIPE,
-                                start_new_session=True)
+        waiting = [sys.executable, "-c", "input()"] if sys.platform == "win32" else ["/bin/sh", "-c", "read line"]
+        held = subprocess.Popen(waiting, cwd=ws.path, stdin=subprocess.PIPE, start_new_session=True)
         process_scan[held.pid] = os.path.realpath(ws.path)
     try:
         if cleanup == "post-merge":
@@ -556,7 +558,7 @@ def test_a_process_that_enters_the_worktree_during_teardown_keeps_it(db, shipped
     keeps it, with its record."""
     ws = shipped
     configured = workspaces.config_for
-    monkeypatch.setattr(workspaces, "config_for", lambda *a: dataclasses.replace(configured(*a), teardown=["true"]))
+    monkeypatch.setattr(workspaces, "config_for", lambda *a: dataclasses.replace(configured(*a), teardown=[OK]))
     teardown = workspaces.run_commands
 
     def started_meanwhile(*args, **kwargs):
@@ -582,7 +584,7 @@ def test_scratch_prune_and_pool_sweep_keep_a_folder_a_process_is_in(db, repo, mo
         monkeypatch.setattr(tmux, "kill_session", lambda name: None)
     else:
         (repo / ".brindle").mkdir(exist_ok=True)
-        (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": ["true"]}))
+        (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": [OK]}))
         pool.fill(db, str(repo))
         [entry] = db.pool_entries(str(repo), ready_only=False)
         db.delete_pool_entry(entry.path)
@@ -753,7 +755,7 @@ def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_loo
     into an orphan folder before its turn comes keeps it (read afresh right
     before it goes), while the other orphan goes."""
     (repo / ".brindle").mkdir(exist_ok=True)
-    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": ["true"], "pool_size": 2}))
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": [OK], "pool_size": 2}))
     pool.fill(db, str(repo))
     orphans = [Path(e.path) for e in db.pool_entries(str(repo), ready_only=False)]
     assert len(orphans) == 2
@@ -833,6 +835,9 @@ def test_a_command_in_the_workspaces_own_pane_keeps_its_worktree(db, repo, shipp
     read = spawn.read
     monkeypatch.setattr(procs, "PROC", Path(repo, "no-proc"))
     monkeypatch.setattr(spawn, "read", ps)
+    if pidctl.WINDOWS:   # processes are listed by PowerShell there, with no environment: the same rows, as that list
+        monkeypatch.setattr(procs, "windows_table", lambda: {
+            pid: procs.Proc(pid, ppid, cmd, cmd) for pid, ppid, cmd in rows})
     monkeypatch.setattr(procs, "cwds", lambda *_: {pid: wt for pid, _ppid, _cmd in rows}
                         | {os.getpid(): os.getcwd()})
     real_panes, real_sessions = tmux.session_panes, tmux.list_sessions
@@ -941,6 +946,8 @@ IDS = f"Uid {UID} {UID} {UID} {UID}, Gid {GID} {GID} {GID} {GID}"
 STARTED = f"started {123456 / TICKS:.2f}s after boot, argv[0] Runner.Listener"
 
 
+@pytest.mark.skipif(pidctl.WINDOWS, reason="scans /proc and lsof's answers (Linux's and macOS's): Windows lists its "
+                    "processes from the system, with no ids to compare (the test_on_windows_ tests cover that scan)")
 @pytest.mark.parametrize("scan, refused, kept, logged", [
     ("proc-unreadable", None, True, "nor can its ids (PermissionError), so it counts as in use: pid 200, "
      "Name ?, State ?, PPid ? (?)"),
@@ -1133,12 +1140,21 @@ def test_archive_cap_trims_oldest_records_with_their_transcripts(brindle_home):
     kept = (archive / "proj.jsonl").read_text().splitlines()
     assert kept == lines[2:] and disk.size_of(archive) <= cap
     assert [d.name for d in sorted((archive / "transcripts").iterdir())] == ["a2", "a3"]
-    assert (archive / "proj.jsonl").stat().st_mode & 0o777 == 0o600
+    if pidctl.WINDOWS:      # no mode bits to read there: the ACL names this user alone
+        fd = os.open(archive / "proj.jsonl", os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert (archive / "proj.jsonl").stat().st_mode & 0o777 == 0o600
 
 
 def test_setup_waits_for_disk_unless_overridden(db, repo, monkeypatch):
     (repo / ".brindle").mkdir()
-    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": ["touch built"]}))
+    # Setup runs in cmd.exe on Windows, which has no `touch`.
+    make = "type nul > built" if pidctl.WINDOWS else "touch built"
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"setup": [make]}))
     sh("git add -A && git commit -qm setup", repo)
     monkeypatch.setattr(disk, "free_bytes", lambda path: 3 * disk.GB)
 
