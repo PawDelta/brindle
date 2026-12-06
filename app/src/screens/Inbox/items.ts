@@ -27,7 +27,8 @@ export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_of
 
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
-  review_requested: "Ready for your approval",
+  review_requested: "Needs your approval",
+  plan_paused: "Building paused",
   shared_with_you: "Shared with you",
   access_requested: "Access requested",
   changes_requested: "Changes requested",
@@ -80,6 +81,7 @@ export const KIND_SHORT: Record<string, string> = {
   review_requested: "needs your approval",
   changes_requested: "changes requested",
   signed_off: "ready to build",
+  plan_paused: "building paused",
   waiting: "waiting",
   permission: "permission",
   question: "question",
@@ -102,9 +104,10 @@ export const KIND_SHORT: Record<string, string> = {
   handover: "handover",
 };
 
-/* An item whose card opens a visual in its reader. A waiting plan opens the same way: its
-   reader (PlanReader) has Approve and Request changes, so the Inbox offers no bare decision. */
-export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || (item.kind === "plan" && !!item.visual_id);
+/* An item whose card opens a visual in its reader. A waiting plan opens the same way, and so does
+   a plan whose build is paused by a new draft (plans.paused_inbox_items): its reader (PlanReader)
+   has the steps (Ask for approval, Approve, Build, Discard draft), so no card builds on its own. */
+export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || ((item.kind === "plan" || item.kind === "plan_paused") && !!item.visual_id);
 
 /* What is being asked, in a line the person can decide on. */
 export function describeItem(item: InboxItemDTO): string {
@@ -121,6 +124,9 @@ export function describeItem(item: InboxItemDTO): string {
     }
     case "question":
       return "Has a question for you";
+    /* plans.paused_inbox_items: its reason says which draft holds which version. */
+    case "plan_paused":
+      return item.reason || kindLabel(item);
     case "review_requested":
     case "signed_off":
       return kindLabel(item);
@@ -240,7 +246,7 @@ export const itemKey = (item: InboxItemDTO) => {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
-  if (item.request_id && (isPlan(item) || item.kind === "plan_offer")) {
+  if (item.request_id && (isPlan(item) || item.kind === "plan_offer" || item.kind === "plan_paused")) {
     id = JSON.stringify([id, item.request_id]);
   }
   return `${item.kind}:${id}:${item.workspace_id ?? ""}`;
@@ -254,7 +260,7 @@ export const prDecision = (item: InboxItemDTO) =>
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer"] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused"] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },

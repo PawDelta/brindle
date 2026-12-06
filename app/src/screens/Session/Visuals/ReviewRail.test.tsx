@@ -6,19 +6,21 @@ import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { LibraryDesign } from "./LibraryDesign";
 import type { Work } from "./WorkPanel";
+import { atPhase } from "../../../test/planSteps";
 
 afterEach(cleanup);
 const visual: VisualDTO = { id: "plan", kind: "plan", session: "boss", by: "supervisor", title: "Delivery", rev: 1, created_at: 1, unread: false, kept: false };
 function read(extra: Partial<Plan> = {}, reviewer = false, hold?: Promise<void>, work?: Work) {
-  const plan: Plan = { ...visual, state: "open", markdown: "# Delivery", lede: "", queued: 0, sections: [{ id: "context", title: "Context", markdown: "Notes" }], decisions: [], split: [], threads: [], ...extra };
+  // The latest version is out for approval (frozen: the live version in sign-off).
+  const plan: Plan = atPhase({ ...visual, state: "open", markdown: "# Delivery", lede: "", queued: 0, sections: [{ id: "context", title: "Context", markdown: "Notes" }], decisions: [], split: [], threads: [], ...extra }, "asking");
   const daemon = new FakeDaemon();
   const doc = daemon.seedLive(plan.id, { context: "Notes" }, { plan, author: "sam", me: reviewer ? "alice" : "sam" });
   const signOffs = plan.gate?.reviewers?.flatMap(r => r.sub && r.status === "signed_off" ? [r.sub] : []) ?? [];
   daemon.setLiveState(plan.id, { lock: "sign_off", version: { id: plan.rev, snapshot: toBase64(doc.export({ mode: "snapshot" })), writers: [], signOffs } });
   const client = daemon.client();
   if (hold) {
-    const decide = client.decidePlan.bind(client);
-    vi.spyOn(client, "decidePlan").mockImplementation(async (...args) => { await hold; return decide(...args); });
+    const approve = client.approvePlanVersion.bind(client);
+    vi.spyOn(client, "approvePlanVersion").mockImplementation(async (...args) => { await hold; return approve(...args); });
   }
   if (reviewer) return render(<SharedDesignReader docId={plan.id} client={client} onBack={() => {}} work={work} />);
   return render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
@@ -53,7 +55,7 @@ it("puts the author's approvals at the foot of the left column, ending in who th
   const bar = within(screen.getByTestId("plan-bar"));
   expect(bar.getByTestId("plan-next")).toBeTruthy();
   expect(bar.getByTestId("plan-send-back")).toBeTruthy();
-  expect(bar.getByTestId("plan-build")).toHaveProperty("disabled", true);
+  expect(bar.getByTestId("plan-approve")).toHaveProperty("disabled", true);
 });
 
 it("gives a reviewer the sign-off action in the bar and their row in the left column", async () => {
@@ -228,7 +230,7 @@ it("shows the signature on the reviewer's row without a separate steps track", a
   const rail = await screen.findByTestId("plan-left");
   await waitFor(() => expect(within(rail).getByTestId("signoff-bob").dataset.state).toBe("signed"));
   expect(rail.querySelector('[aria-current="step"]')).toBeNull();
-  expect(screen.getByTestId("plan-build")).toHaveProperty("disabled", true);
+  expect(screen.getByTestId("plan-approve")).toHaveProperty("disabled", true);
 });
 
 it("withdraws approval and keeps the current revision waiting for its signer", async () => {
@@ -236,11 +238,12 @@ it("withdraws approval and keeps the current revision waiting for its signer", a
   const heldGate = { ...gate!, can_hold_approval: true, approval_held: { rev, waiting_on: ["alice"] } };
   read({ rev, gate: heldGate });
   const rail = within(await screen.findByTestId("plan-bar"));
-  const approve = rail.getByTestId("plan-build");
+  const approve = rail.getByTestId("plan-approve");
   await waitFor(() => expect(approve.dataset.state).toBe("queued"));
   expect(within(screen.getByTestId("plan-verdict")).getAllByRole("button")).toHaveLength(2);
   fireEvent.click(rail.getByRole("link", { name: "Withdraw" }));
-  await waitFor(() => expect(approve.dataset.state).toBe("ready"));
+  // Withdrawn, Approve waits on the signer again (the engine takes no approval while the gate is shut).
+  await waitFor(() => expect(approve.dataset.state).toBe("blocked"));
   expect(approve.dataset.gate).toBe("waiting");
   expect(rail.queryByRole("link", { name: "Withdraw" })).toBeNull();
 });
@@ -256,21 +259,19 @@ it("keeps the same stage for both readers when Build is queued", async () => {
   const resolved = { ...decision, votes: { http: ["sam"] } };
   for (const reviewer of [false, true]) {
     const reader = read({ gate, decisions: [resolved] }, reviewer);
-    expect(await stage()).toBe("waiting-for-approvals");
+    expect(await stage()).toBe("needs-your-approval");
     reader.unmount();
   }
-  read({ gate: { ...gate!, can_hold_approval: true }, decisions: [resolved] });
-  const build = await screen.findByTestId("plan-build");
-  await waitFor(() => expect(build).toHaveProperty("disabled", false));
-  await act(async () => fireEvent.click(build));
-  expect(build.dataset.state).toBe("queued");
-  expect(await stage()).toBe("waiting-for-approvals");
+  read({ gate: { ...gate!, can_hold_approval: true, approval_held: { rev: 1, waiting_on: ["alice"] } }, decisions: [resolved] });
+  const build = await screen.findByTestId("plan-approve");
+  await waitFor(() => expect(build.dataset.state).toBe("queued"));
+  expect(await stage()).toBe("needs-your-approval");
 });
 
 it("keeps the approval label when the verdict is in flight", async () => {
   let finish!: () => void;
   read({ gate: { state: "ready", required: 0, signed: 0, reviewers: [], waiting_on: [] } }, false, new Promise<void>(resolve => { finish = resolve; }));
-  const approve = await screen.findByTestId("plan-build");
+  const approve = await screen.findByTestId("plan-approve");
   const label = approve.textContent;
   await waitFor(() => expect(approve.dataset.state).toBe("ready"));
   fireEvent.click(approve);
@@ -302,7 +303,7 @@ it("folds the rail into the document when its container narrows", async () => {
     expect(bar.dataset.folded).toBe("true");
     expect(screen.queryByTestId("plan-left")).toBeNull();
     expect(within(screen.getByTestId("plan-doc")).getByTestId("review-summary")).toBeTruthy();
-    expect(within(bar).getByTestId("plan-build")).toBeTruthy();
+    expect(within(bar).getByTestId("plan-approve")).toBeTruthy();
     // Its line wrapped: the page ends as far above the bar as the bar is now tall.
     act(() => barGrew(96));
     expect(screen.getByTestId("plan-page").style.paddingBottom).toBe("96px");

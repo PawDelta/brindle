@@ -71,7 +71,7 @@ export interface InboxQueueProps {
 }
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
-const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "visual", "proposed_checks", "sync_conflict"];
+const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
 const STOPPED = ["question", "waiting"];
 /* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
 const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
@@ -695,8 +695,10 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
       return item.kind === "pr_failed" && ctx.review(item) ? btn("Review & open PR", ctx.review(item)) : null;
     }
     case "plan":
+    case "plan_paused":
     case "visual":
-      return opensVisual(item) ? btn(isPlan(item) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
+      // Every plan card opens its reader, where Build is: no card builds on its own.
+      return opensVisual(item) ? btn(isPlan(item) || item.kind === "plan_paused" ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
       return btn("Review", onToggle);
     case "plan_offer":

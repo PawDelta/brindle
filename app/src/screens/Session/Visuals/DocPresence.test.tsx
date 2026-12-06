@@ -9,6 +9,7 @@ import { DocEditor } from "./DocEditor";
 import { DocPresence } from "./DocPresence";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { PlanReader } from "./PlanReader";
+import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
@@ -44,10 +45,10 @@ it("preserves HTTP review and build controls when the document has no live text"
   const daemon = new FakeDaemon();
   const live = daemon.client();
   const visual: VisualDTO = { id: "http-doc", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
-  const plan: Plan = { id: "http-doc", session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
-    gate: { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: "Bo", you: true, required: true, status: "signed_off" }] } };
+  const plan: Plan = atPhase({ id: "http-doc", session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
+    gate: { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: "Bo", you: true, required: true, status: "signed_off" }] } }, "asking");
   const client = {
-    visualLive: live.visualLive.bind(live), plan: async () => plan, decidePlan: async () => plan,
+    visualLive: live.visualLive.bind(live), plan: async () => plan, decidePlan: async () => plan, ...versionSteps(() => plan),
     visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
     commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan, signOffPlan: async () => plan,
@@ -61,7 +62,7 @@ it("preserves HTTP review and build controls when the document has no live text"
   await settle();
   fireEvent.click(within(author.container).getByRole("button", { name: "Share" }));
   expect(within(author.container).getByTestId("share-person-Bo").dataset.state).toBe("signed_off");
-  expect((within(author.container).getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  expect((within(author.container).getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
   expect(within(reviewer.container).queryByTestId("plan-sign-off")).toBeNull();
   expect(screen.queryByRole("region", { name: "Live plan" })).toBeNull();
   reviewer.unmount();
@@ -111,11 +112,11 @@ it("withdraws the rendered review and build gate when a signed live version is r
   const daemon = new FakeDaemon();
   const live = daemon.client();
   const visual: VisualDTO = { id: "doc", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
-  const plan: Plan = { id: "doc", session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
-    gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["Bo"], reviewers: [{ sub: "Bo", you: true, required: true, status: "waiting" }] } };
+  const plan: Plan = atPhase({ id: "doc", session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
+    gate: { state: "waiting", required: 1, signed: 0, waiting_on: ["Bo"], reviewers: [{ sub: "Bo", you: true, required: true, status: "waiting" }] } }, "asking");
   daemon.seedLive("doc", { lede: "Text" }, { plan, me: "Bo", author: "Ann" });
   const client = {
-    visualLive: live.visualLive.bind(live), plan: live.plan.bind(live), decidePlan: live.decidePlan.bind(live),
+    visualLive: live.visualLive.bind(live), plan: live.plan.bind(live), decidePlan: live.decidePlan.bind(live), approvePlanVersion: live.approvePlanVersion.bind(live),
     visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
     commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: live.syncPlan.bind(live), overridePlanPolicy: async () => plan,
@@ -138,15 +139,15 @@ it("withdraws the rendered review and build gate when a signed live version is r
   await settle();
   expect(daemon.liveRefreshes).toBe(authorRefreshes + 1);
   expect(authorUI.getByTestId("share-person-Bo").dataset.state).toBe("signed_off");
-  expect((authorUI.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  expect((authorUI.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
   // Losing a confirmed live channel cannot restore the HTTP gate, even for a 4404 close.
   const beforeDisconnect = daemon.liveSockets.length;
   const disconnected = render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   await settle();
-  expect((within(disconnected.container).getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  expect((within(disconnected.container).getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
   await act(async () => { for (const socket of daemon.liveSockets.slice(beforeDisconnect)) socket.close(4404); });
   await settle();
-  expect((within(disconnected.container).getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(true);
+  expect((within(disconnected.container).getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
   disconnected.unmount();
   const reviewer = render(<SharedDesignReader client={live} docId="doc" onBack={() => {}} />);
   const reviewerUI = within(reviewer.container);
@@ -156,7 +157,7 @@ it("withdraws the rendered review and build gate when a signed live version is r
   await settle();
   expect(authorUI.getByTestId("share-person-Bo").dataset.state).toBe("waiting");
   expect(ownSignOff().disabled).toBe(true);
-  expect((authorUI.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(true);
+  expect((authorUI.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
   expect((reviewerUI.getByTestId("plan-sign-off") as HTMLButtonElement).disabled).toBe(true);
   expect((await live.plan("doc")).gate?.reviewers?.[0].status).toBe("waiting");
   expect((await live.sharedDesign("doc")).signed_off).toBe(false);
@@ -171,10 +172,10 @@ it("withdraws the rendered review and build gate when a signed live version is r
   expect(reviewerUI.queryByTestId("plan-sign-off")).toBeNull();
   expect(daemon.liveRefreshes).toBe(asked + 1);   // the frozen version asked for again, its sign-offs the review's now
   expect(authorUI.getByTestId("share-person-Bo").dataset.state).toBe("signed_off");
-  expect((authorUI.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
-  fireEvent.click(authorUI.getByTestId("plan-build"));
+  expect((authorUI.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(authorUI.getByTestId("plan-approve"));
   await settle();
-  expect((await live.plan("doc")).state).toBe("approved");
+  expect((await live.plan("doc")).phase).toBe("approved");
 });
 
 it("shows awareness colours, freezes credited text for everyone and withdraws sign-offs on reopen", async () => {
@@ -320,16 +321,20 @@ it.each([
   const daemon = new FakeDaemon();
   const live = daemon.client();
   const visual: VisualDTO = { id: "doc", session: "boss", title: "Workers", by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: 1 };
-  const plan: Plan = { id: "doc", session: "boss", title: "Workers", rev: 1, state: "open", markdown: "", lede: "", decisions: [], split: [], queued: 0, created_at: 1,
+  const plan: Plan = atPhase({ id: "doc", session: "boss", title: "Workers", rev: 1, state: "open", markdown: "", lede: "", decisions: [], split: [], queued: 0, created_at: 1,
     sections: [{ id: "summary", title: "Summary", markdown: "Workers run here." }],
     gate: { state: "ready", required: 0, signed: 0, waiting_on: [], reviewers: [],
-      unconfirmed: { reason: "offline", message: "The Library can't be reached.", approval_held: false, can_stop_sharing: true } } };
+      unconfirmed: { reason: "offline", message: "The Library can't be reached.", approval_held: false, can_stop_sharing: true } } }, "asking");
   daemon.seedLive("doc", { summary: typed }, { plan, me: "Ann", author: "Ann" });
   let current = plan;                               // once sharing stops: the personal doc kept here
   const verdicts: PlanVerdict[] = [];
+  const steps: string[] = [];
   const client = {
     visualLive: live.visualLive.bind(live), plan: async () => current,
     decidePlan: async (_id: string, verdict: PlanVerdict) => { verdicts.push(verdict); return current; },
+    // Approving and building are each their own step.
+    approvePlanVersion: async (_id: string, version: number) => { steps.push(`approve ${version}`); return versionReply(current = atPhase(current, "approved")); },
+    buildPlanVersion: async (_id: string, version: number) => { steps.push(`build ${version}`); return versionReply(current = { ...atPhase(current, "building"), state: "approved" }); },
     visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
     commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan, signOffPlan: async () => plan,
@@ -340,17 +345,17 @@ it.each([
   await settle();
   await act(async () => fireEvent.click(within(screen.getByTestId("plan-unconfirmed")).getByRole("button", { name: "Stop sharing and build" })));
   await settle();
+  expect(verdicts).toEqual([]);
   if (typed === plan.sections[0].markdown) {
-    expect(verdicts).toEqual([expect.objectContaining({ approved: true })]);
-    expect(verdicts[0]).not.toHaveProperty("version");
+    expect(steps).toEqual(["approve 1", "build 1"]);
     return;
   }
-  // Nothing built: the personal revision is shown, said so, and Approve builds it once it is read.
-  expect(verdicts).toEqual([]);
+  // Nothing built: the personal revision is shown, said so, and Approve approves it once it is read.
+  expect(steps).toEqual([]);
   expect(screen.getByTestId("plan-personal-differs")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "Summary" })).getByText(plan.sections[0].markdown)).toBeTruthy();
-  await act(async () => fireEvent.click(screen.getByTestId("plan-build")));
-  expect(verdicts).toEqual([expect.objectContaining({ approved: true })]);
+  await act(async () => fireEvent.click(screen.getByTestId("plan-approve")));
+  expect(steps).toEqual(["approve 1"]);
 });
 
 it("types a suggestion only in Suggesting on unlocked text: in Viewing or once frozen it is shown read only", async () => {
