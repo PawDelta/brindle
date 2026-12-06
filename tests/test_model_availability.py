@@ -495,8 +495,8 @@ def test_existing_tmux_environment_excludes_launcher_only_credentials_and_accoun
     from brindle import agents, tmux, workspaces
     monkeypatch.setenv("OPENAI_API_KEY", "launcher-key")
     monkeypatch.setenv("CODEX_HOME", "/launcher-account")
-    snapshots = {("-g",): "HOME=/server-home\nCODEX_HOME=/server-account\n",
-                 ("-t", "=brindle_proj_root"): "CUSTOM=session\n"}
+    server, session = tmux._env_scopes("brindle_proj_root")     # psmux's global one names the session too
+    snapshots = {server: "HOME=/server-home\nCODEX_HOME=/server-account\n", session: "CUSTOM=session\n"}
     def show(*args, **k):       # both scopes may be asked in one chain (cmd ; cmd)
         scopes = " ".join(args).split(" ; ")
         out = "".join(snapshots.get(tuple(s.split()[1:]), "") for s in scopes)
