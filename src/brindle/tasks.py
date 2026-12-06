@@ -782,6 +782,12 @@ def _goal_line(db: DB, root_id: str) -> str:
     return text.strip().splitlines()[0] if text.strip() else ""
 
 
+def clash_task_key(repo_root: str, caller_id: str | None, task_text: str) -> str:
+    """One logical task's identity for ``notify_clash``, the same whether its
+    repo comes from the caller, a task row or a workspace (paths.key)."""
+    return json.dumps([paths.key(repo_root), caller_id, task_text])
+
+
 def notify_clash(db: DB, caller_root: str, clash: Clash, outcome: str,
                  task_key: str | None = None) -> None:
     """Tell both sessions' supervisors about a cross-session clash, each
@@ -2141,7 +2147,7 @@ def _launch_overlap(db: DB, t: Task, caller_ws: Workspace) -> tuple[bool, str | 
         outcome, proceed = "allowed to start with a warning", True
     if clash.cross_session and t.caller_id:
         notify_clash(db, autopilot.root_of(db, t.caller_id), clash, outcome,
-                     task_key=json.dumps([t.repo_root, t.caller_id, t.task_text]))
+                     task_key=clash_task_key(t.repo_root, t.caller_id, t.task_text))
     return proceed, clash.warning
 
 

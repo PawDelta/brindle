@@ -991,7 +991,7 @@ def _route_clash(req: _Request, db: DB, caller: Agent, ws: Workspace, profile: s
         outcome = "allowed to start with a warning"
     if clash.cross_session:
         tasks.notify_clash(db, autopilot.root_of(db, caller.id), clash, outcome,
-                           task_key=json.dumps([ws.repo_root, caller.id, task]))
+                           task_key=tasks.clash_task_key(ws.repo_root, caller.id, task))
     return reply, clash.warning
 
 
