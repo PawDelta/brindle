@@ -816,7 +816,9 @@ def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_p
         os.rename(app, moved)       # what the updater does
         os.rename(staged, app)
         if old_deleted:
-            shutil.rmtree(moved)
+            # Windows refuses to delete a running program (the old engine's launcher): the rest goes, its brindle too.
+            shutil.rmtree(moved, ignore_errors=os.name == "nt")
+            assert [p for p in moved.rglob("*") if p.is_file()] in ([], [_app_python(moved)])
         if mid_call:
             client.send(4, "tools/call", name="which_build", arguments={})
             held.sendall(b"x")                      # the held call may finish now
