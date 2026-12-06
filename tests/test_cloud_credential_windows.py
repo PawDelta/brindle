@@ -20,8 +20,17 @@ STRANGER = "S-1-5-21-1-2-3-1002"
 FULL, MODIFY, READ_EXECUTE = 0x1F01FF, 0x1301BF, 0x1200A9
 
 
-@pytest.mark.parametrize("how", ["others_read_and_run", "stranger_writes_file", "stranger_writes_folder",
-                                 "stranger_owns_file", "acl_unreadable", "not_a_program", "brindle_exe"])
+@pytest.mark.parametrize("how", [
+    pytest.param("others_read_and_run", marks=pytest.mark.variant(
+        "accepted: Users read/run only, an extensionless backslash path written C:/... with its .exe")),
+    pytest.param("stranger_writes_file", marks=pytest.mark.variant(
+        "a check of the folder alone would let a stranger swap the file itself")),
+    pytest.param("stranger_writes_folder", marks=pytest.mark.variant(
+        "a check of the file alone would let a stranger replace it from its folder")),
+    "stranger_owns_file", "acl_unreadable", "not_a_program",
+    pytest.param("brindle_exe", marks=pytest.mark.variant(
+        "the brindle command by its Windows console script, not python -m (failed on the commit before)")),
+])
 def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_may_change_it(
         how, tmp_path, monkeypatch):
     folder = tmp_path / "bin"
