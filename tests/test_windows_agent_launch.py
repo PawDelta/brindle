@@ -65,9 +65,10 @@ def test_hooks_run_brindle_itself_with_no_shell(db, ws, monkeypatch, capsys):
                                 "tool_input": {"command": "iex $x"}, "cwd": ws.path}))
     assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert os.environ["BRINDLE_HOME"] == home
-    # A check that breaks blocks the call (exit 2): nobody is asked in this mode.
+    # A check that breaks refuses the call: nobody is asked in this mode.
     monkeypatch.setattr(agents, "hook_main", lambda *a: 1 / 0)
-    assert run("{}") == (2, "")
+    code, out = run("{}")
+    assert code == 0 and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.variant("the only check that a launch fits Windows' 32767-character command line; the hooks test "
