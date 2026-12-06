@@ -296,7 +296,7 @@ def test_an_edit_from_review_commits_on_the_workers_branch(db, repo, world, tmp_
     (wt / "app.py").write_text("print('staged')\n")
     (wt / "abc.txt").write_text("wip\n")
     sh("git add app.py abc.txt", wt)
-    (wt / "app.py").write_text("print('working')\n")
+    (wt / "app.py").write_text("print('working')\n", newline="")    # as given: the app is shown the file's bytes
     (wt / "new.txt").write_text("draft\n")
     outside.mkdir()
     (outside / "m.py").write_text("outside\n")
@@ -2085,7 +2085,7 @@ def test_session_review_readiness_says_what_is_missing(db, lead, monkeypatch):
     assert watch.sweep(db) == ["lead"] and watch.sweep(db) == []
     # The person's review edit keeps it ready; any other new commit needs a fresh audit.
     code, edit = _send("PUT", "/v1/sessions/lead/file", {"path": " c.py", "content": "c\n"})
-    assert code == 200 and missing() == 0
+    assert code == 200 and missing() == 0, said
     _commit(sess, "d.py", "d\n")
     assert missing() == 1
     assert [e["agent_id"] for e in bus.tail(db, kinds=("session.pr_ready",))] == ["lead"]
