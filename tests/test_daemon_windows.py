@@ -13,7 +13,7 @@ from http.client import HTTPConnection
 
 import pytest
 
-from brindle import pidctl, tmux
+from brindle import pidctl, private_file, tmux
 from brindle.daemon import holds, lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.daemon.auth import new_token
@@ -93,15 +93,24 @@ def test_clients_use_tcp_there_and_the_unix_socket_elsewhere(port, monkeypatch):
     assert isinstance(conn, holds._UnixConnection) and conn._path == str(lifecycle.socket_path())
 
 
-@pytest.mark.variant("a leftover file open to others is replaced, never written into: its reader would get the token")
-def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, monkeypatch):
-    # Left by a dead process that had this pid, open to all, and opened by someone.
+@pytest.mark.parametrize("folder", [
+    pytest.param(False, id="open-file", marks=pytest.mark.variant(
+        "a leftover file open to others is never written into, and on Windows can't be removed")),
+    pytest.param(True, id="folder", marks=pytest.mark.variant(
+        "a leftover that can't be removed on any platform must not stop the daemon writing its file")),
+])
+def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, monkeypatch, folder):
+    # Left by a dead process that had this pid where the temporary file once went, open to all,
+    # and opened by someone; or a folder there, which no unlink removes.
     brindle_home.mkdir(parents=True, exist_ok=True)
-    left = lifecycle.info_path().with_name(f".daemon.json.{os.getpid()}")
-    left.write_text("")
-    left.chmod(0o644)
+    left = lifecycle.info_path().with_name(f".{lifecycle.info_path().name}.{os.getpid()}")
+    if folder:
+        left.mkdir()
+    else:
+        left.write_text("")
+        left.chmod(0o644)
     monkeypatch.setattr(peer, "TCP_ONLY", True)
-    with left.open() as reader:
+    with open(os.devnull if folder else left) as reader:
         old = os.umask(0)
         try:
             socks, info = lifecycle.prepare(TOKEN)
@@ -109,7 +118,14 @@ def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, 
             os.umask(old)
         socks[0].close()
         assert reader.read() == ""
-    assert stat.S_IMODE(lifecycle.info_path().stat().st_mode) == 0o600
+    if pidctl.WINDOWS:      # no modes there: its ACL names this user alone
+        fd =os.open(lifecycle.info_path(), os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert stat.S_IMODE(lifecycle.info_path().stat().st_mode) == 0o600
     assert lifecycle.read_info()["token"] == TOKEN
     lifecycle.cleanup(info)
 

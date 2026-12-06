@@ -189,10 +189,12 @@ def bind_tcp(port: int = 0) -> socket.socket:
 
 
 def _write_private(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    tmp.unlink(missing_ok=True)     # a dead process's that had this pid
+    # A name no file has: one left by a dead process may be open to someone, and on
+    # Windows a file another process has open can't be removed, so none is reused.
+    fd, name = private_file.create_temp(path.parent, f".{path.name}.")
+    tmp = Path(name)
     try:
-        with os.fdopen(private_file.create(tmp), "w") as f:
+        with os.fdopen(fd, "w") as f:
             f.write(text)
         os.replace(tmp, path)       # it keeps its mode or its ACL
     except BaseException:

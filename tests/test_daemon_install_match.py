@@ -1,5 +1,6 @@
 import asyncio
 import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -44,9 +45,10 @@ def test_daemon_publishes_a_directory_change_once_it_listens(monkeypatch):
     monkeypatch.setattr(lifecycle, "bind_unix", Mock())
     sockets, info = lifecycle.prepare("token")
     path = lifecycle.info_path()
-    # Keep the original file open so its inode cannot be reused on replacement.
-    with path.open() as original:
-        original_inode = os.fstat(original.fileno()).st_ino
+    # POSIX: keep the original file open so its inode cannot be reused on replacement. Windows refuses
+    # to replace a file held open, and needs no hold: an NTFS file id carries a sequence number.
+    with open(os.devnull) if sys.platform == "win32" else path.open():
+        original_inode = path.stat().st_ino
 
         async def start_listening(server, sockets):
             assert path.stat().st_ino == original_inode

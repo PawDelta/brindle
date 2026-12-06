@@ -551,12 +551,14 @@ def test_claude_managed_settings_take_precedence(db, repo, tmp_path, monkeypatch
 
 def test_run_cmd_never_hands_a_probe_the_terminal():
     # A probe that inherits the tty (claude exits by resetting its modes) shifts the sidebar.
-    probe = "import os; s = os.fstat(0); print(s.st_rdev == os.stat(os.devnull).st_rdev)"
+    # The probe's stdin is the null device, which holds nothing; what it would inherit holds a line.
+    probe = "import sys; print(repr(sys.stdin.read()))"
     read, write = os.pipe()
+    os.write(write, b"inherited\n")
     saved = os.dup(0)
     os.dup2(read, 0)  # a stdin the child would otherwise inherit
     try:
-        assert company_login.run_cmd([sys.executable, "-c", probe]) == (0, "True\n")
+        assert company_login.run_cmd([sys.executable, "-c", probe]) == (0, "''\n")
     finally:
         os.dup2(saved, 0)
         for fd in (saved, read, write):

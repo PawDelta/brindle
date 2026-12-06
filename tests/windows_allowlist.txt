@@ -43,12 +43,16 @@ tests/test_cost_estimate.py
 tests/test_cost_visibility.py
 tests/test_coverage_map.py
 tests/test_crdt.py
+tests/test_daemon_install_match.py
 tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
+tests/test_daemon_windows.py
+tests/test_db_reader.py
 tests/test_db_schema_compat.py
 tests/test_decision_own_answers.py
 tests/test_delegation.py
+tests/test_demo.py
 tests/test_deploy_templates.py
 tests/test_doc_history.py
 tests/test_doc_requests.py
@@ -60,6 +64,7 @@ tests/test_duration_guard.py
 tests/test_efficiency_fast_path.py
 tests/test_entitlement_providers.py
 tests/test_entry.py
+tests/test_fair_share.py
 tests/test_filelock.py
 tests/test_find_redundant_tests.py
 tests/test_gates.py
@@ -83,6 +88,7 @@ tests/test_library_folders.py
 tests/test_limit_report.py
 tests/test_live_docs.py
 tests/test_live_route.py
+tests/test_login_shell_env.py
 tests/test_load_speed_doctor.py
 tests/test_load_speed_new_session.py
 tests/test_load_speed_pages.py
@@ -208,6 +214,7 @@ tests/test_supervisor_visibility.py
 tests/test_tasks.py
 tests/test_team_events_by_model.py
 tests/test_teammate_names.py
+tests/test_telemetry_region.py
 tests/test_tmux_panes_shared.py
 tests/test_unreported_commits.py
 tests/test_updates.py
