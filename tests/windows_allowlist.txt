@@ -26,6 +26,7 @@ tests/test_ci_cloud_init.py
 tests/test_ci_cloud_tokens.py
 tests/test_ci_federation.py
 tests/test_ci_gitlab.py
+tests/test_cloud_credential_windows.py
 tests/test_codemap_docs.py
 tests/test_company.py
 tests/test_compliance_guards.py
@@ -207,6 +208,7 @@ needs-psmux tests/test_cascade.py
 needs-psmux tests/test_cleanup_leftovers.py
 needs-psmux tests/test_codex_notify.py
 needs-psmux tests/test_daemon_cull_sweep.py
+needs-psmux tests/test_daemon_events.py
 needs-psmux tests/test_efficiency_handoff.py
 needs-psmux tests/test_efficiency_review.py
 needs-psmux tests/test_efficiency_routing.py
@@ -217,16 +219,22 @@ needs-psmux tests/test_knowledge.py
 needs-psmux tests/test_learning_plugin.py
 needs-psmux tests/test_learning_signals.py
 needs-psmux tests/test_load_speed.py
+needs-psmux tests/test_load_speed_startup.py
 needs-psmux tests/test_model_access_errors.py
+needs-psmux tests/test_model_availability.py
 needs-psmux tests/test_model_versions.py
 needs-psmux tests/test_permission_wakes_supervisor.py
 needs-psmux tests/test_pipeline_idempotent.py
 needs-psmux tests/test_plan_session_closed.py
+needs-psmux tests/test_plans.py
 needs-psmux tests/test_plugins.py
 needs-psmux tests/test_pro_learning_surface.py
+needs-psmux tests/test_resource_leaks.py
 needs-psmux tests/test_review_efficiency.py
 needs-autocrlf tests/test_rule_checks.py
+needs-psmux tests/test_secrets.py
 needs-psmux tests/test_service_inbox.py
+needs-psmux tests/test_shared_plan_docs.py
 needs-psmux tests/test_signin.py
 needs-psmux tests/test_stale_supervisors.py
 needs-psmux tests/test_supervisor_restart_scale.py
