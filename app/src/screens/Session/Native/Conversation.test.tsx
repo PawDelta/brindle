@@ -255,6 +255,29 @@ describe("native conversation", () => {
     expect(screen.getByTestId("message").textContent).toContain(content);
   });
 
+  it.each([
+    ["inline code", "`topic/", "code", "`"],
+    ["bold text", "**working", "strong", "**"],
+    ["italic text", "_almost", "em", "_"],
+  ])("renders unfinished %s in a streaming reply", (_, fragment, tag, marker) => {
+    const events = log([{ type: "turn_start", content: "What's the status?" }]);
+    const [{ seq, ts }] = events;
+    const text = `Current status: ${fragment}`;
+    const live = build(events, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text }]);
+    const { rerender } = render(<Conversation conversation={live} agent="developer" />);
+    const turn = screen.getByTestId("turn");
+    expect(turn.textContent).not.toContain(marker);
+    expect(turn.querySelector(tag)?.textContent).toBe(fragment.slice(marker.length));
+
+    const finished = log([
+      { type: "turn_start", content: "What's the status?" },
+      { type: "assistant", content: text, stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 0 },
+    ]);
+    rerender(<Conversation conversation={build(finished)} agent="developer" />);
+    expect(screen.getByTestId("turn").textContent).toContain(fragment);
+  });
+
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
     const text = "I found the source of the error";
     const events = log([
