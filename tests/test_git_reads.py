@@ -103,20 +103,25 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     ssh_log = tmp_path / "ssh-log"
     fakes = tmp_path / "fakes"
     fakes.mkdir()
-    fake_body = (f'( : < /dev/tty ) 2>/dev/null && echo HAS-A-TERMINAL >> "{ssh_log}"\n'
-                 f'echo "$@" >> "{ssh_log}"\nfor last; do :; done\neval "$last"')
-    fake_ssh, wrapper, plink = (_script(fakes / name, fake_body) for name in ("ssh", "wrapper", "plink"))
+    windows = sys.platform == "win32"
+    # git runs an ssh command through sh, Git for Windows' too: paths in it go with forward slashes.
+    # A Windows folder can't follow the host in an ssh:// URL, so there the fake serves the one origin.
+    serve = f'git-upload-pack "{public.as_posix()}"' if windows else 'eval "$last"'
+    fake_body = (f'( : < /dev/tty ) 2>/dev/null && echo HAS-A-TERMINAL >> "{ssh_log.as_posix()}"\n'
+                 f'echo "$@" >> "{ssh_log.as_posix()}"\nfor last; do :; done\n{serve}')
+    fake_ssh, wrapper, plink = (_script(fakes / name, fake_body).as_posix() for name in ("ssh", "wrapper", "plink"))
     alias = fakes / "alias"
     alias.symlink_to(fake_ssh)
-    ssh_url = f"ssh://example.invalid{public}"
+    alias = alias.as_posix()
+    ssh_url = f"ssh://example.invalid/{public.name}" if windows else f"ssh://example.invalid{public}"
     for origin, ssh_command, bare_ssh, expected in (
             (f"{url}/public", None, None, None),
             (ssh_url, f"{fake_ssh} -o BatchMode=no", None, "-o BatchMode=yes -o BatchMode=no"),
             (ssh_url, f"{alias} -F /dev/null -o BatchMode=no", None, "-o BatchMode=yes -F /dev/null -o BatchMode=no"),
             (ssh_url, f"/usr/bin/env PROBE=1 {fake_ssh} -F /dev/null", None, "-o BatchMode=yes -F /dev/null"),
             (ssh_url, f"{wrapper} --flag", None, "--flag -o BatchMode=yes"),
-            (ssh_url, str(plink), None, ""),
-            (ssh_url, None, str(fake_ssh), "-o BatchMode=yes")):
+            (ssh_url, plink, None, ""),
+            (ssh_url, None, fake_ssh, "-o BatchMode=yes")):
         sh(f"git remote set-url origin {origin}", repo)
         new = sh(f"git commit -q --allow-empty -m next && git push -q {public} HEAD:refs/heads/main"
                  " && git rev-parse HEAD", repo)
@@ -135,6 +140,8 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
         elif expected == "":    # takes no -o
             assert "BatchMode" not in ssh_log.read_text()
     server.shutdown()
+    if windows:
+        return      # Windows has no pty to start brindle from, nor a /dev/tty for ssh to ask at
 
     # Started from a terminal, whatever ssh runs has none to ask at (under any name, BatchMode or not).
     inner = tmp_path / "from_a_terminal.py"

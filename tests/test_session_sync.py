@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from conftest import rewrite_git_paths, sh
-from brindle import agents, autopilot, bus, config, gates, git, pipeline, session_sync, status_cache, tasks, workspaces
+from brindle import (agents, autopilot, bus, config, gates, git, paths, pipeline, session_sync, status_cache, tasks,
+                     workspaces)
 from brindle.daemon import session_review
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -202,14 +203,15 @@ def test_idle_sync_worker_goes_live_before_merge(db, told, monkeypatch):
         yield
 
     monkeypatch.setattr(git, "checkout_lock", starting_worker)
+    checkout = paths.native(sess.path)      # as brindle keeps it (\repo\session on Windows)
     session_sync.refresh_idle_sessions(db, {})
-    assert entered == [sess.path]
+    assert entered == [checkout]
     assert merged == []
     assert not told
     db.set_status("worker", "done")
     waking[0] = "lead"                      # its remote owner can also begin a turn after planning
     session_sync.refresh_idle_sessions(db, {})
-    assert entered == [sess.path, sess.path]
+    assert entered == [checkout, checkout]
     assert merged == [] and not told
 
 
