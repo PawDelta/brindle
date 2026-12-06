@@ -93,6 +93,7 @@ def _umask() -> int:
     return mask
 
 
+@pytest.mark.variant("two threads making private folders at once must not leave the process umask narrowed")
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows makes a folder private by its ACL, never the umask")
 def test_folders_made_on_two_threads_at_once_leave_the_process_umask_as_it_was(tmp_path, monkeypatch):
     """make_dir set the process's umask to 0o077 and put back what it found. With two
