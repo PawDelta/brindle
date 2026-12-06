@@ -320,6 +320,19 @@ def _fresh_google_token_cache():
 
 
 @pytest.fixture(autouse=True)
+def install_as_the_test_found_it(monkeypatch):
+    """brindle's install as it is when the test starts, not when its worker imported
+    brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
+    file made, renamed or removed there moves: a merge or an editor's save in the
+    checkout while the suite runs. With the worker's stamp, every later test would
+    take that for an upgrade: the daemon's watch stops at its first pass, MCP tools
+    and launches refuse. Tests of an upgrade set ``upgrade.install`` themselves."""
+    from brindle import upgrade
+
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
+
+
+@pytest.fixture(autouse=True)
 def test_tmux_server(monkeypatch):
     """Each test gets its own tmux server (``brindle-test-<pid>-<n>``), not
     one shared by every test on the worker. A detached helper an earlier test

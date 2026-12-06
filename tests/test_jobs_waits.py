@@ -7,10 +7,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, jobs, tmux
+from brindle import agents, jobs, tmux, upgrade
 from brindle.daemon import lifecycle, session_review
 from brindle.db import Agent, DB, Workspace
 from brindle.service import inbox as service_inbox
+
+
+@pytest.fixture(scope="module")
+def source_changed_before_the_test():
+    """brindle's source folder as a merge in the checkout leaves it while the suite runs:
+    its install stamp no longer what the worker read on importing brindle. Module scope,
+    so it is in place before the test's own (function) fixtures read the install."""
+    stamp = upgrade._stamp()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(upgrade, "_stamp", lambda: (*stamp, "moved"))
+        yield
 
 
 @pytest.mark.parametrize("linked", [True, pytest.param(False, marks=pytest.mark.variant(
@@ -176,7 +187,8 @@ def test_monitor_jobs_and_escalate_owner_supervisor_person(tmp_path, monkeypatch
         reopened.conn.close()
 
 
-def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, monkeypatch):
+def test_daemon_escalates_overdue_job_past_unavailable_recipients(db, tmp_path, monkeypatch,
+                                                                   source_changed_before_the_test):
     now = 1_000.0
     ws = Workspace("ws-overdue", str(tmp_path), "work", "main", "main", "main", str(tmp_path), None, "", now)
     db.add_workspace(ws)
