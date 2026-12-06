@@ -391,8 +391,27 @@ def draft(db: DB, p: dict):
 def current(db: DB, p: dict, replica=None) -> dict:
     """What the person reads and writes on: the current revision, with the
     live draft's text in place of its lede and sections when it has one."""
-    cur = revision(db, p["id"])
-    return _with_draft(cur, replica or draft(db, p))
+    return _shown(db, p, revision(db, p["id"]), replica or draft(db, p))
+
+
+def _shown(db: DB, p: dict, cur: dict, replica) -> dict:
+    """``cur`` with the live draft's text over it, unless it is a version the Library froze."""
+    if replica is None or _frozen_here(db, p):
+        return cur
+    return _with_draft(cur, replica)
+
+
+def _frozen_here(db: DB, p: dict) -> bool:
+    """Whether the plan's current revision is a version the Library froze: its text is that
+    revision's then, whatever this machine's replica of the draft holds (typing that reached the
+    Library but not here must not show an older text over the version)."""
+    row = db.conn.execute("SELECT v.library_rev, s.review FROM plan_versions v JOIN plan_shares s ON s.plan_id=v.plan_id"
+                          " WHERE v.plan_id=? AND v.rev=? AND v.library_rev IS NOT NULL AND s.local_rev=v.rev"
+                          " ORDER BY v.version DESC LIMIT 1", (p["id"], p["rev"])).fetchone()
+    if row is None:
+        return False
+    live = json.loads(row["review"] or "{}").get("draft")
+    return isinstance(live, dict) and live.get("frozen") == row["library_rev"]
 
 
 def _with_draft(cur: dict, replica) -> dict:
@@ -1378,7 +1397,7 @@ def fields(db: DB, p: dict) -> dict:
     sections (the live draft's text, when it has one), its decisions with
     their votes, every revision, the threads."""
     replica = draft(db, p)
-    cur = _with_draft(revision(db, p["id"]), replica)
+    cur = _shown(db, p, revision(db, p["id"]), replica)
     from brindle import plan_answers
 
     votes = _votes(db, p)

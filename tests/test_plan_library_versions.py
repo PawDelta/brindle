@@ -152,7 +152,9 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
     sd.sync(db, pid, **net)
 
-    # A teammate types in the Library's draft; nothing is written in the draft here.
+    # A teammate types in the Library's draft; nothing is written in the draft here, and with no
+    # relay connected the typing doesn't reach this machine's copy of the draft either.
+    sd.relays.pop(DOC, None)
     lib.draft.insert("summary", 0, "Typed there. ")
     asked = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=PERSON_IN_APP)
 
@@ -160,6 +162,9 @@ def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text
     two = db.plan_versions(pid)[-1]
     assert (two["version"], two["library_rev"], two["rev"]) == (2, 3, asked["rev"])
     assert "Typed there. " in plan_docs.revision(db, pid, two["rev"])["markdown"]
+    # The reader shows the version's text, not this machine's copy of the draft, which the typing never reached.
+    shown = {s["id"]: s["markdown"] for s in plans.to_dto(db, plans.get(db, pid))["sections"]}
+    assert shown["summary"].startswith("Typed there. ")
     # Its reviewer signs it, and it is approved and built: version 1's sign-off counted for nothing.
     assert plans.gate(db, plans.get(db, pid))["state"] == "waiting"
     lib.sign_offs.append({"rev": 3, "sub": "u_a", "at": 10.0})
