@@ -4,6 +4,7 @@ limits, pending asks grouped by general form and decided as one, the allow-all
 plan and deny exceptions, all through the daemon's holds."""
 
 import json
+import sys
 import threading
 import time
 import uuid
@@ -410,6 +411,36 @@ _REPO_CASES = [
     ("w1", "bash", "git -C {alien} status", ("git", "other"), "ask"),
     ("", "write", "{lib}/x.py", ("files", "write-outside"), "ask"),         # no session known: its own checkout only
 ]
+
+
+# Claude Code 2.1.337's own layouts (its darwin and win32 builds): behind its
+# tengu_rosy_mitten flag, <base>/s/<12 digits from the session id's sha256>/scratchpad;
+# and a start folder whose dashed name runs past 200 characters is cut there and
+# given a hash suffix (on Windows its CLI hashes the cut name).
+LONG_START = "/home/someone/" + "deep/" * 50 + "checkout"
+LONG_NAME = LONG_START.replace("/", "-")[:200] + "-1lpf2c"
+
+
+@pytest.mark.parametrize("start, folders", [
+    pytest.param(None, [("s", "863903759046")], id="short",
+                 marks=pytest.mark.variant("only row whose granted scratchpad is in the short layout")),
+    pytest.param(LONG_START, [(LONG_NAME, "sess")] + [("ff7943cfa8091957", "sess")] * (sys.platform == "win32"),
+                 id="long-start"),
+])
+def test_scratchpads_in_each_claude_code_layout(db, ws, tmp_path, monkeypatch, start, folders):
+    """The asking session's scratchpad is granted in each layout Claude Code
+    uses; another session's short-layout scratchpad is not."""
+    from brindle import claude_scratch
+
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "tmp"))
+    base = tmp_path / "tmp" / claude_scratch.folder_name()
+    worker(db, ws, "w1")
+    db.update_agent("w1", session_ref="6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b")
+    pads = [base / project / session / "scratchpad" for project, session in folders]
+    for pad in [*pads, base / "s" / "439138468556" / "scratchpad"]:    # another session's
+        pad.mkdir(parents=True)
+    req = replace(bash(ws, "true"), cwd=start or ws.path, worktree=start or ws.path, agent="w1")
+    assert sorted(grants.scratchpads(req)) == sorted(map(str, pads))
 
 
 def test_session_repos_count_as_checkout(db, ws, tmp_path):
