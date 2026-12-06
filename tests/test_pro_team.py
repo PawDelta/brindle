@@ -26,6 +26,7 @@ from pro_fixtures import (  # noqa: F401 - fixtures
 )
 from test_launch_health import detached, flag, launches  # noqa: F401
 
+ICACLS_LIMIT = 30.0
 ORG = "org_team1"
 REPO = "/work/secret-client-project"
 BRANCH = "feat/zebra-hotfix"
@@ -317,7 +318,7 @@ def test_a_loosened_cache_file_is_not_trusted(team):
 
     plugin(team).check_assign(assign())
     if sys.platform == "win32":     # no modes there: loosened is another account in the file's ACL
-        done = spawn.action(["icacls", str(cache_path(ORG)), "/grant", "*S-1-1-0:R"], timeout=30.0)
+        done = spawn.action(["icacls", str(cache_path(ORG)), "/grant", "*S-1-1-0:R"], timeout=ICACLS_LIMIT)
         assert done.returncode == 0, done.stdout + done.stderr
     else:
         os.chmod(cache_path(ORG), 0o644)
