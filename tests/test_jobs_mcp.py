@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -34,8 +35,10 @@ async def _read_answers(fd: int, until_id: int, limit_seconds: float = 5.0) -> l
     buf = b""
     with anyio.fail_after(limit_seconds):
         while until_id not in [r.get("id") for r in got]:
-            await anyio.wait_readable(fd)
-            chunk = os.read(fd, 65536)
+            # Read in a thread: Windows can't wait on a pipe (anyio's wait takes only sockets there).
+            reading = mcp_stdio._in_thread(os.read, fd, 65536)
+            await asyncio.wait({reading})
+            chunk = reading.result()
             if not chunk:
                 raise AssertionError(f"MCP transport reached EOF before answering request {until_id}")
             *lines, buf = (buf + chunk).split(b"\n")
