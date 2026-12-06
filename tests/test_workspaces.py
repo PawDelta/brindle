@@ -1,7 +1,9 @@
 import asyncio
+import dataclasses
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,9 +12,11 @@ from typer.testing import CliRunner
 
 import brindle
 from brindle import cli
-from brindle import agents, bus, disk, gates, git, mcp_server, providers, services, workspaces
+from brindle import agents, bus, disk, gates, git, mcp_server, permission_asks, providers, services, visuals, workspaces
 from brindle.config import load_repo_config
-from brindle.db import Task, Workspace
+from brindle.db import OWNED_JOB_KEY_PREFIX, LearnedRule, Task, Workspace
+from brindle.pro import analysis_brief, library_folders
+from brindle.service import inbox as inbox_service
 
 from conftest import sh
 from portable import py
@@ -53,6 +57,9 @@ def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
 
 
+OWNED = OWNED_JOB_KEY_PREFIX + "make test"
+
+
 def _reader(why):
     """Each reader's fix is its own SQL text (or key compare), which line
     coverage can't tell apart: every row failed on the unfixed code."""
@@ -76,6 +83,43 @@ def _reader(why):
                  marks=_reader("bus.tail")),
     pytest.param(lambda db, repo: len(disk._repos(db, repo)) == 1,
                  marks=_reader("disk._repos dedupes by key")),
+    pytest.param(lambda db, repo: db.background_command_durations(repo, "make test") == [3.0],
+                 marks=_reader("background_command_durations")),
+    pytest.param(lambda db, repo: [r.duration_seconds for r in db.list_owned_command_runs(repo, OWNED)] == [2.0],
+                 marks=_reader("list_owned_command_runs")),
+    pytest.param(lambda db, repo: len(db.list_owned_command_runs(repo, OWNED, since=0.0)) == 1,
+                 marks=_reader("list_owned_command_runs since")),
+    pytest.param(lambda db, repo: db.prune_owned_command_runs(10.0, repo_root=repo) == 1,
+                 marks=_reader("prune_owned_command_runs")),
+    pytest.param(lambda db, repo: tuple(db.get_tree_check(repo, "tree", "cmd") or ()) == (1, "out"),
+                 marks=_reader("get_tree_check")),
+    pytest.param(lambda db, repo: db.check_duration(repo, "cmd") == 4.0, marks=_reader("check_duration")),
+    pytest.param(lambda db, repo: db.branch_check_duration(repo, "feat", "cmd") == 4.0,
+                 marks=_reader("branch_check_duration")),
+    pytest.param(lambda db, repo: [r.key for r in db.learned_rules(repo)] == ["k"], marks=_reader("learned_rules")),
+    pytest.param(lambda db, repo: [r.key for r in db.learned_rules(repo, "forming")] == ["k"],
+                 marks=_reader("learned_rules by status")),
+    pytest.param(lambda db, repo: getattr(db.get_learned_rule(repo, "k"), "key", None) == "k",
+                 marks=_reader("get_learned_rule")),
+    pytest.param(lambda db, repo: (db.save_learned_rule(dataclasses.replace(db.get_learned_rule(repo, "k"),
+                                                                            repo_root=repo, status="pending")),
+                                   [r.status for r in db.learned_rules(repo)])[1] == ["pending"],
+                 marks=_reader("save_learned_rule replaces the row kept in git's spelling")),
+    pytest.param(lambda db, repo: db.learned_rules_mark(repo) == 3, marks=_reader("learned_rules_mark")),
+    pytest.param(lambda db, repo: (db.set_learned_rules_mark(repo, 7),
+                                   [r[0] for r in db.conn.execute("SELECT last_id FROM learned_rules_mark")])[1] == [7],
+                 marks=_reader("set_learned_rules_mark replaces the row kept in git's spelling")),
+    pytest.param(lambda db, repo: permission_asks.report(db, repo_root=repo)["decisions"] == 1,
+                 marks=_reader("permission_asks.report")),
+    pytest.param(lambda db, repo: len(inbox_service._org_blocks(db, repo)) == 1, marks=_reader("inbox _org_blocks")),
+    pytest.param(lambda db, repo: [v["id"] for v in visuals.inbox_pending(db, repo)] == ["v1"],
+                 marks=_reader("visuals.inbox_pending")),
+    pytest.param(lambda db, repo: [v["id"] for v in visuals.kept(db, repo)] == ["v1"], marks=_reader("visuals.kept")),
+    pytest.param(lambda db, repo: analysis_brief.results(db, repo)["briefed"] == 1,
+                 marks=_reader("analysis_brief.results")),
+    pytest.param(lambda db, repo: (library_folders.plan_folder(
+        db, "me", repo, api=lambda *a: {"folders": [{"id": "f1", "name": library_folders.DESIGNS}]}) or {}).get("id")
+                 == "f1", marks=_reader("library_folders.plan_folder")),
 ])
 def test_rows_stored_in_gits_spelling_are_found_on_windows(db, monkeypatch, found):
     """Rows written before folders were kept in one spelling (git's c:/...)
@@ -88,6 +132,26 @@ def test_rows_stored_in_gits_spelling_are_found_on_windows(db, monkeypatch, foun
     db.conn.execute("INSERT INTO goal_archives (root_id, repo_root, branch, archived_at, goal)"
                     " VALUES ('gone', ?, 'feat', 1.0, '{}')", (gits,))
     bus.publish(db, "task.queued", repo_root=gits, task_id="t1")
+    db.record_background_command_run(gits, "make test", 3.0)
+    db.conn.execute("INSERT INTO background_command_runs (repo_root, norm_command, raw_command, duration_seconds,"
+                    " finished_at, max_progress_gap_seconds) VALUES (?, ?, 'x', 2.0, 5.0, 0.5)", (gits, OWNED))
+    db.set_tree_check(gits, "tree", "cmd", True, "out")
+    db.set_check_duration(gits, "cmd", 4.0, branch="feat")
+    db.save_learned_rule(LearnedRule(gits, "k", "builder", "t", "r", None, "[]", "[]", "forming", 1.0))
+    db.set_learned_rules_mark(gits, 3)
+    now = time.time()
+    db.conn.execute("INSERT INTO permission_asks (ts, repo_root, agent_id, kind, summary, reason, asked, outcome)"
+                    " VALUES (?, ?, 'w1', 'bash', 's', 'Blocked by the org', 1, 'deny')", (now, gits))
+    db.conn.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, options, created_at,"
+                    " updated_at) VALUES ('v1', 'r1', ?, 'w1', 'visual', 't', 1, '[]', 1.0, 1.0)", (gits,))
+    db.conn.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, kept_at)"
+                    " VALUES ('v1', 't', 'r1', 's', ?, 1, 1.0)", (gits,))
+    db.conn.execute("INSERT INTO routing_decisions (repo_root, ts, agent_id, baseline_profile, profile, outcome)"
+                    " VALUES (?, ?, 'w1', 'builder', 'builder', 'merged')", (gits, now))
+    db.conn.execute("INSERT INTO context_receipts (task_id, item_kind, item_id, content_hash)"
+                    " VALUES ('w1', ?, 'i', 'h')", (analysis_brief.BRIEF_ITEM,))
+    db.conn.execute("INSERT INTO library_folder_repos (scope_kind, scope_id, folder_id, repo)"
+                    " VALUES ('user', 'me', 'f1', ?)", (gits,))
     monkeypatch.setattr(sys, "platform", "win32")
     assert found(db, "C:\\Users\\me\\proj")
 

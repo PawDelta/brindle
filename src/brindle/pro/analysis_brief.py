@@ -238,10 +238,12 @@ def results(db, repo_root: str | None = None, days: int = RESULTS_DAYS, now: flo
     (:func:`task_kind`) and weight. Each briefed task is compared with the
     average of its own group, so a mix of sizes can't skew it. Below
     MIN_RESULTS tasks on either side it says there isn't enough data yet."""
+    from brindle import paths as folders
     from brindle.config import normalize_weight
 
     since = (time.time() if now is None else now) - days * 86400
-    where, args = ("AND d.repo_root = ?", (repo_root,)) if repo_root else ("", ())
+    where, args = ((f"AND {folders.sql_same('d.repo_root')}", (folders.sql_arg(repo_root),)) if repo_root
+                   else ("", ()))
     rows = db.conn.execute(
         "SELECT d.repo_root, d.weight, d.review_rounds, t.files,"
         " EXISTS(SELECT 1 FROM context_receipts r WHERE r.task_id = d.agent_id AND r.item_kind = ?) AS briefed,"
@@ -251,7 +253,7 @@ def results(db, repo_root: str | None = None, days: int = RESULTS_DAYS, now: flo
         (BRIEF_ITEM, RULE_ITEM, since, *args)).fetchall()
     groups: dict[tuple, tuple[list[int], list[int]]] = {}
     for r in rows:
-        key = (r["repo_root"], task_kind(r["files"]), normalize_weight(r["weight"]))
+        key = (folders.key(r["repo_root"]), task_kind(r["files"]), normalize_weight(r["weight"]))
         groups.setdefault(key, ([], []))[0 if r["briefed"] else 1].append(r["review_rounds"])
     matched = [(b, o) for b, o in groups.values() if b and o]
     briefed = sum(len(b) for b, _ in matched)
