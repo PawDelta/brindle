@@ -275,6 +275,8 @@ jobs:
         if: env.CODE == 'true'
       - run: uv run python scripts/check_folder_spelling.py
         if: env.CODE == 'true'
+      - run: uv run python scripts/check_posix_only.py
+        if: env.CODE == 'true'
       - run: uv run python -m pytest -q -n auto -m 'not serial' $SHARD_ARGS
         if: env.CODE == 'true' && env.GATE != 'true'
       - run: uv run python -m pytest -q -m serial $SHARD_ARGS
