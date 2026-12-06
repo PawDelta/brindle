@@ -1,9 +1,13 @@
 """A new database's schema is made in one transaction, not one commit (and disk sync)
 per statement: seconds on Windows, at the start of every test and of a first run."""
 
+import pytest
+
 from brindle import db as brindle_db
 
 
+@pytest.mark.variant("the schema's statements each committing alone (and syncing the disk) cover the same lines "
+                     "as one transaction: seconds per new database on Windows, which stalled tests")
 def test_a_new_database_is_made_in_one_transaction(tmp_path, monkeypatch):
     made = []
 
