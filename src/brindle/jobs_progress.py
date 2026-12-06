@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import hashlib
 import hmac
 import json
@@ -13,7 +14,6 @@ import re
 import secrets
 import shlex
 import stat
-import tempfile
 import time
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from brindle import safe_dir
 from brindle.config import brindle_home
 from brindle.db import OWNED_JOB_KEY_PREFIX, OWNED_JOB_KEY_VERSION, DB
 from brindle.jobs import Job, JobHealth, JobLifecycle
@@ -349,24 +350,31 @@ def select_parser_kind(argv: Sequence[str]) -> str:
 
 def _local_history_secret() -> bytes:
     home = brindle_home()
-    path = home / "job-history.key"
-    try:
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-        fd = os.open(path, flags)
-    except FileNotFoundError:
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=home) as key_file:
-            key_file.write(secrets.token_bytes(32))
-            key_file.flush()
-            os.fsync(key_file.fileno())
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name, flags = "job-history.key", os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    # Opened without following a link swapped in for the key (see safe_dir).
+    with safe_dir.open_root(home) as folder:
+        try:
+            fd = folder.open(name, flags)
+        except FileNotFoundError:
+            temporary = f".job-history-{secrets.token_hex(8)}"
+            out = folder.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                os.link(key_file.name, path)
-            except FileExistsError:
-                pass
-        fd = os.open(path, flags)
+                with os.fdopen(out, "wb") as key_file:
+                    key_file.write(secrets.token_bytes(32))
+                    key_file.flush()
+                    os.fsync(key_file.fileno())
+                with contextlib.suppress(FileExistsError):     # another process made it first
+                    folder.place(temporary, name)
+            finally:
+                with contextlib.suppress(FileNotFoundError):     # moved there on Windows
+                    folder.unlink(temporary)
+            fd = folder.open(name, flags)
     with os.fdopen(fd, "rb") as key_file:
         info = os.fstat(key_file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        # Windows has no owner id or mode bits here: the profile folder's ACL guards the key.
+        private = not hasattr(os, "getuid") or (info.st_uid == os.getuid() and not info.st_mode & 0o077)
+        if not stat.S_ISREG(info.st_mode) or not private:
             raise ValueError("Invalid job history key permissions")
         key = key_file.read(33)
     if len(key) != 32:

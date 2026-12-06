@@ -45,6 +45,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from brindle import new_tests as inventory  # noqa: E402  (the reviewer's listing shares the row matching)
+sys.path.append(str(Path(__file__).resolve().parent))
+import windows_allowlist  # noqa: E402  (scripts/: on Windows only the allowlisted tests are judged)
 
 APPROVERS = {"hmlerner"}
 HERE = Path(__file__).resolve().parent
@@ -60,7 +62,8 @@ def _git(*args: str, cwd: Path = ROOT) -> str:
 
 def changed_test_files(base: str) -> list[str]:
     changed = _git("diff", "--name-only", "--diff-filter=AMR", f"{base}...HEAD", "--", "tests").split()
-    return [p for p in changed if re.search(r"(^|/)test_[^/]*\.py$", p) and (ROOT / p).is_file()]
+    files = [p for p in changed if re.search(r"(^|/)test_[^/]*\.py$", p) and (ROOT / p).is_file()]
+    return windows_allowlist.collectable(ROOT, files)
 
 
 def base_paths(base: str) -> dict[str, str]:
@@ -375,7 +378,7 @@ def related_test_files(names: set[str], modules: set[str], skip: set[str],
             for p in hit:
                 score[p] = score.get(p, 0) + weight
     ranked = sorted((p for p in score if p not in skip), key=lambda p: (-score[p], p))
-    return ranked[:MAX_RELATED_FILES]
+    return windows_allowlist.collectable(tests_dir.parent, ranked)[:MAX_RELATED_FILES]
 
 
 def _plugin_env(**extra: str) -> dict[str, str]:
@@ -568,13 +571,13 @@ def flaky_vitest(base: str) -> dict[str, int]:
         return {}
     app = ROOT / "app"
     if not (app / "node_modules").is_dir():
-        subprocess.run(["npm", "ci", "--silent"], cwd=app, check=True, capture_output=True)
+        subprocess.run([shutil.which("npm") or "npm", "ci", "--silent"], cwd=app, check=True, capture_output=True)
     failed: dict[str, int] = {}
     work = Path(tempfile.mkdtemp(prefix="new-tests-vitest-"))
     try:
         for run in range(1, FLAKY_RUNS + 1):
             report = work / f"run{run}.json"
-            proc = subprocess.run(["npx", "vitest", "run", *files, "--sequence.shuffle",
+            proc = subprocess.run([shutil.which("npx") or "npx", "vitest", "run", *files, "--sequence.shuffle",
                                    f"--sequence.seed={run}", "--reporter=json", f"--outputFile={report}"],
                                   cwd=app, capture_output=True, text=True)
             if not report.exists():
@@ -618,6 +621,8 @@ def main(argv=None) -> int:
             return 0
         parser.error("--base is required")
 
+    if windows_allowlist.allowlisted(ROOT) is not None:
+        print(f"Windows: judging only the test files {windows_allowlist.LIST} lists; the rest can't be collected here")
     added = new_tests(args.base)
     to_check = [n for n, reason in added.items() if reason is None]
     missing: list[str] = []
