@@ -157,6 +157,8 @@ def test_check_timeout_kills_group(monkeypatch):
     killed, kw = [], {}
 
     class Hung:
+        stdin = stdout = stderr = None   # a real Popen's, with no pipes asked for (spawn.start reads stdin)
+
         def communicate(self, timeout=None):
             if not killed:
                 raise autopilot.subprocess.TimeoutExpired("suite", timeout)
