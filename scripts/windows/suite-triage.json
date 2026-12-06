@@ -2015,7 +2015,7 @@
    "shares_files_with": [],
    "remaining": 1,
    "status": "open",
-   "verified": "files-only Windows run 47601858576: none of this part's bucket failures left"
+   "verified": "history, not current: files-only run 47601858576 found none of this part's bucket failures left; the whole-suite run 47608652122 has 1 again"
   },
   {
    "order": 6,
@@ -2256,7 +2256,7 @@
    ],
    "remaining": 16,
    "status": "open",
-   "verified": "files-only Windows run 47591576815: none of this part's bucket failures left"
+   "verified": "history, not current: files-only run 47591576815 found none of this part's bucket failures left; the whole-suite run 47608652122 has 16 again"
   },
   {
    "order": 17,
@@ -2327,7 +2327,7 @@
    ],
    "remaining": 90,
    "status": "open",
-   "verified": "files-only Windows run 47606003520: none of this part's bucket failures left"
+   "verified": "history, not current: files-only run 47606003520 found none of this part's bucket failures left in its 28 allowlisted files; the whole-suite run 47608652122 has 90 in the other files"
   },
   {
    "order": 18,
@@ -2511,7 +2511,7 @@
    "shares_files_with": [],
    "remaining": 1,
    "status": "open",
-   "verified": "files-only Windows run 47603102746: none of this part's bucket failures left"
+   "verified": "history, not current: files-only run 47603102746 found none of this part's bucket failures left; the whole-suite run 47608652122 has 1 again"
   },
   {
    "order": 24,
