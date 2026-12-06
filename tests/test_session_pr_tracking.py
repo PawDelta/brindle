@@ -213,3 +213,23 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     review._read_head_pr(("session-head", ws.path))
     assert goal()["pr_url"] == url
     assert goal()["pr_state"]["number"] == 457
+
+
+def test_session_without_commits_adopts_no_pr_built_on_its_base(db, tracking, monkeypatch):
+    ws, goal = tracking
+    git.run(["init", "-b", "main"], ws.path)
+    git.run(["config", "user.name", "Test"], ws.path)
+    git.run(["config", "user.email", "test@example.com"], ws.path)
+    (Path(ws.path) / "file").write_text("base\n")
+    git.run(["add", "."], ws.path)
+    git.run(["commit", "-m", "base"], ws.path)
+    git.run(["checkout", "-b", "session"], ws.path)
+    head = git.head(ws.path)
+    monkeypatch.setattr(status_cache, "read_head", lambda path: head)
+    # GitHub's commit search finds any open PR whose branch contains main's tip.
+    monkeypatch.setattr(workspaces, "open_pull_request_for_commit",
+                        lambda *args: {"url": "https://github.com/o/r/pull/624", "headRefName": "unrelated"})
+    goal()
+    goal()
+    assert goal()["pr_url"] is None
+    assert db.conn.execute("SELECT COUNT(*) FROM session_prs").fetchone()[0] == 0
