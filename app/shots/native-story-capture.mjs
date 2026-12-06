@@ -6,6 +6,10 @@
    --scene bubbles does the same for the bubble prototype (&bubbles=1, native-bubbles.css): the worker's
    chat opened, then its Task bubble, with key states <out>/<theme>-bubbles-1-worker.png and
    -2-task.png, and <out>/<theme>-rows-vs-bubbles.png: the worker's chat in each style, side by side.
+   --scene bubbles2 is the second round (&bubbles=pill|chat|named, native-bubbles-v2.css): the rows beside
+   each design in <out>/<theme>-rows-vs-bubbles.png, the same with the Task message opened in
+   <out>/<theme>-task-expanded.png and <out>/<theme>-<design>-task.png, and the GIF frames of
+   --favourite pill|chat|named (default pill).
    Then, for each frames.txt:
      ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=20,scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" <name>.gif */
 
@@ -133,54 +137,89 @@ export async function captureStory(browser, base, out, theme) {
   }
 }
 
-/* The worker's chat as it opens, in one style: rows (as merged) or bubbles (the prototype), cropped to
-   the conversation's column (the header's name, the column and the message box). */
-async function workerStill(browser, base, out, theme, style) {
-  const { page, story, settle, toTop, finish } = await open(browser, base, out, theme, `${theme}-${style}-still`, style === "bubbles" ? "&bubbles=1" : "", 2);
+/* The worker's chat as it opens, in one style (`query` picks it: "" for the rows as merged, &bubbles=…
+   for a bubble design), cropped to the conversation's column: the header's name, the column and, at the
+   full 900, the message box. `task`: with its Task message opened. */
+async function workerStill(browser, base, out, theme, name, query, { task = false, height = 900 } = {}) {
+  const { page, story, settle, toTop, finish } = await open(browser, base, out, theme, `${theme}-${name}-still`, query, 2);
   await story("feed", 20);
   await story("open", "dev2");
   await page.evaluate(() => document.getElementById("pointer").remove());
   await settle();
+  if (task) await page.locator("[data-testid=brindle-line] summary").first().click();
+  await settle();
   await toTop();
-  const png = (await page.screenshot({ clip: { x: 470, y: 0, width: 800, height: 900 } })).toString("base64");
+  const png = (await page.screenshot({ clip: { x: 470, y: 0, width: 800, height } })).toString("base64");
   await finish();
   return png;
 }
 
-/* The bubble prototype: the worker's chat in each style side by side, and the bubble version's GIF
-   frames (from the lead, open the worker's chat, then its Task bubble). Returns the frames.txt written. */
-export async function captureBubbles(browser, base, out, theme) {
-  const rows = await workerStill(browser, base, out, theme, "rows");
-  const bubbles = await workerStill(browser, base, out, theme, "bubbles");
-  const sheet = await browser.newContext({ viewport: { width: 1720, height: 1000 }, colorScheme: theme, deviceScaleFactor: 2 });
+/* Stills side by side, each under its title (and a line on what it is), `columns` to a row. */
+async function sheet(browser, theme, file, cards, columns = cards.length) {
+  const ctx = await browser.newContext({ viewport: { width: 824 * columns + 72, height: 1000 }, colorScheme: theme, deviceScaleFactor: 2 });
   try {
-    const page = await sheet.newPage();
-    const ink = theme === "dark" ? "#dfe7e3" : "#1d2724";
-    const card = (title, png) => `<figure><figcaption>${title}</figcaption><img src="data:image/png;base64,${png}"></figure>`;
-    await page.setContent(`<body style="margin:0;background:${theme === "dark" ? "#050807" : "#dfe4e3"};font:500 15px/1.4 Inter,system-ui,sans-serif;color:${ink}">
-      <div id="sheet" style="display:flex;gap:24px;padding:24px;width:fit-content">
-        ${card("Rows (as merged)", rows)}${card("Bubbles (prototype)", bubbles)}
-      </div>
-      <style>figure{margin:0}figcaption{margin:0 0 10px 2px}img{display:block;width:800px;border-radius:10px;box-shadow:0 0 0 1px rgba(0,0,0,.08)}</style></body>`);
-    await page.locator("#sheet").screenshot({ path: resolve(out, `${theme}-rows-vs-bubbles.png`) });
+    const page = await ctx.newPage();
+    const dark = theme === "dark";
+    const card = ([title, png, note]) => `<figure><figcaption>${title}${note ? `<small>${note}</small>` : ""}</figcaption><img src="data:image/png;base64,${png}"></figure>`;
+    await page.setContent(`<body style="margin:0;background:${dark ? "#050807" : "#dfe4e3"};font:500 15px/1.4 Inter,system-ui,sans-serif;color:${dark ? "#dfe7e3" : "#1d2724"}">
+      <div id="sheet" style="display:grid;grid-template-columns:repeat(${columns},800px);gap:28px 24px;padding:24px;width:fit-content">${cards.map(card).join("")}</div>
+      <style>figure{margin:0}figcaption{margin:0 0 10px 2px}small{margin-left:10px;font-weight:400;font-size:13.5px;color:${dark ? "#93a39b" : "#4c615e"}}img{display:block;width:800px;border-radius:10px;box-shadow:0 0 0 1px rgba(0,0,0,.08)}</style></body>`);
+    await page.locator("#sheet").screenshot({ path: file });
   } finally {
-    await sheet.close();
+    await ctx.close();
   }
+}
 
-  const { page, ctx, snap, settle, story, pointTo, toTop, finish } = await open(browser, base, out, theme, `${theme}-bubbles`, "&bubbles=1");
+/* A bubble version's GIF frames: from the lead, open the worker's chat, then its Task bubble.
+   Returns the frames.txt written. */
+async function bubbleFrames(browser, base, out, theme, prefix, query, keys = []) {
+  const { page, ctx, snap, settle, story, pointTo, toTop, finish } = await open(browser, base, out, theme, prefix, query);
   try {
     await story("feed", 20);
     await snap(1.2);
     await pointTo(page.locator("[data-row=dev2]"), 10);
     await settle();
     await toTop();
-    await snap(1.8, "1-worker");
+    await snap(1.8, keys[0]);
     await pointTo(page.locator("[data-testid=brindle-line] summary").first(), 10);
     await toTop();
-    await snap(2, "2-task");
+    await snap(2, keys[1]);
     return await finish();
   } catch (e) {
     await ctx.close();
     throw e;
   }
+}
+
+/* The bubble prototype: the worker's chat in each style side by side, and the bubble version's GIF frames. */
+export async function captureBubbles(browser, base, out, theme) {
+  const rows = await workerStill(browser, base, out, theme, "rows", "");
+  const bubbles = await workerStill(browser, base, out, theme, "bubbles", "&bubbles=1");
+  await sheet(browser, theme, resolve(out, `${theme}-rows-vs-bubbles.png`), [["Rows (as merged)", rows], ["Bubbles (prototype)", bubbles]]);
+  return bubbleFrames(browser, base, out, theme, `${theme}-bubbles`, "&bubbles=1", ["1-worker", "2-task"]);
+}
+
+/* The second round's bubble designs (native-bubbles-v2.css), each named in the stills. */
+const DESIGNS = [
+  ["pill", "A · Pill", "the braid and the words in one soft chip"],
+  ["chat", "B · Chat bubble", "the person's bubble mirrored, brindle's avatar beside it"],
+  ["named", "C · Named bubble", "today's “● brindle”, the words in a pill"],
+];
+
+/* The second round: the worker's chat as rows and as each design, two to a row, in
+   <theme>-rows-vs-bubbles.png; the same with the Task message opened in <theme>-task-expanded.png and,
+   per design, <theme>-<design>-task.png; and the favourite's GIF frames. Returns the frames.txt written. */
+export async function captureBubblesV2(browser, base, out, theme, favourite) {
+  if (!DESIGNS.some(([id]) => id === favourite)) throw new Error(`--favourite takes ${DESIGNS.map(([id]) => id).join(", ")}`);
+  const styles = [["rows", "", "Rows (today)", "as merged"], ...DESIGNS.map(([id, title, note]) => [id, `&bubbles=${id}`, title, note])];
+  const closed = [], opened = [];
+  for (const [id, query, title, note] of styles) {
+    closed.push([title, await workerStill(browser, base, out, theme, id, query, { height: 520 }), note]);
+    const task = await workerStill(browser, base, out, theme, `${id}-task`, query, { task: true });
+    opened.push([title, task, note]);
+    if (id !== "rows") writeFileSync(resolve(out, `${theme}-${id}-task.png`), Buffer.from(task, "base64"));
+  }
+  await sheet(browser, theme, resolve(out, `${theme}-rows-vs-bubbles.png`), closed, 2);
+  await sheet(browser, theme, resolve(out, `${theme}-task-expanded.png`), opened, 2);
+  return bubbleFrames(browser, base, out, theme, `${theme}-${favourite}`, `&bubbles=${favourite}`);
 }
