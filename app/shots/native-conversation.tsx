@@ -1,7 +1,8 @@
 /* Dev only: the drawn session view (screens/Session/Native) as a session opens it: the
    header, ProviderSurface's native branch following the fixture event logs over a fake
    events socket, and the message box, beside where the sidebar goes, to compare with the
-   round-3 design's renders (native-view-r3). ?theme=light|dark&f=waiting|working|error|stopped|long */
+   round-3 design's renders (native-view-r3). ?theme=light|dark&f=waiting|working|error|stopped|long|lead|leadworking
+   &notes=cards|line|turn|chip picks how brindle's notes to a lead are condensed (Native/notes.ts), a design option. */
 
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,6 +17,7 @@ import { nativeChat } from "../src/screens/Session/Native/chat";
 import type { NativeEvent } from "../src/screens/Session/Native/events";
 import { FAILED, LEAD, LONG, STOPPED, WAITING, WORKING } from "../src/screens/Session/Native/fixtures";
 import { Header } from "../src/screens/Session/Native/Header";
+import { setNoteStyle, type NoteStyle } from "../src/screens/Session/Native/notes";
 import { ProviderSurface } from "../src/screens/Session/ProviderSurface";
 import "../src/styles.css";
 
@@ -26,7 +28,11 @@ const scene = params.get("f") ?? "waiting";
 const failing = FAILED[FAILED.length - 1];
 // The error scene: brindle is resending the request after a 429, as the loop records it.
 const RESENDING: NativeEvent[] = [...FAILED, { v: 1, seq: failing.seq + 1, ts: failing.ts + 1, type: "backoff", attempt: 3, of: 5, wait_seconds: 13, reason: "HTTP 429", id: "resend-shot" }];
-const LOGS = { waiting: WAITING, working: WORKING, error: RESENDING, stopped: STOPPED, long: LONG, lead: LEAD } as const;
+// The lead scene while its worker is still out: up to brindle's "started" note and the lead's "Noted."
+const LEAD_WORKING = LEAD.slice(0, LEAD.findIndex((e) => e.type === "turn_start" && /reported on branch/.test(e.content)));
+const LOGS = { waiting: WAITING, working: WORKING, error: RESENDING, stopped: STOPPED, long: LONG, lead: LEAD, leadworking: LEAD_WORKING } as const;
+const NOTES: NoteStyle[] = ["cards", "line", "turn", "chip"];
+setNoteStyle(NOTES.find((n) => n === params.get("notes")) ?? "cards");
 const events: NativeEvent[] = LOGS[scene as keyof typeof LOGS] ?? WAITING;
 const last = events[events.length - 1].ts;
 // The fixtures' own clock: a running call's time and the resend's countdown read from it.
@@ -41,6 +47,7 @@ const SCENE: Record<string, { agent: Partial<AgentDTO>; model: string; status: C
   long: { name: "brindle", model: "Claude Opus 5.5", agent: { status: "processing", route: "Anthropic API", local: false, tokens_total: 1_310_000, cost_usd: 12.4 }, status: { glyph: "●", label: "Working", style: "busy", needs: false }, since: "48s" },
   lead: { name: "brindle", model: "Claude Sonnet 5.5", agent: { status: "idle", route: "Anthropic API", local: false, tokens_total: 7_700, cost_usd: 0.03 }, status: { glyph: "○", label: "idle", style: "ok", needs: false }, since: "0s" },
 };
+SCENE.leadworking = SCENE.lead;
 const s = SCENE[scene] ?? SCENE.waiting;
 const agent = { id: "dev1", provider: "native", surface: "native", profile: "developer", window: "s:@2", ...s.agent } as AgentDTO;
 

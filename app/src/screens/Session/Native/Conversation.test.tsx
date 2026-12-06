@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
-import { FAILED, LONG, WAITING, WORKING, log } from "./fixtures";
+import { FAILED, LEAD, LONG, WAITING, WORKING, log } from "./fixtures";
+import { setNoteStyle } from "./notes";
 import { build } from "./turns";
 
 afterEach(cleanup);
@@ -82,6 +83,25 @@ describe("native conversation", () => {
     }
     const bubble = screen.getByTestId("message");
     expect(bubble.textContent).toContain("brindle delivered this message:");
+  });
+
+  // The lead fixture: one worker assigned, "started" noted, its report read and answered.
+  it.each([
+    ["line", { "worker-line": 1, "folded-work": 1, "worker-state": 0 }],
+    ["turn", { "worker-line": 0, "folded-work": 2, "worker-state": 0 }],
+    ["chip", { "worker-line": 0, "folded-work": 1, "worker-state": 1 }],
+  ] as const)("condenses a worker's notes as %s", (style, drawn) => {
+    setNoteStyle(style);
+    try {
+      render(<Conversation conversation={build(LEAD)} agent="brindle" />);
+      for (const [id, n] of Object.entries(drawn)) expect(screen.queryAllByTestId(id), id).toHaveLength(n);
+      expect(screen.queryAllByTestId("notice")).toHaveLength(0);
+      expect(screen.queryAllByTestId("worker-report")).toHaveLength(0);
+      expect(screen.queryByText("Noted.")).toBeNull();
+      expect(screen.queryByTestId("worker-line")?.dataset.state ?? screen.queryByTestId("worker-state")?.dataset.state ?? "finished").toBe("finished");
+    } finally {
+      setNoteStyle("cards");
+    }
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

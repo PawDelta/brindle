@@ -17,6 +17,7 @@ import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../.
 import { button, main, quiet } from "../../../components/ui";
 import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
 import { HunkLines } from "../SessionDiffEditor";
+import { noteOf, planNotes, type TurnNote, type Worker } from "./notes";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
 import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
@@ -87,7 +88,8 @@ export function Conversation({ conversation, agent, where, now = null, permissio
     setAtFoot(true);
   };
 
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing };
+  const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
@@ -121,6 +123,8 @@ interface Ctx {
   lastCompleted: number;
   onContinue?: () => void;
   continuing?: boolean;
+  /* How brindle's notes are condensed (notes.ts); empty for the cards. */
+  notes: Map<number, TurnNote>;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
@@ -163,26 +167,42 @@ function History({ turns, summary, agent, ctx }: { turns: Turn[]; summary: { at:
 
 function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: Turn; latest: boolean; live: string; resending: Resending | null; onResendNow?: () => void; ctx: Ctx }) {
   const [unfolded, setUnfolded] = useState(false);
-  // A finished turn's work folds when the next turn starts; the latest stays open.
-  const fold = !latest && !isOpen(turn);
+  const note = noteOf(ctx.notes, turn);
+  // A finished turn's work folds when the next turn starts; the latest stays open. A turn
+  // whose fold carries its note or its workers' state folds as soon as it ends.
+  const fold = (!latest || !!note.label || !!note.workers) && !isOpen(turn);
   const { answer, work, steps } = foldOf(turn);
-  const items = fold && !unfolded ? null : turn.items;
   const resolved = turn.seq < ctx.lastCompleted
     ? work.find((item) => item.kind === "error" && item.error === "CredentialError")
     : undefined;
   const acknowledgement = turn.prompt?.activity ? acknowledgementOf(turn) : null;
-  if (turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
+  if (note.hide) return null;
+  if (note.line && (turn.items.length === 0 || acknowledgement) && !isOpen(turn)) {
+    return (
+      <div data-activity="" className="[&+[data-activity]]:-mt-5">
+        <WorkerLine worker={note.line} now={ctx.now} />
+      </div>
+    );
+  }
+  if (!note.label && turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
     return (
       <div data-activity="" className="[&+[data-activity]]:-mt-5">
         <MessageView message={turn.prompt} acknowledgement={acknowledgement?.text} />
       </div>
     );
   }
+  // Steps that only read the note aren't drawn, nor is a bare "Noted." under a note's own fold.
+  const drawn = (list: Item[]) => list.filter((i) => !(note.quietSteps && i.kind === "steps") && i !== acknowledgement);
+  const items = fold && !unfolded ? null : drawn(turn.items);
+  const said = answer && answer !== acknowledgement ? answer : null;
+  const folds = fold && (drawn(work).length > 0 || unfolded || !!note.label);
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
-      {turn.prompt && <MessageView message={turn.prompt} />}
-      {fold && (work.length > 0 || unfolded) && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} />}
-      {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : answer && <ReplyText reply={answer} />}
+      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageView message={turn.prompt} />}
+      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} />}
+      {folds && unfolded && note.label && turn.prompt && <MessageView message={turn.prompt} />}
+      {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <ReplyText reply={said} />}
+      {folds && unfolded && note.workers?.map((w) => w.report && <MessageView key={w.branch ?? w.who} message={w.report} />)}
       {live && <Prose text={live} tail={<Caret />} />}
       {resending && <Retrying resending={resending} onResendNow={onResendNow} />}
     </section>
@@ -319,26 +339,80 @@ function DidView({ did }: { did: Did }) {
 }
 
 /* A finished turn's work on one line: how many steps, what they did, how long. */
-function Folded({ turn, steps, work, resolved, open, onToggle }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void }) {
+function Folded({ turn, steps, work, resolved, open, onToggle, note, now }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null }) {
   const did = didOf(steps);
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
+  const count = n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`;
+  const label = note.label;
+  // One worker's state sits on the fold's own row, in place of the turn's time; more get a row each.
+  const workers = note.workers ?? [];
+  const only = workers.length === 1 ? workers[0] : null;
   return (
     <div className={`flex flex-col rounded-card ${soft} p-1`}>
       <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-8 items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]" data-testid="folded-work" data-state={resolved ? "resolved" : undefined}>
         <span className="text-ink-3">{open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}</span>
-        <span className="font-medium text-ink">{resolved ? credentialsResolved : n > 0 ? `${n} ${n === 1 ? "step" : "steps"}` : `${said} ${said === 1 ? "message" : "messages"}`}</span>
+        <span className={`font-medium text-ink ${label ? "min-w-0 truncate" : ""}`}>{resolved ? credentialsResolved : label ? label.strong : count}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">
+          {label?.rest}
+          {label && n > 0 && <span className="text-ink-3">{label.rest && <span className="mx-1.5">·</span>}{count}</span>}
           {did.map((d, i) => (
             <span key={i} data-did={d.kind}>
-              {i > 0 && <span className="mx-1.5 text-ink-3">·</span>}
+              {(i > 0 || !!label) && <span className="mx-1.5 text-ink-3">·</span>}
               <DidView did={d} />
             </span>
           ))}
         </span>
-        {turn.end !== null && <span className="font-mono text-[12px] text-ink-3">{duration(turn.end - turn.start)}</span>}
+        {only ? <WorkerState worker={only} now={now} /> : turn.end !== null && <span className="font-mono text-[12px] text-ink-3">{duration(turn.end - turn.start)}</span>}
       </button>
+      {workers.length > 1 && workers.map((w) => (
+        <div key={w.branch ?? w.who} className="flex h-8 items-center gap-2 pl-7 pr-2.5 text-[13px]" data-testid="worker-row">
+          <span className="min-w-0 flex-1 truncate text-ink-2">{w.who}{w.branch && ` on ${w.branch}`}</span>
+          <WorkerState worker={w} now={now} />
+        </div>
+      ))}
     </div>
+  );
+}
+
+/* ---------- a worker, condensed (notes.ts) ---------- */
+
+const workerTime = (w: Worker, now: number | null) => {
+  const end = w.finished ?? now;
+  return w.started !== null && end !== null && end > w.started ? duration(end - w.started) : null;
+};
+
+/* How far a worker got, as a step's outcome reads: the mark carries the colour, then the time it took. */
+function WorkerState({ worker, now }: { worker: Worker; now: number | null }) {
+  const done = worker.finished !== null;
+  const time = workerTime(worker, now);
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-ink-2" data-testid="worker-state" data-state={done ? "finished" : "working"}>
+      {done ? <CheckIcon size={13} className="text-pass" /> : <span className="size-1.5 rounded-full bg-branch" />}
+      {done ? "finished" : "working"}
+      {time && <span className="ml-1.5 min-w-[38px] text-right font-mono text-[12px] text-ink-3">{time}</span>}
+    </span>
+  );
+}
+
+/* One line for a worker, where its latest news arrived: working since, then finished in. It opens on the report. */
+function WorkerLine({ worker, now }: { worker: Worker; now: number | null }) {
+  const done = worker.finished !== null;
+  const time = workerTime(worker, now);
+  const summary = worker.report?.activity?.kind === "report" ? worker.report.activity.summary : null;
+  return (
+    <details className="group px-1 text-[13px] leading-[20px] text-ink-2" data-testid="worker-line" data-state={done ? "finished" : "working"}>
+      <summary className={`flex list-none items-center gap-2 rounded-ctl [&::-webkit-details-marker]:hidden ${summary ? "cursor-pointer" : "cursor-default"}`} onClick={(e) => !summary && e.preventDefault()}>
+        {done ? <CheckIcon size={13} className="shrink-0 text-pass" /> : <span className="mx-[3.5px] size-1.5 shrink-0 rounded-full bg-branch" aria-hidden />}
+        <span className="min-w-0 truncate">
+          <span className="text-ink">{worker.who} {done ? "finished" : "working"}</span>
+          {worker.branch && ` on ${worker.branch}`}
+        </span>
+        {time && <span className="shrink-0 font-mono text-[12px] text-ink-3">{time}</span>}
+        {summary && <span className="shrink-0 text-ink-3"><ChevronRightIcon size={12} className="group-open:hidden" /><ChevronDownIcon size={12} className="hidden group-open:block" /></span>}
+      </summary>
+      {summary && <p className={`mt-2 whitespace-pre-wrap break-words rounded-ctl ${soft} px-3 py-2`}>{summary}</p>}
+    </details>
   );
 }
 
