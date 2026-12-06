@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
-import { FAILED, LONG, WAITING, WORKING, log } from "./fixtures";
+import { BUSY, FAILED, LEAD, LONG, WAITING, WORKER_BUSY, WORKING, log } from "./fixtures";
+import { setNoteStyle } from "./notes";
 import { build } from "./turns";
 
 afterEach(cleanup);
@@ -47,18 +48,151 @@ describe("native conversation", () => {
     }
   });
 
-  it("notice is not drawn as the person", () => {
-    // A native lead's turn input from brindle or a worker: the sender is on the event, not in the text.
+  it("brindle notes render as events", () => {
+    // What the worker wrote is its own: a commit hash and an indented command stay as written.
+    const summary = "The farewell line is in app.py. ".repeat(12) + "Commit 1a2b3c4d adds it. Check with:\n    pytest  -q tests/test_app.py";
     const events = log([
-      { type: "turn_start", content: "Started worker 0ca045c4.", sender: "brindle" },
+      { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell." },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+      {
+        type: "turn_start",
+        content: "[developer 0ca045c4] Assigned task finished on branch `feat/farewell`: The farewell line is in app.py. (full text: read_messages(message_id=42))",
+        sender: "developer agent 0ca045c4",
+        display_content: `Assigned task finished on branch \`feat/farewell\` (workspace 7e1b09c2): The farewell line is in app.py.\n\n<details><summary>Details</summary>\n\n${summary}\n\n</details>`,
+      },
       { type: "turn_end", reason: "done", steps: 0 },
-      { type: "turn_start", content: "0ca045c4 reported.", sender: "developer agent 0ca045c4" },
-      { type: "turn_end", reason: "done", steps: 0 },
-      { type: "turn_start", content: "How is it going?" },
+      { type: "turn_start", content: "[brindle pipeline] Worker 0ca045c4 needs attention on feat/farewell.", sender: "developer agent 0ca045c4" },
+      { type: "tool_call", id: "r1", name: "Read", arguments: { path: "app.py" } },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 2 },
+      { type: "turn_start", content: "brindle delivered this message: How is it going?", sender: "person" },
     ]);
     render(<Conversation conversation={build(events)} agent="supervisor" />);
-    const from = screen.getAllByTestId("message").map((m) => m.dataset.from);
-    expect(from).toEqual(["brindle", "developer", "you"]);
+    const [started, pipeline] = screen.getAllByTestId("notice");
+    expect(started.textContent).toContain("feat/farewell");
+    expect(started.closest('[data-testid="turn"]')).toBeNull();
+    expect(within(pipeline.closest<HTMLElement>('[data-testid="turn"]')!).getByText("Noted.")).toBeTruthy();
+    const report = screen.getByTestId("worker-report");
+    expect(report.textContent).toContain("feat/farewell");
+    expect(report.textContent).toContain("app.py");
+    expect(report.querySelector("details")?.open).toBe(false);
+    fireEvent.click(report.querySelector("summary")!);
+    expect(report.querySelector("details")?.open).toBe(true);
+    expect(report.querySelector("details > p")?.textContent).toBe(summary);
+    for (const item of [started.querySelector("summary"), pipeline.querySelector("summary"), report.firstElementChild]) {
+      expect(item?.textContent).not.toMatch(/0ca045c4|54af50d5/);
+    }
+    const bubble = screen.getByTestId("message");
+    expect(bubble.textContent).toContain("brindle delivered this message:");
+  });
+
+  // The lead fixture: one worker assigned, "started" noted, its report read and answered.
+  it.each([
+    ["line", { "worker-line": 1, "folded-work": 1, "worker-state": 0 }],
+    ["turn", { "worker-line": 0, "folded-work": 2, "worker-state": 0 }],
+    ["chip", { "worker-line": 0, "folded-work": 1, "worker-state": 1 }],
+  ] as const)("condenses a worker's notes as %s", (style, drawn) => {
+    setNoteStyle(style);
+    try {
+      render(<Conversation conversation={build(LEAD)} agent="brindle" />);
+      for (const [id, n] of Object.entries(drawn)) expect(screen.queryAllByTestId(id), id).toHaveLength(n);
+      expect(screen.queryAllByTestId("notice")).toHaveLength(0);
+      expect(screen.queryAllByTestId("worker-report")).toHaveLength(0);
+      expect(screen.queryByText("Noted.")).toBeNull();
+      expect(screen.queryByTestId("worker-line")?.dataset.state ?? screen.queryByTestId("worker-state")?.dataset.state ?? "finished").toBe("finished");
+      cleanup();
+      // brindle's "started" note while the lead is still answering it: what it is writing stays drawn.
+      const open = LEAD.slice(0, LEAD.findIndex((e) => e.type === "assistant" && e.content === "Noted."));
+      const { seq, ts } = open[open.length - 1];
+      render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Checking on it" }])} agent="brindle" />);
+      expect(screen.getByText("Checking on it")).toBeTruthy();
+    } finally {
+      setNoteStyle("cards");
+    }
+  });
+
+  it("behind the scenes hidden: a lead's view keeps the person's words and the lead's answers", () => {
+    render(<Conversation conversation={build(BUSY)} agent="brindle" role="lead" />);
+    // Only the person's two messages and the lead's two real answers are drawn.
+    expect(screen.getAllByTestId("message")).toHaveLength(2);
+    expect(screen.getAllByTestId("turn")).toHaveLength(3);
+    for (const id of ["notice", "worker-report", "steps", "step", "folded-work"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
+    expect(screen.queryByText("Noted.")).toBeNull();
+    // The answer to the pipeline's merge note (it carries the worker's report) is credited to the
+    // worker as brindle recorded it: profile, branch, start to report.
+    const [credit] = screen.getAllByTestId("credit");
+    expect(credit.textContent).toMatch(/developer.*on feat\/farewell.*1m 25s/);
+    expect(credit.parentElement!.textContent).toContain("reviewed, merged");
+    expect(screen.getByText(/prints the farewell line on exit/).closest("[data-testid=turn]")!.querySelector("[data-testid=credit]")).toBeNull();
+    cleanup();
+
+    // A turn brindle started that is still running stays drawn: what the lead is writing shows.
+    const open = BUSY.slice(0, BUSY.findIndex((e) => e.type === "tool_call" && e.id === "b5"));
+    const { seq, ts } = open[open.length - 1];
+    render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Merging it" }])} agent="brindle" role="lead" />);
+    expect(screen.getByText("Merging it")).toBeTruthy();
+    expect(screen.queryAllByTestId("notice")).toHaveLength(0);
+    cleanup();
+
+    // Only a report credits: not a worker's question, and not a later turn after a bare "Noted.".
+    const plain = log([
+      { type: "turn_start", content: "Should the farewell go to stderr?", sender: "developer agent 0ca045c4", at: 0 },
+      { type: "assistant", content: "The worker asked where the farewell goes: stderr.", stop_reason: "end_turn", tool_calls: [], at: 1 },
+      { type: "turn_end", reason: "done", steps: 1, at: 1 },
+      { type: "turn_start", content: "0ca045c4 reported on branch feat/farewell: done.", sender: "developer agent 0ca045c4", worker: { who: "developer", branch: "feat/farewell", seconds: 85 }, at: 90 },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 91 },
+      { type: "turn_end", reason: "done", steps: 1, at: 91 },
+      { type: "turn_start", content: "Milestone 2 failed: tests/test_app.py fails.", sender: "brindle", at: 120 },
+      { type: "assistant", content: "Milestone 2 is failing; I'm looking into it.", stop_reason: "end_turn", tool_calls: [], at: 121 },
+      { type: "turn_end", reason: "done", steps: 1, at: 121 },
+    ]);
+    render(<Conversation conversation={build(plain)} agent="brindle" role="lead" />);
+    expect(screen.getByText(/stderr\.$/)).toBeTruthy();
+    expect(screen.getByText(/Milestone 2 is failing/)).toBeTruthy();
+    expect(screen.queryAllByTestId("credit")).toHaveLength(0);
+  });
+
+  it("behind the scenes hidden: a worker's chat draws brindle's messages as lines and keeps its own work", () => {
+    render(<Conversation conversation={build(WORKER_BUSY)} agent="developer" role="worker" />);
+    // Its task, the review's findings and the verdict: one line each, none drawn as the person's.
+    const lines = screen.getAllByTestId("brindle-line");
+    expect(lines.map((l) => l.dataset.state)).toEqual(["task", "note", "note"]);
+    for (const id of ["message", "notice"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
+    // The line opens on the full task.
+    const task = lines[0] as HTMLDetailsElement;
+    expect(task.open).toBe(false);
+    fireEvent.click(task.querySelector("summary")!);
+    expect(task.open).toBe(true);
+    expect(task.textContent).toContain("Constraints: no new dependencies");
+    // The worker's words and steps stay; its report_result calls and its "Noted." don't.
+    expect(screen.getByText(/^Added the farewell line/)).toBeTruthy();
+    expect(screen.getByText(/^Fixed: the farewell prints once/)).toBeTruthy();
+    expect(screen.queryByText("Noted.")).toBeNull();
+    for (const fold of screen.getAllByTestId("folded-work")) fireEvent.click(fold);
+    const steps = screen.getAllByTestId("step");
+    expect(steps).toHaveLength(6);
+    expect(steps.some((s) => /report/i.test(s.textContent ?? ""))).toBe(false);
+    cleanup();
+
+    // As the runner records them: a task brindle sends on its own (no sending agent) is brindle's
+    // line; the person's words are theirs, mid-turn (after the model's generic delivery line) too.
+    const last = WORKER_BUSY[WORKER_BUSY.length - 1];
+    const more = log([
+      { type: "turn_start", content: "Merging brindle/session-71 into feat/farewell conflicts in app.py. Resolve it, commit, and call report_result.", sender: "brindle", at: 0 },
+      { type: "note", kind: "message", text: "brindle delivered this message:\n\nKeep the farewell on stderr.", sender: "person", display_content: "Keep the farewell on stderr.", at: 1 },
+      { type: "assistant", content: "Resolved; the farewell stays on stderr.", stop_reason: "end_turn", tool_calls: [], at: 2 },
+      { type: "turn_end", reason: "done", steps: 1, at: 2 },
+      { type: "turn_start", content: "Why stderr?", sender: "person", at: 5 },
+      { type: "assistant", content: "So piped output stays clean.", stop_reason: "end_turn", tool_calls: [], at: 6 },
+      { type: "turn_end", reason: "done", steps: 1, at: 6 },
+    ], last.ts + 10, last.seq + 1);
+    render(<Conversation conversation={build([...WORKER_BUSY, ...more])} agent="developer" role="worker" />);
+    expect(screen.getAllByTestId("brindle-line").map((l) => l.dataset.state)).toEqual(["task", "note", "note", "note"]);
+    for (const fold of screen.getAllByTestId("folded-work")) fireEvent.click(fold);
+    expect(screen.getAllByTestId("message").map((m) => m.textContent)).toEqual([
+      expect.stringContaining("Keep the farewell on stderr."), expect.stringContaining("Why stderr?"),
+    ]);
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

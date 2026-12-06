@@ -561,11 +561,13 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         elif lead:
             # Claimed with its sender: the person's words reach autopilot once, at their claim.
             got = supervisor.take_turn_input(db, agent_id)
-            msg = got and _Input(got.source.id, got.source.text, got.source.prefix, got.source.sender)
+            msg = got and _Input(got.source.id, got.source.text, got.source.prefix, got.source.sender,
+                                 got.source.display_content, got.source.worker)
         else:
+            # The model reads the body as queued; who sent it (the person, brindle, an agent) is for the view.
             msg = db.pop_pending(agent_id)
-            if msg is not None and msg.sender_id:
-                msg = _Input(msg.id, msg.body, "", supervisor._sender(db, msg.sender_id))
+            if msg is not None:
+                msg = _Input(msg.id, msg.body, "", supervisor.view_sender(db, msg.sender_id))
         if msg is None:
             if exit_when_idle:
                 return 0
@@ -579,7 +581,9 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
             with stop.turn():
                 answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""),
-                                  sender=getattr(msg, "sender", None))
+                                  sender=getattr(msg, "sender", None),
+                                  display_content=getattr(msg, "display_content", None),
+                                  worker=getattr(msg, "worker", None))
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
             save_finished_turn()
@@ -634,6 +638,8 @@ class _Input:
     body: str
     prefix: str     # who sent it (supervisor._lead), for the model, kept apart from the text
     sender: str | None = None   # who sent it, for the drawn view (InboxInput.sender)
+    display_content: str | None = None
+    worker: dict | None = None  # a lead's message from one of its workers (InboxInput.worker)
 
 
 def _drain(db: DB, agent_id: str) -> list[InboxInput]:
@@ -644,5 +650,5 @@ def _drain(db: DB, agent_id: str) -> list[InboxInput]:
         return [got.source for got in supervisor.drain_inputs(db, agent_id)]
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
-        out.append(InboxInput(msg.id, msg.body))
+        out.append(InboxInput(msg.id, msg.body, sender=supervisor.view_sender(db, msg.sender_id)))
     return out

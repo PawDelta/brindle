@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 /* The drawn session view's conversation (shots/native-conversation.tsx) on its fixture logs, dev only:
      node shots/native-conversation-shots.mjs --out <dir> [--scene lead,long] [--channel chrome]
-   Each scene in light and dark as <scene>-<theme>.png, to set beside the round-3 design's renders. */
+   Each scene in light and dark as <scene>-<theme>.png, to set beside the round-3 design's renders.
+     --notes cards,line,turn,chip   each scene once per way of condensing brindle's notes (Native/notes.ts),
+                                    as <scene>-<notes>-<theme>.png
+     --column                       only the conversation's column down to its last turn, not the whole frame
+     --page <file.html>             after the shots, <out>/index.html: that page with its <img src="x.png">
+                                    of this run inlined, so it opens anywhere as one file */
 
 import "../scripts/noBrowser.mjs";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
@@ -17,6 +22,8 @@ const out = resolve(option("--out", "native-conversation-out"));
 mkdirSync(out, { recursive: true });
 
 const SCENES = (option("--scene", "") || "waiting,working,error,stopped,long,lead").split(",");
+const NOTES = option("--notes", "").split(",");
+const column = args.includes("--column");
 
 const server = await createServer({
   root: resolve(here, ".."),
@@ -33,14 +40,29 @@ try {
     const page = await ctx.newPage();
     page.on("pageerror", (e) => console.log("pageerror", e.message));
     for (const scene of SCENES) {
-      await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=${scene}`);
-      await page.waitForSelector("html[data-ready]");
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const file = resolve(out, `${scene}-${theme}.png`);
-      await page.locator("#frame").screenshot({ path: file });
-      console.log(file);
+      for (const notes of NOTES) {
+        await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=${scene}${notes ? `&notes=${notes}` : ""}`);
+        await page.waitForSelector("html[data-ready]");
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const file = resolve(out, `${[scene, notes, theme].filter(Boolean).join("-")}.png`);
+        if (column) {
+          // The column and a margin around it, from the frame's top to just under the last turn.
+          const clip = await page.evaluate(() => {
+            const col = document.querySelector("[data-testid=native-conversation] > div > div").getBoundingClientRect();
+            const foot = Math.max(...Array.from(document.querySelectorAll("[data-testid=turn], [data-activity]"), (el) => el.getBoundingClientRect().bottom));
+            return { x: col.left - 24, y: col.top, width: col.width + 48, height: foot - col.top + 32 };
+          });
+          await page.screenshot({ path: file, clip });
+        } else await page.locator("#frame").screenshot({ path: file });
+        console.log(file);
+      }
     }
     await ctx.close();
+  }
+  if (args.includes("--page")) {
+    const html = readFileSync(resolve(option("--page")), "utf8").replace(/src="([\w.-]+\.png)"/g, (_, name) => `src="data:image/png;base64,${readFileSync(resolve(out, name)).toString("base64")}"`);
+    writeFileSync(resolve(out, "index.html"), html);
+    console.log(resolve(out, "index.html"));
   }
 } finally {
   await browser.close();

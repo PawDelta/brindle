@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -38,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers
-from brindle.db import DB
+from brindle.db import DB, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -171,9 +172,39 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
             from brindle import autopilot, visual_offers
 
             autopilot.user_spoke(db, agent)
-            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
-    sender = _sender(db, msg.sender_id)   # resolved once: the model's line and the view's label
-    return TurnInput(InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender), person)
+            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
+                                       fold_visuals=db.message_folds(msg.id))
+    sender = _sender(db, msg.sender_id)
+    display_content = None
+    # Interactive deliveries can point to a full copy already kept as read.
+    # Resolve only an earlier message to this lead from the same sender.
+    pointer = re.search(r" \(full text: read_messages\(message_id=([0-9]{1,19})\)\)$", msg.body)
+    if not person and pointer and (kept_id := int(pointer[1])) < msg.id:
+        kept = db.get_message(agent_id, kept_id)
+        if kept is not None and kept.held and kept.delivered_at is not None and kept.sender_id == msg.sender_id:
+            display_content = kept.body
+    source = InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender or PERSON_SENDER, display_content,
+                        _credit(db, msg))
+    return TurnInput(source, person)
+
+
+def view_sender(db: DB, sender_id: str | None) -> str:
+    """Who sent an inbox row, as the drawn view's events name it (InboxInput.sender):
+    PERSON_SENDER, "brindle" (no sending agent), else "<profile> agent <id>"."""
+    return _sender(db, sender_id) or PERSON_SENDER
+
+
+def _credit(db: DB, msg: Message) -> dict | None:
+    """A worker's report, or the pipeline's note that its branch merged, which then carries the
+    report: the worker's profile, branch and time from start to report, as its sender recorded
+    them (db.message_worker: by now a merge may have removed the worktree and the worker). Any
+    other message, a worker's question included, has none. The drawn view credits the lead's
+    answer with it."""
+    worker = db.message_worker(msg.id)
+    if worker is None:
+        return None
+    profile, branch, seconds = worker
+    return {"who": profile, "branch": branch, "seconds": round(seconds)}
 
 
 def drain(db: DB, agent_id: str) -> list[str]:
@@ -233,7 +264,10 @@ NATIVE_SUPERVISOR_NOTE = (
     "You are the brindle supervisor for this session. The person reads your replies directly "
     "in this chat. Use the brindle supervisor tools to delegate and manage work. When you "
     "need to wait for a worker, end your turn. Worker results arrive as new messages. "
-    "Give the person your summary in this chat without calling report_result."
+    "Give the person your summary in this chat without calling report_result. "
+    "Don't narrate hand-offs: assigning a task, starting a worker or requesting a review needs no "
+    "words, and brindle's notes and workers' messages need no acknowledgement. Speak only when you "
+    "have a result or a question for the person."
 )
 
 
