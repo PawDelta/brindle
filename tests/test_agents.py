@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import sh
 
-from brindle import agents, bus, tmux, workspaces
+from brindle import agents, bus, pidctl, tmux, workspaces
 from brindle.db import DB, Agent
 from brindle.providers import ClaudeCode, LaunchContext
 from brindle.profiles import load_profile
@@ -637,23 +637,52 @@ def test_handoff_wait_is_bounded_and_detaches(db, ws, monkeypatch):
     assert db.get_agent("w1") is None
 
 
+def test_shell_provider_starts_powershell_on_windows(monkeypatch):
+    # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
+    from brindle import providers
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setenv("SHELL", "/usr/bin/bash")
+    monkeypatch.setattr(providers.shutil, "which", lambda name: {"powershell": r"C:\ps\powershell.exe"}.get(name))
+    assert providers.Shell().command(None) == [r"C:\ps\powershell.exe", "-NoLogo"]
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
 def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)
     try:
         assert a.tmux_window.startswith("%")  # a pane, not a window
         panes = tmux._tmux("list-panes", "-t", a.tmux_window, "-F", "#{pane_id}").stdout.split()
-        assert len(panes) == 2 and a.tmux_window in panes
+        # psmux has no sidebar (tmux.Psmux.sidebar): the agent's pane is the window's only one.
+        assert len(panes) == (2 if tmux.DIALECT.sidebar else 1) and a.tmux_window in panes
         # Even with the dashboard pane focused, messages go to the agent's pane.
-        other = next(p for p in panes if p != a.tmux_window)
-        tmux._tmux("select-pane", "-t", other)
-        agents.send_message(db, a.id, "echo reached-$BRINDLE_AGENT_ID")
+        other = next((p for p in panes if p != a.tmux_window), None)
+        if other:
+            tmux._tmux("select-pane", "-t", other)
+        # The shell provider's shell is PowerShell on Windows, which reads the environment as $env:NAME.
+        agents.send_message(db, a.id, f"echo reached-${'env:' if pidctl.WINDOWS else ''}BRINDLE_AGENT_ID")
         deadline = time.time() + 5
         while time.time() < deadline and f"reached-{a.id}" not in tmux.capture(a.tmux_window):
             time.sleep(0.2)
         assert f"reached-{a.id}" in tmux.capture(a.tmux_window)
     finally:
         tmux.kill_session(ws.tmux_session)
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
+def test_a_pause_closes_the_chats_session_last_where_closing_a_pane_ends_its_processes(db, ws, monkeypatch):
+    # psmux ends a pane's process tree with it: a pause run from the chat's own pane (_ended)
+    # ended itself with the chat's window, before its session was closed.
+    a = agents.spawn(db, ws, "developer", provider_name="shell")
+    monkeypatch.setattr(tmux.DIALECT, "kills_pane_tree", True, raising=False)
+    steps = []
+    kill_window, kill_session, paused = tmux.kill_window, tmux.kill_session, agents._paused
+    monkeypatch.setattr(tmux, "kill_window", lambda w: steps.append(("window", w)) or kill_window(w))
+    monkeypatch.setattr(tmux, "kill_session", lambda s: steps.append(("session", s)) or kill_session(s))
+    monkeypatch.setattr(agents, "_paused", lambda db_, closing: steps.append(("paused",)) or paused(db_, closing))
+    agents.pause(db, a.id, stop_procs=False, stop_local_models=False)
+    assert steps == [("paused",), ("session", ws.tmux_session)]
+    assert not tmux.has_session(ws.tmux_session)
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
