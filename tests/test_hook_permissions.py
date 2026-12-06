@@ -3,6 +3,7 @@ profile's allowed_tools cover, so a worker isn't stuck on a prompt for
 `cd sub && git status`. Everything else is left to Claude Code."""
 
 import json
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -34,7 +35,8 @@ def bash(command):
 @pytest.mark.variant("in-worktree absolute and relative cd chains must remain covered")
 def test_cd_into_the_worktree_counts_as_covered(db, ws):
     a = worker(db, ws)
-    assert agents.handle_hook(db, a.id, "pre-tool", bash(f"cd {ws.path} && git status")) is not None
+    # Bash reads backslashes as escapes: a Windows worker's cd names the folder with slashes.
+    assert agents.handle_hook(db, a.id, "pre-tool", bash(f"cd {Path(ws.path).as_posix()} && git status")) is not None
     (Path(ws.path) / "src").mkdir(exist_ok=True)
     assert agents.handle_hook(db, a.id, "pre-tool", bash("cd src && pytest -q")) is not None
 
@@ -300,9 +302,16 @@ def test_worker_file_tools_are_denied_the_credential_stores():
         argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer"), "go", mode=mode))
         return json.loads(argv[argv.index("--settings") + 1])
 
+    def absolute(path):     # a rule's "//": one more "/" first, and C:\Users\x is //c/Users/x
+        text = str(path)
+        if sys.platform == "win32":
+            text = "/" + text[0].lower() + text[2:].replace("\\", "/")
+        return "/" + text
+
     denied = set(settings("assign")["permissions"]["deny"])
     assert {"Read(~/.ssh)", "Read(~/.ssh/**)", "Edit(~/.aws/**)", "Read(~/.docker/config.json)",
-            f"Read(/{lifecycle.info_path()})", f"Edit(/{lifecycle.info_path().parent / 'pro'}/**)"} <= denied
+            f"Read({absolute(lifecycle.info_path())})",
+            f"Edit({absolute(lifecycle.info_path().parent / 'pro')}/**)"} <= denied
     assert "AskUserQuestion" in denied      # a question in a pane nobody watches stalls the worker
     assert "permissions" not in settings("interactive")
 

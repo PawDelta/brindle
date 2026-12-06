@@ -5,12 +5,14 @@ import io
 import json
 import os
 import re
+import shutil
 import stat
+import sys
 import time
 
 import pytest
 
-from brindle import mcp_server
+from brindle import mcp_server, private_file, spawn
 from brindle.events import Event
 from brindle.policy import AssignInfo, MergeInfo
 from brindle.pro import account, auth, credentials
@@ -153,7 +155,8 @@ def test_unpinned_model_policy_and_launch(db, repo, team, monkeypatch, launches,
     monkeypatch.setattr(provider_health, "check", lambda *a, **kw: provider_health.Health("ok"))
     monkeypatch.setattr("brindle.providers.signed_out", lambda *a, **kw: None)
     monkeypatch.setattr("brindle.quota.known_headroom", lambda *a, **kw: None)
-    monkeypatch.setattr("shutil.which", lambda cli: f"/usr/bin/{cli}")
+    real_which = shutil.which     # the conftest claude stand-in where there is one: Windows runs it for its version
+    monkeypatch.setattr("shutil.which", lambda cli: real_which(cli) or f"/usr/bin/{cli}")
     monkeypatch.setattr(doctor, "signin_providers", lambda: ["claude", "antigravity"])
     for key in ("ANTHROPIC_MODEL", "CLAUDE_MODEL", "GEMINI_MODEL", "MODEL"):
         monkeypatch.delenv(key, raising=False)
@@ -226,7 +229,8 @@ def test_unpinned_routing_uses_the_target_worktree(db, repo, team, monkeypatch, 
     monkeypatch.setattr(provider_health, "check", lambda *a, **kw: provider_health.Health("ok"))
     monkeypatch.setattr("brindle.providers.signed_out", lambda *a, **kw: None)
     monkeypatch.setattr("brindle.quota.known_headroom", lambda *a, **kw: None)
-    monkeypatch.setattr("shutil.which", lambda cli: f"/usr/bin/{cli}")
+    real_which = shutil.which     # the conftest claude stand-in where there is one: Windows runs it for its version
+    monkeypatch.setattr("shutil.which", lambda cli: real_which(cli) or f"/usr/bin/{cli}")
     monkeypatch.setattr(doctor, "signin_providers", lambda: [provider])
     monkeypatch.setattr(agents, "_effective_window_env", lambda *args: {})
     dry_run = asyncio.run(mcp_server.assign(task="change it", branch=ws.branch, weight="medium", dry_run=True))
@@ -312,7 +316,11 @@ def test_a_loosened_cache_file_is_not_trusted(team):
     from brindle.pro.team_policy import cache_path
 
     plugin(team).check_assign(assign())
-    os.chmod(cache_path(ORG), 0o644)
+    if sys.platform == "win32":     # no modes there: loosened is another account in the file's ACL
+        done = spawn.action(["icacls", str(cache_path(ORG)), "/grant", "*S-1-1-0:R"], timeout=30.0)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        os.chmod(cache_path(ORG), 0o644)
     team.routes[f"GET /orgs/{ORG}/policy"] = [auth.TransportError("down")]
     assert not plugin(team).check_assign(assign()).allowed
 
@@ -383,7 +391,14 @@ def test_spool_survives_offline_periods_and_restarts(team):
     assert not p.flush()
     assert [e["event"]["kind"] for e in Spool().entries()] == ["assign", "review", "merge"]
     spool_file = private_dir() / "events-spool.jsonl"
-    assert stat.S_IMODE(os.stat(spool_file).st_mode) == 0o600
+    if sys.platform == "win32":     # no modes there: the file's ACL names this user alone
+        fd = os.open(spool_file, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert stat.S_IMODE(os.stat(spool_file).st_mode) == 0o600
     # "restart": a new plugin, backend reachable again
     team.routes[f"POST /orgs/{ORG}/events"] = lambda f, h: (team.events.extend(f["events"]),
                                                              (200, {}))[1]

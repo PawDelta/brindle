@@ -5,6 +5,8 @@ temporary PATH, a fake home; nothing real is installed or run."""
 import asyncio
 import json
 import os
+import shutil
+import sys
 import time
 
 import pytest
@@ -39,6 +41,10 @@ def _send(method: str, path: str, body: dict | None = None) -> tuple[int, object
 
 def _exe(path, body: str = "echo 1.0.0"):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":     # a program there, not a script: one that answers --version, as claude must
+        from conftest import _ANSWER_VERSION, _windows_program
+
+        return _windows_program(path, _ANSWER_VERSION)
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
     return path
@@ -52,7 +58,9 @@ def machine(tmp_path, monkeypatch):
     home.mkdir()
     bin_dir.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    # Besides the bin folder only git's own, which brindle needs (/usr/bin and /bin hold it elsewhere).
+    system = [os.path.dirname(shutil.which("git"))] if sys.platform == "win32" else ["/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), *system]))
     monkeypatch.setattr(pi, "STANDARD", {p: [f"~/std/{pi.CLI[p]}"] for p in pi.PROVIDERS})
     monkeypatch.setattr(routes_actions, "_spawn", lambda target: target())
     return home, bin_dir
@@ -124,6 +132,8 @@ def test_only_instructions_and_markdown_are_copied_once_and_never_through_a_link
 @pytest.mark.variant("a sign-in finishing after spawn must not move a running agent to another config home")
 def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after(machine, db, repo, tmp_path,
                                                                                  monkeypatch):
+    if sys.platform == "win32":     # brindle reads claude's version before it builds a launch there
+        _exe(machine[1] / "claude")
     brindle_home = tmp_path / "brindle-claude"
     monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(brindle_home))
     ws = workspaces.adopt_root(db, str(repo))
