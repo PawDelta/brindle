@@ -37,10 +37,64 @@ def run_scenario(request, scenario, params=None):
                        for n in inspect.signature(scenario).parameters})
 
 
+def _windows_sh() -> str | None:
+    """A POSIX sh on Windows: one on PATH, else the one Git for Windows ships
+    beside its git (brindle needs Git for Windows there, sh or not on PATH)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    for parent in Path(git).resolve().parents if git else ():
+        for rel in ("bin/sh.exe", "usr/bin/sh.exe"):
+            if (parent / rel).is_file():
+                return str(parent / rel)
+    return None
+
+
+_SH = [_windows_sh()] if _WINDOWS else []
+
+
+def _sh_line(cmd: str):
+    """``cmd`` as ``sh`` runs it: the platform shell is sh, except on Windows
+    (cmd.exe), where the line goes to sh itself with each Windows path in it
+    written with forward slashes, which sh leaves alone and git reads."""
+    if not _WINDOWS:
+        return cmd
+    if not _SH[0]:
+        pytest.skip("no POSIX sh (Git for Windows) for a test's shell line")
+    return [_SH[0], "-c", re.sub(r"\b[A-Za-z]:\\[^\s'\"&|;<>()]*", lambda m: m[0].replace("\\", "/"), cmd)]
+
+
 def sh(cmd: str, cwd: Path) -> str:
     return subprocess.run(
-        cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True
+        _sh_line(cmd), shell=not _WINDOWS, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
+
+
+def _spellings(path) -> tuple[str, str, str]:
+    """The ways git may have written ``path`` in its records: with each
+    backslash doubled (.git/config quotes them), as given, and with forward
+    slashes (gitdir files, and sh lines on Windows). All one on POSIX."""
+    text = os.fspath(path)
+    return text.replace("\\", "\\\\"), text, text.replace("\\", "/")
+
+
+def rewrite_git_paths(files, olds, new) -> None:
+    """In each of git's ``files`` (a config, a ``gitdir``, a worktree's ``.git``
+    file), every spelling of each of ``olds`` made ``new``, spelled alike."""
+    olds = [olds] if isinstance(olds, (str, os.PathLike)) else olds
+    pairs = dict.fromkeys(pair for old in olds for pair in zip(_spellings(old), _spellings(new)))
+    for f in files:
+        text = before = Path(f).read_text(encoding="utf-8")
+        for spelling, replacement in pairs:
+            text = text.replace(spelling, replacement)
+        if text == before:
+            continue
+        # "r+", not "w": Git for Windows marks a worktree's .git file hidden,
+        # and Windows refuses to open a hidden file with "w".
+        with open(f, "r+", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.truncate()
 
 
 def _reap_dead_test_servers() -> None:
@@ -155,6 +209,28 @@ def ambient_brindle_env(monkeypatch):
     settings) are set after the cleanup, not wiped by it."""
     for name in AMBIENT_BRINDLE_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def home_moves_userprofile(monkeypatch):
+    """On Windows, Path.home() reads USERPROFILE, not HOME: a test's
+    ``monkeypatch.setenv("HOME", ...)`` (or delenv) moves USERPROFILE with it,
+    so the fake home is the one the code under test finds."""
+    if not _WINDOWS:
+        return
+    setenv, delenv = monkeypatch.setenv, monkeypatch.delenv
+
+    def setenv_home(name, value, prepend=None):
+        setenv(name, value, prepend)
+        if name == "HOME":
+            setenv("USERPROFILE", value)
+
+    def delenv_home(name, raising=True):
+        delenv(name, raising)
+        if name == "HOME":
+            delenv("USERPROFILE", raising=False)
+
+    monkeypatch.setenv, monkeypatch.delenv = setenv_home, delenv_home
 
 
 @pytest.fixture(autouse=True)
@@ -476,7 +552,7 @@ def fake_agent_cli(tmp_path, monkeypatch):
     and tests that spawn twice took a minute. Echo is off so a pasted message
     doesn't read as a draft left in the box."""
     stub = tmp_path / "agent-cli-stub"
-    stub.write_text("#!/bin/sh\nstty -echo 2>/dev/null\n"
+    stub.write_text(encoding="utf-8", data="#!/bin/sh\nstty -echo 2>/dev/null\n"
                     "printf '❯ \\n? for shortcuts\\n› \\n  100%% context left\\n'\nexec sleep 600\n")
     stub.chmod(0o755)
     monkeypatch.setenv("BRINDLE_CLAUDE_BIN", str(stub))

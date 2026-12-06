@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import run_scenario, sh
+from conftest import rewrite_git_paths, run_scenario, sh
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
@@ -53,8 +53,7 @@ def repo(_repo_template, tmp_path):
     """A copy of the module's template repo, its origin the copy's own."""
     for name in ("origin.git", "proj"):
         shutil.copytree(_repo_template / name, tmp_path / name, symlinks=True)
-    config = tmp_path / "proj" / ".git" / "config"
-    config.write_text(config.read_text().replace(str(_repo_template / "origin.git"), str(tmp_path / "origin.git")))
+    rewrite_git_paths([tmp_path / "proj" / ".git" / "config"], _repo_template / "origin.git", tmp_path / "origin.git")
     return tmp_path / "proj"
 
 
