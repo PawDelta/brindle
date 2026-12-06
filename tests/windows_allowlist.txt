@@ -90,6 +90,7 @@ tests/test_mux_windows.py
 tests/test_mvp_demo.py
 tests/test_native_config.py
 tests/test_native_fold.py
+tests/test_native_lsp.py
 tests/test_native_stream.py
 tests/test_needs_you.py
 tests/test_new_session_speed.py

@@ -2123,8 +2123,9 @@
     "tests/test_permission_providers.py"
    ],
    "shares_files_with": [],
-   "remaining": 1,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47585130311: none of this part's bucket failures left"
   },
   {
    "order": 7,
@@ -2208,8 +2209,9 @@
    "shares_files_with": [
     13
    ],
-   "remaining": 37,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47585148625: none of this part's bucket failures left"
   },
   {
    "order": 10,
@@ -2230,8 +2232,9 @@
     "tests/test_jobs_waits.py"
    ],
    "shares_files_with": [],
-   "remaining": 6,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47583730211: none of this part's bucket failures left"
   },
   {
    "order": 11,
@@ -2249,8 +2252,9 @@
     "tests/test_native_lsp.py"
    ],
    "shares_files_with": [],
-   "remaining": 8,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47583043360: none of this part's bucket failures left"
   },
   {
    "order": 12,
@@ -2404,8 +2408,9 @@
     22,
     23
    ],
-   "remaining": 570,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47591576815: none of this part's bucket failures left"
   },
   {
    "order": 17,
@@ -2590,8 +2595,9 @@
     16,
     19
    ],
-   "remaining": 15,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47587640479: none of this part's bucket failures left"
   },
   {
    "order": 21,
@@ -2608,8 +2614,9 @@
    "shares_files_with": [
     16
    ],
-   "remaining": 40,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47587413611: none of this part's bucket failures left"
   },
   {
    "order": 22,
