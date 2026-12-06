@@ -358,7 +358,7 @@ def _local_history_secret() -> bytes:
             fd = folder.open(name, flags)
         except FileNotFoundError:
             temporary = f".job-history-{secrets.token_hex(8)}"
-            out = folder.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            out = folder.create_private(temporary)     # 0600; on Windows an ACL for this user alone
             try:
                 with os.fdopen(out, "wb") as key_file:
                     key_file.write(secrets.token_bytes(32))
