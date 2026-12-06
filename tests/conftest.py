@@ -987,6 +987,38 @@ def library_uploads_end_with_the_test(monkeypatch):
         yield
 
 
+@contextmanager
+def prompt_follow_ups_end_on_leaving(patch):
+    """The follow-ups of resumed sessions (lifecycle._after_prompt) started inside,
+    stopped and finished on leaving, as a daemon's stop ends them. Each reads its
+    session's pane for up to RESUME_PROMPT_WAIT seconds on a thread of its own: one
+    left running read every later test's faked tmux.capture as its own pane (one
+    capture more than the test counted)."""
+    from brindle.daemon import lifecycle
+
+    started: list = []
+    follow = lifecycle._after_prompt
+
+    def tracked(root_id, recovery):
+        thread = follow(root_id, recovery)
+        started.append((thread, recovery))
+        return thread
+
+    patch.setattr(lifecycle, "_after_prompt", tracked)
+    yield started
+    for thread, recovery in started:
+        recovery.stopping.set()
+        thread.join()
+
+
+@pytest.fixture(autouse=True)
+def prompt_follow_ups_end_with_the_test(monkeypatch):
+    """A resumed session's follow-up ends with the test that resumed it:
+    prompt_follow_ups_end_on_leaving."""
+    with prompt_follow_ups_end_on_leaving(monkeypatch):
+        yield
+
+
 @pytest.fixture(autouse=True)
 def codex_default_model(monkeypatch):
     """Unpinned profiles use a known model, independent of the installed CLI.
