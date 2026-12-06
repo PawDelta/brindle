@@ -54,8 +54,9 @@ apart from what a launch is given, the opt-outs and every proxy setting
 whatever its value (_ping_setting): a proxy it can't use must stop its
 send, never be dropped so that the send goes direct. Only a read that
 failed (or reads turned off, so none ran) leaves the daemon not knowing
-them (opt_outs_known): the app's sends then stay home. What the ping
-reads here is never added to a launch.
+them (opt_outs_known): the app's sends then stay home. Windows has no login
+shell: there the read answers at once, finding nothing, and the daemon's own
+environment holds them. What the ping reads here is never added to a launch.
 """
 
 from __future__ import annotations
@@ -275,6 +276,12 @@ def load(run: Callable | None = None) -> None:
     _reader = True
     if not enabled():
         _values, _opt_outs, _opt_outs_read = {}, {}, False
+        return
+    if pidctl.WINDOWS:
+        # No login shell exists there (_login_shell): nothing to read, so the
+        # read has answered, finding nothing. The person's settings are in the
+        # daemon's own environment, which the ping reads as well.
+        _values, _opt_outs, _opt_outs_read = {}, {}, True
         return
     output = _read_output(run)
     if output is None:
