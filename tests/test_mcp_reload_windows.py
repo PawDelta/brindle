@@ -118,9 +118,12 @@ def _serve(conn, client) -> None:
     try:
         anyio.run(serve)
     finally:
-        os.close(conn.in_fd)
+        # Its output first: the client sees EOF and closes its end, which ends a read of the
+        # server's input still under way (a backend died mid-serve). On Windows that read holds
+        # the fd's lock, and closing the input before it returns would wait on the client forever.
         os.close(conn.out_fd)
         thread.join()
+        os.close(conn.in_fd)
 
 
 def test_each_update_moves_the_client_onto_the_newest_install_with_its_session(monkeypatch, pipes):
