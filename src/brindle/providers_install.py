@@ -17,14 +17,13 @@ import re
 import shutil
 import subprocess
 import threading
-import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from brindle import filelock, pidctl, provider_homes, spawn
+from brindle import filelock, pidctl, private_file, provider_homes, spawn
 
 PROVIDERS = ("claude", "codex", "opencode", "antigravity")
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
@@ -342,8 +341,9 @@ def _install_update(provider: str, path: str, version: str, progress: Callable[[
     if provider not in UPDATE_PROVIDERS:
         raise InstallError(f"{NAMES[provider]} manages its own updates")
     directory = _path().parent / "provider-clis" / provider
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged = Path(tempfile.mkdtemp(dir=directory))
+    # A CLI that runs as this user is installed here: nobody else may put one in its place.
+    private_file.make_dir(directory)
+    staged = Path(private_file.make_temp_dir(directory))
     env = {**os.environ, "HOME": str(staged), "XDG_CONFIG_HOME": str(staged / ".config"),
            "ZDOTDIR": str(staged)}
     command = OFFICIAL[provider]

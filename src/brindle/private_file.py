@@ -45,6 +45,18 @@ def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
     return _windows_create(path), path
 
 
+def make_temp_dir(folder: str | os.PathLike[str] | None = None, prefix: str = "tmp") -> str:
+    """``tempfile.mkdtemp`` in ``folder`` (the temp folder by default), private to this
+    user, whatever the interpreter: its absolute path. (CPython's mkdtemp gives the folder
+    an ACL of the owner's on Windows only from 3.12.4; older ones leave it the parent's.)"""
+    if not pidctl.WINDOWS:
+        return os.path.abspath(tempfile.mkdtemp(dir=folder, prefix=prefix))
+    parent = tempfile.gettempdir() if folder is None else os.fspath(folder)
+    path = os.path.abspath(os.path.join(parent, f"{prefix}{uuid.uuid4().hex}"))
+    _windows_make_dir(path)     # FileExistsError for one there already: never someone else's
+    return path
+
+
 def write_text(path: str | os.PathLike[str], text: str) -> None:
     """Put ``text`` at ``path``, private to this user: written whole to a new file of
     ``create_temp``'s beside it, then put in place of any old one, which stays as it was

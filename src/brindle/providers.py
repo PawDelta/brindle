@@ -1650,8 +1650,10 @@ def _system_prompt_file(agent_id: str, text: str) -> str:
     """A private file (0600, brindle_home()/system-prompts) holding ``text``,
     the system prompt Claude Code reads at the start of ``agent_id``'s launch:
     one per agent, written again at each of its launches."""
+    from brindle import private_file
+
     folder = brindle_home() / "system-prompts"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(folder)
     path = str(folder / f"{agent_id}.md")
     _replace_text(path, text, 0o600)
     return path
