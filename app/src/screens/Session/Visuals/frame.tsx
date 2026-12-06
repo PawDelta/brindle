@@ -228,7 +228,9 @@ export function paintsOneScheme(doc: Document): boolean {
       .map((element) => element.getAttribute("style") ?? ""),
     ...Array.from(doc.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") ?? ""}`),
   ].join(";");
-  const conditional = [...schemeBlocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+  // Only a sheet holds @media blocks: a style attribute is declarations, whatever its values spell.
+  const conditional = [...sheets.flatMap((sheet) => schemeBlocks(sheet.css)),
+    ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
   const read = colourProperties(css);
   const geometry = geometryProperties(css);
   if (SCHEME_SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, geometry))) return false;

@@ -162,7 +162,9 @@
       ...Array.from(document.querySelectorAll("[style]"), (element) => element.getAttribute("style") || ""),
       ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
     ].join(";");
-    const conditional = [...blocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+    // Only a sheet holds @media blocks: a style attribute is declarations, whatever its values spell.
+    const conditional = [...sheets.flatMap((sheet) => blocks(sheet.css)),
+      ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
     const read = colourProperties(css);
     const geometry = geometryProperties(css);
     if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, geometry))) return false;

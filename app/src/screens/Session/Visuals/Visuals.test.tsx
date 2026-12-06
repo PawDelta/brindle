@@ -1955,6 +1955,9 @@ describe("visual theme", () => {
     { page: "white cards whose dark rules only swap a background picture", css: "@media (prefers-color-scheme:dark){.card{background-image:url(dark.png)}}", card: "board", follows: false },
     // Nor a wider border through a custom property that only holds its width.
     { page: "white cards whose dark rules only widen a border through a custom property", css: ":root{--width:1px}.card{border:var(--width) solid currentColor}@media (prefers-color-scheme:dark){:root{--width:2px}}", card: "board", follows: false },
+    // Nor a style attribute whose value quotes a dark rule: only a sheet holds one.
+    { page: "white cards with a dark rule quoted in a style attribute", css: "",
+      card: "<span style='--note:\"@media (prefers-color-scheme: dark) { color: red }\"'>board</span>", follows: false },
     // A colour named in dark counts even where it repeats one the page already uses: whether it is
     // the same colour on the same element takes the cascade. A known limit: the first of these
     // pages only thickens its border, and gets the app's color-scheme as it did before this check.
