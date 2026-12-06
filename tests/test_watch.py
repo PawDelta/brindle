@@ -61,7 +61,7 @@ def four_sessions(tmp_path_factory):
         (base / "excludes").symlink_to(base / "excludes.target")
         # git writes a path with a quote in it escaped; Windows file names can't hold one
         included = base / ('extra q.gitconfig' if sys.platform == "win32" else 'extra "q".gitconfig')
-        included.write_text(f"[core]\n\texcludesFile = {base / 'excludes'}\n")
+        included.write_text(f"[core]\n\texcludesFile = {(base / 'excludes').as_posix()}\n")
         git.run(["config", "include.path", str(included)], main)
         for i in (1, 2, 3):
             git.run(["worktree", "add", "-q", "-b", f"brindle/session-{i}", str(base / f"s{i}")], main)
