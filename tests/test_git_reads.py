@@ -76,7 +76,7 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     # As `gh auth setup-git` writes it: a helper for that host only.
-    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker}\n')
+    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker.as_posix()}\n')
     last_fetched = sh("git rev-parse origin/main", repo)
     config.set_local(str(repo), "delete_pushed_branches", True)
     sh(f"git remote set-url origin {url}/private", repo)
