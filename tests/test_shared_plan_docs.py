@@ -1436,6 +1436,7 @@ def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, back
     assert lib.content["sections"][0]["markdown"] == SUMMARY
 
 
+@pytest.mark.variant("with the Library location set to this Mac, a plan and its approval must never be uploaded")
 def test_a_library_on_this_mac_gets_nothing_and_keeps_the_plan_here(db, parts, backend, monkeypatch):
     pid, lib, kw = parts
     _signed_in(backend, kw["store"], **NO_TEAM)
@@ -1454,6 +1455,7 @@ def test_a_library_on_this_mac_gets_nothing_and_keeps_the_plan_here(db, parts, b
     assert [r["source"]["ref"] for r in local_library.records(kw["store"])] == [pid]
 
 
+@pytest.mark.variant("a Library location that can't be read is unknown, not 'server': nothing may upload until it is")
 def test_an_unread_library_location_uploads_nothing_until_it_is_read(db, parts, backend, monkeypatch):
     pid, lib, kw = parts
     _signed_in(backend, kw["store"], **NO_TEAM)
@@ -1975,6 +1977,7 @@ def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, part
     assert [item["state"] for item in sd.author_delivery(db, pid)] != ["waiting"]
 
 
+@pytest.mark.variant("Approve on a shared draft must first ask its named reviewers, as its own step, then approve and build")
 def test_approving_a_shared_draft_through_the_app_asks_its_reviewers_then_approves_and_builds(
         db, parts, backend, monkeypatch):
     pid, lib, net = parts

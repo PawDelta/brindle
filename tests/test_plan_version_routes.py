@@ -10,7 +10,6 @@ from starlette.testclient import TestClient
 from brindle import mcp_server, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
-from brindle.service.errors import ServiceError
 from test_plans import AUTH, PLAN, TOKEN, messages, session, work  # noqa: F401 - fixtures
 
 
@@ -75,6 +74,7 @@ def test_build_route_releases_the_held_work_once_the_reply_is_written(app, db, p
     assert started == []
     n = ask(db, pid)
     plans.approve_version(db, pid, n, approval=PERSON_IN_APP)
+    assert started == []                                   # approving only approves: the held work waits for Build
 
     r = app.post(f"/v1/plans/{pid}/versions/{n}/build", json={})
 
@@ -89,7 +89,7 @@ def test_build_route_releases_the_held_work_once_the_reply_is_written(app, db, p
     assert started == ["build the schema"]
 
 
-def test_start_draft_route_pauses_the_building_version(app, db, pid):
+def test_start_draft_route_pauses_and_discard_draft_resumes_the_building_version(app, db, pid):
     build_version_1(db, pid)
 
     r = app.post(f"/v1/plans/{pid}/draft", json={})
@@ -106,11 +106,6 @@ def test_start_draft_route_pauses_the_building_version(app, db, pid):
         (None, "draft", True), (1, "paused", False)]
     # A second start (another window) is that draft, not another one.
     assert app.post(f"/v1/plans/{pid}/draft", json={}).json()["changed"] is False
-
-
-def test_discard_draft_route_resumes_the_paused_version(app, db, pid):
-    build_version_1(db, pid)
-    app.post(f"/v1/plans/{pid}/draft", json={})
 
     r = app.delete(f"/v1/plans/{pid}/draft", params={})
 
@@ -140,17 +135,14 @@ def test_reads_give_a_version_its_frozen_text_and_every_earlier_one_reads_archiv
     assert app.get(f"/v1/plans/{pid}").json()["version"]["version"] == 2
 
 
+@pytest.mark.variant("a caller without the app's token (not the person) must not reach the approve or build routes")
 def test_without_the_apps_guard_nothing_approves_or_builds(db, pid):
     n = ask(db, pid)
 
-    # A request without the app's token never reaches the engine.
+    # A request without the app's token never reaches the engine (which refuses an approval
+    # source that isn't the app's too: see test_plan_versions).
     with TestClient(build_app(TOKEN)) as bare:
         for path in (f"/v1/plans/{pid}/versions/{n}/approve", f"/v1/plans/{pid}/versions/{n}/build"):
             assert bare.post(path, json={}).status_code == 401
-    # And the engine itself takes only the app's approval source, whoever calls it.
-    for call in (plans.approve_version, plans.build):
-        with pytest.raises(ServiceError) as refused:
-            call(db, pid, n, approval=None)
-        assert refused.value.code == "forbidden"
     assert db.latest_plan_version(pid)["state"] == "asking"
     assert plans.get(db, pid)["state"] == "open"

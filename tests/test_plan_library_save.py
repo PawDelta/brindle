@@ -161,7 +161,8 @@ def test_the_library_list_shows_a_saved_open_plan_once_as_its_draft(db, session,
 
 
 @pytest.mark.parametrize("outage", [
-    pytest.param("unreachable", id="library-unreachable"),
+    pytest.param("unreachable", id="library-unreachable", marks=pytest.mark.variant(
+        "a transport error from the Library must leave the plan owed and unblocked, not raise through ask or build")),
     pytest.param("lookup-fails", id="lookup-fails",
                  marks=pytest.mark.variant("a failed lookup is unknown: read as 'none there' it would make a second doc")),
     pytest.param("no-library", id="account-has-no-library",

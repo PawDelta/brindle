@@ -175,6 +175,7 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     db.conn.close()
 
 
+@pytest.mark.variant("a reviewer named on a draft must not be asked, nor gate the build, before the person asks")
 def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
     share_with_reviewer(db)
     revise(db, clock, 2, "Presets per org, kept in one file.")
@@ -187,6 +188,7 @@ def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
     assert told["asked"] == []
 
 
+@pytest.mark.variant("an ask on an older revision than the draft's must be refused as stale, not freeze the wrong text")
 def test_ask_freezes_version_and_ends_the_quiet(db, plan, clock, told):
     share_with_reviewer(db)
     revise(db, clock, 2, "Presets per org, kept in one file.")
@@ -204,6 +206,7 @@ def test_ask_freezes_version_and_ends_the_quiet(db, plan, clock, told):
     assert plans.phase(db, plan) == plans.P_ASKING
 
 
+@pytest.mark.variant("the supervisor (no approval source) may ask, but approve and build must refuse it as forbidden")
 def test_the_supervisor_asks_for_approval_and_only_the_person_approves_and_builds(db, plan, clock):
     from brindle import plan_docs
 
@@ -239,6 +242,7 @@ def test_an_ask_and_its_own_sync_landing_one_library_freeze_make_one_version(db,
         (1, 1, plans.V_ASKING, 2)]
 
 
+@pytest.mark.variant("a reviewer removed while their ask was still unsent must not be asked by the next pass")
 def test_someone_removed_after_an_unsent_ask_is_not_asked_later(db, plan, clock):
     from brindle.pro import share_access
 
@@ -267,6 +271,7 @@ def test_a_discarded_drafts_reviewers_are_not_asked_to_sign_the_version(db, plan
     assert db.conn.execute("SELECT reviewers_wanted FROM plan_shares WHERE plan_id=?", (plan,)).fetchone()[0] is None
 
 
+@pytest.mark.variant("a freeze the person made over a teammate's last words must be recorded as asked by the person")
 def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person(db, plan, clock):
     from brindle import plan_docs
 
@@ -332,6 +337,8 @@ def test_new_draft_pauses_and_tells_the_person(db, plan, clock, told):
     assert any(kind == "plan.paused" for kind, _, _ in told["events"])     # the reader banner and chat line
 
 
+@pytest.mark.variant("discarding the draft must resume the paused version without a new approval and never reuse "
+                     "the discarded revision number")
 def test_discard_draft_resumes_without_new_approval(db, plan, clock):
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
@@ -350,25 +357,7 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
         assert db.next_plan_rev(c, plan) == 3
 
 
-def test_approve_only_approves_and_a_second_build_releases_nothing_again(db, plan, clock, monkeypatch):
-    from brindle import tasks
-
-    db.add_task(Task("t1", REPO, None, ROOT, "ws1", "developer", "Presets", "interactive", 1, None, None, None,
-                     None, "pending", clock.now))
-    released: list[str] = []
-    monkeypatch.setattr(tasks, "start_in_background", released.append)
-    v1 = plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())["version"]
-    plans.approve_version(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())
-    assert released == [] and plans.holding(db, ROOT)["id"] == plan       # approving only approves
-
-    first = plans.build(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())
-    again = plans.build(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())     # another window's click
-
-    assert (first["started"], again["started"]) == (True, False)
-    assert released == ["t1"]
-    assert plans.holding(db, ROOT) is None
-
-
+@pytest.mark.variant("Approve again on an approved version whose build never started (daemon stopped) must build it")
 def test_approve_on_an_approved_version_whose_build_never_started_builds_it(db, plan, clock, monkeypatch):
     from brindle import tasks
 
@@ -440,6 +429,8 @@ def test_a_second_start_or_discard_respects_the_first(db, plan, clock):
     assert plans.phase(db, plan) == plans.P_ASKING
 
 
+@pytest.mark.variant("building the next version must end the pause: archive the paused version, clear its "
+                     "notice and release the held work")
 def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock):
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
