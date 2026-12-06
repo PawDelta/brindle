@@ -3,10 +3,10 @@
   "what": "Every Python test file run on GitHub's windows-latest runner with scripts/windows/suite_triage.py and its failures sorted by root cause, plus an audit of process, branch and worktree handling. 'totals', 'unbucketed', 'files', each bucket's 'failures' and 'test_files', and each task's 'test_files', 'remaining', 'status' and 'shares_files_with' are generated; the rest is written by hand and kept by 'suite_triage.py report'. ci_like_pass, unmasked_pass and audit were not measured again: they are from the 3 December runs on the Windows 11 ARM64 VM, and their line numbers and counts are of that day.",
   "measured": "2026-12-06",
   "where": "GitHub Actions windows-latest, image win25-vs2026 20261129.326.1 (Windows Server 2025, 10.0.26100), x64, 4 logical processors, psmux 3.4.0, Python 3.12.10, git 2.56.1.windows.1",
-  "provenance": "Run 47632828338 of ci.yml's windows-suite job, on branch chore/win-suite-remeasure-4 at commit 02191f07: one pytest process per file, eight parts, one pass, a 60 s stall deadline, no files input. It replaces run 47626791826 (chore/win-suite-remeasure-3 at c9f4edd7: 6203 passed, 10 failed, 0 errored, 0 hung, 203 skipped over 430 files), which replaced run 47610901598 (5 December, chore/win-suite-remeasure-2 at 7aa619e1: 5729 passed, 518 failed, 11 errored, 1 hung over 426 files), which replaced run 47608652122 (4874 passed, 349 failed, 46 errored). This run: 6247 passed, 3 failed, 0 errored, 0 hung, 203 skipped over 431 files, 3 not passing whole. Buckets match a failure's traceback function (the 'where' of a result is 'path:line in function'), not its line.",
+  "provenance": "Run 47644864905 of ci.yml's windows-suite job, on branch chore/win-suite-remeasure-5 at commit 5280cb1b (the first run since every process-wide umask change was removed from src/brindle): one pytest process per file, eight parts, one pass, a 60 s stall deadline, no files input. It replaces run 47632828338 (chore/win-suite-remeasure-4 at 02191f07: 6247 passed, 3 failed, 0 errored, 0 hung, 203 skipped over 431 files; its third failure, test_worktree_pool's test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry, did not recur), which replaced run 47626791826 (chore/win-suite-remeasure-3 at c9f4edd7: 6203 passed, 10 failed, 0 errored, 0 hung, 203 skipped over 430 files), which replaced run 47610901598 (5 December, chore/win-suite-remeasure-2 at 7aa619e1: 5729 passed, 518 failed, 11 errored, 1 hung over 426 files), which replaced run 47608652122 (4874 passed, 349 failed, 46 errored). This run: 6248 passed, 2 failed, 0 errored, 0 hung, 204 skipped over 431 files, 2 not passing whole (tests/test_daemon_idle_cpu.py and tests/test_idle_spawns_sidebar.py, one test each: no curses on Windows). Buckets match a failure's traceback function (the 'where' of a result is 'path:line in function'), not its line.",
   "caveats": [
    "The runner's account is elevated, so symlinks can be made; an ordinary account may not be able to.",
-   "The runner is x64 natively, so it shows nothing of the VM's emulated x64 Python: timings and deadline failures there may differ. The slowest test of a clean file took 19.3 s.",
+   "The runner is x64 natively, so it shows nothing of the VM's emulated x64 Python: timings and deadline failures there may differ. The slowest test of a clean file took 22.7 s.",
    "The runner's git config has core.autocrlf=true, core.symlinks=true, core.fscache=true, credential.helper=manager and init.defaultBranch=master, and no core.longpaths. The VM had core.symlinks=false and core.longpaths=true, so what depends on those was not seen as the VM saw it.",
    "psmux 3.4.0 is installed by the job; sh, node and npm are taken off PATH. 'bash' is WSL's stub with no distribution installed. CI's environment variables are set, and the checkout is on D: while temporary folders are on C:.",
    "The runner's clock likely has finer steps than the VM's: the failures of wall-clock-ticks did not happen, though the code they were traced to is unchanged.",
@@ -1292,10 +1292,8 @@
    "match": [
     {}
    ],
-   "failures": 1,
-   "test_files": [
-    "tests/test_worktree_pool.py"
-   ]
+   "failures": 0,
+   "test_files": []
   }
  ],
  "audit": {
@@ -2174,9 +2172,7 @@
     "not-traced"
    ],
    "files": [],
-   "test_files": [
-    "tests/test_worktree_pool.py"
-   ],
+   "test_files": [],
    "shares_files_with": [],
    "remaining": 0,
    "status": "done",
@@ -2197,10 +2193,10 @@
  ],
  "totals": {
   "files": 431,
-  "fully_passing_files": 428,
-  "passed": 6247,
-  "failed": 3,
-  "skipped": 203,
+  "fully_passing_files": 429,
+  "passed": 6248,
+  "failed": 2,
+  "skipped": 204,
   "errored": 0,
   "hung": 0
  },
@@ -2214,7 +2210,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 11.93
+   "slowest_seconds": 15.28
   },
   "tests/e2e/test_analysis_docs_e2e.py": {
    "passed": 0,
@@ -2234,7 +2230,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.59
+   "slowest_seconds": 4.4
   },
   "tests/e2e/test_core_cli.py": {
    "passed": 17,
@@ -2244,7 +2240,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 22.32
+   "slowest_seconds": 22.67
   },
   "tests/e2e/test_cost.py": {
    "passed": 11,
@@ -2254,7 +2250,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.01
+   "slowest_seconds": 0.64
   },
   "tests/e2e/test_orchestration.py": {
    "passed": 13,
@@ -2264,7 +2260,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.86
+   "slowest_seconds": 11.96
   },
   "tests/e2e/test_paid_tiers.py": {
    "passed": 44,
@@ -2274,7 +2270,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.05
+   "slowest_seconds": 2.55
   },
   "tests/e2e/test_plan_share_hotfix_walkthrough.py": {
    "passed": 1,
@@ -2284,7 +2280,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.83
+   "slowest_seconds": 1.87
   },
   "tests/e2e/test_profiles_guardrails.py": {
    "passed": 16,
@@ -2294,7 +2290,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.63
+   "slowest_seconds": 3.51
   },
   "tests/test_account_seats.py": {
    "passed": 9,
@@ -2314,7 +2310,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.01
+   "slowest_seconds": 0.02
   },
   "tests/test_active_ping.py": {
    "passed": 304,
@@ -2324,7 +2320,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.55
+   "slowest_seconds": 1.53
   },
   "tests/test_agent_cli_stubs.py": {
    "passed": 1,
@@ -2334,7 +2330,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.11
+   "slowest_seconds": 0.07
   },
   "tests/test_agent_setup_client.py": {
    "passed": 48,
@@ -2354,7 +2350,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.9
+   "slowest_seconds": 1.41
   },
   "tests/test_agents.py": {
    "passed": 58,
@@ -2364,7 +2360,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.49
+   "slowest_seconds": 6.31
   },
   "tests/test_agy_gemini_key.py": {
    "passed": 5,
@@ -2374,7 +2370,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.35
+   "slowest_seconds": 7.33
   },
   "tests/test_agy_session_start.py": {
    "passed": 3,
@@ -2384,7 +2380,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.37
+   "slowest_seconds": 0.39
   },
   "tests/test_airgap.py": {
    "passed": 37,
@@ -2394,7 +2390,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.84
+   "slowest_seconds": 0.94
   },
   "tests/test_analysis_brief.py": {
    "passed": 19,
@@ -2404,7 +2400,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.48
+   "slowest_seconds": 0.46
   },
   "tests/test_analysis_docs.py": {
    "passed": 11,
@@ -2414,7 +2410,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.27
+   "slowest_seconds": 1.47
   },
   "tests/test_analysis_docs_policy.py": {
    "passed": 18,
@@ -2424,7 +2420,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.0
+   "slowest_seconds": 0.7
   },
   "tests/test_analysis_editing.py": {
    "passed": 8,
@@ -2434,7 +2430,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.35
+   "slowest_seconds": 1.94
   },
   "tests/test_antigravity.py": {
    "passed": 31,
@@ -2444,7 +2440,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.8
+   "slowest_seconds": 4.26
   },
   "tests/test_antigravity_routing.py": {
    "passed": 6,
@@ -2454,7 +2450,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.94
+   "slowest_seconds": 5.68
   },
   "tests/test_api_key_approval.py": {
    "passed": 10,
@@ -2464,7 +2460,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 11.63
+   "slowest_seconds": 13.41
   },
   "tests/test_app_install.py": {
    "passed": 4,
@@ -2474,7 +2470,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.82
+   "slowest_seconds": 0.19
   },
   "tests/test_app_replace_scenarios.py": {
    "passed": 1,
@@ -2484,7 +2480,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.95
+   "slowest_seconds": 0.83
   },
   "tests/test_approve_when_signed.py": {
    "passed": 11,
@@ -2494,7 +2490,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.3
+   "slowest_seconds": 0.37
   },
   "tests/test_ask_user_question.py": {
    "passed": 9,
@@ -2504,7 +2500,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.23
+   "slowest_seconds": 0.29
   },
   "tests/test_assembler.py": {
    "passed": 1,
@@ -2524,7 +2520,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.24
+   "slowest_seconds": 1.18
   },
   "tests/test_attachments.py": {
    "passed": 14,
@@ -2534,7 +2530,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.58
+   "slowest_seconds": 0.62
   },
   "tests/test_audit_chain.py": {
    "passed": 16,
@@ -2544,7 +2540,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.58
+   "slowest_seconds": 0.87
   },
   "tests/test_audit_export.py": {
    "passed": 28,
@@ -2554,7 +2550,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.57
+   "slowest_seconds": 0.61
   },
   "tests/test_auth_failure_handling.py": {
    "passed": 17,
@@ -2564,7 +2560,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.72
+   "slowest_seconds": 6.27
   },
   "tests/test_autopilot.py": {
    "passed": 106,
@@ -2574,7 +2570,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.96
+   "slowest_seconds": 7.45
   },
   "tests/test_available_models_report.py": {
    "passed": 8,
@@ -2584,7 +2580,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.07
+   "slowest_seconds": 0.06
   },
   "tests/test_baseline.py": {
    "passed": 4,
@@ -2594,7 +2590,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.09
+   "slowest_seconds": 3.47
   },
   "tests/test_bench_recovery.py": {
    "passed": 2,
@@ -2604,7 +2600,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.41
+   "slowest_seconds": 0.31
   },
   "tests/test_budgets.py": {
    "passed": 10,
@@ -2614,7 +2610,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.75
+   "slowest_seconds": 0.54
   },
   "tests/test_build_caches.py": {
    "passed": 16,
@@ -2624,7 +2620,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.04
+   "slowest_seconds": 2.14
   },
   "tests/test_bump_version.py": {
    "passed": 2,
@@ -2644,7 +2640,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.06
+   "slowest_seconds": 0.07
   },
   "tests/test_busy_spawns_daemon.py": {
    "passed": 2,
@@ -2654,7 +2650,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 12.84
+   "slowest_seconds": 8.14
   },
   "tests/test_cascade.py": {
    "passed": 10,
@@ -2664,7 +2660,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.31
+   "slowest_seconds": 6.53
   },
   "tests/test_chat_ctrl_c.py": {
    "passed": 0,
@@ -2684,7 +2680,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.2
+   "slowest_seconds": 0.45
   },
   "tests/test_chat_send.py": {
    "passed": 29,
@@ -2694,7 +2690,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.58
+   "slowest_seconds": 0.96
   },
   "tests/test_check_docs.py": {
    "passed": 1,
@@ -2704,7 +2700,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.12
+   "slowest_seconds": 0.09
   },
   "tests/test_check_folder_spelling.py": {
    "passed": 1,
@@ -2724,7 +2720,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.24
+   "slowest_seconds": 4.16
   },
   "tests/test_check_posix_only.py": {
    "passed": 11,
@@ -2754,7 +2750,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.61
+   "slowest_seconds": 4.2
   },
   "tests/test_check_scope.py": {
    "passed": 45,
@@ -2764,7 +2760,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 9.25
+   "slowest_seconds": 8.62
   },
   "tests/test_check_test_quality.py": {
    "passed": 9,
@@ -2774,7 +2770,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.55
+   "slowest_seconds": 0.7
   },
   "tests/test_ci_adapters.py": {
    "passed": 7,
@@ -2794,7 +2790,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.64
+   "slowest_seconds": 3.21
   },
   "tests/test_ci_cloud_init.py": {
    "passed": 5,
@@ -2804,7 +2800,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.12
+   "slowest_seconds": 0.09
   },
   "tests/test_ci_cloud_tokens.py": {
    "passed": 6,
@@ -2814,7 +2810,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.02
+   "slowest_seconds": 0.01
   },
   "tests/test_ci_federation.py": {
    "passed": 9,
@@ -2824,7 +2820,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.06
+   "slowest_seconds": 0.07
   },
   "tests/test_ci_gitlab.py": {
    "passed": 7,
@@ -2834,7 +2830,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.54
+   "slowest_seconds": 0.72
   },
   "tests/test_cleanup_leftovers.py": {
    "passed": 5,
@@ -2844,7 +2840,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.47
+   "slowest_seconds": 4.15
   },
   "tests/test_cli.py": {
    "passed": 15,
@@ -2854,7 +2850,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.04
+   "slowest_seconds": 2.78
   },
   "tests/test_cloud_credential.py": {
    "passed": 15,
@@ -2864,7 +2860,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.33
+   "slowest_seconds": 0.39
   },
   "tests/test_cloud_credential_windows.py": {
    "passed": 8,
@@ -2874,7 +2870,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.08
+   "slowest_seconds": 0.07
   },
   "tests/test_cloud_login.py": {
    "passed": 17,
@@ -2884,7 +2880,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.03
+   "slowest_seconds": 2.02
   },
   "tests/test_codemap.py": {
    "passed": 7,
@@ -2894,7 +2890,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.95
+   "slowest_seconds": 2.32
   },
   "tests/test_codemap_docs.py": {
    "passed": 2,
@@ -2904,7 +2900,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.15
+   "slowest_seconds": 0.73
   },
   "tests/test_codex_credentials.py": {
    "passed": 7,
@@ -2914,7 +2910,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.07
+   "slowest_seconds": 0.08
   },
   "tests/test_codex_notify.py": {
    "passed": 6,
@@ -2924,7 +2920,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.92
+   "slowest_seconds": 2.56
   },
   "tests/test_company.py": {
    "passed": 4,
@@ -2944,7 +2940,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.02
+   "slowest_seconds": 1.39
   },
   "tests/test_company_login.py": {
    "passed": 34,
@@ -2954,7 +2950,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.23
+   "slowest_seconds": 1.34
   },
   "tests/test_compliance_guards.py": {
    "passed": 7,
@@ -2974,7 +2970,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.6
+   "slowest_seconds": 0.38
   },
   "tests/test_conflict_resolve.py": {
    "passed": 4,
@@ -2984,7 +2980,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.25
+   "slowest_seconds": 3.83
   },
   "tests/test_coordinator.py": {
    "passed": 10,
@@ -2994,7 +2990,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.52
+   "slowest_seconds": 1.16
   },
   "tests/test_corporate_usage.py": {
    "passed": 6,
@@ -3004,7 +3000,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.57
+   "slowest_seconds": 0.53
   },
   "tests/test_cost_centers.py": {
    "passed": 7,
@@ -3014,7 +3010,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.09
+   "slowest_seconds": 0.14
   },
   "tests/test_cost_estimate.py": {
    "passed": 4,
@@ -3024,7 +3020,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.36
+   "slowest_seconds": 0.59
   },
   "tests/test_cost_visibility.py": {
    "passed": 6,
@@ -3044,7 +3040,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.93
+   "slowest_seconds": 2.7
   },
   "tests/test_crdt.py": {
    "passed": 0,
@@ -3054,7 +3050,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.7
+   "slowest_seconds": 0.48
   },
   "tests/test_cross_session_dependency_base.py": {
    "passed": 1,
@@ -3064,7 +3060,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.09
+   "slowest_seconds": 6.98
   },
   "tests/test_cull.py": {
    "passed": 32,
@@ -3074,7 +3070,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 15.46
+   "slowest_seconds": 4.92
   },
   "tests/test_daemon_actions.py": {
    "passed": 156,
@@ -3084,7 +3080,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 9.93
+   "slowest_seconds": 9.2
   },
   "tests/test_daemon_api.py": {
    "passed": 93,
@@ -3094,7 +3090,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.98
+   "slowest_seconds": 11.09
   },
   "tests/test_daemon_cull_sweep.py": {
    "passed": 4,
@@ -3104,7 +3100,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.15
+   "slowest_seconds": 0.85
   },
   "tests/test_daemon_events.py": {
    "passed": 14,
@@ -3114,7 +3110,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.45
+   "slowest_seconds": 1.04
   },
   "tests/test_daemon_idle_cpu.py": {
    "passed": 1,
@@ -3143,7 +3139,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.1
+   "slowest_seconds": 0.06
   },
   "tests/test_daemon_lifecycle_lock.py": {
    "passed": 3,
@@ -3153,7 +3149,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.39
+   "slowest_seconds": 1.46
   },
   "tests/test_daemon_pty_view.py": {
    "passed": 9,
@@ -3163,7 +3159,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.06
+   "slowest_seconds": 0.08
   },
   "tests/test_daemon_soak.py": {
    "passed": 0,
@@ -3183,7 +3179,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.27
+   "slowest_seconds": 0.28
   },
   "tests/test_daemon_sweep_timing.py": {
    "passed": 4,
@@ -3193,7 +3189,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.21
+   "slowest_seconds": 0.27
   },
   "tests/test_daemon_threads.py": {
    "passed": 6,
@@ -3203,7 +3199,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.16
+   "slowest_seconds": 0.14
   },
   "tests/test_daemon_windows.py": {
    "passed": 6,
@@ -3213,7 +3209,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.18
+   "slowest_seconds": 0.14
   },
   "tests/test_dashboard_perf.py": {
    "passed": 6,
@@ -3223,7 +3219,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.84
+   "slowest_seconds": 5.4
   },
   "tests/test_db_reader.py": {
    "passed": 9,
@@ -3233,7 +3229,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.65
+   "slowest_seconds": 0.39
   },
   "tests/test_db_schema_compat.py": {
    "passed": 5,
@@ -3243,7 +3239,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.31
+   "slowest_seconds": 0.52
   },
   "tests/test_db_schema_transaction.py": {
    "passed": 1,
@@ -3253,7 +3249,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.19
+   "slowest_seconds": 0.29
   },
   "tests/test_debuglog.py": {
    "passed": 5,
@@ -3263,7 +3259,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.28
+   "slowest_seconds": 0.49
   },
   "tests/test_decision_own_answers.py": {
    "passed": 8,
@@ -3273,7 +3269,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.84
+   "slowest_seconds": 0.2
   },
   "tests/test_delegation.py": {
    "passed": 6,
@@ -3283,7 +3279,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.96
+   "slowest_seconds": 1.2
   },
   "tests/test_demo.py": {
    "passed": 9,
@@ -3293,7 +3289,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.3
+   "slowest_seconds": 9.66
   },
   "tests/test_deploy_templates.py": {
    "passed": 0,
@@ -3313,7 +3309,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.64
+   "slowest_seconds": 9.05
   },
   "tests/test_doc_history.py": {
    "passed": 3,
@@ -3323,7 +3319,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.73
+   "slowest_seconds": 0.31
   },
   "tests/test_doc_requests.py": {
    "passed": 2,
@@ -3333,7 +3329,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.62
+   "slowest_seconds": 0.57
   },
   "tests/test_doc_templates.py": {
    "passed": 11,
@@ -3343,7 +3339,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.29
+   "slowest_seconds": 0.32
   },
   "tests/test_doctor.py": {
    "passed": 3,
@@ -3363,7 +3359,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.23
+   "slowest_seconds": 0.15
   },
   "tests/test_doctor_signin.py": {
    "passed": 7,
@@ -3373,7 +3369,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.02
+   "slowest_seconds": 3.19
   },
   "tests/test_duplicate_supervisors.py": {
    "passed": 2,
@@ -3383,7 +3379,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.93
+   "slowest_seconds": 1.86
   },
   "tests/test_duration_guard.py": {
    "passed": 6,
@@ -3403,7 +3399,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 9.56
+   "slowest_seconds": 9.94
   },
   "tests/test_efficiency_handoff.py": {
    "passed": 2,
@@ -3413,7 +3409,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 8.19
+   "slowest_seconds": 7.61
   },
   "tests/test_efficiency_prompt_cache.py": {
    "passed": 8,
@@ -3423,7 +3419,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.96
+   "slowest_seconds": 5.32
   },
   "tests/test_efficiency_review.py": {
    "passed": 27,
@@ -3433,7 +3429,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.72
+   "slowest_seconds": 4.68
   },
   "tests/test_efficiency_routing.py": {
    "passed": 9,
@@ -3443,7 +3439,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.96
+   "slowest_seconds": 6.93
   },
   "tests/test_efficiency_split.py": {
    "passed": 8,
@@ -3453,7 +3449,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 16.8
+   "slowest_seconds": 16.6
   },
   "tests/test_efficiency_supervisor.py": {
    "passed": 10,
@@ -3463,7 +3459,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.74
+   "slowest_seconds": 2.05
   },
   "tests/test_entitlement_providers.py": {
    "passed": 3,
@@ -3493,7 +3489,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.23
+   "slowest_seconds": 5.31
   },
   "tests/test_fair_share.py": {
    "passed": 4,
@@ -3503,7 +3499,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.29
+   "slowest_seconds": 0.33
   },
   "tests/test_filelock.py": {
    "passed": 2,
@@ -3533,7 +3529,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.86
+   "slowest_seconds": 2.8
   },
   "tests/test_git_reads.py": {
    "passed": 8,
@@ -3543,7 +3539,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 11.92
+   "slowest_seconds": 7.96
   },
   "tests/test_git_sweep_idle.py": {
    "passed": 4,
@@ -3553,7 +3549,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.09
+   "slowest_seconds": 0.1
   },
   "tests/test_github_connect.py": {
    "passed": 3,
@@ -3563,7 +3559,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.49
+   "slowest_seconds": 6.35
   },
   "tests/test_goals_sync.py": {
    "passed": 6,
@@ -3573,7 +3569,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.34
+   "slowest_seconds": 1.89
   },
   "tests/test_guardrails_scope.py": {
    "passed": 8,
@@ -3583,7 +3579,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.61
+   "slowest_seconds": 0.69
   },
   "tests/test_handover.py": {
    "passed": 11,
@@ -3593,7 +3589,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.55
+   "slowest_seconds": 4.6
   },
   "tests/test_headless.py": {
    "passed": 7,
@@ -3603,7 +3599,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.41
+   "slowest_seconds": 6.16
   },
   "tests/test_heavy_escalation.py": {
    "passed": 5,
@@ -3613,7 +3609,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.55
+   "slowest_seconds": 1.4
   },
   "tests/test_history.py": {
    "passed": 9,
@@ -3623,7 +3619,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 17.62
+   "slowest_seconds": 7.27
   },
   "tests/test_hook_permissions.py": {
    "passed": 70,
@@ -3633,7 +3629,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.13
+   "slowest_seconds": 1.41
   },
   "tests/test_identity_isolation.py": {
    "passed": 17,
@@ -3643,7 +3639,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.53
+   "slowest_seconds": 2.64
   },
   "tests/test_idle_spawns_daemon.py": {
    "passed": 1,
@@ -3653,7 +3649,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.53
+   "slowest_seconds": 9.43
   },
   "tests/test_idle_spawns_sidebar.py": {
    "passed": 0,
@@ -3663,7 +3659,7 @@
    "hung": 0,
    "exit": 1,
    "passes": false,
-   "slowest_seconds": 3.5,
+   "slowest_seconds": 0.61,
    "failures": [
     {
      "test": "test_an_unchanged_sidebar_refresh_starts_no_process",
@@ -3682,7 +3678,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.07
+   "slowest_seconds": 2.38
   },
   "tests/test_inbox_stale.py": {
    "passed": 6,
@@ -3692,7 +3688,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.65
+   "slowest_seconds": 1.28
   },
   "tests/test_inbox_team.py": {
    "passed": 17,
@@ -3702,7 +3698,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.13
+   "slowest_seconds": 1.35
   },
   "tests/test_init.py": {
    "passed": 9,
@@ -3712,7 +3708,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.42
+   "slowest_seconds": 2.33
   },
   "tests/test_jobs_executor.py": {
    "passed": 1,
@@ -3722,7 +3718,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.04
+   "slowest_seconds": 0.05
   },
   "tests/test_jobs_history.py": {
    "passed": 6,
@@ -3732,7 +3728,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.8
+   "slowest_seconds": 0.48
   },
   "tests/test_jobs_kill.py": {
    "passed": 31,
@@ -3742,7 +3738,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.16
+   "slowest_seconds": 0.27
   },
   "tests/test_jobs_mcp.py": {
    "passed": 1,
@@ -3752,7 +3748,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.35
+   "slowest_seconds": 1.13
   },
   "tests/test_jobs_progress.py": {
    "passed": 1,
@@ -3762,7 +3758,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.12
+   "slowest_seconds": 0.25
   },
   "tests/test_jobs_waits.py": {
    "passed": 5,
@@ -3772,7 +3768,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.11
+   "slowest_seconds": 1.01
   },
   "tests/test_joined_team_seat.py": {
    "passed": 19,
@@ -3782,7 +3778,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.88
+   "slowest_seconds": 0.7
   },
   "tests/test_kb.py": {
    "passed": 11,
@@ -3792,7 +3788,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.61
+   "slowest_seconds": 0.48
   },
   "tests/test_keys_cli.py": {
    "passed": 5,
@@ -3802,7 +3798,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.85
+   "slowest_seconds": 1.06
   },
   "tests/test_keystore.py": {
    "passed": 7,
@@ -3812,7 +3808,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.35
+   "slowest_seconds": 0.32
   },
   "tests/test_keystore_windows.py": {
    "passed": 6,
@@ -3822,7 +3818,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.07
+   "slowest_seconds": 0.08
   },
   "tests/test_knowledge.py": {
    "passed": 4,
@@ -3832,7 +3828,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.97
+   "slowest_seconds": 0.85
   },
   "tests/test_launch_health.py": {
    "passed": 55,
@@ -3842,7 +3838,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.79
+   "slowest_seconds": 5.32
   },
   "tests/test_launch_room.py": {
    "passed": 1,
@@ -3862,7 +3858,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.15
+   "slowest_seconds": 5.12
   },
   "tests/test_learning_plugin.py": {
    "passed": 8,
@@ -3872,7 +3868,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.25
+   "slowest_seconds": 1.67
   },
   "tests/test_learning_share.py": {
    "passed": 2,
@@ -3892,7 +3888,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.47
+   "slowest_seconds": 4.83
   },
   "tests/test_legacy.py": {
    "passed": 2,
@@ -3912,7 +3908,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.35
+   "slowest_seconds": 0.22
   },
   "tests/test_library_delete_shared.py": {
    "passed": 1,
@@ -3922,7 +3918,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.19
+   "slowest_seconds": 0.18
   },
   "tests/test_library_error_mapping.py": {
    "passed": 8,
@@ -3932,7 +3928,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.03
+   "slowest_seconds": 0.04
   },
   "tests/test_library_folders.py": {
    "passed": 4,
@@ -3942,7 +3938,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.0
+   "slowest_seconds": 0.02
   },
   "tests/test_library_location.py": {
    "passed": 23,
@@ -3952,7 +3948,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.49
+   "slowest_seconds": 0.85
   },
   "tests/test_limit_report.py": {
    "passed": 6,
@@ -3962,7 +3958,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.91
+   "slowest_seconds": 1.09
   },
   "tests/test_live_docs.py": {
    "passed": 8,
@@ -3972,7 +3968,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.71
+   "slowest_seconds": 1.22
   },
   "tests/test_live_route.py": {
    "passed": 7,
@@ -3982,7 +3978,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.52
+   "slowest_seconds": 0.43
   },
   "tests/test_load_speed.py": {
    "passed": 5,
@@ -3992,7 +3988,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.44
+   "slowest_seconds": 0.39
   },
   "tests/test_load_speed_doctor.py": {
    "passed": 1,
@@ -4012,7 +4008,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.24
+   "slowest_seconds": 1.8
   },
   "tests/test_load_speed_pages.py": {
    "passed": 6,
@@ -4032,7 +4028,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.49
+   "slowest_seconds": 1.5
   },
   "tests/test_load_speed_review.py": {
    "passed": 1,
@@ -4042,7 +4038,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.02
+   "slowest_seconds": 0.01
   },
   "tests/test_load_speed_startup.py": {
    "passed": 14,
@@ -4052,7 +4048,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.32
+   "slowest_seconds": 0.39
   },
   "tests/test_local_model_guard.py": {
    "passed": 8,
@@ -4062,7 +4058,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.8
+   "slowest_seconds": 0.74
   },
   "tests/test_local_models.py": {
    "passed": 10,
@@ -4072,7 +4068,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.15
+   "slowest_seconds": 1.46
   },
   "tests/test_local_setup.py": {
    "passed": 3,
@@ -4092,7 +4088,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.96
+   "slowest_seconds": 0.51
   },
   "tests/test_login_shell_env.py": {
    "passed": 0,
@@ -4112,7 +4108,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.22
+   "slowest_seconds": 0.21
   },
   "tests/test_mcp_server.py": {
    "passed": 7,
@@ -4122,7 +4118,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.58
+   "slowest_seconds": 1.0
   },
   "tests/test_mcp_servers_kept.py": {
    "passed": 10,
@@ -4132,7 +4128,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.16
+   "slowest_seconds": 0.17
   },
   "tests/test_mcp_stale_engine.py": {
    "passed": 9,
@@ -4152,7 +4148,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.4
+   "slowest_seconds": 0.55
   },
   "tests/test_mcp_stdio_pipes.py": {
    "passed": 3,
@@ -4172,7 +4168,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.81
+   "slowest_seconds": 1.63
   },
   "tests/test_merge_order.py": {
    "passed": 4,
@@ -4182,7 +4178,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.52
+   "slowest_seconds": 6.88
   },
   "tests/test_merge_sync.py": {
    "passed": 5,
@@ -4192,7 +4188,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.7
+   "slowest_seconds": 1.84
   },
   "tests/test_message_pull.py": {
    "passed": 18,
@@ -4202,7 +4198,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.33
+   "slowest_seconds": 0.41
   },
   "tests/test_milestone_gate.py": {
    "passed": 17,
@@ -4212,7 +4208,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.78
+   "slowest_seconds": 5.3
   },
   "tests/test_milestone_profiles.py": {
    "passed": 3,
@@ -4222,7 +4218,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.77
+   "slowest_seconds": 2.44
   },
   "tests/test_model_access_errors.py": {
    "passed": 9,
@@ -4232,7 +4228,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.69
+   "slowest_seconds": 2.63
   },
   "tests/test_model_availability.py": {
    "passed": 31,
@@ -4242,7 +4238,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.6
+   "slowest_seconds": 0.67
   },
   "tests/test_model_names.py": {
    "passed": 21,
@@ -4252,7 +4248,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.09
+   "slowest_seconds": 0.99
   },
   "tests/test_model_tier_ceilings.py": {
    "passed": 9,
@@ -4262,7 +4258,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.0
+   "slowest_seconds": 4.03
   },
   "tests/test_model_versions.py": {
    "passed": 15,
@@ -4272,7 +4268,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.85
+   "slowest_seconds": 1.84
   },
   "tests/test_models_catalog.py": {
    "passed": 5,
@@ -4292,7 +4288,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 16.81
+   "slowest_seconds": 18.12
   },
   "tests/test_mux_windows.py": {
    "passed": 57,
@@ -4322,7 +4318,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.9
+   "slowest_seconds": 2.65
   },
   "tests/test_native_fold.py": {
    "passed": 2,
@@ -4332,7 +4328,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.14
+   "slowest_seconds": 2.8
   },
   "tests/test_native_loop.py": {
    "passed": 20,
@@ -4342,7 +4338,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.2
+   "slowest_seconds": 5.21
   },
   "tests/test_native_lsp.py": {
    "passed": 7,
@@ -4352,7 +4348,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.08
+   "slowest_seconds": 2.06
   },
   "tests/test_native_provider.py": {
    "passed": 13,
@@ -4362,7 +4358,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.1
+   "slowest_seconds": 2.67
   },
   "tests/test_native_stream.py": {
    "passed": 2,
@@ -4372,7 +4368,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.24
+   "slowest_seconds": 0.31
   },
   "tests/test_native_subagents.py": {
    "passed": 4,
@@ -4382,7 +4378,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.57
+   "slowest_seconds": 0.47
   },
   "tests/test_needs_you.py": {
    "passed": 7,
@@ -4392,7 +4388,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.2
+   "slowest_seconds": 0.27
   },
   "tests/test_new_session_speed.py": {
    "passed": 1,
@@ -4402,7 +4398,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.84
+   "slowest_seconds": 0.74
   },
   "tests/test_new_tests.py": {
    "passed": 1,
@@ -4422,7 +4418,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.08
+   "slowest_seconds": 0.06
   },
   "tests/test_notices.py": {
    "passed": 7,
@@ -4432,7 +4428,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.23
+   "slowest_seconds": 0.26
   },
   "tests/test_open_pr_button.py": {
    "passed": 4,
@@ -4442,7 +4438,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.46
+   "slowest_seconds": 3.26
   },
   "tests/test_open_session_resume_speed.py": {
    "passed": 2,
@@ -4452,7 +4448,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.22
+   "slowest_seconds": 0.57
   },
   "tests/test_opencode_provider.py": {
    "passed": 23,
@@ -4462,7 +4458,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.44
+   "slowest_seconds": 1.26
   },
   "tests/test_org_key.py": {
    "passed": 13,
@@ -4472,7 +4468,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.99
+   "slowest_seconds": 2.27
   },
   "tests/test_org_permissions.py": {
    "passed": 17,
@@ -4482,7 +4478,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.56
+   "slowest_seconds": 1.36
   },
   "tests/test_org_settings.py": {
    "passed": 7,
@@ -4492,7 +4488,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.31
+   "slowest_seconds": 0.56
   },
   "tests/test_org_status.py": {
    "passed": 7,
@@ -4522,7 +4518,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.05
+   "slowest_seconds": 3.73
   },
   "tests/test_packaging.py": {
    "passed": 0,
@@ -4552,7 +4548,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.08
+   "slowest_seconds": 0.12
   },
   "tests/test_permission_asks.py": {
    "passed": 10,
@@ -4562,7 +4558,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.31
+   "slowest_seconds": 0.48
   },
   "tests/test_permission_grants.py": {
    "passed": 45,
@@ -4572,7 +4568,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.15
+   "slowest_seconds": 3.75
   },
   "tests/test_permission_groups.py": {
    "passed": 37,
@@ -4582,7 +4578,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.48
+   "slowest_seconds": 1.1
   },
   "tests/test_permission_policy.py": {
    "passed": 57,
@@ -4592,7 +4588,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.83
+   "slowest_seconds": 2.33
   },
   "tests/test_permission_presets.py": {
    "passed": 169,
@@ -4602,7 +4598,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.83
+   "slowest_seconds": 0.99
   },
   "tests/test_permission_providers.py": {
    "passed": 155,
@@ -4612,7 +4608,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.09
+   "slowest_seconds": 8.55
   },
   "tests/test_permission_routing.py": {
    "passed": 18,
@@ -4622,7 +4618,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.38
+   "slowest_seconds": 0.27
   },
   "tests/test_permission_substitution.py": {
    "passed": 12,
@@ -4632,7 +4628,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.05
+   "slowest_seconds": 0.07
   },
   "tests/test_permission_wakes_supervisor.py": {
    "passed": 4,
@@ -4642,7 +4638,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.26
+   "slowest_seconds": 0.43
   },
   "tests/test_permissions.py": {
    "passed": 432,
@@ -4652,7 +4648,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.27
+   "slowest_seconds": 6.68
   },
   "tests/test_permissions_check.py": {
    "passed": 7,
@@ -4662,7 +4658,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.07
+   "slowest_seconds": 1.57
   },
   "tests/test_permissions_shell_regression.py": {
    "passed": 68,
@@ -4672,7 +4668,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.28
+   "slowest_seconds": 0.19
   },
   "tests/test_permissions_windows_paths.py": {
    "passed": 44,
@@ -4682,7 +4678,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.74
+   "slowest_seconds": 2.71
   },
   "tests/test_picker.py": {
    "passed": 46,
@@ -4692,7 +4688,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.56
+   "slowest_seconds": 0.71
   },
   "tests/test_pidctl.py": {
    "passed": 11,
@@ -4702,7 +4698,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.09
+   "slowest_seconds": 0.11
   },
   "tests/test_pipeline.py": {
    "passed": 54,
@@ -4712,7 +4708,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.61
+   "slowest_seconds": 9.17
   },
   "tests/test_pipeline_idempotent.py": {
    "passed": 14,
@@ -4722,7 +4718,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.79
+   "slowest_seconds": 3.89
   },
   "tests/test_pipeline_merge_race.py": {
    "passed": 6,
@@ -4732,7 +4728,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.91
+   "slowest_seconds": 3.75
   },
   "tests/test_pipeline_scratch_files.py": {
    "passed": 1,
@@ -4742,7 +4738,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.65
+   "slowest_seconds": 1.72
   },
   "tests/test_pipeline_verdict_replay.py": {
    "passed": 13,
@@ -4752,7 +4748,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.68
+   "slowest_seconds": 2.75
   },
   "tests/test_plan_ask_intent.py": {
    "passed": 27,
@@ -4762,7 +4758,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.22
+   "slowest_seconds": 0.28
   },
   "tests/test_plan_cancel.py": {
    "passed": 6,
@@ -4772,7 +4768,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.86
+   "slowest_seconds": 0.71
   },
   "tests/test_plan_comments_resolved.py": {
    "passed": 1,
@@ -4782,7 +4778,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.15
+   "slowest_seconds": 0.16
   },
   "tests/test_plan_decision_picks.py": {
    "passed": 1,
@@ -4792,7 +4788,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.23
+   "slowest_seconds": 0.21
   },
   "tests/test_plan_design_doc.py": {
    "passed": 5,
@@ -4802,7 +4798,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.09
+   "slowest_seconds": 0.19
   },
   "tests/test_plan_docs.py": {
    "passed": 6,
@@ -4812,7 +4808,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.39
+   "slowest_seconds": 1.31
   },
   "tests/test_plan_drafts.py": {
    "passed": 3,
@@ -4822,7 +4818,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.33
+   "slowest_seconds": 0.22
   },
   "tests/test_plan_first.py": {
    "passed": 8,
@@ -4832,7 +4828,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.18
+   "slowest_seconds": 0.16
   },
   "tests/test_plan_governance.py": {
    "passed": 4,
@@ -4842,7 +4838,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.22
+   "slowest_seconds": 0.27
   },
   "tests/test_plan_hold_scope.py": {
    "passed": 7,
@@ -4852,7 +4848,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.57
+   "slowest_seconds": 4.18
   },
   "tests/test_plan_holds.py": {
    "passed": 5,
@@ -4862,7 +4858,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.67
+   "slowest_seconds": 2.56
   },
   "tests/test_plan_outbox.py": {
    "passed": 15,
@@ -4872,7 +4868,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.12
+   "slowest_seconds": 0.2
   },
   "tests/test_plan_person_edits.py": {
    "passed": 2,
@@ -4882,7 +4878,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.26
+   "slowest_seconds": 0.32
   },
   "tests/test_plan_query_counts.py": {
    "passed": 3,
@@ -4892,7 +4888,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.36
+   "slowest_seconds": 1.11
   },
   "tests/test_plan_rebase.py": {
    "passed": 6,
@@ -4912,7 +4908,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.4
+   "slowest_seconds": 0.36
   },
   "tests/test_plan_session_closed.py": {
    "passed": 7,
@@ -4922,7 +4918,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.06
+   "slowest_seconds": 0.34
   },
   "tests/test_plan_share_link.py": {
    "passed": 7,
@@ -4942,7 +4938,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.06
+   "slowest_seconds": 0.05
   },
   "tests/test_plan_writing_exit.py": {
    "passed": 3,
@@ -4952,7 +4948,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.29
+   "slowest_seconds": 0.39
   },
   "tests/test_plans.py": {
    "passed": 45,
@@ -4962,7 +4958,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.17
+   "slowest_seconds": 5.45
   },
   "tests/test_plugins.py": {
    "passed": 11,
@@ -4972,7 +4968,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 11.01
+   "slowest_seconds": 9.3
   },
   "tests/test_policy_audit.py": {
    "passed": 10,
@@ -4982,7 +4978,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.89
+   "slowest_seconds": 0.98
   },
   "tests/test_pool_cleanup_reservations.py": {
    "passed": 4,
@@ -4992,7 +4988,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.07
+   "slowest_seconds": 0.05
   },
   "tests/test_pr.py": {
    "passed": 5,
@@ -5002,7 +4998,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.01
+   "slowest_seconds": 1.55
   },
   "tests/test_pr_check.py": {
    "passed": 4,
@@ -5012,7 +5008,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.22
+   "slowest_seconds": 0.13
   },
   "tests/test_pricing.py": {
    "passed": 12,
@@ -5022,17 +5018,17 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.85
+   "slowest_seconds": 1.7
   },
   "tests/test_private_files_windows.py": {
    "passed": 4,
    "failed": 0,
-   "skipped": 0,
+   "skipped": 1,
    "errored": 0,
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.19
+   "slowest_seconds": 0.26
   },
   "tests/test_pro_auth.py": {
    "passed": 41,
@@ -5042,7 +5038,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.24
+   "slowest_seconds": 0.34
   },
   "tests/test_pro_features.py": {
    "passed": 3,
@@ -5052,7 +5048,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.13
+   "slowest_seconds": 0.07
   },
   "tests/test_pro_learners.py": {
    "passed": 4,
@@ -5062,7 +5058,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.07
+   "slowest_seconds": 0.64
   },
   "tests/test_pro_learning_surface.py": {
    "passed": 4,
@@ -5072,7 +5068,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.62
+   "slowest_seconds": 5.32
   },
   "tests/test_pro_license.py": {
    "passed": 33,
@@ -5082,7 +5078,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.25
+   "slowest_seconds": 0.2
   },
   "tests/test_pro_login_browser.py": {
    "passed": 10,
@@ -5092,7 +5088,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.32
+   "slowest_seconds": 3.98
   },
   "tests/test_pro_managed_models.py": {
    "passed": 44,
@@ -5102,7 +5098,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.51
+   "slowest_seconds": 1.1
   },
   "tests/test_pro_org_profiles.py": {
    "passed": 17,
@@ -5122,7 +5118,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.21
+   "slowest_seconds": 0.34
   },
   "tests/test_pro_repo_key.py": {
    "passed": 5,
@@ -5132,7 +5128,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.61
+   "slowest_seconds": 0.68
   },
   "tests/test_pro_rollout.py": {
    "passed": 12,
@@ -5142,7 +5138,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.38
+   "slowest_seconds": 0.88
   },
   "tests/test_pro_settings_sync.py": {
    "passed": 1,
@@ -5152,7 +5148,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.03
+   "slowest_seconds": 0.02
   },
   "tests/test_pro_team.py": {
    "passed": 33,
@@ -5162,7 +5158,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.71
+   "slowest_seconds": 2.06
   },
   "tests/test_pro_transport_keepalive.py": {
    "passed": 5,
@@ -5172,7 +5168,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.15
+   "slowest_seconds": 0.16
   },
   "tests/test_procs.py": {
    "passed": 15,
@@ -5182,7 +5178,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.55
+   "slowest_seconds": 0.56
   },
   "tests/test_profile_auth.py": {
    "passed": 5,
@@ -5192,7 +5188,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.81
+   "slowest_seconds": 1.28
   },
   "tests/test_profiles.py": {
    "passed": 25,
@@ -5202,7 +5198,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.32
+   "slowest_seconds": 0.39
   },
   "tests/test_prompt_answer.py": {
    "passed": 40,
@@ -5212,7 +5208,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.86
+   "slowest_seconds": 0.72
   },
   "tests/test_provider_closing.py": {
    "passed": 4,
@@ -5222,7 +5218,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.38
+   "slowest_seconds": 0.59
   },
   "tests/test_provider_health.py": {
    "passed": 20,
@@ -5232,7 +5228,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.32
+   "slowest_seconds": 0.6
   },
   "tests/test_provider_homes_mcp.py": {
    "passed": 4,
@@ -5242,7 +5238,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.02
+   "slowest_seconds": 0.03
   },
   "tests/test_provider_install.py": {
    "passed": 4,
@@ -5252,7 +5248,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.84
+   "slowest_seconds": 2.5
   },
   "tests/test_provider_switch.py": {
    "passed": 54,
@@ -5262,7 +5258,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 6.07
+   "slowest_seconds": 6.6
   },
   "tests/test_provider_switch_idle.py": {
    "passed": 5,
@@ -5272,7 +5268,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.43
+   "slowest_seconds": 0.92
   },
   "tests/test_provider_updates.py": {
    "passed": 12,
@@ -5282,7 +5278,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.32
+   "slowest_seconds": 0.31
   },
   "tests/test_providers.py": {
    "passed": 12,
@@ -5292,7 +5288,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.06
+   "slowest_seconds": 0.03
   },
   "tests/test_pytest_shard.py": {
    "passed": 1,
@@ -5312,7 +5308,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.3
+   "slowest_seconds": 0.52
   },
   "tests/test_quota.py": {
    "passed": 5,
@@ -5332,7 +5328,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.78
+   "slowest_seconds": 1.11
   },
   "tests/test_readiness_idle.py": {
    "passed": 4,
@@ -5342,7 +5338,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.13
+   "slowest_seconds": 0.18
   },
   "tests/test_reap_stale.py": {
    "passed": 46,
@@ -5352,7 +5348,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.05
+   "slowest_seconds": 4.42
   },
   "tests/test_recipient_access.py": {
    "passed": 3,
@@ -5372,7 +5368,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.36
+   "slowest_seconds": 0.34
   },
   "tests/test_relaunch_parallel.py": {
    "passed": 1,
@@ -5392,7 +5388,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.26
+   "slowest_seconds": 0.19
   },
   "tests/test_reliability.py": {
    "passed": 7,
@@ -5402,7 +5398,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.11
+   "slowest_seconds": 2.48
   },
   "tests/test_remnants.py": {
    "passed": 10,
@@ -5412,7 +5408,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.58
+   "slowest_seconds": 10.31
   },
   "tests/test_remote_control.py": {
    "passed": 7,
@@ -5422,7 +5418,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.27
+   "slowest_seconds": 0.31
   },
   "tests/test_repo_checks.py": {
    "passed": 3,
@@ -5432,7 +5428,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.45
+   "slowest_seconds": 0.67
   },
   "tests/test_resource_leaks.py": {
    "passed": 3,
@@ -5442,7 +5438,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.04
+   "slowest_seconds": 0.94
   },
   "tests/test_restart_speed_regression.py": {
    "passed": 1,
@@ -5462,7 +5458,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.1
+   "slowest_seconds": 1.36
   },
   "tests/test_review_efficiency.py": {
    "passed": 3,
@@ -5472,7 +5468,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.46
+   "slowest_seconds": 4.01
   },
   "tests/test_review_policies.py": {
    "passed": 26,
@@ -5482,7 +5478,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.71
+   "slowest_seconds": 0.82
   },
   "tests/test_review_provider.py": {
    "passed": 11,
@@ -5492,7 +5488,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.36
+   "slowest_seconds": 1.6
   },
   "tests/test_review_queue_delivery.py": {
    "passed": 4,
@@ -5502,7 +5498,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.46
+   "slowest_seconds": 0.4
   },
   "tests/test_reviewer_and_audit_guidance.py": {
    "passed": 8,
@@ -5512,7 +5508,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.44
+   "slowest_seconds": 7.52
   },
   "tests/test_reviewer_dedupe.py": {
    "passed": 9,
@@ -5522,7 +5518,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.3
+   "slowest_seconds": 3.93
   },
   "tests/test_rewind.py": {
    "passed": 11,
@@ -5532,7 +5528,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.61
+   "slowest_seconds": 2.82
   },
   "tests/test_role_policy.py": {
    "passed": 28,
@@ -5562,7 +5558,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.73
+   "slowest_seconds": 11.96
   },
   "tests/test_routing_goal.py": {
    "passed": 7,
@@ -5572,7 +5568,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.3
+   "slowest_seconds": 8.5
   },
   "tests/test_rule_checks.py": {
    "passed": 15,
@@ -5582,7 +5578,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.43
+   "slowest_seconds": 0.85
   },
   "tests/test_scoped_checks.py": {
    "passed": 19,
@@ -5592,7 +5588,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.04
+   "slowest_seconds": 2.72
   },
   "tests/test_scratch_identity.py": {
    "passed": 2,
@@ -5602,7 +5598,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.75
+   "slowest_seconds": 0.46
   },
   "tests/test_secrets.py": {
    "passed": 3,
@@ -5612,7 +5608,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.09
+   "slowest_seconds": 0.68
   },
   "tests/test_secrets_env.py": {
    "passed": 6,
@@ -5622,7 +5618,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.75
+   "slowest_seconds": 1.5
   },
   "tests/test_self_serve_setup.py": {
    "passed": 1,
@@ -5632,7 +5628,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.01
+   "slowest_seconds": 0.05
   },
   "tests/test_service_inbox.py": {
    "passed": 18,
@@ -5642,7 +5638,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.31
+   "slowest_seconds": 1.6
   },
   "tests/test_service_sessions.py": {
    "passed": 7,
@@ -5652,7 +5648,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.95
+   "slowest_seconds": 1.5
   },
   "tests/test_services.py": {
    "passed": 3,
@@ -5662,7 +5658,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.21
+   "slowest_seconds": 3.4
   },
   "tests/test_session_and_worktree_safety.py": {
    "passed": 13,
@@ -5672,7 +5668,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.87
+   "slowest_seconds": 1.77
   },
   "tests/test_session_close_keeps_goal.py": {
    "passed": 9,
@@ -5682,7 +5678,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 9.02
+   "slowest_seconds": 9.81
   },
   "tests/test_session_move.py": {
    "passed": 8,
@@ -5692,7 +5688,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.88
+   "slowest_seconds": 3.82
   },
   "tests/test_session_pr_ready_notice.py": {
    "passed": 2,
@@ -5702,7 +5698,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.77
+   "slowest_seconds": 0.9
   },
   "tests/test_session_pr_tracking.py": {
    "passed": 3,
@@ -5712,7 +5708,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.04
+   "slowest_seconds": 2.33
   },
   "tests/test_session_sync.py": {
    "passed": 19,
@@ -5722,7 +5718,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 15.98
+   "slowest_seconds": 9.72
   },
   "tests/test_sessions.py": {
    "passed": 75,
@@ -5732,7 +5728,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 30.16
+   "slowest_seconds": 14.2
   },
   "tests/test_settings_load_speed.py": {
    "passed": 1,
@@ -5742,7 +5738,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.99
+   "slowest_seconds": 5.91
   },
   "tests/test_share_add_background.py": {
    "passed": 16,
@@ -5752,7 +5748,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.31
+   "slowest_seconds": 0.52
   },
   "tests/test_share_compat.py": {
    "passed": 18,
@@ -5762,7 +5758,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.19
+   "slowest_seconds": 0.62
   },
   "tests/test_share_delivery.py": {
    "passed": 6,
@@ -5772,7 +5768,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.61
+   "slowest_seconds": 0.22
   },
   "tests/test_share_grants_access.py": {
    "passed": 11,
@@ -5782,7 +5778,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.43
+   "slowest_seconds": 0.17
   },
   "tests/test_share_panel.py": {
    "passed": 1,
@@ -5792,7 +5788,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.43
+   "slowest_seconds": 0.5
   },
   "tests/test_share_panel_access.py": {
    "passed": 7,
@@ -5812,7 +5808,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.37
+   "slowest_seconds": 1.39
   },
   "tests/test_share_people_search.py": {
    "passed": 3,
@@ -5822,7 +5818,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.11
+   "slowest_seconds": 0.17
   },
   "tests/test_share_refusals.py": {
    "passed": 5,
@@ -5832,7 +5828,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.92
+   "slowest_seconds": 0.19
   },
   "tests/test_share_revoke_after_approval.py": {
    "passed": 3,
@@ -5842,7 +5838,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.4
+   "slowest_seconds": 0.45
   },
   "tests/test_share_speed.py": {
    "passed": 10,
@@ -5852,7 +5848,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.28
+   "slowest_seconds": 1.46
   },
   "tests/test_shared_plan_docs.py": {
    "passed": 61,
@@ -5862,7 +5858,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.54
+   "slowest_seconds": 2.56
   },
   "tests/test_shared_profile.py": {
    "passed": 1,
@@ -5872,7 +5868,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.79
+   "slowest_seconds": 0.68
   },
   "tests/test_shared_reader.py": {
    "passed": 10,
@@ -5882,7 +5878,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.24
+   "slowest_seconds": 0.32
   },
   "tests/test_sidebar_close.py": {
    "passed": 5,
@@ -5892,7 +5888,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.2
+   "slowest_seconds": 7.91
   },
   "tests/test_sidebar_follow_fast.py": {
    "passed": 7,
@@ -5902,7 +5898,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.07
+   "slowest_seconds": 0.19
   },
   "tests/test_sidebar_logo.py": {
    "passed": 1,
@@ -5912,7 +5908,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.13
+   "slowest_seconds": 0.23
   },
   "tests/test_sidebar_nav.py": {
    "passed": 6,
@@ -5922,7 +5918,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.3
+   "slowest_seconds": 1.18
   },
   "tests/test_sidebar_persist.py": {
    "passed": 3,
@@ -5932,7 +5928,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 5.11
+   "slowest_seconds": 3.9
   },
   "tests/test_signin.py": {
    "passed": 3,
@@ -5942,7 +5938,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.88
+   "slowest_seconds": 1.31
   },
   "tests/test_signin_pause.py": {
    "passed": 21,
@@ -5952,7 +5948,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.18
+   "slowest_seconds": 0.23
   },
   "tests/test_silent_wake.py": {
    "passed": 6,
@@ -5962,7 +5958,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.16
+   "slowest_seconds": 0.15
   },
   "tests/test_snapshot_after_create_speed.py": {
    "passed": 1,
@@ -5972,7 +5968,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.01
+   "slowest_seconds": 9.46
   },
   "tests/test_snapshot_render_speed.py": {
    "passed": 1,
@@ -5982,7 +5978,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.89
+   "slowest_seconds": 3.52
   },
   "tests/test_spawn.py": {
    "passed": 23,
@@ -5992,7 +5988,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.42
+   "slowest_seconds": 2.14
   },
   "tests/test_stale_supervisors.py": {
    "passed": 4,
@@ -6002,7 +5998,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.37
+   "slowest_seconds": 0.26
   },
   "tests/test_stats_profiles.py": {
    "passed": 1,
@@ -6012,7 +6008,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.45
+   "slowest_seconds": 0.37
   },
   "tests/test_stuck_workers.py": {
    "passed": 19,
@@ -6022,7 +6018,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.09
+   "slowest_seconds": 0.98
   },
   "tests/test_subagent.py": {
    "passed": 9,
@@ -6032,7 +6028,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.98
+   "slowest_seconds": 10.51
   },
   "tests/test_suite_triage.py": {
    "passed": 2,
@@ -6052,7 +6048,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.34
+   "slowest_seconds": 0.84
   },
   "tests/test_supervisor_live.py": {
    "passed": 4,
@@ -6062,7 +6058,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.13
+   "slowest_seconds": 0.54
   },
   "tests/test_supervisor_restart_history.py": {
    "passed": 1,
@@ -6072,7 +6068,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.22
+   "slowest_seconds": 1.51
   },
   "tests/test_supervisor_restart_policy.py": {
    "passed": 5,
@@ -6092,7 +6088,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 25.5
+   "slowest_seconds": 13.2
   },
   "tests/test_supervisor_restart_seed.py": {
    "passed": 3,
@@ -6102,7 +6098,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.41
+   "slowest_seconds": 0.36
   },
   "tests/test_supervisor_rules.py": {
    "passed": 1,
@@ -6112,7 +6108,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.57
+   "slowest_seconds": 1.39
   },
   "tests/test_supervisor_visibility.py": {
    "passed": 3,
@@ -6122,7 +6118,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.53
+   "slowest_seconds": 2.51
   },
   "tests/test_task_deps.py": {
    "passed": 32,
@@ -6132,7 +6128,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 12.02
+   "slowest_seconds": 11.4
   },
   "tests/test_tasks.py": {
    "passed": 12,
@@ -6142,7 +6138,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 10.26
+   "slowest_seconds": 2.12
   },
   "tests/test_team_events_by_model.py": {
    "passed": 4,
@@ -6182,7 +6178,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 7.3
+   "slowest_seconds": 8.02
   },
   "tests/test_tmux_env_argv.py": {
    "passed": 1,
@@ -6192,7 +6188,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.26
+   "slowest_seconds": 1.48
   },
   "tests/test_tmux_hang.py": {
    "passed": 1,
@@ -6202,7 +6198,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.79
+   "slowest_seconds": 0.6
   },
   "tests/test_tmux_long_command.py": {
    "passed": 1,
@@ -6212,7 +6208,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.31
+   "slowest_seconds": 0.41
   },
   "tests/test_tmux_panes_shared.py": {
    "passed": 3,
@@ -6232,7 +6228,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.32
+   "slowest_seconds": 5.18
   },
   "tests/test_update_resume.py": {
    "passed": 1,
@@ -6242,7 +6238,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.53
+   "slowest_seconds": 1.15
   },
   "tests/test_update_swap_speed.py": {
    "passed": 1,
@@ -6252,7 +6248,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.26
+   "slowest_seconds": 0.25
   },
   "tests/test_updates.py": {
    "passed": 10,
@@ -6272,7 +6268,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.69
+   "slowest_seconds": 0.44
   },
   "tests/test_usage.py": {
    "passed": 2,
@@ -6282,7 +6278,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.08
+   "slowest_seconds": 0.15
   },
   "tests/test_usage_events.py": {
    "passed": 53,
@@ -6292,7 +6288,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.76
+   "slowest_seconds": 0.65
   },
   "tests/test_usage_pause.py": {
    "passed": 4,
@@ -6302,7 +6298,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.55
+   "slowest_seconds": 0.67
   },
   "tests/test_usage_tracking.py": {
    "passed": 6,
@@ -6312,7 +6308,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.86
+   "slowest_seconds": 1.62
   },
   "tests/test_visual_export.py": {
    "passed": 42,
@@ -6322,7 +6318,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.11
+   "slowest_seconds": 0.18
   },
   "tests/test_visual_offers.py": {
    "passed": 188,
@@ -6332,7 +6328,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.48
+   "slowest_seconds": 0.83
   },
   "tests/test_visuals.py": {
    "passed": 44,
@@ -6342,7 +6338,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.4
+   "slowest_seconds": 8.36
   },
   "tests/test_visuals_order.py": {
    "passed": 3,
@@ -6352,7 +6348,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.12
+   "slowest_seconds": 0.08
   },
   "tests/test_wake.py": {
    "passed": 12,
@@ -6362,7 +6358,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.71
+   "slowest_seconds": 1.9
   },
   "tests/test_warm_token.py": {
    "passed": 15,
@@ -6372,7 +6368,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.54
+   "slowest_seconds": 0.23
   },
   "tests/test_watch.py": {
    "passed": 6,
@@ -6382,7 +6378,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 4.86
+   "slowest_seconds": 8.6
   },
   "tests/test_watch_costs.py": {
    "passed": 6,
@@ -6392,7 +6388,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.03
+   "slowest_seconds": 0.02
   },
   "tests/test_web_chat.py": {
    "passed": 3,
@@ -6402,7 +6398,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.23
+   "slowest_seconds": 0.34
   },
   "tests/test_web_diff.py": {
    "passed": 2,
@@ -6422,7 +6418,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.16
+   "slowest_seconds": 0.15
   },
   "tests/test_windows_agent_launch.py": {
    "passed": 41,
@@ -6432,7 +6428,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.49
+   "slowest_seconds": 0.46
   },
   "tests/test_windows_file_routes.py": {
    "passed": 8,
@@ -6442,7 +6438,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 2.03
+   "slowest_seconds": 1.42
   },
   "tests/test_windows_import.py": {
    "passed": 1,
@@ -6452,7 +6448,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 1.58
+   "slowest_seconds": 1.57
   },
   "tests/test_work_item_links.py": {
    "passed": 8,
@@ -6472,7 +6468,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.51
+   "slowest_seconds": 0.96
   },
   "tests/test_worker_prompt_inbox.py": {
    "passed": 20,
@@ -6482,7 +6478,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.3
+   "slowest_seconds": 0.48
   },
   "tests/test_worker_wake.py": {
    "passed": 2,
@@ -6492,7 +6488,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 0.29
+   "slowest_seconds": 0.19
   },
   "tests/test_workspace_sharing.py": {
    "passed": 14,
@@ -6502,7 +6498,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.96
+   "slowest_seconds": 4.87
   },
   "tests/test_workspaces.py": {
    "passed": 69,
@@ -6512,7 +6508,7 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 8.27
+   "slowest_seconds": 6.14
   },
   "tests/test_worktree_cleanup.py": {
    "passed": 6,
@@ -6522,26 +6518,17 @@
    "hung": 0,
    "exit": 0,
    "passes": true,
-   "slowest_seconds": 3.65
+   "slowest_seconds": 5.75
   },
   "tests/test_worktree_pool.py": {
-   "passed": 22,
-   "failed": 1,
+   "passed": 23,
+   "failed": 0,
    "skipped": 0,
    "errored": 0,
    "hung": 0,
-   "exit": 1,
-   "passes": false,
-   "slowest_seconds": 20.22,
-   "failures": [
-    {
-     "test": "test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry",
-     "outcome": "failed",
-     "error": "AssertionError: assert not [AssertionError('assert False\\n +  where False = wait(time*ut=5)\\n +    where wait = <threading.Event at 0x227b5bff8c0: unset>.wait')]",
-     "where": "tests/test_worktree_pool.py:673 in test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry",
-     "bucket": "not-traced"
-    }
-   ]
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.01
   }
  }
 }
