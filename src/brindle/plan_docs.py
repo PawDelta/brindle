@@ -472,6 +472,7 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
     with (guards / plan_id).open("a+b") as guard:
         # Opening creates the file, so a plan deleted meanwhile must not leave a new one behind.
         if db.conn.execute("SELECT 1 FROM plans WHERE id=?", (plan_id,)).fetchone() is None:
+            guard.close()     # Windows can't remove a file that is open
             forget_guards(db, [plan_id])
             raise ServiceError("not_found", "no such plan", 404)
         try:

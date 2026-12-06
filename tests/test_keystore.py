@@ -1,5 +1,6 @@
 """The shared secret store (backends) and the model-key layer on top of it."""
 import os
+import sys
 from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
@@ -9,6 +10,7 @@ from brindle import keys_cmds, keystore, spawn
 from brindle.keystore import CredentialError
 
 FAKE = "sk-ant-test-0123456789abcd"
+ICACLS_LIMIT = 30.0
 
 
 @pytest.mark.parametrize("record,external", [
@@ -194,8 +196,14 @@ def test_resume_skips_keys_never_saved(monkeypatch):
 def test_file_backend_refuses_loose_permissions(brindle_home):
     store = keystore.default_store("brindle-keys", "OPENAI_API_KEY")
     store.save({"value": "sk-test-1"})
-    os.chmod(store.path, 0o644)
-    with pytest.raises(CredentialError, match="permissions"):
+    if sys.platform == "win32":     # no modes there: Everyone may read it, which its ACL says
+        done = spawn.action(["icacls", str(store.path), "/grant", "*S-1-1-0:R"], timeout=ICACLS_LIMIT)
+        assert done.returncode == 0, done.stdout + done.stderr
+        loose = "other accounts have access"
+    else:
+        os.chmod(store.path, 0o644)
+        loose = "permissions"
+    with pytest.raises(CredentialError, match=loose):
         store.load()
 
 

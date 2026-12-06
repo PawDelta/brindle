@@ -11,7 +11,7 @@ import pytest
 
 from typer.testing import CliRunner
 
-from brindle import agents, doctor, keystore, providers, quota, tmux, workspaces
+from brindle import agents, doctor, keystore, private_file, providers, quota, tmux, workspaces
 from brindle.cli import app
 from brindle.db import Agent
 
@@ -36,8 +36,14 @@ def _managed(tmp_path, monkeypatch, content):
 def test_approve_writes_only_the_last_20_chars_at_0600(tmp_path):
     path = providers.approve_api_key(KEY)
     assert path == str(_config(tmp_path).resolve())
-    if os.name == "posix":      # Windows has no mode bits to read: its file is made private by an ACL
+    if os.name == "posix":
         assert stat.S_IMODE(_config(tmp_path).stat().st_mode) == 0o600
+    else:      # Windows has no mode bits to read: the ACL names this user alone
+        fd = os.open(_config(tmp_path), os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
     data = json.loads(_config(tmp_path).read_text())
     assert data == {"customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []}}
     assert KEY not in _config(tmp_path).read_text()
