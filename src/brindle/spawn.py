@@ -681,7 +681,7 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
         _admit(time.monotonic() + ACTION_WAIT, None, False, _name(argv), start_anyway=True)
     try:
         proc = subprocess.Popen(argv, **popen)
-        if pidctl.WINDOWS and isinstance(proc.stdin, io.TextIOWrapper):
+        if pidctl.WINDOWS and isinstance(getattr(proc, "stdin", None), io.TextIOWrapper):
             proc.stdin.reconfigure(errors="strict")    # see _encoding: only output is replaced
         if write and dl is not None:
             dl.committed = True
