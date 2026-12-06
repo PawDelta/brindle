@@ -1110,9 +1110,10 @@ def _import(db: DB, p: dict, share_: dict, view: dict) -> dict:
     after = {s["id"]: s for s in new["sections"]}
     changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
     changed += [field for field in ("lede", "decisions", "split", "ask") if cur[field] != new[field]]
-    author, rev, at = _author(view.get("author")) or plan_docs.TEAMMATE + "unknown", p["rev"] + 1, time.time()
+    author, at = _author(view.get("author")) or plan_docs.TEAMMATE + "unknown", time.time()
     with db.tx() as c:
         _require_share_head(c, p["id"], share_)
+        rev = db.next_plan_rev(c, p["id"])
         claimed = c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?"
                             " WHERE id=? AND rev=? AND state='open'",
                             (rev, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]), new["ask"],
@@ -1333,7 +1334,7 @@ def restore_revision(db: DB, p: dict, share: dict, old: dict, *, from_rev: int |
         raise ServiceError("stale", "The plan and Library must be in sync before restoring. Read the plan again.", 409)
     with db.snapshot() as c:
         current = plan_docs._plan(db, p["id"])
-        plan_docs._editable(current)
+        plan_docs.require_draft(db, current)
         plan_docs._on_screen(current, p["rev"])
         _require_share_head(c, p["id"], share)
     head = _Head(db, p, doc_id, view, client, store)
@@ -1728,9 +1729,10 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     after = {s["id"]: s for s in new["sections"]}
     changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
     changed += [field for field in ("lede", "decisions", "split", "ask") if ours[field] != new[field]]
-    author, rev, at = _author(view.get("author")) or plan_docs.TEAMMATE + "unknown", p["rev"] + 1, time.time()
+    author, at = _author(view.get("author")) or plan_docs.TEAMMATE + "unknown", time.time()
     with db.tx() as c:
         _require_share_head(c, p["id"], share_)
+        rev = db.next_plan_rev(c, p["id"])
         claimed = c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?"
                             " WHERE id=? AND rev=? AND state='open'",
                             (rev, new["markdown"], json.dumps(new["decisions"]), json.dumps(new["split"]), new["ask"],

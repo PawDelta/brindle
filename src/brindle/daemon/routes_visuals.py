@@ -80,7 +80,7 @@ def _live_doc(db: DB, visual_id: str) -> tuple[str, dict]:
     share = shared_docs.link(db, visual_id)
     if share is None or not share["doc_id"] or share["access_refused"]:
         raise ServiceError("not_found", "no live text for this visual", 404)
-    plan_docs._editable(p)
+    plan_docs.require_draft(db, p)
     return share["doc_id"], p
 
 

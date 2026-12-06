@@ -78,6 +78,7 @@ export interface ApiSchema {
   PlanOfferDTO: PlanOfferDTO;
   PlanOfferMilestoneDTO: PlanOfferMilestoneDTO;
   PlanOptionDTO: PlanOptionDTO;
+  PlanPausedDTO: PlanPausedDTO;
   PlanPolicyOpenDTO: PlanPolicyOpenDTO;
   PlanPolicyStandInDTO: PlanPolicyStandInDTO;
   PlanPolicyWaiverDTO: PlanPolicyWaiverDTO;
@@ -1186,6 +1187,7 @@ export interface PlanDTO {
   lede: string;
   markdown: string;
   outbox?: PlanDeliveryItemDTO[];
+  paused?: PlanPausedDTO | null;
   queued: number;
   reference?: string | null;
   rev: number;
@@ -1392,9 +1394,23 @@ export interface PlanDeliveryItemDTO {
   tail: string;
 }
 /**
+ * "Building paused" (plans.pause_notice): version ``version`` was building when a new
+ * draft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build
+ * the next version (ask, approve, build), or discard the draft so ``version`` resumes.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPausedDTO".
+ */
+export interface PlanPausedDTO {
+  draft_rev: number;
+  version: number;
+  ways_out: ("build_next" | "discard_draft")[];
+}
+/**
  * One revision of a plan: the supervisor's proposal, the person's edit
- * or accepted suggestion, or a teammate's text from the Library (``author``
- * is teammate:<sub>); ``changed``, the sections it changed.
+ * or accepted suggestion, a teammate's text from the Library (``author``
+ * is teammate:<sub>), or a new draft opened from a version (``draft``, the
+ * version's text unchanged); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -1404,7 +1420,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
   title?: string | null;
 }
 /**
@@ -1517,7 +1533,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
   split: PlanWorkerDTO[];
   title?: string | null;
 }
@@ -1913,6 +1929,7 @@ export interface SharedDesignDTO {
   markdown: string;
   me: string;
   outbox?: PlanDeliveryItemDTO[];
+  paused?: PlanPausedDTO | null;
   queued: number;
   reference?: string | null;
   rev: number;

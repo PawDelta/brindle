@@ -530,12 +530,13 @@ class PlanThreadDTO(_DTO):
 
 class PlanRevisionDTO(_DTO):
     """One revision of a plan: the supervisor's proposal, the person's edit
-    or accepted suggestion, or a teammate's text from the Library (``author``
-    is teammate:<sub>); ``changed``, the sections it changed."""
+    or accepted suggestion, a teammate's text from the Library (``author``
+    is teammate:<sub>), or a new draft opened from a version (``draft``, the
+    version's text unchanged); ``changed``, the sections it changed."""
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion", "restore"]
+    source: Literal["proposal", "edit", "suggestion", "restore", "draft"]
     changed: list[str] = []
     at: float
     title: str | None = None
@@ -700,6 +701,16 @@ class PlanDeliveryItemDTO(_DTO):
     code: Literal["forbidden", "stale", "invalid", "firewall"] | None = None
 
 
+class PlanPausedDTO(_DTO):
+    """"Building paused" (plans.pause_notice): version ``version`` was building when a new
+    draft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build
+    the next version (ask, approve, build), or discard the draft so ``version`` resumes."""
+
+    version: int
+    draft_rev: int
+    ways_out: list[Literal["build_next", "discard_draft"]]
+
+
 class PlanDTO(_DTO):
     """A planning doc (brindle.plans): markdown brindle renders itself, split
     into its ``##`` sections. ``state``: open (the person hasn't decided),
@@ -739,6 +750,8 @@ class PlanDTO(_DTO):
     team_ended: bool = False
     # "Running alongside this plan": tasks assigned outside it while it was open, oldest first.
     alongside: list[PlanAlongsideDTO] = []
+    # Set while a new draft pauses the version that was building: the reader's banner.
+    paused: PlanPausedDTO | None = None
 
 
 class ShareTeamDTO(_DTO):

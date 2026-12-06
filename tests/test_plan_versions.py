@@ -265,6 +265,22 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
         assert db.next_plan_rev(c, plan) == 3
 
 
+def test_a_second_start_or_discard_respects_the_first(db, plan, clock):
+    plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
+    first = plans.start_draft(db, plan, author="person", now=clock.tick())
+
+    again = plans.start_draft(db, plan, author="person", now=clock.tick())     # another window's click
+
+    assert again["draft_rev"] == first["draft_rev"] == 2
+    with db.tx() as c:
+        assert db.next_plan_rev(c, plan) == 3
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
+    with pytest.raises(ServiceError) as refused:
+        plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
+    assert refused.value.code == "no_draft"
+    assert plans.phase(db, plan) == plans.P_ASKING
+
+
 @unwritten
 def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock):
     building(db, clock)

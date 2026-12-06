@@ -7704,6 +7704,37 @@
           "title": "PlanOptionDTO",
           "type": "object"
         },
+        "PlanPausedDTO": {
+          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+          "properties": {
+            "draft_rev": {
+              "title": "Draft Rev",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            },
+            "ways_out": {
+              "items": {
+                "enum": [
+                  "build_next",
+                  "discard_draft"
+                ],
+                "type": "string"
+              },
+              "title": "Ways Out",
+              "type": "array"
+            }
+          },
+          "required": [
+            "version",
+            "draft_rev",
+            "ways_out"
+          ],
+          "title": "PlanPausedDTO",
+          "type": "object"
+        },
         "PlanPolicyOpenDTO": {
           "description": "Someone a review rule counts who has read the doc, and when they last did.",
           "properties": {
@@ -7880,7 +7911,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, or a teammate's text from the Library (``author``\nis teammate:<sub>); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -7907,7 +7938,8 @@
                 "proposal",
                 "edit",
                 "suggestion",
-                "restore"
+                "restore",
+                "draft"
               ],
               "title": "Source",
               "type": "string"
@@ -8409,6 +8441,17 @@
           },
           "title": "Outbox",
           "type": "array"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPausedDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "queued": {
           "title": "Queued",
@@ -9894,6 +9937,37 @@
       "title": "PlanOptionDTO",
       "type": "object"
     },
+    "PlanPausedDTO": {
+      "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+      "properties": {
+        "draft_rev": {
+          "title": "Draft Rev",
+          "type": "integer"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "ways_out": {
+          "items": {
+            "enum": [
+              "build_next",
+              "discard_draft"
+            ],
+            "type": "string"
+          },
+          "title": "Ways Out",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "draft_rev",
+        "ways_out"
+      ],
+      "title": "PlanPausedDTO",
+      "type": "object"
+    },
     "PlanPolicyOpenDTO": {
       "description": "Someone a review rule counts who has read the doc, and when they last did.",
       "properties": {
@@ -10070,7 +10144,7 @@
       "type": "object"
     },
     "PlanRevisionDTO": {
-      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, or a teammate's text from the Library (``author``\nis teammate:<sub>); ``changed``, the sections it changed.",
+      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
       "properties": {
         "at": {
           "title": "At",
@@ -10097,7 +10171,8 @@
             "proposal",
             "edit",
             "suggestion",
-            "restore"
+            "restore",
+            "draft"
           ],
           "title": "Source",
           "type": "string"
@@ -10503,7 +10578,8 @@
             "proposal",
             "edit",
             "suggestion",
-            "restore"
+            "restore",
+            "draft"
           ],
           "title": "Source",
           "type": "string"
@@ -14685,6 +14761,37 @@
           "title": "PlanOptionDTO",
           "type": "object"
         },
+        "PlanPausedDTO": {
+          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+          "properties": {
+            "draft_rev": {
+              "title": "Draft Rev",
+              "type": "integer"
+            },
+            "version": {
+              "title": "Version",
+              "type": "integer"
+            },
+            "ways_out": {
+              "items": {
+                "enum": [
+                  "build_next",
+                  "discard_draft"
+                ],
+                "type": "string"
+              },
+              "title": "Ways Out",
+              "type": "array"
+            }
+          },
+          "required": [
+            "version",
+            "draft_rev",
+            "ways_out"
+          ],
+          "title": "PlanPausedDTO",
+          "type": "object"
+        },
         "PlanPolicyOpenDTO": {
           "description": "Someone a review rule counts who has read the doc, and when they last did.",
           "properties": {
@@ -14861,7 +14968,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, or a teammate's text from the Library (``author``\nis teammate:<sub>); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -14888,7 +14995,8 @@
                 "proposal",
                 "edit",
                 "suggestion",
-                "restore"
+                "restore",
+                "draft"
               ],
               "title": "Source",
               "type": "string"
@@ -15432,6 +15540,17 @@
           },
           "title": "Outbox",
           "type": "array"
+        },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanPausedDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "queued": {
           "title": "Queued",

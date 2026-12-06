@@ -650,12 +650,15 @@ def to_dto(db: DB, p: dict) -> dict:
 
     root = p["root_id"]
     queued = _queued(db, root, holding(db, root)) if p["state"] in HOLDING else 0
+    paused = pause_notice(db, root)
     return PlanDTO(id=p["id"], session=p["root_id"], title=p["visual"]["title"], rev=p["rev"],
                    state=p["state"], ask=p.get("ask"), markdown=p["markdown"], split=[],
                    verdict=p["decision"], queued=queued,
                    created_at=p["created_at"], gate=gate(db, p), team_ended=_team_ended(db, p),
                    reference=doc_templates.reference_of(db, p["id"]), alongside=alongside(db, p["id"]),
-                   outbox=author_delivery(db, p["id"]), **plan_docs.fields(db, p)).to_json()
+                   outbox=author_delivery(db, p["id"]),
+                   paused=paused if paused and paused["plan_id"] == p["id"] else None,
+                   **plan_docs.fields(db, p)).to_json()
 
 
 def assignment(db: DB, caller: Agent, ref: str) -> tuple[str, str]:
@@ -1019,7 +1022,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         now = time.time()
         # The plan's revisions count the person's own edits too, so they run
         # ahead of its visual's (the supervisor's publications).
-        rev = 1 if visual_rev == 1 or fill else c.execute("SELECT rev FROM plans WHERE id=?", (vid,)).fetchone()[0] + 1
+        rev = 1 if visual_rev == 1 or fill else db.next_plan_rev(c, vid)
         args = (rev, markdown, json.dumps(decisions), json.dumps(split), ask, now)
         if fill:
             if not c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=?,"
@@ -2035,29 +2038,148 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
     """Open a new draft on the plan, from its latest version's text (an edit, a supervisor
     revision or a restore on a frozen version starts one). If that version is building,
     pause it (``paused``): its queued plan work waits, running workers are left running,
-    and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``."""
-    raise NotImplementedError("plan versions: start_draft")
+    and the person is told three ways (pause_notice). Returns ``{"draft_rev", "paused"}``.
+    A draft already open (another window started one) is that draft: it is returned, never
+    replaced by a second one."""
+    from brindle import plan_docs
+
+    if author not in (plan_docs.PERSON, plan_docs.SUPERVISOR):
+        raise ServiceError("invalid", "a draft is started by the person or the supervisor", 400)
+    visuals.require_enabled()
+    p = _row(db, plan_id)
+    visuals._unlocked(p["root_id"])
+    at = time.time() if now is None else now
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
+        # Read again under the write lock: a draft started meanwhile is the one to keep.
+        p = _row(db, p["id"])
+        versions = db.plan_versions(p["id"])
+        latest = versions[-1] if versions else None
+        if _draft_open(p, latest):
+            return {"draft_rev": p["rev"], "paused": any(v["state"] == V_PAUSED for v in versions),
+                    "started": False}
+        if p["state"] not in ("open", "redirected", "approved"):
+            raise ServiceError("decided", "this plan is closed; a new draft can't be started on it", 409)
+        paused = latest["state"] == V_BUILDING
+        plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the version's own text, which the draft starts from
+        rev = db.next_plan_rev(c, p["id"])
+        # The draft is the plans row's next revision, holding the version's text; it is stored as
+        # a revision of its own (plan_docs.revision reads who opened it here) when it is first changed.
+        plan_docs.record_event(c, p["id"], f"{plan_docs.DRAFT}:{rev}", plan_docs.DRAFT, author, at, rev=rev,
+                               version=latest["version"])
+        # A building plan is open again, so holding() holds its queued work; running workers run on.
+        c.execute("UPDATE plans SET rev=?, state=CASE WHEN state='approved' THEN 'open' ELSE state END,"
+                  " updated_at=? WHERE id=?", (rev, at, p["id"]))
+        if paused:
+            c.execute("UPDATE plan_versions SET state=?, paused_at=? WHERE plan_id=? AND version=?",
+                      (V_PAUSED, at, p["id"], latest["version"]))
+    if paused:
+        notice = pause_notice(db, p["root_id"])
+        if notice is not None:      # the session chat line
+            bus.publish_agent(db, "plan.paused", p["root_id"], visual=p["id"], version=notice["version"],
+                              draft_rev=notice["draft_rev"], ways_out=notice["ways_out"], text=paused_text(notice))
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
+    return {"draft_rev": rev, "paused": paused, "started": True}
+
+
+# The ways out of "Building paused": build the next version, or discard the draft.
+BUILD_NEXT, DISCARD_DRAFT = "build_next", "discard_draft"
 
 
 def pause_notice(db: DB, root_id: str) -> dict | None:
     """Session ``root_id``'s "Building paused" notice, or None: ``{plan_id, version,
     draft_rev, ways_out: ["build_next", "discard_draft"]}``, the one source the Inbox card,
-    the reader banner and the session chat line are drawn from."""
-    raise NotImplementedError("plan versions: pause_notice")
+    the reader banner and the session chat line are drawn from. Once the next version is
+    asked, discarding no longer resumes the paused one, so building the next is the way out."""
+    p = open_plan(db, root_id) if root_id else None
+    if p is None:
+        return None
+    versions = db.plan_versions(p["id"])
+    held = next((v for v in versions if v["state"] == V_PAUSED), None)
+    if held is None:
+        return None
+    latest = versions[-1]
+    ways = [BUILD_NEXT, DISCARD_DRAFT] if held["version"] == latest["version"] and _draft_open(p, latest) \
+        else [BUILD_NEXT]
+    return {"plan_id": p["id"], "version": held["version"], "draft_rev": p["rev"], "ways_out": ways}
+
+
+def paused_text(notice: dict) -> str:
+    """The pause notice in the person's words, naming its ways out."""
+    n = notice["version"]
+    ways = [f"build version {n + 1} (ask for approval, approve, build)"]
+    if DISCARD_DRAFT in notice["ways_out"]:
+        ways.append(f"discard the new draft to resume version {n}")
+    return f"Building version {n} is paused while a new draft is open; its queued work waits. To go on, " \
+           f"{' or '.join(ways)}."
 
 
 def paused_inbox_items(db: DB, repo_root: str | None) -> list:
     """The Inbox's "Building paused" cards (InboxItemDTO, kind ``plan_paused``), one per
     paused plan in ``repo_root`` (every repo when None)."""
-    raise NotImplementedError("plan versions: paused_inbox_items")
+    from brindle.service.dto import InboxItemDTO
+
+    if not visuals.enabled():       # nothing is held while plans are off
+        return []
+    out = []
+    for r in db.conn.execute("SELECT DISTINCT p.root_id FROM plans p JOIN plan_versions v ON v.plan_id=p.id"
+                             " WHERE v.state=? ORDER BY p.created_at", (V_PAUSED,)).fetchall():
+        notice = pause_notice(db, r["root_id"])
+        root = db.get_agent(r["root_id"])
+        ws = db.get_workspace(root.workspace_id) if root else None
+        if notice is None or ws is None or (repo_root and ws.repo_root != repo_root):
+            continue
+        title = db.conn.execute("SELECT title FROM visuals WHERE id=?", (notice["plan_id"],)).fetchone()
+        out.append(InboxItemDTO(kind="plan_paused", reason=paused_text(notice), detail=title[0] if title else None,
+                                request_id=f"{notice['version']}:{notice['draft_rev']}", visual_id=notice["plan_id"],
+                                visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id,
+                                root_id=root.id))
+    return out
 
 
 def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = None) -> dict:
     """The person discards the open draft: its revisions are kept as discarded history
     (plan_docs.discard_draft_revisions), the plan's current revision goes back to the
     latest version's, and a paused version resumes building with no new approval.
-    Refused (``no_draft``) when no draft is open."""
-    raise NotImplementedError("plan versions: discard_draft")
+    Refused (``no_draft``) when no draft is open: after a discard already made (another
+    window), or once the next version was asked."""
+    from brindle import approval_sources, plan_docs
+
+    visuals.require_enabled()
+    if not isinstance(approval, approval_sources.Approval):
+        approval = None
+    if not approval_sources.may_release(approval_sources.Release(plan_id, approval)):
+        raise ServiceError("forbidden", "only the person discards a plan's draft, from the app", 403)
+    p = _row(db, plan_id)
+    visuals._unlocked(p["root_id"])
+    at = time.time() if now is None else now
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
+        # Read again under the write lock: a discard, revision or ask may have landed meanwhile.
+        p = _row(db, p["id"])
+        latest = db.latest_plan_version(p["id"])
+        if latest is None:
+            raise ServiceError("no_version", "this plan has no version to go back to yet", 409)
+        if not _draft_open(p, latest):
+            raise ServiceError("no_draft", f"version {latest['version']} has no new draft to discard", 409)
+        if p["state"] not in ("open", "redirected"):
+            raise ServiceError("decided", "this plan is closed", 409)
+        plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the draft's newest text stays as history
+        kept = plan_docs.revision(db, p["id"], latest["rev"])
+        discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
+        resumed = latest["state"] == V_PAUSED
+        if resumed:
+            c.execute("UPDATE plan_versions SET state=?, paused_at=NULL WHERE plan_id=? AND version=?",
+                      (V_BUILDING, p["id"], latest["version"]))
+        c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, state=?, updated_at=? WHERE id=?",
+                  (latest["rev"], kept["markdown"], json.dumps(kept["decisions"]), json.dumps(kept["split"]),
+                   kept["ask"], "approved" if resumed else "open", at, p["id"]))
+        title = kept.get("title") or _title(kept["markdown"])
+        if title:
+            c.execute("UPDATE visuals SET title=? WHERE id=?", (title, p["id"]))
+    if resumed:
+        bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=latest["version"])
+        _dispatch_approved_tasks(db, p["root_id"])      # the work the pause held goes on
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
+    return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded}
 
 
 def save_to_library(db: DB, plan_id: str, *, now: float | None = None) -> str | None:
