@@ -65,7 +65,16 @@ def _replaced_config(folder):    # is_private: a private config replaced keeps b
     return config
 
 
-@pytest.mark.parametrize("make", [_cloud_token, _job_history_key, _database, _replaced_config])
+WINDOWS_ONLY = ("its bug is Windows': there the file took its folder's ACL and this row failed; "
+                "elsewhere the same lines run (a chmod, a kept mode) and pass")
+
+
+@pytest.mark.parametrize("make", [
+    _cloud_token,
+    pytest.param(_job_history_key, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_database, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_replaced_config, marks=pytest.mark.variant(WINDOWS_ONLY)),
+])
 def test_a_secret_file_is_private_whatever_its_folder_allows(make, brindle_home):
     old = os.umask(0o022)
     try:
