@@ -89,9 +89,30 @@
   const BLOCK = /@media[^{};]*prefers-color-scheme[^{};]*\{/gi;
   const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
   const NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
+  // Any declaration that carries a colour, whatever its value.
+  const COLOURED = /(?:^|[^\w-])(?:color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|stop-color|flood-color)\s*:\s*([^;}]+)/gi;
+  const DEFINED = /(?:^|[^\w-])(--[\w-]+)\s*:\s*([^;}]+)/g;
+  const referenced = (value) => Array.from(value.matchAll(/var\(\s*(--[\w-]+)/g), (use) => use[1]);
+  // Whether the page fixes a text or ground colour of its own, which the browser's defaults must go with.
   const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
-  // Rules under a scheme condition change the palette with a colour, or a custom property colours read.
-  const repaints = (css) => paints(css) || /(?:^|[{;\s])--[\w-]+\s*:/.test(css);
+  // The custom properties a colour reads, directly or through another custom property.
+  const colourProperties = (css) => {
+    const read = new Set(Array.from(css.matchAll(COLOURED)).flatMap((declared) => referenced(declared[1])));
+    const defined = Array.from(css.matchAll(DEFINED), (definition) => [definition[1], referenced(definition[2])]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [name, inner] of defined) {
+        if (!read.has(name)) continue;
+        for (const other of inner) if (!read.has(other)) { read.add(other); grew = true; }
+      }
+    }
+    return read;
+  };
+  // Rules under a scheme condition change the palette with a colour declared there, whatever its
+  // value (the browser's Canvas too), or a custom property a colour reads. One that only changes
+  // spacing, or which picture shows, does not.
+  const repaints = (css, colours) => css.search(COLOURED) >= 0
+    || Array.from(css.matchAll(DEFINED)).some((definition) => colours.has(definition[1]));
   // The rules inside each @media block that asks for a scheme.
   const blocks = (css) => Array.from(css.matchAll(BLOCK), (rule) => {
     const start = rule.index + rule[0].length;
@@ -111,7 +132,8 @@
       ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
     ].join(";");
     const conditional = [...blocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
-    if (SWITCH.test(css) || conditional.some(repaints)) return false;
+    const colours = colourProperties(css);
+    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, colours))) return false;
     return paints(css);
   };
   // While this script's color-scheme stands on the root: what it set, and the page's own inline

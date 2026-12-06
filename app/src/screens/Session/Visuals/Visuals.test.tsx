@@ -13,7 +13,7 @@ import { REPO, question, root, waiting } from "../../../test/fixtures";
 import dockChoicesHtml from "../../../test/fixtures/choices-test.html?raw";
 import publishedChoicesHtml from "../../../test/fixtures/v_bfc81230923b.html?raw";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
-import { VisualFrame, inertSource, inlineStyles, type VisualFrameProps, type VisualSource } from "./frame";
+import { VisualFrame, inertSource, inlineStyles, paintsOneScheme, type VisualFrameProps, type VisualSource } from "./frame";
 import { PARKED, closeParkedVisuals, themeMessage } from "./NativeFrame";
 // The page's side of the app theme, the very file the prelude embeds (visual_scheme.rs).
 import pageScript from "../../../../src-tauri/src/visual_theme.js?raw";
@@ -1941,21 +1941,33 @@ describe("visual theme", () => {
     frame.remove();
   });
 
-  // White cards, no dark variant, text in the browser's default: the dark defaults would make it white on white.
+  // White cards with text in the browser's default: under the dark defaults it is white on white, so a
+  // page with no second palette keeps its own color-scheme. The app is dark and the system light.
   it.each([
-    { page: "white cards", card: "board" },
+    { page: "white cards and nothing else", css: "", card: "board", follows: false },
     // A scheme condition that only picks a picture is no second palette.
-    { page: "white cards and a dark-mode picture", card: "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\"><img alt=\"\"></picture>" },
-  ])("leaves a page of $page, written for one scheme, on its own color-scheme", ({ card }) => {
+    { page: "white cards and a dark-mode picture", css: "",
+      card: "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\"><img alt=\"\"></picture>", follows: false },
+    // Nor is one that only changes spacing, through a custom property no colour reads.
+    { page: "white cards whose dark rules only change spacing", css: ".card{padding:var(--gap,12px)}@media (prefers-color-scheme:dark){.card{--gap:16px}}", card: "board", follows: false },
+    // The browser's own colours under a scheme condition are a second palette: they need its dark scheme.
+    { page: "white cards repainted in the browser's colours in dark", css: "@media (prefers-color-scheme:dark){.card{background:Canvas;color:CanvasText}}", card: "board", follows: true },
+    // As is a custom property a colour reads through another.
+    { page: "white cards whose ground is a custom property, redefined in dark", css: ":root{--panel:#fff;--ground:var(--panel)}.card{background:var(--ground)}@media (prefers-color-scheme:dark){:root{--panel:#202023}}", card: "board", follows: true },
+  ])("a page of $page takes the app's color-scheme only when it has a palette for it", ({ css, card, follows }) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     const page = frame.contentWindow! as typeof globalThis & Window;
     const doc = frame.contentDocument!;
-    doc.documentElement.innerHTML = `<head><style>.card{background:#fff;border:1px solid #d0d7de}</style></head><body><div class="card">${card}</div></body>`;
+    const html = `<head><style>.card{background:#fff;border:1px solid #d0d7de}${css}</style></head><body><div class="card">${card}</div></body>`;
+    doc.documentElement.innerHTML = html;
     new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /light/.test(query), addEventListener() {}, removeEventListener() {} }));
     document.documentElement.dataset.theme = "dark";
     page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
     expect(doc.documentElement.dataset.theme).toBe("dark");
-    expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("");
+    expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(follows ? "dark" : "");
+    // The app's reader and export decide the same way.
+    expect(paintsOneScheme(new DOMParser().parseFromString(html, "text/html"))).toBe(!follows);
     delete document.documentElement.dataset.theme;
     frame.remove();
   });
