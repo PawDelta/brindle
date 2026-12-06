@@ -1201,7 +1201,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     flaky: { o: 'maya', tag: 'flaky', goal: 'Flaky test cleanup', br: 'brindle/flaky-tests', st: 'finished', ms: 'Merged: 3 order-dependent tests removed' }
   };
   const SCRATCH = { goal: 'Tokenizer scratch notes' };
-  const handle = (id) => S[id].o + '.' + S[id].tag;
+  const handle = (id) => esc(S[id].o + '.' + S[id].tag);   /* escaped here: a tag is typed by the person */
   const own = (s) => s.o === 'david';
   const stWord = (s) => s.st === 'waiting' ? 'waiting on ' + (own(s) ? 'you' : P[s.o].first) : s.st;
   const stHTML = (s) => '<span class="st ' + s.st + (s.st === 'waiting' && own(s) ? ' me' : '') + '">' + stWord(s) + '</span>';
@@ -1235,20 +1235,20 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   }
 
   function av(who) {
-    if (who.indexOf('sv:') === 0) return '<span class="av sv" data-sv="' + who.slice(3) + '" data-f="av"></span>';
+    if (who.indexOf('sv:') === 0) return '<span class="av sv" data-sv="' + esc(who.slice(3)) + '" data-f="av"></span>';
     const p = P[who];
     return '<span class="av' + (p.you ? ' you' : '') + '">' + p.ini + '</span>';
   }
-  const person = (id) => '<button class="pn" data-act="person" data-arg="' + id + '">' + P[id].name + '</button>';
-  const chipStatic = (id) => '<span class="chip">to <button class="svn" data-sv="' + id + '" data-fz="1" title="Open this session">' + svStatic(id) + '</button></span>';
+  const person = (id) => '<button class="pn" data-act="person" data-arg="' + esc(id) + '">' + P[id].name + '</button>';
+  const chipStatic = (id) => '<span class="chip">to <button class="svn" data-sv="' + esc(id) + '" data-fz="1" title="Open this session">' + svStatic(id) + '</button></span>';
   const hovHTML = (pass) => '<div class="hov"><button class="btn btn-quiet sm" data-act="reply">Reply in thread</button>' +
     (pass ? '<button class="btn btn-quiet sm" data-act="pass" title="Pass this message to one of your supervisors">Pass to a session</button>' : '') + '</div>';
   function msgHTML(who, html, o) {
     o = o || {};
-    const name = who.indexOf('sv:') === 0 ? '<button class="svn" data-sv="' + who.slice(3) + '" title="Open this session"></button>' : person(who);
+    const name = who.indexOf('sv:') === 0 ? '<button class="svn" data-sv="' + esc(who.slice(3)) + '" title="Open this session"></button>' : person(who);
     const chips = (o.chips || []).map(chipStatic).join('') + (o.chipHTML || '');
-    return '<div class="msg"' + (o.id ? ' id="' + o.id + '"' : '') + (o.tools ? ' data-who="' + who + '"' : '') + '>' + av(who) +
-      '<div class="mb"><div class="mh">' + name + (o.kind ? '<span class="tagw">' + o.kind + '</span>' : '') + '<time>' + (o.t || now()) + '</time></div>' + chips + (html ? '<p>' + html + '</p>' : '') +
+    return '<div class="msg"' + (o.id ? ' id="' + o.id + '"' : '') + (o.tools ? ' data-who="' + esc(who) + '"' : '') + '>' + av(who) +
+      '<div class="mb"><div class="mh">' + name + (o.kind ? '<span class="tagw">' + o.kind + '</span>' : '') + '<time>' + esc(o.t || now()) + '</time></div>' + chips + (html ? '<p>' + html + '</p>' : '') +
       (o.notes || []).map((n) => '<div class="mnote">' + n + '</div>').join('') + '</div>' + (o.tools ? hovHTML(false) : '') + '</div>';
   }
   const turn = (avatar, label, time, html) => '<div class="msg">' + avatar + '<div class="mb"><div class="mh">' + label + '<time>' + time + '</time></div><p>' + html + '</p></div></div>';
@@ -1273,7 +1273,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   let toastTimer = 0;
   function toast(html, mid) {
     const el = $('#toast');
-    el.innerHTML = '<span>' + html + '</span>' + (mid ? '<button class="link u" data-act="focus" data-arg="' + mid + '">View the message</button>' : '') + '<button class="link" data-act="toast-close" aria-label="Dismiss">✕</button>';
+    el.innerHTML = '<span>' + html + '</span>' + (mid ? '<button class="link u" data-act="focus" data-arg="' + esc(String(mid)) + '">View the message</button>' : '') + '<button class="link" data-act="toast-close" aria-label="Dismiss">✕</button>';
     el.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 12000);
   }
@@ -1386,18 +1386,18 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       const k = el.dataset.route, r = route[k];
       if (el.hasAttribute('data-host')) el.hidden = !(passOpen[k] && !r);
       el.innerHTML = !r
-        ? '<span class="lbl">Pass to:</span>' + ['index', 'migrate'].map((id) => '<button class="btn btn-secondary sm mono" data-act="route" data-arg="' + k + ':' + id + '" title="Pass to ' + handle(id) + ' · ' + S[id].goal + '">' + S[id].tag + '</button>').join('') +
-          '<button class="btn btn-secondary sm" data-act="route" data-arg="' + k + ':both">Both</button>' +
-          '<select class="fld sm" data-how="' + k + '" aria-label="Pass it as"><option value="information">as information</option><option value="instruction"' + (routeHow[k] === 'instruction' ? ' selected' : '') + '>as an instruction</option></select>' +
-          '<span class="sep"></span><button class="btn btn-quiet sm" data-act="route" data-arg="' + k + ':me">I\'ll answer it myself</button>' +
+        ? '<span class="lbl">Pass to:</span>' + ['index', 'migrate'].map((id) => '<button class="btn btn-secondary sm mono" data-act="route" data-arg="' + esc(k) + ':' + id + '" title="Pass to ' + handle(id) + ' · ' + S[id].goal + '">' + esc(S[id].tag) + '</button>').join('') +
+          '<button class="btn btn-secondary sm" data-act="route" data-arg="' + esc(k) + ':both">Both</button>' +
+          '<select class="fld sm" data-how="' + esc(k) + '" aria-label="Pass it as"><option value="information">as information</option><option value="instruction"' + (routeHow[k] === 'instruction' ? ' selected' : '') + '>as an instruction</option></select>' +
+          '<span class="sep"></span><button class="btn btn-quiet sm" data-act="route" data-arg="' + esc(k) + ':me">I\'ll answer it myself</button>' +
           '<span class="hint">The channel sees where it went and how. Only you, the owner, can pass something to your supervisors as an instruction.</span>'
         : '<span class="res' + (r.to === 'me' ? ' no' : '') + '">' + (r.to === 'me' ? 'You will answer this yourself · no supervisor was told' : 'Passed to ' + r.h + ' ' + asHow(r)) + '</span>' +
-          '<button class="link u" data-act="focus" data-arg="' + RT[k].el + '">see it in # search</button><button class="link u" data-act="route-undo" data-arg="' + k + '">Undo</button>';
+          '<button class="link u" data-act="focus" data-arg="' + RT[k].el + '">see it in # search</button><button class="link u" data-act="route-undo" data-arg="' + esc(k) + '">Undo</button>';
     });
     $$('[data-rnote]').forEach((el) => {
       const k = el.dataset.rnote, r = route[k];
       el.hidden = !r;
-      if (r) el.innerHTML = (r.to === 'me' ? 'David will answer this himself' : 'Passed to ' + mono(r.h) + ' by David ' + asHow(r)) + ' <button class="link u" data-act="route-undo" data-arg="' + k + '">Undo</button>';
+      if (r) el.innerHTML = (r.to === 'me' ? 'David will answer this himself' : 'Passed to ' + mono(r.h) + ' by David ' + asHow(r)) + ' <button class="link u" data-act="route-undo" data-arg="' + esc(k) + '">Undo</button>';
     });
   }
 
@@ -1460,7 +1460,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     const t = TH[id], log = $('#log-thread'), n = t.unread || 0, cut = t.r.length - n;
     $('#thread-title').textContent = t.title;
     log.innerHTML = '<div class="troot">' + msgHTML(t.root[0], fmt(t.root[2]), { t: t.root[1], kind: t.kind }) +
-      (t.link ? '<p class="tlink" style="margin:10px 0 0 40px">linked to <button class="svn" data-sv="' + t.link + '" title="Open this session. Its supervisor can read this thread."></button></p>' : '') + '</div>' +
+      (t.link ? '<p class="tlink" style="margin:10px 0 0 40px">linked to <button class="svn" data-sv="' + esc(t.link) + '" title="Open this session. Its supervisor can read this thread."></button></p>' : '') + '</div>' +
       (t.r.length ? '' : '<p class="hint" id="thread-empty">No replies yet. Your reply starts the thread; it is titled from the first words of the message.</p>') +
       t.r.map((r, i) => (n && i === cut ? '<div class="day newd">' + n + ' new</div>' : '') + msgHTML(r[0], fmt(r[2]), { t: r[1], chipHTML: r[3], notes: r[4], kind: r[5] })).join('');
     paint();
@@ -1741,8 +1741,8 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         last = head;
         let row;
         if (it.kind === 'here') row = '<span class="av">@</span><span class="n"><span class="mono">@here</span><span> · notifies all ' + MEMBERS + ' members of # search</span></span><span class="m">not supervisors</span>';
-        else if (it.kind === 'person') row = av(it.id) + '<span class="n">' + P[it.id].name + '<span> · <span class="mono">@' + it.id + '</span></span></span><span class="m">' + (P[it.id].you ? 'you' : 'person') + '</span>';
-        else { const s = S[it.id]; row = '<span class="av sv">' + s.tag.slice(0, 2) + '</span><span class="n"><span class="mono">' + handle(it.id) + '</span><span> · ' + s.goal + '</span></span><span class="m">' + stHTML(s) + '<span class="br">' + s.br + '</span></span>'; }
+        else if (it.kind === 'person') row = av(it.id) + '<span class="n">' + P[it.id].name + '<span> · <span class="mono">@' + esc(it.id) + '</span></span></span><span class="m">' + (P[it.id].you ? 'you' : 'person') + '</span>';
+        else { const s = S[it.id]; row = '<span class="av sv">' + esc(s.tag.slice(0, 2)) + '</span><span class="n"><span class="mono">' + handle(it.id) + '</span><span> · ' + s.goal + '</span></span><span class="m">' + stHTML(s) + '<span class="br">' + s.br + '</span></span>'; }
         return h + '<button type="button" class="pk" role="option" data-act="pick" data-arg="' + i + '" aria-selected="' + (i === sel) + '">' + row + '</button>';
       }).join('') + (items.some((it) => it.kind === 'sv') ? '<div class="ph" style="text-transform:none;letter-spacing:0">The supervisor of a teammate takes your message as information. Only its owner can direct it.</div>' : '');
       const cur = $('[aria-selected="true"]', box); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
@@ -1917,7 +1917,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       const i = $('input', f), v = i.value.trim().replace(/^#/, ''), c = $('#slack-ch').value;
       if (!v) return warn(f, 'Enter the Slack channel to link to. Nothing was linked.');
       slack[c] = v; i.value = ''; f.hidden = true; renderSlack();
-      toast('# ' + c + ' is now linked to Slack #' + esc(v) + '. Its header shows the ⇄ Slack marker.');
+      toast('# ' + esc(c) + ' is now linked to Slack #' + esc(v) + '. Its header shows the ⇄ Slack marker.');
     },
     agent: (f) => {
       const i = $('input[type=text]', f), v = i.value.trim(), ch = $$('input[type=checkbox]:checked', f).map((c) => c.value);
@@ -1930,7 +1930,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     }
   };
   F['chan-pol'] = (f) => { const sel = f.querySelectorAll('select'), c = CHPOL[sel[0].value], w = sel[1].value; if (c.who.indexOf(w) < 0) c.who.push(w); renderChanPol(); };
-  document.addEventListener('submit', (e) => { e.preventDefault(); const fn = F[e.target.dataset.form]; if (fn) fn(e.target); });
+  document.addEventListener('submit', (e) => { e.preventDefault(); const k = e.target.dataset.form, fn = Object.prototype.hasOwnProperty.call(F, k) ? F[k] : null; if (typeof fn === 'function') fn(e.target); });
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t.dataset.mute) { muted[t.dataset.mute] = t.checked; renderMute(); }
