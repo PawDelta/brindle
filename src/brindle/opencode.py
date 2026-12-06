@@ -409,6 +409,8 @@ def _in_unasked_launch() -> bool:
 
 
 UNCHECKED = {"decision": "deny", "reason": "brindle couldn't check this call, and nothing after that check would stop it"}
+UNKNOWN_AGENT = {"decision": "deny", "reason": "brindle couldn't check this call (it doesn't know this agent), so it "
+                                               "is refused. Tell your supervisor or the person"}
 
 
 def check_failed(error: BaseException) -> dict:
@@ -536,7 +538,9 @@ def pre_tool(db, agent_id: str, payload: dict) -> str:
 
     agent = db.get_agent(agent_id)
     if agent is None:
-        return json.dumps(UNCHECKED) if _in_unasked_launch() else ""
+        # Without the agent brindle can't tell whether OpenCode asks for this call
+        # (its profile's permission block may allow it outright), so it's refused.
+        return json.dumps(UNKNOWN_AGENT)
     respelled: list[dict] = []
     answer = _checks(db, agent, payload, respelled)
     if _in_unasked_launch() and not (answer and answer.get("decision") == "deny"):

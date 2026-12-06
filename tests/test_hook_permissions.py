@@ -370,6 +370,8 @@ def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
     pytest.param("unknown agent", marks=pytest.mark.variant(
         "an agent missing from the DB was refused only in auto or bypassPermissions, so acceptEdits ran the edit")),
     "opencode",
+    pytest.param("opencode unknown agent", marks=pytest.mark.variant(
+        "an agent missing from the DB got no answer outside unasked launches, so OpenCode's own rules could run it")),
 ])
 def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
     """Claude Code runs a call its PreToolUse hook gives no answer for (or
@@ -402,10 +404,10 @@ def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
             entry.main()
         assert done.value.code == 0
         out = capsys.readouterr().out
-    elif route == "opencode":
+    elif route.startswith("opencode"):
         monkeypatch.delenv(opencode.UNASKED_ENV, raising=False)   # a launch where OpenCode's own rules decide
         monkeypatch.setattr(agents, "permission_request_decision", broken)
-        res = CliRunner().invoke(app, ["_hook", "opencode-pre-tool", "--agent", a.id],
+        res = CliRunner().invoke(app, ["_hook", "opencode-pre-tool", "--agent", a.id if route == "opencode" else "gone"],
                                  input=json.dumps({"tool": "edit", "args": {"filePath": f"{ws.path}/app.py"}}))
         assert res.exit_code == 0
         answer = json.loads(res.stdout)
