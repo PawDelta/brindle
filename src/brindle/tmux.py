@@ -1971,6 +1971,7 @@ class Psmux(Dialect):
             if window is None:
                 return subprocess.CompletedProcess(cmd, 1, "", f"can't find pane: {args[at]}")
             args[at] = window
+        gone = args[args.index("-t") + 1] if name == "kill-window" and "-t" in args[:-1] else ""
         if name == "if-shell":
             args = [a if a.startswith("#{") else re.sub(r"(?<!\S)[%@]\d+(?!\S)", lambda m: self.native(m[0]), a)
                     for a in args]
@@ -1983,6 +1984,8 @@ class Psmux(Dialect):
         if name == "set-option" and "default-size" in args[:-1]:
             args[args.index("default-size")] = "@brindle_size"
         fmt = self.format_at(name, args)
+        if gone.startswith("@"):
+            return self._killed(base, (name, *args), gone, input, authorize)
         if fmt is None:
             return self._send(base, (name, *args), input, authorize)
         if name == "new-window":
@@ -2005,6 +2008,21 @@ class Psmux(Dialect):
     def _send(base: list[str], cmd: tuple[str, ...], input: str | None,
               authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
         return _start(base, cmd, input) if authorize is None else _start(base, cmd, input, authorize=authorize)
+
+    def _killed(self, base: list[str], cmd: tuple[str, ...], window: str, input: str | None,
+                authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """kill-window of ``window`` (its packed id), answered once it no longer lists: psmux
+        answers before the window is gone, as it does for a killed pane (``discard_gated_launch``),
+        and a caller that lists again right after (agents.settle_panes) would find it still there."""
+        from threading import Event
+
+        proc = self._send(base, cmd, input, authorize)
+        for _ in range(self.GONE_LOOKS if proc.returncode == 0 else 0):
+            listing = self.send(base, ("list-panes", "-a", "-F", "#{window_id}"), None, None)
+            if listing.returncode != 0 or window not in listing.stdout.split():     # no server left: gone too
+                break
+            Event().wait(self.GATE_POLL)
+        return proc
 
     def _close_pane(self, base: list[str], target: str,
                     authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:

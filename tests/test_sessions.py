@@ -559,6 +559,24 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     assert recovery.brought() == ["first", "queued"]
 
 
+def test_psmux_answers_a_window_kill_once_the_window_no_longer_lists(monkeypatch):
+    """psmux answers a kill-window before the window is gone, so the pane a caller lists again
+    right after (agents.settle_panes, on the way back from a pause that couldn't close it) was
+    still there, and its session was never brought back."""
+    dialect, looks = tmux.Psmux(), []
+    monkeypatch.setattr(tmux.Psmux, "GATE_POLL", 0)
+    monkeypatch.setattr(dialect, "_send", lambda base, cmd, *a: subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    def send(base, cmd, input, authorize):      # listed for two looks after the kill, then gone
+        looks.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "@300001\n" if len(looks) < 3 else "@400001\n", "")
+
+    monkeypatch.setattr(dialect, "send", send)
+
+    assert dialect._killed([], ("kill-window", "-t", "$3:@1"), "@300001", None, None).returncode == 0
+    assert len(looks) == 3
+
+
 def test_recording_the_resume_list_stages_it_under_a_name_nothing_else_uses(brindle_home):
     """The way out and the recovery thread both record it. A staged file under one name per
     process let the second writer find the first's (open, or mid-replace: Windows then refused

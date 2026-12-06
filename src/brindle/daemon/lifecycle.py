@@ -326,7 +326,7 @@ def _record_resume(entries: list[dict]) -> bool:
     try:
         _write_private(_resume_path(), json.dumps(entries))
     except OSError:
-        log.warning("brindle: couldn't record the paused sessions for the next daemon %r %s", entries, threading.current_thread().name, exc_info=True)  # DIAG-30C
+        log.warning("brindle: couldn't record the paused sessions for the next daemon", exc_info=True)
         return False
     return True
 
