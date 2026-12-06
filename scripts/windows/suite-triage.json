@@ -78,7 +78,7 @@
    ],
    "match": [
     {
-     "where": "trash\\.py:98"
+     "where": "trash\\.py:\\d+ in delete_whole"
     }
    ],
    "failures": 0,
@@ -144,7 +144,7 @@
     },
     {
      "file": "tests/test_model_availability.py",
-     "where": "test_model_availability\\.py:469"
+     "where": "test_model_availability\\.py:\\d+ in test_provisioning_checks_managed_model_and_exact_pane_environment"
     }
    ],
    "failures": 0,
@@ -161,7 +161,7 @@
    ],
    "match": [
     {
-     "where": "providers\\.py:1450"
+     "where": "providers\\.py:\\d+ in _config_lock"
     },
     {
      "file": "tests/test_api_key_approval.py",
@@ -291,7 +291,7 @@
     },
     {
      "file": "tests/test_permission_presets.py",
-     "where": "test_permission_presets\\.py:(109|281|282|412)"
+     "where": "test_permission_presets\\.py:\\d+ in (test_a_new_store_is_autonomous_and_an_old_one_migrates_to_standard_keeping_its_rules|test_autonomous_runs_everything_but_default_branch_pushes_and_destructive_actions|test_bare_push_asks_only_for_a_protected_target)"
     },
     {
      "file": "tests/test_antigravity.py"
@@ -337,7 +337,7 @@
    ],
    "match": [
     {
-     "where": "audit_chain\\.py:184"
+     "where": "audit_chain\\.py:\\d+ in _open_private"
     },
     {
      "file": "tests/test_audit_chain.py"
@@ -381,7 +381,7 @@
     },
     {
      "file": "tests/test_visuals.py",
-     "where": "test_visuals\\.py:402"
+     "where": "test_visuals\\.py:\\d+ in test_answer_attachments_reach_receiver_and_kept_visual"
     },
     {
      "file": "tests/test_jobs*.py",
@@ -389,7 +389,7 @@
     },
     {
      "file": "tests/test_jobs_waits.py",
-     "where": "test_jobs_waits\\.py:211"
+     "where": "test_jobs_waits\\.py:\\d+ in test_daemon_escalates_overdue_job_past_unavailable_recipients"
     }
    ],
    "failures": 6,
@@ -442,7 +442,7 @@
     },
     {
      "file": "tests/test_autopilot.py",
-     "where": "test_autopilot\\.py:(550|823|891|948|976|1029|1070)"
+     "where": "test_autopilot\\.py:\\d+ in (test_checks_verify_milestones_and_finish_the_goal|test_passing_milestones_wait_for_the_completion_audit|test_audit_gaps_keep_the_goal_open|test_approval_of_an_older_commit_keeps_the_goal_open|test_auditor_grace_keeps_an_auditor_whose_window_is_not_up_yet|test_gate_runs_checks_and_refuses_dirty_work|test_a_check_run_waits_for_room_visibly_then_runs)"
     },
     {
      "file": "tests/e2e/test_orchestration.py",
@@ -457,31 +457,31 @@
     },
     {
      "file": "tests/test_pipeline.py",
-     "where": "test_pipeline\\.py:1158"
+     "where": "test_pipeline\\.py:\\d+ in test_review_round_scope_tests_only_findings_past_the_cap"
     },
     {
      "file": "tests/test_init.py",
-     "where": "test_init\\.py:(40|185)"
+     "where": "test_init\\.py:\\d+ in (test_detect_python_check_runs_without_python_on_path|test_demo_repo_has_failing_goal)"
     },
     {
      "file": "tests/test_escapes.py",
-     "where": "test_escapes\\.py:61"
+     "where": "test_escapes\\.py:\\d+ in test_the_same_regression_is_recorded_once"
     },
     {
      "file": "tests/test_history.py",
-     "where": "test_history\\.py:40"
+     "where": "test_history\\.py:\\d+ in test_check_milestone_writes_check_and_milestone_rows"
     },
     {
      "file": "tests/test_check_queue.py",
-     "where": "test_check_queue\\.py:234"
+     "where": "test_check_queue\\.py:\\d+ in test_a_run_on_a_commit_the_branch_left_gives_up_and_frees_its_slot"
     },
     {
      "file": "tests/test_native_loop.py",
-     "where": "test_native_loop\\.py:(204|304)"
+     "where": "test_native_loop\\.py:\\d+ in (test_ask_verdict_uses_the_ask_callback_and_reports_waiting|test_bash_reports_exit_codes_time.uts_and_clips_output)"
     },
     {
      "file": "tests/test_workspaces.py",
-     "where": "test_workspaces\\.py:(113|129)"
+     "where": "test_workspaces\\.py:\\d+ in (test_brindle_merge_filters_message_and_forwards_repository_hooks|test_session_config_setup_comes_from_base_branch)"
     },
     {
      "file": "tests/test_cli.py",
@@ -536,7 +536,7 @@
    "match": [
     {
      "file": "tests/test_permission_providers.py",
-     "where": "test_permission_providers\\.py:968"
+     "where": "test_permission_providers\\.py:\\d+ in test_every_brindle_process_names_the_hook_the_same"
     }
    ],
    "failures": 1,
@@ -560,7 +560,7 @@
     },
     {
      "file": "tests/test_launch_health.py",
-     "where": "test_launch_health\\.py:275"
+     "where": "test_launch_health\\.py:\\d+ in test_brindle_start_returns_within_budget"
     }
    ],
    "failures": 1,
@@ -580,7 +580,7 @@
    "match": [
     {
      "file": "tests/test_local_models.py",
-     "where": "test_local_models\\.py:116"
+     "where": "test_local_models\\.py:\\d+ in test_stop_unused_stops_the_server_and_its_runner_when_no_session_uses_it"
     }
    ],
    "failures": 1,
@@ -818,7 +818,7 @@
    ],
    "match": [
     {
-     "where": "conftest\\.py:41"
+     "where": "conftest\\.py:\\d+ in sh$"
     },
     {
      "error": "CalledProcessError"
@@ -1044,18 +1044,18 @@
     },
     {
      "file": "tests/test_services.py",
-     "where": "test_services\\.py:43"
+     "where": "test_services\\.py:\\d+ in test_started_on_create_and_in_workspace_env"
     },
     {
      "file": "tests/test_provider_switch_idle.py"
     },
     {
      "file": "tests/test_plan_docs.py",
-     "where": "test_plan_docs\\.py:82"
+     "where": "test_plan_docs\\.py:\\d+ in test_a_question_on_a_live_supervisors_plan_is_delivered_to_it"
     },
     {
      "file": "tests/test_session_sync.py",
-     "where": "test_session_sync\\.py:639"
+     "where": "test_session_sync\\.py:\\d+ in test_a_refused_fetch_tells_the_supervisor_once_until_origin_answers_again"
     },
     {
      "file": "tests/test_cloud_login.py",
@@ -1063,11 +1063,11 @@
     },
     {
      "file": "tests/test_init.py",
-     "where": "test_init\\.py:127"
+     "where": "test_init\\.py:\\d+ in _install_sh"
     },
     {
      "file": "tests/test_baseline.py",
-     "where": "test_baseline\\.py:47"
+     "where": "test_baseline\\.py:\\d+ in baseline_repo"
     },
     {
      "error": "WinError 193"
@@ -1126,7 +1126,7 @@
    ],
    "match": [
     {
-     "where": "src/brindle/tmux\\.py:(1679|1704|1908|1918|2049)"
+     "where": "src/brindle/tmux\\.py:\\d+ in (capture|paste|run|split|_sized)$"
     },
     {
      "error": "bg=default|export ANTHROPIC|-u ANTHROPIC|sidebar's braid"
@@ -1211,7 +1211,7 @@
    ],
    "match": [
     {
-     "where": "spawn\\.py:68[12]"
+     "where": "spawn\\.py:\\d+ in start$"
     },
     {
      "file": "tests/test_spawn.py",
@@ -1234,7 +1234,7 @@
     },
     {
      "error": "WinError 2",
-     "where": "spawn\\.py:925|conftest\\.py:459"
+     "where": "spawn\\.py:\\d+ in action$|conftest\\.py:\\d+ in guarded_init$"
     }
    ],
    "failures": 14,
@@ -1264,7 +1264,7 @@
     },
     {
      "file": "tests/test_plan_restore.py",
-     "where": "test_plan_restore\\.py:404"
+     "where": "test_plan_restore\\.py:\\d+ in test_a_late_restore_of_a_deleted_plan_leaves_no_lock_file"
     },
     {
      "file": "tests/test_plan_ask_intent.py",
@@ -1359,7 +1359,7 @@
    "match": [
     {
      "file": "tests/test_session_sync.py",
-     "where": "test_session_sync\\.py:(163|493|660)"
+     "where": "test_session_sync\\.py:\\d+ in (test_a_sweep_starts_no_git_for_a_session_whose_refs_have_not_moved|test_drift_flag_crossings_and_goal_dto|test_a_new_session_branch_starts_only_at_origin_main_as_just_fetched)"
     }
    ],
    "failures": 2,
@@ -1381,15 +1381,15 @@
    "match": [
     {
      "file": "tests/test_ci_client.py",
-     "where": "test_ci_client\\.py:1442"
+     "where": "test_ci_client\\.py:\\d+ in test_init_refuses_a_symlink_where_it_writes"
     },
     {
      "file": "tests/test_build_caches.py",
-     "where": "test_build_caches\\.py:106"
+     "where": "test_build_caches\\.py:\\d+ in test_no_browser_block_for_sandboxed_codex_worker_not_claude"
     },
     {
      "file": "tests/test_plan_docs.py",
-     "where": "test_plan_docs\\.py:247"
+     "where": "test_plan_docs\\.py:\\d+ in test_the_person_reviews_a_design_doc_through_the_routes"
     },
     {
      "file": "tests/test_visuals.py",
@@ -1418,11 +1418,11 @@
    "match": [
     {
      "file": "tests/test_build_caches.py",
-     "where": "test_build_caches\\.py:89"
+     "where": "test_build_caches\\.py:\\d+ in test_worker_and_check_env_share_build_caches"
     },
     {
      "file": "tests/test_profiles.py",
-     "where": "test_profiles\\.py:236"
+     "where": "test_profiles\\.py:\\d+ in test_repo_add_dirs_expand_a_leading_tilde"
     },
     {
      "file": "tests/test_legacy.py"
@@ -1487,10 +1487,6 @@
     {
      "file": "tests/test_cloud_login.py",
      "test": "wsl"
-    },
-    {
-     "file": "tests/test_company_login.py",
-     "where": "test_company_login\\.py:551"
     },
     {
      "file": "tests/test_spawn.py",
