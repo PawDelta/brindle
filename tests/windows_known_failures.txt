@@ -3,5 +3,3 @@
 # The test-windows job in .github/workflows/ci.yml runs the whole suite and fails when a test
 # fails that is not listed here, or when a listed test passes or is gone: delete its line then.
 # Outcomes: errors, fails, file-does-not-import, hangs. Hangs are left out of the run.
-tests/test_daemon_idle_cpu.py::test_a_second_sidebar_for_a_session_does_not_start_while_one_runs fails
-tests/test_idle_spawns_sidebar.py::test_an_unchanged_sidebar_refresh_starts_no_process fails

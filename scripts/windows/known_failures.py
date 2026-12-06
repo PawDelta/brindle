@@ -164,7 +164,8 @@ def main() -> int:
     if problems:
         print(f"Windows: the run does not match {args.list} ({len(known)} known failures)")
         return 1
-    print(f"Windows: every failure is one of the {len(known)} in {args.list}, and each of them still fails")
+    print(f"Windows: every failure is one of the {len(known)} in {args.list}, and each of them still fails"
+          if known else "Windows: no test fails")
     return 0
 
 
