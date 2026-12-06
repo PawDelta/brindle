@@ -90,7 +90,10 @@ export function planNotes(turns: Turn[], how: NoteStyle = style): Map<number, Tu
     const activity = turn.prompt?.activity;
     const w = of.get(turn.seq);
     const steps = foldOf(turn).steps;
-    const quietSteps = !!activity && steps.length > 0 && steps.every((s) => READS_NOTES.test(s.name));
+    // Only a turn that ended well folds anything away: a running one keeps its steps, its
+    // streamed reply and a resend in view, and a stopped or failed one keeps what it shows.
+    const settled = turn.reason === "done";
+    const quietSteps = settled && !!activity && steps.length > 0 && steps.every((s) => READS_NOTES.test(s.name));
     const assigned = [...assignedIn].filter(([, seq]) => seq === turn.seq).map(([worker]) => worker);
     const note: TurnNote = {};
     if (how === "chip" && assigned.length) note.workers = assigned;
@@ -112,7 +115,7 @@ export function planNotes(turns: Turn[], how: NoteStyle = style): Map<number, Tu
       // Its state is on the row that assigned it; only what the lead made of it is left here.
       Object.assign(note, { bare: true, quietSteps });
       const left = turn.items.filter((i) => !(quietSteps && i.kind === "steps"));
-      if (quiet(turn) || left.length === 0) {
+      if (quiet(turn) || (settled && left.length === 0)) {
         // A report the lead had nothing to say about still shows where it arrived, as the one line.
         if (activity.kind === "report") note.line = w;
         else note.hide = true;

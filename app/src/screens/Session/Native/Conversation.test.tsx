@@ -49,7 +49,8 @@ describe("native conversation", () => {
   });
 
   it("brindle notes render as events", () => {
-    const summary = "The farewell line is in app.py. ".repeat(12) + "See task 54af50d5.";
+    // What the worker wrote is its own: a commit hash and an indented command stay as written.
+    const summary = "The farewell line is in app.py. ".repeat(12) + "Commit 1a2b3c4d adds it. Check with:\n    pytest  -q tests/test_app.py";
     const events = log([
       { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell." },
       { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
@@ -78,7 +79,8 @@ describe("native conversation", () => {
     expect(report.querySelector("details")?.open).toBe(false);
     fireEvent.click(report.querySelector("summary")!);
     expect(report.querySelector("details")?.open).toBe(true);
-    for (const item of [started.querySelector("summary"), pipeline.querySelector("summary"), report]) {
+    expect(report.querySelector("details > p")?.textContent).toBe(summary);
+    for (const item of [started.querySelector("summary"), pipeline.querySelector("summary"), report.firstElementChild]) {
       expect(item?.textContent).not.toMatch(/0ca045c4|54af50d5/);
     }
     const bubble = screen.getByTestId("message");
@@ -99,6 +101,12 @@ describe("native conversation", () => {
       expect(screen.queryAllByTestId("worker-report")).toHaveLength(0);
       expect(screen.queryByText("Noted.")).toBeNull();
       expect(screen.queryByTestId("worker-line")?.dataset.state ?? screen.queryByTestId("worker-state")?.dataset.state ?? "finished").toBe("finished");
+      cleanup();
+      // brindle's "started" note while the lead is still answering it: what it is writing stays drawn.
+      const open = LEAD.slice(0, LEAD.findIndex((e) => e.type === "assistant" && e.content === "Noted."));
+      const { seq, ts } = open[open.length - 1];
+      render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Checking on it" }])} agent="brindle" />);
+      expect(screen.getByText("Checking on it")).toBeTruthy();
     } finally {
       setNoteStyle("cards");
     }

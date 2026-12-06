@@ -139,7 +139,8 @@ function parseMessage(raw: string, at: number, sender?: string, display = raw): 
 
 const who = (sender: string) => sender.replace(/(?:^| )agent \S+$/, "").trim() || "worker";
 
-function tidy(text: string): string {
+/* Text without brindle's delivery ids (a worker or task id, a workspace), for a line or a preview. */
+export function tidy(text: string): string {
   return text
     .replace(/\s*\(workspace [0-9a-f-]+\)/gi, "")
     .replace(/(?<![\w/-])`?\b[0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\b`?(?![\w/-]|\.[\w])/gi, "")
@@ -158,7 +159,8 @@ function activityOf(text: string, sender: string, raw: string): NonNullable<Mess
   }
   const report = /^(?:Assigned task finished|[\w-]+ reported)(?: on branch `?([^`\s:]+)`?(?: \(workspace [^)]+\))?)?:\s*([\s\S]*)$/.exec(head);
   if (report && sender !== "brindle") {
-    return { kind: "report", branch: report[1] ?? null, summary: tidy(details?.[1] || report[2]) };
+    // What the worker wrote stays as written (a commit hash, an indented command); `tidy` is for a preview of it.
+    return { kind: "report", branch: report[1] ?? null, summary: (details?.[1] || report[2]).trim() };
   }
   const system = sender === "brindle" || /^\[brindle(?: [^\]]+)?\]/i.test(head);
   const bodyText = tidy(head.replace(/^\[brindle(?: [^\]]+)?\]\s*/i, "")).replace(/`([^`]+)`/g, "$1").replace(/\s+/g, " ");
