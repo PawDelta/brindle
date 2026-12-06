@@ -53,7 +53,6 @@ src/brindle/keystore.py:open  # keys.lock: an empty lock file; the credentials g
 src/brindle/plan_docs.py:mkdir  # plan revision guards: empty lock files
 src/brindle/pro/audit_chain.py:chmod  # audit folder, POSIX side; Windows makes and checks it with private_file
 src/brindle/pro/audit_chain.py:fchmod  # audit chain file, POSIX side; Windows uses _open_private_windows (private_file)
-src/brindle/pro/audit_chain.py:mkdir  # audit folder, POSIX side (as above)
 src/brindle/pro/audit_chain.py:open_no_link  # audit chain file, POSIX side (as above)
 src/brindle/pro/auth.py:open_no_link  # sign-in refresh lock in the private_file.make_dir folder
 src/brindle/pro/license.py:open_no_link  # license cache lock in the Pro private folder (private_file.make_dir)

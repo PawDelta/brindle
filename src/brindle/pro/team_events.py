@@ -173,11 +173,7 @@ class Spool:
 
     @contextmanager
     def _locked(self, path_lock, blocking: bool = True):
-        old = os.umask(0o077)
-        try:
-            fd = private_file.open_no_link(path_lock, os.O_RDWR | os.O_CREAT, 0o600)
-        finally:
-            os.umask(old)
+        fd = private_file.open_no_link(path_lock, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             filelock.acquire(fd, blocking=blocking)
             try:
@@ -251,11 +247,7 @@ class Spool:
     def sender(self):
         """Yields True for the one process allowed to send right now."""
         d = self.dir or private_dir()
-        old = os.umask(0o077)
-        try:
-            fd = private_file.open_no_link(d / "events-sender.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        finally:
-            os.umask(old)
+        fd = private_file.open_no_link(d / "events-sender.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             try:
                 filelock.acquire(fd, blocking=False)

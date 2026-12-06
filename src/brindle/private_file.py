@@ -117,11 +117,27 @@ def make_dir(path: str | os.PathLike[str]) -> None:
             if not os.path.isdir(path):
                 raise
         return
-    old = os.umask(0o077)
+    _make_dirs_0700(Path(path))
+
+
+def _make_dirs_0700(folder: Path) -> None:
+    """``folder`` and any missing above it, each made 0700. The process's umask is never
+    changed: it is every thread's, and two threads that each set it and put back what they
+    found can leave it narrowed for good. Each folder is made with mode 0700, which a umask
+    can only narrow, then given exactly that."""
     try:
-        Path(path).mkdir(mode=0o700, parents=True, exist_ok=True)
-    finally:
-        os.umask(old)
+        folder.mkdir(mode=0o700)
+    except FileNotFoundError:
+        if folder.parent == folder:
+            raise
+        _make_dirs_0700(folder.parent)
+        _make_dirs_0700(folder)
+        return
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+        return
+    os.chmod(folder, 0o700)
 
 
 # -- Windows ---------------------------------------------------------------------------

@@ -421,11 +421,7 @@ def aws_identity(org_id: str) -> tuple[str, str] | None:
 @contextlib.contextmanager
 def mint_lock(d: Path, timeout: float = LOCK_TIMEOUT):
     """An exclusive lock on the org's directory, so concurrent hooks mint once."""
-    old = os.umask(0o077)
-    try:
-        fd = private_file.open_no_link(d / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-    finally:
-        os.umask(old)
+    fd = private_file.open_no_link(d / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + timeout
         while True:

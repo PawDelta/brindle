@@ -833,12 +833,8 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
     that needed a fresh token failed with lock_timeout before it was sent.
     A daemon request waiting to acquire the lock also stops at its deadline."""
     path = lock_path()
-    old = os.umask(0o077)
-    try:
-        private_file.make_dir(path.parent)
-        fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
-    finally:
-        os.umask(old)
+    private_file.make_dir(path.parent)
+    fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + timeout
         request = spawn.current()
