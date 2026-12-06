@@ -2,7 +2,6 @@ import base64
 import json
 import os
 import re
-import select
 import stat
 import subprocess
 import sys
@@ -22,7 +21,7 @@ from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 from brindle import (
     active_ping, agents, cli, config, cull, debuglog, filelock, login_shell_env, procs, sidebar_follow, spawn,
-    telemetry_region, tmux, usage_events,
+    telemetry_region, tmux, usage_events, wake_event,
 )
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
@@ -1539,7 +1538,6 @@ def test_app_send_leaves_a_contended_claim_to_the_lock_holder(ping):
     pytest.param("launched_after", marks=pytest.mark.variant(
         "a launch after the notice draws a while of its own over the first send's schedule")),
 ])
-@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and nothing wakes a waiting send (it waits out the real seconds)")
 def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notice(ping, monkeypatch, case):
     """A send waits its trigger's while (the app's 5 to 30 minutes after its
     launch, a command's helper's after its command) when the notice is
@@ -1643,28 +1641,27 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
     assert len(_bodies(ping)) == 1
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and nothing wakes a waiting send")
 def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
     """A send waiting in another process (a command's detached helper, the
     daemon) is woken by the notice recorded here: each waiter has its own
-    FIFO in the waiters' folder, owned by its process, and gets a byte. One
-    whose process has ended (no reader left) is removed."""
+    wake-up named in the waiters' folder (a FIFO it reads; on Windows a
+    named event only its user can set), and it is delivered. One whose
+    process has ended (no reader, no event left) is removed."""
     folder = active_ping._state_path().with_name("active-ping-waiters")     # _waiters_dir
     folder.mkdir(parents=True, exist_ok=True)
-    waiting, ended = folder / "4242-1-aaaa", folder / "4343-1-bbbb"
-    os.mkfifo(waiting, 0o600)
-    os.mkfifo(ended, 0o600)
-    read = os.open(waiting, os.O_RDONLY | os.O_NONBLOCK)    # the other process's ends
-    write = os.open(waiting, os.O_WRONLY | os.O_NONBLOCK)
+    ended = folder / "4343-1-bbbb"
+    if sys.platform == "win32":
+        ended.touch()       # its name, its event gone with its process
+    else:
+        os.mkfifo(ended, 0o600)     # its FIFO, its reader gone with its process
+    waiting = active_ping._Waiter()      # as the other process sets its wait up
     try:
-        assert select.select([read], [], [], 0)[0] == []
+        assert not waiting.wait(0)
         ping.app.post("/v1/active-ping", json=seen())
-        assert select.select([read], [], [], WAIT)[0] == [read]
-        assert os.read(read, 64)
+        assert waiting.wait(WAIT)
+        assert not ended.exists() and waiting.path.exists()
     finally:
-        os.close(write)
-        os.close(read)
-    assert not ended.exists() and waiting.exists()
+        waiting.close()
 
 
 @pytest.mark.variant("the detached CLI helper must delay even when the notice's own delay elapsed long ago")
@@ -4369,12 +4366,12 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     assert ping.requests == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and there is no wait to set up")
 def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypatch):
     """The notice is recorded right as the app's send sets up its wait (its
-    FIFO made, its ends not yet open): the wake doesn't take that waiter for
-    one whose process ended and remove it from under it; the send goes at
-    the app's earliest send after the notice, nothing a second before."""
+    FIFO made, its ends not yet open; on Windows its event made, its name
+    not yet in the folder): the wake doesn't take that waiter for one whose
+    process ended and remove it from under it; the send goes at the app's
+    earliest send after the notice, nothing a second before."""
     start = ping.clock.seconds
     delays = {"app": [1800.0, 300.0], "cli": [60.0]}
     monkeypatch.setattr(active_ping, "_delay", lambda app: (delays["app" if app else "cli"] or [60.0]).pop(0))
@@ -4384,17 +4381,23 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
         waits.release()
         REAL_WAIT(seconds)
 
-    real_mkfifo, recorded = os.mkfifo, []
+    recorded = []
 
-    def mkfifo(path, *args, **kwargs):
-        real_mkfifo(path, *args, **kwargs)
-        if not recorded:    # the daemon records the notice now
-            recorded.append(True)
-            ping.clock.seconds = start + 120
-            active_ping.update(notice_seen=True)
+    def then_record(make):      # the waiter's first step, then the notice
+        def made(*args, **kwargs):
+            it = make(*args, **kwargs)
+            if not recorded:    # the daemon records the notice now
+                recorded.append(True)
+                ping.clock.seconds = start + 120
+                active_ping.update(notice_seen=True)
+            return it
+        return made
 
     monkeypatch.setattr(active_ping, "_wait", wait)
-    monkeypatch.setattr(os, "mkfifo", mkfifo)
+    if sys.platform == "win32":
+        monkeypatch.setattr(wake_event, "create", then_record(wake_event.create))
+    else:
+        monkeypatch.setattr(os, "mkfifo", then_record(os.mkfifo))
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_scheduled", None)
     sent_at = []
