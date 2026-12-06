@@ -29,8 +29,17 @@ an exec would lose, and its duplicates of fds 0 and 1 are close-on-exec.
 Windows can't wait on a pipe (select there takes only sockets), so there each
 read and write is a thread's (``_in_thread``), and the event loop waits on
 that. Nor can it exec in place: its execv starts another process and ends this
-one, which the client takes for a server that died. So a server there isn't
-replaced: it goes on serving, and its results say to reconnect (upgrade.py).
+one, which the client takes for a server that died. So there this process
+stays the client's server and starts the new install beside it (a
+``Backend``), at the same idle moment and after the same check as the exec,
+and passes everything on to it from then on: the client's ``initialize`` and
+open listens are replayed to it as above, the held requests follow, and its
+frames go back through this process's writer (settling requests, dropping the
+replayed answers). What the in-process server still sends is dropped. A later
+update starts a fresh backend the same way, and the one it replaces has its
+input closed: one process between the client and the newest install, never a
+chain (a backend is marked, BACKEND_ENV, and never reloads itself). A backend that can't start, or fails its check, leaves the current one
+serving. One that dies ends this connection, as a server that died would.
 """
 
 from __future__ import annotations
@@ -360,16 +369,66 @@ def _write_fully(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view):]
 
 
+@dataclass(eq=False)
+class Backend:
+    """A newer install's ``brindle mcp`` this process passes its client on
+    to, where it can't exec in place (Windows): ``in_fd`` its stdin,
+    ``out_fd`` its stdout, ``close()`` ends its input, ``wait()`` its exit,
+    once its output has ended."""
+    in_fd: int
+    out_fd: int
+    close: Callable[[], None]
+    wait: Callable[[], object] = lambda: None
+    # Made on the event loop once it is taken on (_pass_on), not where it was started (a thread):
+    done: anyio.Event | None = None     # its output has ended and it has exited, or it was given up on
+    scope: anyio.CancelScope | None = None  # gives up reading it (_end_backend)
+
+
+BACKEND_DRAIN = 10.0    # seconds backends get to answer what they were sent once the client has gone
+BACKEND_ENV = "BRINDLE_MCP_BACKEND"     # set for a server start_successor starts: it never reloads itself
+
+
+def take_backend_mark() -> bool:
+    """Whether this process is a backend (start_successor): the server in
+    front of it moves the client on to each new install, so it never starts
+    one of its own. Read once, and not passed on to what it starts."""
+    return os.environ.pop(BACKEND_ENV, None) is not None
+
+
+def start_successor() -> Backend | None:
+    """Start the installed ``brindle mcp`` (the same argv this one was
+    started with) beside this process, once it has shown it works (``_ready``).
+    None when no install does, or it couldn't start."""
+    from brindle import spawn
+
+    argv = upgrade.ready_install(sys.argv[1:], _ready)
+    if argv is None:
+        return None
+    env = {k: v for k, v in os.environ.items() if k != HANDOVER_ENV}
+    env[BACKEND_ENV] = "1"
+    try:
+        proc = spawn.piped(argv, env=env)
+    except OSError:
+        return None
+    def wait() -> None:
+        proc.wait()
+        proc.stdout.close()
+
+    return Backend(proc.stdin.fileno(), proc.stdout.fileno(), proc.stdin.close, wait)
+
+
 class Connection:
     """One client on ``in_fd``/``out_fd``. ``wants_reload(reloaded)`` is asked
     before each request is served (``reloaded``: this process was exec'd by a
     reload); ``replace()`` execs the new install and returns only if it
     couldn't (False) or the exec was a fake (True). ``std``: in_fd and
-    out_fd are private duplicates of fds 0 and 1, to put back before an exec."""
+    out_fd are private duplicates of fds 0 and 1, to put back before an exec.
+    ``start_backend()``: where there is no exec in place, the new install
+    started beside this process (start_successor), or None."""
 
     def __init__(self, in_fd: int, out_fd: int, handover: Handover | None = None, *,
                  wants_reload: Callable[[bool], bool], replace: Callable[[], bool],
-                 std: bool = False) -> None:
+                 std: bool = False, start_backend: Callable[[], Backend | None] | None = None) -> None:
         self.in_fd, self.out_fd, self.std = in_fd, out_fd, std
         self.reloaded = handover is not None
         self._handover = handover
@@ -396,13 +455,22 @@ class Connection:
         self._clock: Callable[[], float] = time.monotonic
         self._threaded = not hasattr(select, "PIPE_BUF")    # Windows: pipes can't be waited on
         self._reading: asyncio.Future | None = None     # threaded: the read under way, or done and not taken
+        self._start_backend = start_backend or start_successor
+        self._backend: Backend | None = None    # the newer install this process passes the client on to
+        self._backends: list[Backend] = []      # every one started, the replaced ones too
+        self._backend_stamp = _NEVER    # the install's stamp when that backend was started
+        self._backend_gone = False      # it died while it served: so does this connection
+        self._write_send = None         # the writer's inbox (serve), for the backends' frames
+        self._to_client = None          # the backends' way into it, made at the first
+        self._tg = None
 
     def state(self) -> dict:
         """A read-only snapshot of the connection, for the stall watchdog."""
         return {"idle": self._idle.is_set(), "in_flight": len(self._in_flight),
                 "deferred_reload": self._deferred,
                 "held_for_reload": self._hold_until > time.monotonic(),    # anyio's clock is the loop's monotonic
-                "writer_busy": not self._wrote.is_set(), "reloaded": self.reloaded}
+                "writer_busy": not self._wrote.is_set(), "reloaded": self.reloaded,
+                "backend": self._backend is not None}
 
     def _track(self, message) -> None:
         """Note a tools/call for the stall watchdog, keeping the time it was first seen."""
@@ -424,11 +492,13 @@ class Connection:
         try:
             watchdog.start()
             async with anyio.create_task_group() as tg:
+                self._tg, self._write_send = tg, write_send
                 tg.start_soon(self._write_all, write_recv)
                 tg.start_soon(run, read_recv, write_send)
                 async with read_send:
                     await self._replay(read_send)
                     await self._read_all(read_send)
+                await self._end_backend()
                 if self.replaced:
                     tg.cancel_scope.cancel()
             if not self.replaced and _serving == 1:
@@ -450,19 +520,26 @@ class Connection:
 
     # -- reading ---------------------------------------------------------------
 
-    async def _replay(self, send) -> None:
+    async def _replay(self, send, listens: tuple[str, ...] | None = None) -> None:
+        """The client's session so far, to a server that hasn't seen it: its
+        ``initialize`` (answered to nobody), ``initialized`` and open listens."""
         if self._initialize is not None:
             init = json.loads(self._initialize)
             init["id"] = _INIT_ID
             await self._dispatch(send, json.dumps(init).encode())
             if self._initialized:
                 await self._dispatch(send, _INITIALIZED.encode())
-        for line in self._handover.listens if self._handover else ():
+        if listens is None:
+            listens = self._handover.listens if self._handover else ()
+        for line in listens:
             await self._dispatch(send, line.encode())
 
     async def _read_all(self, send) -> None:
         held: list[bytes] | None = None     # lines read while waiting to hand over
         while True:
+            if self._backend_gone:
+                _settle_all()   # the server that served this client has died: so does the connection
+                return
             if self._wake.is_set():
                 self._wake = anyio.Event()
                 if held is None and not self._deferred and self._should_reload():
@@ -479,12 +556,17 @@ class Connection:
                     await anyio.to_thread.run_sync(drain_settlements)
                     continue
                 attempted = upgrade.stamp()     # what the readiness check is about to look at
-                if self._hand_over(b"".join(held)):
+                if self._threaded:
+                    moved = await self._pass_on(send, attempted)    # the held requests go to the new install
+                elif self._hand_over(b"".join(held)):
                     return
-                self._failed_on = attempted
-                if upgrade.stamp() != attempted:
-                    self.wake()     # the update went on during the attempt: look at what it left
-                    # (the loop tries again once the held requests are answered)
+                else:
+                    moved = False
+                if not moved:
+                    self._failed_on = attempted
+                    if upgrade.stamp() != attempted:
+                        self.wake()     # the update went on during the attempt: look at what it left
+                        # (the loop tries again once the held requests are answered)
                 for line in held:
                     await self._dispatch(send, line)
                 held = None
@@ -525,13 +607,13 @@ class Connection:
     def _should_reload(self) -> bool:
         """After an exec failed, only once the install changed again (it was
         mid-update, say): each request would otherwise wait for every other
-        to finish, only for the exec to fail again. Never on Windows: there is
-        no exec in place, and putting in_fd back on fd 0 would wait for the
-        thread reading it."""
-        if self._threaded:
-            return False
+        to finish, only for the exec to fail again. Once a backend serves
+        (Windows), only once the install moved past the one it was started
+        from: what this process's own code would say no longer counts."""
         if self._failed_on is not _NEVER and upgrade.stamp() == self._failed_on:
             return False
+        if self._backend is not None:
+            return upgrade.stamp() != self._backend_stamp
         return self._wants_reload(self.reloaded)
 
     async def _next_line(self, *, waiting: bool, until: float = math.inf) -> bytes | None:
@@ -579,7 +661,10 @@ class Connection:
         try:
             message = types.jsonrpc_message_adapter.validate_json(line, by_name=False)
         except Exception as exc:  # noqa: BLE001 - the SDK answers a malformed line itself
-            await send.send(exc)
+            if self._backend is not None:
+                await self._to_backend(line)    # so does the backend's
+            else:
+                await send.send(exc)
             return
         metadata = None
         if isinstance(message, types.JSONRPCRequest):
@@ -600,13 +685,41 @@ class Connection:
             # Also after its handler returned, while the response still waits to
             # be written: the client stops waiting for it either way.
             _settle((message.params or {}).get("requestId"), False)
-        await send.send(SessionMessage(message, metadata))
+        if self._backend is None:
+            await send.send(SessionMessage(message, metadata))
+            return
+        await self._to_backend(line)
+        if isinstance(message, types.JSONRPCNotification) and message.method == "notifications/cancelled":
+            # The backend never answers a request the client cancelled: it ends here.
+            cancelled = (message.params or {}).get("requestId")
+            if cancelled in self._in_flight or cancelled in self._listens:
+                await self._settled(cancelled)
+
+    async def _to_backend(self, line: bytes) -> None:
+        """Pass a line from the client on to the backend, whole."""
+        backend = self._backend
+        writing = _in_thread(_write_fully, backend.in_fd, line if line.endswith(b"\n") else line + b"\n")
+        await asyncio.wait({writing})   # cancelled, this leaves the future for the thread to settle
+        try:
+            writing.result()
+        except OSError:
+            if backend is self._backend:
+                self._backend_gone = True   # its input is closed: it died
+                self.wake()
 
     # -- writing ---------------------------------------------------------------
 
     async def _write_all(self, recv) -> None:
         async with recv:
-            async for session_message in recv:
+            async for item in recv:
+                if isinstance(item, tuple):     # a backend's frame (_from_backend)
+                    source, session_message = item
+                    if source is not self._backend:
+                        continue    # one that has been replaced: not the client's any more
+                elif self._backend is not None:
+                    continue        # the in-process server's, which a backend has replaced
+                else:
+                    session_message = item
                 message = session_message.message
                 answered = getattr(message, "id", None) if isinstance(
                     message, types.JSONRPCResponse | types.JSONRPCError) else None
@@ -692,6 +805,90 @@ class Connection:
         else:
             logging.getLogger(__name__).warning("brindle mcp: no working newer install; not reloaded")
         return self.replaced
+
+    # -- passing on to a backend (no exec in place) ------------------------------
+
+    async def _pass_on(self, send, attempted) -> bool:
+        """Where there is no exec in place: start the new install beside this
+        process and pass the client on to it, replaying its session. Called
+        idle, as a hand over is. False, with the current server (in-process,
+        or the backend before) still serving, when it couldn't start."""
+        log = logging.getLogger(__name__)
+        log.warning("brindle mcp: brindle or its database changed; starting the installed brindle "
+                    "for this client if it is ready (pid %d)", os.getpid())
+        backend = await anyio.to_thread.run_sync(self._start_backend)
+        if backend is None:
+            log.warning("brindle mcp: no working newer install; this server goes on serving")
+            return False
+        if self._to_client is None:
+            self._to_client = self._write_send.clone()
+        backend.done, backend.scope = anyio.Event(), anyio.CancelScope()
+        old, self._backend, self._backend_stamp = self._backend, backend, attempted
+        self._backends.append(backend)
+        self._tg.start_soon(self._from_backend, backend)
+        if old is not None:
+            old.close()     # idle: it has answered everything; its EOF ends it
+        # Acknowledgements the client already has, of the listens replayed below: not sent again.
+        self._client_has_ack = set(self._acked) & set(self._listens)
+        await self._replay(send, tuple(self._listens.values()))
+        self.reloaded = True
+        return True
+
+    async def _from_backend(self, backend: Backend) -> None:
+        """Copy ``backend``'s frames to the writer while it is the one serving;
+        once replaced, read on to its end, and drop what it sends. Given up
+        (``backend.scope``) when the connection ends and it hasn't: the
+        thread reading it and the wait for its exit are left, not stopped."""
+        buffer = b""
+        try:
+            with backend.scope:
+                while True:
+                    reading = _in_thread(os.read, backend.out_fd, _CHUNK)
+                    await asyncio.wait({reading})
+                    try:
+                        chunk = reading.result()
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    while (nl := buffer.find(b"\n")) >= 0:
+                        line, buffer = buffer[:nl + 1], buffer[nl + 1:]
+                        if backend is not self._backend or not line.strip():
+                            continue
+                        message = _parse(line)
+                        if message is None:
+                            logging.getLogger(__name__).warning("brindle mcp: the backend wrote a line "
+                                                                "that isn't JSON-RPC; dropped")
+                            continue
+                        await self._to_client.send((backend, SessionMessage(message)))
+                await anyio.to_thread.run_sync(backend.wait, abandon_on_cancel=True)
+        finally:
+            backend.done.set()
+            if backend is self._backend and not self._backend_gone:
+                self._backend_gone = True   # it ended while serving: the client sees a server that died
+                self.wake()
+
+    async def _end_backend(self) -> None:
+        """The client has gone (or the backend died): close the backend's
+        input, and let it and any it replaced that are still running answer
+        what they were sent, up to BACKEND_DRAIN seconds. One that hasn't
+        ended by then (it doesn't exit on EOF, or is stuck in a call) is no
+        longer read, so this process can exit; it is left running, not ended.
+        Then close the backends' way to the writer."""
+        backend = self._backend
+        if backend is not None and not backend.done.is_set():
+            self._backend_gone = True   # it ends because we end: nothing to wake for
+            backend.close()
+        live = [b for b in self._backends if not b.done.is_set()]
+        if live:
+            with anyio.move_on_after(BACKEND_DRAIN):
+                for b in live:
+                    await b.done.wait()
+            for b in live:
+                b.scope.cancel()
+        if self._to_client is not None:
+            await self._to_client.aclose()
 
 
 def _parse(line: bytes):

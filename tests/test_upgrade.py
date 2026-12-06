@@ -30,7 +30,7 @@ def test_mcp_transport_failure_delivers_recovery_without_mcp(db, monkeypatch, ex
     notification_db = mcp_server.DB()
     monkeypatch.setattr(mcp_server, "DB", lambda: notification_db)
 
-    async def disconnect(handover):
+    async def disconnect(handover, backend=False):
         raise BrokenPipeError("client pipe closed")
 
     if exit_kind == "broken_pipe":
