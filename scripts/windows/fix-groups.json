@@ -10,54 +10,6 @@
    "tests/test_workspace_sharing.py",
    "tests/test_worktree_pool.py"
   ],
-  "g17a": [
-   "tests/test_analysis_docs.py",
-   "tests/test_check_queue.py",
-   "tests/test_daemon_soak.py",
-   "tests/test_local_models.py",
-   "tests/test_local_setup.py",
-   "tests/test_permission_presets.py",
-   "tests/test_worktree_cleanup.py"
-  ],
-  "g17b": [
-   "tests/test_active_ping.py",
-   "tests/test_app_replace_scenarios.py",
-   "tests/test_attachments.py",
-   "tests/test_chat_ctrl_c.py",
-   "tests/test_config.py",
-   "tests/test_daemon_actions.py",
-   "tests/test_daemon_api.py",
-   "tests/test_daemon_idle_cpu.py",
-   "tests/test_daemon_pty_view.py",
-   "tests/test_debuglog.py",
-   "tests/test_disk_cleanup.py",
-   "tests/test_github_connect.py",
-   "tests/test_idle_spawns_sidebar.py",
-   "tests/test_jobs_kill.py",
-   "tests/test_jobs_waits.py",
-   "tests/test_library_location.py",
-   "tests/test_local_model_guard.py",
-   "tests/test_open_pr_button.py",
-   "tests/test_org_permissions.py",
-   "tests/test_org_settings.py",
-   "tests/test_peer.py",
-   "tests/test_plan_governance.py",
-   "tests/test_pro_auth.py",
-   "tests/test_procs.py",
-   "tests/test_provider_switch.py",
-   "tests/test_quota.py",
-   "tests/test_reap_stale.py",
-   "tests/test_remnants.py",
-   "tests/test_routing_goal.py",
-   "tests/test_sessions.py",
-   "tests/test_sidebar_nav.py",
-   "tests/test_supervisor_restart_history.py",
-   "tests/test_update_resume.py",
-   "tests/test_update_swap_speed.py",
-   "tests/test_upgrade.py",
-   "tests/test_usage_events.py",
-   "tests/test_warm_token.py"
-  ],
   "g18a": [
    "tests/test_build_caches.py",
    "tests/test_cull.py",
@@ -166,6 +118,34 @@
    "tests/test_pipeline.py",
    "tests/test_reliability.py",
    "tests/test_workspaces.py"
+  ],
+  "g30a": [
+   "tests/test_active_ping.py",
+   "tests/test_worktree_cleanup.py"
+  ],
+  "g30b": [
+   "tests/test_daemon_actions.py",
+   "tests/test_github_connect.py"
+  ],
+  "g30c": [
+   "tests/test_disk_cleanup.py",
+   "tests/test_idle_spawns_sidebar.py",
+   "tests/test_sessions.py"
+  ],
+  "g30d": [
+   "tests/test_app_replace_scenarios.py",
+   "tests/test_attachments.py",
+   "tests/test_busy_spawns_daemon.py",
+   "tests/test_check_queue.py",
+   "tests/test_daemon_api.py",
+   "tests/test_daemon_idle_cpu.py",
+   "tests/test_daemon_pty_view.py",
+   "tests/test_doctor_context.py",
+   "tests/test_jobs_kill.py",
+   "tests/test_local_models.py",
+   "tests/test_open_pr_button.py",
+   "tests/test_permission_presets.py",
+   "tests/test_usage_events.py"
   ]
  }
 }
