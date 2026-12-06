@@ -89,15 +89,39 @@
   const BLOCK = /@media[^{};]*prefers-color-scheme[^{};]*\{/gi;
   const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
   const NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
-  // Any declaration that carries a colour, whatever its value.
-  const COLOURED = /(?:^|[^\w-])(?:color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|stop-color|flood-color)\s*:\s*([^;}]+)/gi;
+  // A declaration that can carry a colour: its property, then its value.
+  const COLOURED = /(?:^|[^\w-])(color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|stop-color|flood-color)\s*:\s*([^;}]+)/gi;
   const DEFINED = /(?:^|[^\w-])(--[\w-]+)\s*:\s*([^;}]+)/g;
+  const NAMED_COLOUR = "aliceblue|antiquewhite|aqua|aquamarine|azure|beige|bisque|black|blanchedalmond|blue|blueviolet|brown|burlywood|cadetblue|chartreuse|chocolate|coral|cornflowerblue|cornsilk|crimson|cyan|darkblue|darkcyan|darkgoldenrod|darkgray|darkgreen|darkgrey|darkkhaki|darkmagenta|darkolivegreen|darkorange|darkorchid|darkred|darksalmon|darkseagreen|darkslateblue|darkslategray|darkslategrey|darkturquoise|darkviolet|deeppink|deepskyblue|dimgray|dimgrey|dodgerblue|firebrick|floralwhite|forestgreen|fuchsia|gainsboro|ghostwhite|gold|goldenrod|gray|green|greenyellow|grey|honeydew|hotpink|indianred|indigo|ivory|khaki|lavender|lavenderblush|lawngreen|lemonchiffon|lightblue|lightcoral|lightcyan|lightgoldenrodyellow|lightgray|lightgreen|lightgrey|lightpink|lightsalmon|lightseagreen|lightskyblue|lightslategray|lightslategrey|lightsteelblue|lightyellow|lime|limegreen|linen|magenta|maroon|mediumaquamarine|mediumblue|mediumorchid|mediumpurple|mediumseagreen|mediumslateblue|mediumspringgreen|mediumturquoise|mediumvioletred|midnightblue|mintcream|mistyrose|moccasin|navajowhite|navy|oldlace|olive|olivedrab|orange|orangered|orchid|palegoldenrod|palegreen|paleturquoise|palevioletred|papayawhip|peachpuff|peru|pink|plum|powderblue|purple|rebeccapurple|red|rosybrown|royalblue|saddlebrown|salmon|sandybrown|seagreen|seashell|sienna|silver|skyblue|slateblue|slategray|slategrey|snow|springgreen|steelblue|tan|teal|thistle|tomato|turquoise|violet|wheat|white|whitesmoke|yellow|yellowgreen";
+  const SYSTEM_COLOUR = "canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext";
+  // A colour written out: hex, a colour function, a named colour or one of the browser's. Not
+  // currentColor or transparent, nor a width, a line style or a position.
+  const COLOUR = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\\(|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "i");
+  // Values that take a text or ground colour away, back to what is behind it or the browser's own.
+  const CLEARED = /^(?:transparent|none|inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
+  const TEXT_OR_GROUND = /^(?:color|background(?:-color)?)$/i;
   const referenced = (value) => Array.from(value.matchAll(/var\(\s*(--[\w-]+)/g), (use) => use[1]);
   // Whether the page fixes a text or ground colour of its own, which the browser's defaults must go with.
   const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+  // Whether a value names a colour, itself or through a custom property that holds one. A picture's
+  // address and quoted text name none.
+  const namesColour = (value, holding) => {
+    const bare = value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
+    return referenced(bare).some((name) => holding.has(name)) || COLOUR.test(bare.replace(/var\(\s*--[\w-]+/g, "var("));
+  };
+  // The custom properties that hold a colour, written out or through another custom property.
+  const colourHolders = (css) => {
+    const defined = Array.from(css.matchAll(DEFINED), (definition) => [definition[1], definition[2]]);
+    const holding = new Set();
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [name, value] of defined) if (!holding.has(name) && namesColour(value, holding)) { holding.add(name); grew = true; }
+    }
+    return holding;
+  };
   // The custom properties a colour reads, directly or through another custom property.
   const colourProperties = (css) => {
-    const read = new Set(Array.from(css.matchAll(COLOURED)).flatMap((declared) => referenced(declared[1])));
+    const read = new Set(Array.from(css.matchAll(COLOURED)).flatMap((declared) => referenced(declared[2])));
     const defined = Array.from(css.matchAll(DEFINED), (definition) => [definition[1], referenced(definition[2])]);
     for (let grew = true; grew;) {
       grew = false;
@@ -108,11 +132,15 @@
     }
     return read;
   };
-  // Rules under a scheme condition change the palette with a colour declared there, whatever its
-  // value (the browser's Canvas too), or a custom property a colour reads. One that only changes
-  // spacing, or which picture shows, does not.
-  const repaints = (css, colours) => css.search(COLOURED) >= 0
-    || Array.from(css.matchAll(DEFINED)).some((definition) => colours.has(definition[1]));
+  // Rules under a scheme condition change the palette when a declaration there names a colour (the
+  // browser's Canvas too), or clears the text or ground colour, or gives a colour to a custom
+  // property a colour reads. A new border width around the same currentColor, another picture, or
+  // new spacing does not.
+  const repaints = (css, read, holding) =>
+    Array.from(css.matchAll(COLOURED)).some((declared) => {
+      const value = declared[2].replace(/!\s*important/i, "").trim();
+      return namesColour(value, holding) || (TEXT_OR_GROUND.test(declared[1]) && CLEARED.test(value));
+    }) || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]) && namesColour(definition[2], holding));
   // The rules inside each @media block that asks for a scheme.
   const blocks = (css) => Array.from(css.matchAll(BLOCK), (rule) => {
     const start = rule.index + rule[0].length;
@@ -132,8 +160,9 @@
       ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
     ].join(";");
     const conditional = [...blocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
-    const colours = colourProperties(css);
-    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, colours))) return false;
+    const read = colourProperties(css);
+    const holding = colourHolders(css);
+    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, holding))) return false;
     return paints(css);
   };
   // While this script's color-scheme stands on the root: what it set, and the page's own inline

@@ -1950,6 +1950,11 @@ describe("visual theme", () => {
       card: "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\"><img alt=\"\"></picture>", follows: false },
     // Nor is one that only changes spacing, through a custom property no colour reads.
     { page: "white cards whose dark rules only change spacing", css: ".card{padding:var(--gap,12px)}@media (prefers-color-scheme:dark){.card{--gap:16px}}", card: "board", follows: false },
+    // Nor a wider border around the same currentColor, or another background picture.
+    { page: "white cards whose dark rules only thicken a currentColor border", css: ".card{border:1px solid currentColor}@media (prefers-color-scheme:dark){.card{border:2px solid currentColor}}", card: "board", follows: false },
+    { page: "white cards whose dark rules only swap a background picture", css: "@media (prefers-color-scheme:dark){.card{background-image:url(dark.png)}}", card: "board", follows: false },
+    // Dark rules that take the card's ground away leave the browser's canvas showing: they need its dark scheme.
+    { page: "white cards cleared in dark", css: "@media (prefers-color-scheme:dark){.card{background:none}}", card: "board", follows: true },
     // The browser's own colours under a scheme condition are a second palette: they need its dark scheme.
     { page: "white cards repainted in the browser's colours in dark", css: "@media (prefers-color-scheme:dark){.card{background:Canvas;color:CanvasText}}", card: "board", follows: true },
     // As is a custom property a colour reads through another.
