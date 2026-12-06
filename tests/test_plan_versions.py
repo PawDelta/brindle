@@ -259,6 +259,7 @@ def test_someone_removed_after_an_unsent_ask_is_not_asked_later(db, plan, clock)
     assert [r["sub"] for r in json.loads(owed)] == ["maya", "kim"]    # the next pass never asks lee
 
 
+@pytest.mark.variant("a reviewer named only on a draft that was then discarded must not be asked to sign the version it went back to")
 def test_a_discarded_drafts_reviewers_are_not_asked_to_sign_the_version(db, plan, clock):
     share_with_reviewer(db)
     plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
