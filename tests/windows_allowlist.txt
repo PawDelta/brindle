@@ -11,6 +11,7 @@ tests/test_agent_waiting.py
 tests/test_agy_gemini_key.py
 tests/test_analysis_brief.py
 tests/test_analysis_docs_policy.py
+tests/test_antigravity.py
 tests/test_approve_when_signed.py
 tests/test_assembler.py
 tests/test_available_models_report.py
