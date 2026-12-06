@@ -179,6 +179,7 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
          (None, "How is it going?")]]
 
 
+@pytest.mark.variant("a report delivered late must still credit the worker up to when it reported")
 def test_report_credit_times_the_worker_to_its_report_not_its_delivery(db, root, monkeypatch):
     """A worker's credit runs from its start to brindle receiving its report: a report delivered
     late (outbox recovery), or merged long after its review began, isn't credited the wait."""
@@ -215,6 +216,7 @@ def test_report_credit_times_the_worker_to_its_report_not_its_delivery(db, root,
     assert credits == [85, 400]
 
 
+@pytest.mark.variant("a brindle-generated follow-up must not fold a visual offer into the lead turn")
 def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, root, monkeypatch):
     """A message brindle sends a native lead for the person with fold_visuals=False (a visual's
     answer or dismissal, visuals.answer/dismiss) closes none of their open decisions when the
