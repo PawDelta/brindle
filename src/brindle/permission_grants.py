@@ -37,7 +37,7 @@ import time
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
-from brindle import permissions, spawn
+from brindle import claude_scratch, permissions, spawn
 from brindle import paths as pathkeys
 from brindle.permissions import (
     LEVELS,
@@ -277,20 +277,16 @@ def _checkouts(req: Request) -> list[str]:
 
 def scratchpads(req: Request) -> list[str]:
     """The Claude Code scratchpads of ``req``'s sessions: folders of the
-    agent's own, where its file changes are as a checkout's, under ``<tmp>/claude-<uid>/<the folder
-    the session started in, every other character a dash>/<session>/``."""
-    if not hasattr(os, "getuid"):
-        return []
-    base = os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", f"claude-{os.getuid()}")
-    try:
-        if os.stat(base).st_uid != os.getuid():
-            return []    # someone else's folder, made to look like this person's
-    except OSError:
-        return []
+    agent's own, where its file changes are as a checkout's, under ``<claude_scratch.base>/<the
+    folder the session started in, as claude_scratch.project_names names it>/<session>/``."""
+    base = claude_scratch.base()
+    if base is None:
+        return []    # none, or someone else's folder made to look like this person's
     found = []
     for start in dict.fromkeys(r for r in (req.worktree, req.cwd) if r):
-        project = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", start))
-        found += sorted(glob.glob(os.path.join(glob.escape(project), "*", "scratchpad")))
+        for name in claude_scratch.project_names(start):
+            project = os.path.join(base, name)
+            found += sorted(glob.glob(os.path.join(glob.escape(project), "*", "scratchpad")))
     return [p for p in found if os.path.isdir(p) and not os.path.islink(p)]
 
 

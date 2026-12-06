@@ -476,12 +476,10 @@ def test_reader_understands_common_shell(ws, tmp_path, monkeypatch, preset, unch
     """The commands agents run every day are read part by part, each in its
     family; what stays unreadable returns to the agent unless the person
     opted in to running it and no restriction could apply."""
-    from brindle import permission_grants
+    from brindle import claude_scratch, permission_grants
 
-    if "{scratch}" in command and sys.platform == "win32":
-        pytest.skip("permission_grants.scratchpads is empty on Windows: no uid names Claude Code's scratchpad folder")
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path))
-    scratch = tmp_path / f"claude-{os.getuid() if hasattr(os, 'getuid') else 0}" / re.sub(r"[^A-Za-z0-9]", "-", ws.path) / "s1" / "scratchpad"
+    scratch = tmp_path / claude_scratch.folder_name() / claude_scratch.project_names(ws.path)[0] / "s1" / "scratchpad"
     scratch.mkdir(parents=True)
     (scratch / "notes.txt").write_text("a\n")
     permissions.apply_preset(preset)

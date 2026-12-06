@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
-from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
+from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -270,7 +270,7 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
         try:
             path = (Path(ws.path) / html_path).resolve(strict=True)
             roots = [Path(ws.path)]
-            scratch_tmp = Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp")
+            scratch_tmp = Path(claude_scratch.tmp_root())
             for discovered in permission_grants.scratchpads(req):
                 root = Path(discovered)
                 # Canonicalize the platform temp root (e.g. /tmp -> /private/tmp),
