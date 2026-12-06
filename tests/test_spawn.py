@@ -25,6 +25,11 @@ from platform_marks import has_background_priority
 REAL_PROBE = providers._auth_probe      # conftest stubs it for every test
 REAL_LOAD = spawn._load                 # and this one
 
+# Programs these tests start, in a form Windows runs too: it has no true, echo, tail or /dev/null.
+WINDOWS = sys.platform == "win32"
+TRUE = [sys.executable, "-c", ""] if WINDOWS else ["true"]
+FOREVER = [sys.executable, "-c", "import threading; threading.Event().wait()"] if WINDOWS else ["tail", "-f", "/dev/null"]
+
 
 @pytest.fixture
 def overloaded(monkeypatch):
@@ -172,9 +177,11 @@ def _checks_and_setup_run_at_normal_priority(monkeypatch, tmp_path):
     real = subprocess.Popen
     started: list = []
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: started.append(argv) or real(argv, **kw))
-    assert autopilot.run_check("true", str(tmp_path), {}, 30)[0]
-    assert workspaces.run_commands(["true"], str(tmp_path), {}).ok
-    assert started == ["true", ["/bin/sh", "-c", "true"]]
+    command = "exit 0"      # a line sh and cmd.exe both run (cmd has no `true`)
+    assert autopilot.run_check(command, str(tmp_path), {}, 30)[0]
+    assert workspaces.run_commands([command], str(tmp_path), {}).ok
+    line = spawn.shell_line(command)     # nothing put in front of the platform's shell
+    assert started == ([line, line] if WINDOWS else [command, ["/bin/sh", "-c", command]])
 
 
 def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(overloaded, repo):
@@ -224,9 +231,9 @@ def _past_its_deadline_nothing_starts_even_with_room(tmp_path):
 
 def _a_started_helper_commits_its_request_and_a_started_read_does_not():
     with spawn.deadline(30) as dl:
-        spawn.start(["true"], write=False).wait()
+        spawn.start(TRUE, write=False).wait()
         assert not dl.committed and spawn.left(100) <= 30      # a read is still held to the deadline
-        spawn.detach(["true"]).wait()
+        spawn.detach(TRUE).wait()
         assert dl.committed and spawn.left(100) == 100
 
 
@@ -267,12 +274,16 @@ def _an_abandoned_read_leaves_no_process(tmp_path, monkeypatch):
     monkeypatch.setattr(spawn, "GRACE", 0.2)
     stopped_before = spawn.stats()["stopped"]
     pids = tmp_path / "pids"
-    script = f'trap "" TERM; tail -f /dev/null & echo $$ $! > {pids}; wait'
+    if WINDOWS:     # no signals to ignore there: a read and the child it started, ended as one tree
+        argv = [sys.executable, "-c", f"import os, subprocess\nchild = subprocess.Popen({FOREVER!r})\n"
+                f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\nchild.wait()"]
+    else:
+        argv = ["sh", "-c", f'trap "" TERM; tail -f /dev/null & echo $$ $! > {pids}; wait']
     got: list[BaseException] = []
 
     def handler() -> None:
         try:
-            spawn.read(["sh", "-c", script])
+            spawn.read(argv)
         except spawn.Busy as e:
             got.append(e)
 
@@ -331,7 +342,7 @@ def _a_read_is_tracked_as_it_starts(monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(spawn.subprocess, "Popen", popen)
-    spawn.read(["true"])
+    spawn.read(TRUE)
     assert held == [True]
 
 
@@ -340,7 +351,7 @@ def _a_cancelled_request_stops_the_read_its_thread_left_running():
 
     def handler() -> None:
         try:
-            spawn.read(["tail", "-f", "/dev/null"])
+            spawn.read(FOREVER)
         except spawn.Busy as e:
             got.append(e)
 
@@ -360,9 +371,14 @@ def _a_post_whose_client_left_mid_action_runs_to_its_end(tmp_path):
         dl = spawn.current()
         # The action may only end after the disconnect has stopped the request.
         threading.Thread(target=lambda: (_until(lambda: dl is None or dl.stopped), go.touch())).start()
-        got.append(spawn.action(["sh", "-c", f"touch {started}; while [ ! -e {go} ]; do :; done; echo done"]).stdout)
+        if WINDOWS:
+            action = [sys.executable, "-c", f"import os\nopen({str(started)!r}, 'w').close()\n"
+                      f"while not os.path.exists({str(go)!r}): pass\nprint('done')"]
+        else:
+            action = ["sh", "-c", f"touch {started}; while [ ! -e {go} ]; do :; done; echo done"]
+        got.append(spawn.action(action).stdout)
         got.append(dl is not None and dl.stopped)
-        got.append(spawn.read(["echo", "after"]).stdout)
+        got.append(spawn.read([sys.executable, "-c", "print('after')"] if WINDOWS else ["echo", "after"]).stdout)
 
     _serve("POST", handler, disconnect_when=started.exists)
     assert got == ["done\n", True, "after\n"]
@@ -389,10 +405,27 @@ def _an_edit_whose_client_leaves_as_it_commits_keeps_the_commit(repo, monkeypatc
     assert (repo / "app.py").read_bytes() == b"new\n"
 
 
+def _windows_process_list() -> str:
+    """What procs.windows_table reads from PowerShell: this process, and the
+    agent's pane launcher (5001, whose launch file is in this brindle home)
+    with the tree that outlived its window."""
+    import base64
+
+    from brindle.config import brindle_home
+
+    spec = base64.urlsafe_b64encode(str(brindle_home() / "launch" / "0123456789ab.json").encode()).decode()
+    launcher = f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} a1 0123456789ab {spec}"
+    rows = [(os.getpid(), 0, "python -m pytest", 1), (5001, 1, launcher, 10),
+            (5002, 5001, "node dev-server", 11), (5003, 5002, "python -m pytest", 12)]
+    return json.dumps([{"ProcessId": pid, "ParentProcessId": ppid, "CommandLine": cmd, "Began": began}
+                       for pid, ppid, cmd, began in rows])
+
+
 class _FakePs:
-    """The ``ps`` child procs.table starts through spawn.read: the agent's
-    pane (5001) and the tree that outlived its window, listed only after a
-    first poll interval (spawn.read keeps waiting)."""
+    """The ``ps`` child procs.table starts through spawn.read (PowerShell's
+    process list on Windows): the agent's pane (5001) and the tree that
+    outlived its window, listed only after a first poll interval (spawn.read
+    keeps waiting)."""
     started: list[list[str]] = []
     pid, returncode = 0, 0
 
@@ -404,6 +437,8 @@ class _FakePs:
         if not self.polled:
             self.polled = True
             raise subprocess.TimeoutExpired("ps", timeout)
+        if sys.platform == "win32":
+            return _windows_process_list(), ""
         return "5001 1 cat\n5002 5001 node dev-server\n5003 5002 python -m pytest\n", ""
 
 
@@ -432,11 +467,15 @@ def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, rep
     monkeypatch.setattr(subprocess, "Popen", _FakePs)
     _FakePs.started = []
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: terminated.update(pids) or len(pids))
+    # Windows ends the processes listed, those still the ones that began then.
+    monkeypatch.setattr(procs.pidctl, "windows_end",
+                        lambda owned, listed, skip: terminated.update(owned) or len(owned))
 
     with spawn.deadline(30):
         agents.pause_worker(db, db.get_agent("a1"))
     assert closed == ["%7"]
-    assert [argv[0] for argv in _FakePs.started] == ["ps", "ps"]   # admitted through spawn.read
+    # Admitted through spawn.read: ps twice (the commands, then the environments), or Windows' one list.
+    assert [argv[0] for argv in _FakePs.started] == (["powershell"] if sys.platform == "win32" else ["ps", "ps"])
     assert terminated == {5001, 5002, 5003}
     assert all(s.ended_at is not None for s in db.native_subagents("a1"))
     assert db.get_agent("a1").status == "paused"
@@ -450,7 +489,7 @@ def _warm_fans_out_under_the_request_deadline(monkeypatch):
     def status(path, base, now=None):
         limit = 5.0
         try:
-            spawn.read(["tail", "-f", "/dev/null"], timeout=limit)
+            spawn.read(FOREVER, timeout=limit)
         except spawn.Busy:
             stopped.append(path)
 
