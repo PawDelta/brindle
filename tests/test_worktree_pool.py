@@ -518,6 +518,7 @@ def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db,
     assert stranger.is_dir()
 
 
+@pytest.mark.variant("its bug is Windows': there a row kept in git's spelling was not found; elsewhere the same lines run")
 def test_rows_kept_in_gits_spelling_still_match_on_windows(db, monkeypatch):
     """Rows written before folders were kept in one spelling (git's c:/...)
     are still found, by repo and by folder, in brindle's own spelling."""

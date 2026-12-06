@@ -61,7 +61,8 @@ def _construct(check, refused, why):
     _construct("test -f api.txt", True, "the `test -f` checks were written with"),
     _construct("[ -f api.txt ]", True, "the bracket form of test"),
     ("pytest -q && npm test", False),
-    ("python -c \"import os,sys; sys.exit(not os.path.exists('api.txt'))\"", False),   # ; and ' quoted
+    _construct("python -c \"import os,sys; sys.exit(not os.path.exists('api.txt'))\"", False,
+               "a ; and a ' inside double quotes are no separator and no POSIX quoting"),
     _construct("pytest -q 2>&1", False, "a redirect's & is not a separator"),
     _construct("pytest -q -o addopts=", False, "an = past the first word is no VAR=x prefix"),
 ])
