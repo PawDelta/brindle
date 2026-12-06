@@ -11,8 +11,8 @@ import { plain } from "../../api/wording";
 import { FolderIcon, LockIcon } from "../../components/icons";
 import { alert, button, card, danger, notice, quiet } from "../../components/ui";
 import { libraryChanged } from "../../store/libraryReader";
-import { changedAgo, folderTree, needsYou, openItems, scopeName, scopeSpec, stageOf, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
-import { scopeLabel, SignOffs, StagePill, WorkItem } from "./parts";
+import { changedAgo, folderTree, isPlanDoc, needsYou, openItems, scopeName, scopeSpec, stageOf, versionLine, withScopes, type DesignRecord, type DocGroup, type PlacedFolder, type Queue } from "./libraryStages";
+import { ArchivedVersions, scopeLabel, SignOffs, StagePill, VersionTag, WorkItem } from "./parts";
 
 /* The table's columns: design, stage, sign-offs, open, shared with, changed. */
 export const COLUMNS = "grid grid-cols-[minmax(0,1fr)_150px_120px_150px_124px_76px] items-center gap-x-4 px-8";
@@ -28,8 +28,10 @@ function openLine(doc: AnalysisDoc, record?: DesignRecord | null): string {
   return parts.length ? parts.join(" · ") : "—";
 }
 
-function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen, onShare }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void; onShare?(): void }) {
+function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpen, onOpenVersion, onShare }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; scopes: DocScope[]; match?: string | null; check: ReactNode; failure?: BulkDocResult; stacked: boolean; onOpen(): void; onOpenVersion(version: number): void; onShare?(): void }) {
   const stage = stageOf(doc.id, queue, record);
+  const versions = versionLine(doc, record);
+  const plan = isPlanDoc(doc, record);
   const need = needsYou(doc.id, queue);
   const work = record?.work_item ?? doc.work_item;
   const grants = record?.design?.can_edit !== undefined || record?.design?.can_comment !== undefined ? record.design
@@ -67,6 +69,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
     <span data-field="title" className="block min-w-0">
       <span data-plan-title className={`block text-[13.5px] font-semibold text-ink ${stacked ? "wrap-anywhere" : "truncate"}`}>{doc.title || doc.id}</span>
       {(match || doc.summary) && <span className="block truncate text-[12.5px] text-ink-3">{match || doc.summary}</span>}
+      {plan && <VersionTag line={versions} />}
     </span>
   );
   const details = stacked ? (
@@ -88,6 +91,7 @@ function Row({ doc, record, queue, scopes, match, check, failure, stacked, onOpe
           <button type="button" className={rowClass} onClick={onOpen}>{title}{details}</button>
         )}
       </div>
+      <ArchivedVersions versions={versions.archived} onOpen={onOpenVersion} />
       {failure && (
         <p role="alert" data-code={failure.code} className="px-8 pb-2 text-xs text-sap">
           {(failure.error && plain(failure.error)) || "The action failed for this plan."}
@@ -136,7 +140,8 @@ interface LibraryListProps {
   folders: PlacedFolder[];
   repos?: Pick<RepoDTO, "name" | "repo_root">[] | null;
   matches?: Map<string, string | null>;
-  onOpen(id: string, share?: boolean): void;
+  /* An archived version is opened by its number, read-only: it is never edited again. */
+  onOpen(id: string, share?: boolean, version?: { version: number; readOnly: true }): void;
 }
 
 type Action = BulkDocsRequest["action"] | "download";
@@ -370,6 +375,7 @@ export function LibraryList({ client, repo, groups, queue, records, scopes, fold
           <ul className="flex flex-col">
             {group.docs.map((d) => (
               <Row key={d.id} doc={d} record={records.get(d.id)} queue={queue} scopes={scopes} match={matches?.get(d.id)} failure={failures.get(d.id)} stacked={stacked} onOpen={() => onOpen(d.id)}
+                onOpenVersion={(version) => onOpen(d.id, false, { version, readOnly: true })}
                 onShare={d.draft ? () => onOpen(d.id, true) : undefined}
                 check={!d.draft && <input type="checkbox" aria-label={`Select ${d.title || d.id}`} checked={selected.has(d.id)} disabled={busy}
                   className={`${checkbox} ${hasSelection ? "" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"}`}

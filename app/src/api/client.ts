@@ -824,6 +824,7 @@ interface WireListedDoc {
   plan_repo?: string;
   local_only?: boolean;
   version?: number;
+  latest_version?: number;
   title?: string;
   summary?: string;
   kind?: string;
@@ -878,6 +879,8 @@ export interface AnalysisDoc {
      the server gave none. */
   category?: string;
   version?: number;
+  /* The plan's newest frozen version (Version N), when the server counts them: absent before its first. */
+  latest_version?: number;
   created_at?: number;
   updated_at?: number;
   created_by?: string;
@@ -1013,6 +1016,15 @@ export interface DesignFolderRef {
   id: string;
 }
 
+/* One frozen version of a design (GET /design `versions`): kept for good, a later one archives it. */
+export interface DesignVersion {
+  version: number;
+  rev: number;
+  frozen_at?: number;
+  by?: string;
+  state: "asking" | "approved" | "archived" | "withdrawn";
+}
+
 /* GET /analysis-docs/{id}: the files as written and what the server read from them. */
 export interface AnalysisDocDetail extends AnalysisDoc {
   files: { name: string; md: string }[];
@@ -1029,6 +1041,8 @@ export interface AnalysisDocDetail extends AnalysisDoc {
      the revision on screen, who is asked to review (`required` or optional) and who has signed it. */
   design?: { rev?: number; reviewers?: { sub: string; required?: boolean }[]; sign_offs?: { sub: string; rev?: number }[]; pending_reviewers?: unknown[]; pending_policies?: unknown[]; ready?: boolean; folder?: DesignFolderRef | null; threads?: { status?: string }[];
     can_edit?: boolean; can_comment?: boolean;
+    /* Every version frozen so far, and the newest one's number. */
+    versions?: DesignVersion[]; latest_version?: number;
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
     decisions?: { id: string; title?: string; confirmed?: string | null; votes?: Record<string, string[]> }[] } | null;
   /* The plan's tasks when the design is a plan on this machine, in their board state (GET /analysis-docs/{id} `tasks`). */
