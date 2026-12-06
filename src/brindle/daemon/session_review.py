@@ -226,7 +226,8 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
         if int(ask(["rev-list", "--count", "--no-merges", tip, *excluded], ws.path)) > 0:
             return True
         squashes = {r["squash_sha"] for r in db.conn.execute(
-            "SELECT squash_sha FROM session_squashes WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch))}
+            f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
+            (paths.sql_arg(ws.repo_root), ws.branch))}
         return any(_merge_adds(ws, line.split(), squashes)
                    for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
     except (git.GitError, ValueError):
