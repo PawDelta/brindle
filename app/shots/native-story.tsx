@@ -1,6 +1,7 @@
 /* Dev only: the drawn session view (screens/Session/Native) played as a story, for the
-   tidy-notes GIF (shots/native-story-gif.mjs). The real Header, ProviderSurface and ChatBox,
-   fed over a fake events socket a step at a time by the capture script:
+   tidy-notes GIF: native-conversation.html?f=story loads it, and native-conversation-shots.mjs
+   --scene story plays it (native-story-capture.mjs). The real Header, ProviderSurface and
+   ChatBox, fed over a fake events socket a step at a time by the capture:
 
      window.story.feed(n, text?, upTo?)  the lead's log up to its n-th event, and text's first upTo
                                          characters streamed after it

@@ -6,7 +6,9 @@
                                     as <scene>-<notes>-<theme>.png
      --column                       only the conversation's column down to its last turn, not the whole frame
      --page <file.html>             after the shots, <out>/index.html: that page with its <img src="x.png">
-                                    of this run inlined, so it opens anywhere as one file */
+                                    of this run inlined, so it opens anywhere as one file
+     --theme light|dark|light,dark  only these themes (default both)
+     --scene story                  the tidy-notes story's GIF frames instead of a still (native-story-capture.mjs) */
 
 import "../scripts/noBrowser.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,14 +16,22 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
+import { captureStory } from "./native-story-capture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+const THEMES = option("--theme", "light,dark").split(",");
+if (!THEMES.every((t) => t === "light" || t === "dark")) {
+  console.error("--theme takes light, dark or light,dark");
+  process.exit(2);
+}
 const out = resolve(option("--out", "native-conversation-out"));
 mkdirSync(out, { recursive: true });
 
 const SCENES = (option("--scene", "") || "waiting,working,error,stopped,long,lead").split(",");
+const STORY = SCENES.includes("story");
+const STILLS = SCENES.filter((s) => s !== "story");
 const NOTES = option("--notes", "").split(",");
 const column = args.includes("--column");
 
@@ -35,11 +45,12 @@ await server.listen();
 const base = server.resolvedUrls.local[0].replace(/\/$/, "");
 const browser = await chromium.launch(args.includes("--channel") ? { channel: option("--channel") } : {});
 try {
-  for (const theme of ["light", "dark"]) {
+  for (const theme of THEMES) {
+    if (STORY) console.log(await captureStory(browser, base, out, theme));
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme, deviceScaleFactor: 2 });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => console.log("pageerror", e.message));
-    for (const scene of SCENES) {
+    for (const scene of STILLS) {
       for (const notes of NOTES) {
         await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=${scene}${notes ? `&notes=${notes}` : ""}`);
         await page.waitForSelector("html[data-ready]");

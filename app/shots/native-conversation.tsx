@@ -1,7 +1,7 @@
 /* Dev only: the drawn session view (screens/Session/Native) as a session opens it: the
    header, ProviderSurface's native branch following the fixture event logs over a fake
    events socket, and the message box, beside where the sidebar goes, to compare with the
-   round-3 design's renders (native-view-r3). ?theme=light|dark&f=waiting|working|error|stopped|long|lead|leadworking|busy|worker
+   round-3 design's renders (native-view-r3). ?theme=light|dark&f=waiting|working|error|stopped|long|lead|leadworking|busy|worker|story
    &notes=cards|line|turn|chip picks how brindle's notes to a lead are condensed (Native/notes.ts), a design option. */
 
 import { useEffect } from "react";
@@ -119,4 +119,7 @@ function Frame() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Frame />);
+// story: the tidy-notes story (native-story.tsx), played step by step by native-story-capture.mjs;
+// it sets up its own socket and clock over this page's.
+if (scene === "story") void import("./native-story");
+else createRoot(document.getElementById("root")!).render(<Frame />);
