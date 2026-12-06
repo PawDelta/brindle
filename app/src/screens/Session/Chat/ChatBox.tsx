@@ -8,6 +8,7 @@
  * Keep these regions independent; coordinate shared prop/API changes.
  */
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type KeyboardEvent, type Ref } from "react";
+import { sendActivePingOnUse } from "../../../api/activePing";
 import { fileAttachment } from "../../../api/attachments";
 import { DaemonError, type DaemonClient } from "../../../api/client";
 import type { ChatMessageDTO, QueuedChatMessageDTO } from "../../../api/schema";
@@ -16,6 +17,7 @@ import { button, main } from "../../../components/ui";
 
 export interface ChatBoxProps {
   client: Pick<DaemonClient, "chatSend" | "chatEnqueue" | "chatRemove" | "chatSendNow">;
+  activityClient?: DaemonClient;
   agentId: string;
   busy: boolean;
   queue: QueuedChatMessageDTO[];
@@ -111,7 +113,7 @@ export const clearChatDrafts = () => {
 type Next<T> = T | ((now: T) => T);
 const resolve = <T,>(next: Next<T>, now: T): T => (typeof next === "function" ? (next as (now: T) => T)(now) : next);
 
-export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing, agent, asking = false, onStop, native = false }: ChatBoxProps) {
+export function ChatBox({ client, activityClient, agentId, busy, queue, droppedFiles, onFilesConsumed, onChanged, recipient = "Claude Code", provider = "Claude", dropping = false, typing, agent, asking = false, onStop, native = false }: ChatBoxProps) {
   const [stopping, setStopping] = useState(false);
   // -- send owner -------------------------------------------------------------
   // One-line composer grows to 40vh, then scrolls; controls remain visible.
@@ -209,6 +211,7 @@ export function ChatBox({ client, agentId, busy, queue, droppedFiles, onFilesCon
     try {
       // A busy agent's message waits in brindle's queue; the engine may still queue one sent to an idle agent.
       const result = await (busy ? client.chatEnqueue(agentId, message) : client.chatSend(agentId, message));
+      if (activityClient) void sendActivePingOnUse(activityClient);
       // What was sent leaves the agent's draft, whichever box (if any) is showing it; later edits stay.
       change(started.agentId, (s) => ({
         text: s.text === started.text ? "" : s.text,

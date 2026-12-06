@@ -29,6 +29,8 @@ import json
 import logging
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from urllib.parse import urlsplit
@@ -1044,10 +1046,28 @@ def cache_path(org_id: str):
     return private_dir() / f"policy-v2-{org_id}.json"
 
 
+_shared_policy_reads = ContextVar("shared_policy_reads", default=None)
+
+
+@contextmanager
+def share_cached_policy_reads(remember):
+    """Reuse policy parsing during recovery while checking the private file on every read."""
+    token = _shared_policy_reads.set(remember)
+    try:
+        yield
+    finally:
+        _shared_policy_reads.reset(token)
+
+
 def load_cached(org_id: str) -> OrgPolicy | None:
     try:
         raw = read_private(cache_path(org_id), MAX_CACHE)
-        return parse_policy(org_id, json.loads(raw)) if raw else None
+        if not raw:
+            return None
+        shared = _shared_policy_reads.get()
+        if shared is not None:
+            return shared(("org_policy", org_id, raw), lambda: parse_policy(org_id, json.loads(raw)))
+        return parse_policy(org_id, json.loads(raw))
     except Exception as e:  # noqa: BLE001 - an unreadable cache is no cache
         log.warning("ignoring the cached team policy (%s)", e)
         return None

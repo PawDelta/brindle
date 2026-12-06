@@ -7,7 +7,7 @@
 import type { WebSocketFactory, WebSocketLike } from "./events";
 import { startupStep } from "./startup";
 import { libraryReadLabel, libraryTiming } from "./libraryTiming";
-import { activePing, reportFunnelStep } from "./activePing";
+import { activePing, reportFunnelStep, sendActivePingOnUse } from "./activePing";
 import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
@@ -1971,6 +1971,7 @@ export class DaemonClient {
     if (!("opened" in started)) {
       this.starting.set(started.id, clicked);
       void reportFunnelStep(this, "first_session");
+      void sendActivePingOnUse(this);
     }
     return started;
   }
@@ -1996,6 +1997,7 @@ export class DaemonClient {
   async startDemo() {
     const result = await this.post<DemoResult>("/demo", {});
     void reportFunnelStep(this, "first_session");
+    void sendActivePingOnUse(this);
     return result;
   }
 

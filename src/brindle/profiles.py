@@ -47,6 +47,52 @@ from brindle.config import CONFIG_DIR, brindle_home, user_profiles_dir
 log = logging.getLogger(__name__)
 
 _request_reads: ContextVar[dict | None] = ContextVar("profile_request_reads", default=None)
+_source_files: ContextVar[dict | None] = ContextVar("profile_source_files", default=None)
+
+
+def _file_revision(path: Path):
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return object()   # an unreadable revision cannot validate a cached result
+    return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _watch_file(path):
+    files = _source_files.get()
+    if files is not None and isinstance(path, Path) and path not in files:
+        files[path] = _file_revision(path)
+
+
+def _library_revision():
+    if _org_entitled():
+        from brindle.pro import org_profiles
+
+        return org_profiles.library()
+    return None
+
+
+@contextmanager
+def source_reads(repo_root: str):
+    """Record source revisions during static launch preparation, including misses
+    that could be replaced by higher-priority repo or user files."""
+    files = {}
+    directories = _search_dirs(repo_root), _rule_dirs(repo_root)
+    library, builtins = _library_revision(), _frozen
+
+    def unchanged():
+        return (directories == (_search_dirs(repo_root), _rule_dirs(repo_root))
+                and library is _library_revision() and builtins is _frozen
+                and all(_file_revision(path) == revision for path, revision in files.items()))
+
+    token = _source_files.set(files)
+    try:
+        with reading():
+            yield unchanged
+    finally:
+        _source_files.reset(token)
 
 
 @contextmanager
@@ -111,6 +157,7 @@ def _builtin_text(package: str, name: str) -> str | None:
         return _frozen[package].get(name)
     *dirs, last = name.split("/")
     f = resources.files(package).joinpath(*dirs, f"{last}.md")
+    _watch_file(f)
     return f.read_text(encoding="utf-8") if f.is_file() else None
 
 
@@ -611,6 +658,8 @@ def _read_exact(name: str, repo_root: str | None) -> tuple[str, str] | None:
     profile comes before the repo and user files."""
     org = _org_item("profile", name)
     local = [d / f"{name}.md" for d in _search_dirs(repo_root)]
+    for f in local:
+        _watch_file(f)
     if org is not None and org.pinned:
         _pinned_over("agent profile", name, [f for f in local if f.is_file()])
         return org.text, f"org profile {name}"
@@ -784,6 +833,11 @@ def compose(agent: str, model: str, repo_root: str | None = None) -> Profile:
     Keep same-role model layers above the provider base. Across roles, take only
     runtime fields so a reviewer never inherits developer tools or instructions.
     """
+    return launch_profile(compose_sources(agent, model, repo_root), repo_root)
+
+
+def compose_sources(agent: str, model: str, repo_root: str | None = None) -> tuple[Profile, bool]:
+    """Compose the role and model sources and report whether they set auth."""
     if kind_of(agent, repo_root) != "agent":
         raise ProfileError(f"profile {agent!r} pins a model; use it directly")
     root, layer, prompt = _agent_layer(agent, repo_root)
@@ -818,26 +872,36 @@ def compose(agent: str, model: str, repo_root: str | None = None) -> Profile:
         tools = [tool for tool in tools if tool in requested]
     else:
         tools = _list(meta.get("allowed_tools"))
-    profile = replace(_resolved_profile(meta, body, model, repo_root), allowed_tools=tools)
-    return _with_catalog_model(_with_repo_add_dirs(profile, repo_root))
+    profile = replace(_build(meta, body, model), name=model, allowed_tools=tools)
+    return profile, "auth" in meta
 
 
 @_request_cached
 def _load(name: str, repo_root: str | None) -> Profile:
+    return _apply_connection(load_sources(name, repo_root), repo_root)
+
+
+def load_sources(name: str, repo_root: str | None) -> tuple[Profile, bool]:
+    """Resolve a legacy profile's sources and report whether they set auth."""
     if name in model_names.ALIASES and _read_exact(name, repo_root) is None:
         name = model_names.ALIASES[name]     # an old built-in id: load the renamed profile
     meta, body = _resolve(name, repo_root)
-    return _resolved_profile(meta, body, name, repo_root)
+    return replace(_build(meta, body, name), name=name), "auth" in meta
 
 
-def _resolved_profile(meta: dict[str, str], body: str, name: str, repo_root: str | None) -> Profile:
-    profile = replace(_build(meta, body, name), name=name)
-    if "auth" in meta:
+def _apply_connection(source: tuple[Profile, bool], repo_root: str | None) -> Profile:
+    profile, explicit_auth = source
+    if explicit_auth:
         return profile
     # No auth: of its own: how the person chose to connect its provider.
     from brindle import connections
 
     return connections.apply(profile, repo_root)
+
+
+def launch_profile(source: tuple[Profile, bool], repo_root: str | None) -> Profile:
+    """Apply the current connection, directory settings and native model catalog."""
+    return _with_catalog_model(_with_repo_add_dirs(_apply_connection(source, repo_root), repo_root))
 
 
 @_request_cached
@@ -938,6 +1002,8 @@ def _read_pack(name: str, repo_root: str | None) -> tuple[str, str] | None:
     parts = name.split("/")
     org = _org_item("pack", name)
     local = [d.joinpath(*parts[:-1], f"{parts[-1]}.md") for d in _rule_dirs(repo_root)]
+    for f in local:
+        _watch_file(f)
     if org is not None and org.pinned:
         _pinned_over("rule pack", name, [f for f in local if f.is_file()])
         return org.text, f"org rule pack {name}"
@@ -983,28 +1049,35 @@ def learned_pack_path(repo_root: str | Path) -> Path:
     return Path(repo_root) / CONFIG_DIR / "rules" / f"{LEARNED_PACK}.md"
 
 
-def load_rule_packs(profile: Profile, repo_root: str | None = None) -> list[RulePack]:
+def load_rule_packs(profile: Profile, repo_root: str | None = None, *,
+                    required: tuple[str, ...] | None = None) -> list[RulePack]:
     """The packs ``profile.rules`` names, in order, then the repo's learned
     rules (``.brindle/rules/learned.md``, see ``brindle.learned_rules``) when
     it has any: those apply to every profile in the repo. A missing pack
     raises KeyError: a rule that silently doesn't apply is worse than a
     launch that says which file to write."""
-    try:
-        from brindle.pro import rollout
-
-        required = rollout.required_packs(repo_root)
-    except ImportError:  # the enterprise tier is optional
-        required = []
+    if required is None:
+        required = required_rule_packs(repo_root)
     # A required name always comes from the org library, even when the profile
     # lists it too: a repo or user file of that name must not stand in for it.
     packs = [load_rule_pack(name, repo_root) for name in profile.rules if name not in required]
+    if repo_root:
+        _watch_file(learned_pack_path(repo_root))
     if repo_root and LEARNED_PACK not in profile.rules and learned_pack_path(repo_root).is_file():
         packs.append(load_rule_pack(LEARNED_PACK, repo_root))
     packs.extend(_required_packs(required))
     return packs
 
 
-def _required_packs(names: list[str]) -> list[RulePack]:
+def required_rule_packs(repo_root: str | None) -> tuple[str, ...]:
+    try:
+        from brindle.pro import rollout
+    except ImportError:  # the enterprise tier is optional
+        return ()
+    return tuple(rollout.required_packs(repo_root))
+
+
+def _required_packs(names: Iterable[str]) -> list[RulePack]:
     """The org's required rule packs (Enterprise ``managed_rollout``), read
     from the org library only, for every profile. A required pack the library
     doesn't have raises KeyError, like any missing pack."""

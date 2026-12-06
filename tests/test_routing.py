@@ -10,7 +10,7 @@ import pytest
 from brindle import agents, autopilot, doctor, learning, mcp_server, plugins, quota, workspaces
 from brindle.config import RepoConfig, load_repo_config, user_config_path
 from brindle.db import Agent
-from test_launch_health import detached, launches  # noqa: F401 - fixtures: the real spawn, no CLI process
+from test_launch_health import detached, flag, launches  # noqa: F401 - fixtures: the real spawn, no CLI process
 from test_merge_order import fake_spawn
 
 
@@ -94,6 +94,28 @@ def test_unknown_routing_profiles_are_skipped_and_diagnosed_by_doctor(db, repo, 
 def test_invalid_weight_is_refused(db, repo, boss):
     with pytest.raises(autopilot.AutopilotError):
         choose(db, repo, weight="enormous")
+
+
+@pytest.mark.variant("the reported bug: routing labelled dev.gemini as Gemini 4 Argon while the newest-model bump launched Gemini 4 Neon")
+def test_priors_current_names_routing_label_actual_model(db, repo, boss, launches, detached, monkeypatch):
+    from brindle import model_availability, provider_health, providers
+    from brindle.model_names import model_name
+
+    config(repo, learning="off", routing={"heavy": ["dev.gemini"]}, routing_locked=["heavy"])
+    monkeypatch.setenv("BRINDLE_AGY_BIN", "/bin/agy")
+    monkeypatch.setattr("brindle.antigravity.tool_names", lambda: [])
+    monkeypatch.setattr(provider_health, "check", lambda *a, **kw: provider_health.Health("ok"))
+    monkeypatch.setattr(providers, "signed_out", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "_model_checker", model_availability.ModelAvailabilityChecker(
+        discover=lambda request, limit: model_availability.Catalog(
+            frozenset({"gemini-4-argon", "gemini-4-neon"}), "antigravity")))
+
+    why = []
+    profile, _ = choose(db, repo, weight="heavy", why=why)
+    expected = "gemini-4-neon"
+    assert model_name(expected, "antigravity").display in " ".join(why)
+    agents.spawn(db, boss, profile, prompt="task", mode="assign", background_setup=True)
+    assert flag(launches[-1], "--model") == expected
 
 
 @pytest.mark.parametrize("weight,candidates,expected", [

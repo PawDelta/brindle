@@ -241,6 +241,9 @@ export const itemKey = (item: InboxItemDTO) => {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
+  if (item.request_id && (isPlan(item) || item.kind === "plan_offer")) {
+    id = JSON.stringify([id, item.request_id]);
+  }
   return `${item.kind}:${id}:${item.workspace_id ?? ""}`;
 };
 

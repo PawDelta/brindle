@@ -545,6 +545,7 @@ def test_answered_plan_offer_is_not_asked_again_as_the_goal_grows(how, db, sessi
         mcp_server.set_goal("Org presets", items(5))
         [offer] = offers()
         plans.answer_offer(db, "boss", offer.request_id, how == "approved")
+        assert offers() == []
     if how != "declined":
         pid = mcp_server.propose_plan(PLAN).split()[2]
         plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
@@ -999,7 +1000,7 @@ def test_shared_doc_inbox_cards_follow_the_review_and_clear_when_acted_on(db, se
         assert [(i.doc, i.request_id) for i in inbox._review_items(db, None)] == [("doc", None)]   # the queue's card, no session link
     asked(False)
     me["sub"] = "me"
-    assert kinds() == [("changes_requested", "doc")]
+    assert kinds() == []                                   # the revised plan superseded the notification
     with monkeypatch.context() as m:
         m.setattr(inbox.identity_lock, "locked_by", lambda _id: True)
         assert kinds() == []                               # another identity's session shows nothing

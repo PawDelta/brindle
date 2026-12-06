@@ -31,7 +31,7 @@ import { PtyTerminal, type TerminalView } from "../../components/PtyTerminal";
 import { useAppTheme } from "../../components/useAppTheme";
 import { button, card as cardClass, main, quiet } from "../../components/ui";
 import { providerName } from "../../store/overview";
-import { PanesReadyContext, panesReadyFor } from "../../store/panes";
+import { PanesReadyContext, panesReadyFor, workersReadyFor } from "../../store/panes";
 import type { Recovery } from "./useContinue";
 import { RestartHistory } from "./RestartHistory";
 import { NativeSurface } from "./Native/NativeSurface";
@@ -246,7 +246,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
   // closed view would bring. What it finished or failed with still shows.
   // A session released once its chat runs has its workers still to come while the recovery goes on:
   // one not launched yet is on its way back, not paused (a launching one shows starting).
-  const workerComing = !panes.ready && !!agent && !!root && agent.id !== root && agent.status === "paused";
+  const workerComing = !workersReadyFor(panes, root, agent) && !!agent && !!root && agent.id !== root;
   const returning = (!panesReadyFor(panes, root) || workerComing) && !!agent && !agent.locked && agent.status !== "done" && agent.status !== "failed";
   const card: Card | null = returning ? { kind: "returning" } : surfaceCard(agent, alive, sessionStatus, view, credentials, unshowable);
   const name = agent ? providerName(agent.provider) : "the session";
@@ -301,7 +301,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
       {/* Mounted under the "starting" card too: the card leaves once this view is live, and an agent
           that stays "starting" while it waits on a startup prompt (trust, permission) is shown by it. */}
       {agent && (live || card?.kind === "starting") && ready && target && (
-        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} onView={setView} onAttached={attachedTo} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
+        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} activityClient={client} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} onView={setView} onAttached={attachedTo} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
       )}
       {/* The engine's preflight items, from either Continue, whatever this pane shows: over a live
           worker's pane (the supervisor's chat is what the continue brings back) as a strip, else as the surface. */}
@@ -385,7 +385,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
             </p>
           )}
           {leftView?.kind !== "error" && leftView?.kind !== "closed" && (
-            <PtyTerminal key={`${agent.id}:left:${reconnects}`} at={{ server: agent.tmux_server ?? null, target }} open={ready.open} copy={ready.copy} paste={ready.paste} theme={paneTheme} {...chatContrast(appTheme)} onView={setLeftView} />
+            <PtyTerminal key={`${agent.id}:left:${reconnects}`} at={{ server: agent.tmux_server ?? null, target }} open={ready.open} activityClient={client} copy={ready.copy} paste={ready.paste} theme={paneTheme} {...chatContrast(appTheme)} onView={setLeftView} />
           )}
         </>
       )}

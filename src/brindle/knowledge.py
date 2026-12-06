@@ -42,15 +42,26 @@ CLASH = "clash"
 COORDINATOR = "coordinator"
 
 
-def repo_key(repo_root: str | Path) -> str:
+def repo_key(repo_root: str | Path, *, budget: float = GIT_TIMEOUT) -> str:
     """``host/owner/repo`` of the origin remote, else the repo's absolute path."""
     root = str(Path(repo_root).resolve())
+    if budget <= 0:
+        return root
     try:
-        r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=GIT_TIMEOUT)
+        r = spawn.read(["git", "-C", root, "config", "--get", "remote.origin.url"], timeout=budget)
         url = r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         url = ""
     return normalize_remote(url) or root
+
+
+def repo_key_from_config(root: Path, entries: str) -> str:
+    """The repo key from a Git config listing, using the last origin URL."""
+    for entry in reversed(entries.split("\0")):
+        key, _, value = entry.partition("\n")
+        if key == "remote.origin.url":
+            return normalize_remote(value) or str(root)
+    return str(root)
 
 
 def append(db: DB, repo_key: str, kind: str, payload: dict, *, actor: str | None = None,
@@ -165,7 +176,10 @@ def other_sessions(db: DB, repo_key: str, root_id: str) -> list[dict]:
     for task, agent, task_ws in tasks.running_tasks(db, ws.repo_root):
         running.setdefault(autopilot.root_of(db, agent.id), []).append(
             (json.loads(task.files) if task.files else [], task_ws.branch if task_ws else ""))
-    shown = {s.root.id: s for s in sessions.live(db, ws.repo_root)}
+    # Running tasks already qualify, even when their session has no live pane.
+    # Only an intent without a running task needs a tmux liveness check.
+    needs_pane = live.keys() - running.keys() - {root_id}
+    shown = {s.root.id: s for s in sessions.live(db, ws.repo_root)} if needs_pane else {}
     out = []
     for sid in dict.fromkeys([*shown, *running]):
         if sid == root_id or (sid not in live and sid not in running):

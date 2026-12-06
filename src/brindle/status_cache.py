@@ -563,7 +563,8 @@ _sources: dict[str, tuple[tuple, list[Path], str]] = {}
 _UNSETTLED = object()       # a list read while one of its files changed: never matches
 
 
-def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | None:
+def _outside_sources(path: Path, wt_gitdir: Path, common: Path, *, read: bool = True,
+                     deadline: float | None = None) -> list[Path] | None:
     """Every file outside the worktree that can change how git reads it:
     what it ignores (info/exclude, the default global ignore file), how it
     reads a tracked file (info/attributes, the global and system attributes
@@ -581,22 +582,32 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | 
         head = (wt_gitdir / "HEAD").read_text()
     except OSError:
         head = ""
+    env = tuple(sorted((k, v) for k, v in os.environ.items()
+                       if k.startswith("GIT_") or k in ("HOME", "XDG_CONFIG_HOME", "PATH")))
     hit = _sources.get(key)
-    if hit is not None and hit[0] == (head, _source_stamps(hit[1], common, head)):
+    if hit is not None and hit[0] == (head, env, _source_stamps(hit[1], common, head)):
         return hit[1]
+    if not read:
+        return None
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "git"
     found = [common / "info" / "exclude", xdg / "ignore", common / "info" / "attributes", xdg / "attributes",
              common / "config", wt_gitdir / "config.worktree"]
     if not os.environ.get("GIT_ATTR_NOSYSTEM"):
         found += [p.with_name("gitattributes") for p in _system_configs()]
+    # Git reads relative overrides from its working directory, including files
+    # that do not exist yet and therefore will not appear in --show-origin.
     if not os.environ.get("GIT_CONFIG_NOSYSTEM"):
         system = os.environ.get("GIT_CONFIG_SYSTEM")
-        found += [Path(system)] if system else _system_configs()
+        found += [path / system] if system else _system_configs()
     glob = os.environ.get("GIT_CONFIG_GLOBAL")
-    found += [Path(glob)] if glob else [Path.home() / ".gitconfig", xdg / "config"]
+    found += [path / glob] if glob else [Path.home() / ".gitconfig", xdg / "config"]
     before_ns = time.time_ns()
+    budget = None if deadline is None else deadline - time.monotonic()
+    if budget is not None and budget <= 0:
+        return None
     try:
-        proc = git.run(["config", "--list", "--show-origin", "--includes", "-z"], path, check=False)
+        proc = git.run(["config", "--list", "--show-origin", "--includes", "-z"], path, check=False,
+                       **({"timeout": budget} if budget is not None else {}))
     except git.GitError:       # busy, or a deadline: no answer
         proc = None
     if proc is None or proc.returncode != 0:
@@ -624,12 +635,27 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path) -> list[Path] | 
     stamps = _source_stamps(found, common, head)
     stats = tuple(_watched(p) for p in found)
     # The settings alone, without where each was read from: the same in every checkout that reads the same config.
-    _sources[key] = ((head if _settled_since(stats, before_ns) else _UNSETTLED, stamps), found,
+    _sources[key] = ((head if _settled_since(stats, before_ns) else _UNSETTLED, env, stamps), found,
                      "\0".join(fields[1::2]))
     return found
 
 
 _remotes: dict[tuple, frozenset[str]] = {}
+
+
+def config_entries(path: Path, *, read: bool = True, deadline: float | None = None) -> str | None:
+    """Git's NUL-separated config entries, re-read when their sources change."""
+    if any(os.environ.get(k) for k in ("GIT_CONFIG", "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")):
+        return None
+    try:
+        wt_gitdir = _worktree_gitdir(path)
+        common = _common_gitdir(wt_gitdir)
+    except (OSError, ValueError, IndexError):
+        return None
+    if _outside_sources(path, wt_gitdir, common, read=read, deadline=deadline) is None:
+        return None
+    snapshot = _sources.get(str(path))
+    return snapshot[2] if snapshot is not None else None
 
 
 def remotes(path: str | Path) -> frozenset[str] | None:

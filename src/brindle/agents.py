@@ -38,8 +38,9 @@ from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
 from brindle.pro import route_health
+from brindle.pro.license import reading as reading_license
 from brindle.redact import mask
-from brindle.profiles import load_profile, local_fallback, missing_add_dirs
+from brindle.profiles import load_profile, local_fallback, missing_add_dirs, reading as reading_profiles
 from brindle.providers import LaunchContext, Provider, get_provider, unusable
 from brindle.sidebar_follow import (
     SIDEBAR_COLUMNS,
@@ -444,7 +445,9 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = _load_agent_profile(agent, ws.repo_root).env
+            # A composed role's env lines win over its model profile's, as
+            # the launch prompt does (a held worker's consent names its key).
+            profile_env = _base_launch_profile(agent, ws).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -488,9 +491,7 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
                                     m, org_managed)
         no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
 
-        from brindle.native import supervisor as native_supervisor
-
-        creds = set() if org else native_supervisor.credential_names(agent, ws.repo_root)
+        creds = set() if org else _launch_credentials(agent, ws, agent.profile)
         recovery_keys = {}
         for k in creds:
             if k in no_stored:
@@ -938,11 +939,16 @@ def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else _load_agent_profile(agent, ws.repo_root if ws else None))
+        if load is None:
+            load = (lambda: _base_launch_profile(agent, ws)) if ws is not None else (
+                lambda: _load_agent_profile(agent, None))
+        return guardrails.effective(load())
     except (KeyError, ProfileError):
         return None
 
 
+@reading_license()
+@reading_profiles()
 def supervisor_choice(repo_root: str):
     """The profile a new supervisor chat takes its provider, model and effort
     from: the first of the owner's ``supervisor_profile`` and
@@ -953,6 +959,7 @@ def supervisor_choice(repo_root: str):
     the supervisor (``routing_locked``). None when none is set (the
     supervisor profile's own then) or nothing can run."""
     from dataclasses import replace
+    from functools import cache
 
     from brindle import cascade, provider_health
     from brindle.autopilot import effective_profile_model
@@ -961,27 +968,35 @@ def supervisor_choice(repo_root: str):
     from brindle.service.routing import RoutingPolicy
 
     cfg = load_repo_config(repo_root)
-    policy = RoutingPolicy.load(repo_root)
+    if not cfg.supervisor_profile and not cfg.supervisor_fallbacks:
+        return None   # nothing chosen: the launch picks a usable provider itself (service.sessions)
+    with _launch_step("profile_supervisor_routing_policy_load_s"):
+        policy = RoutingPolicy.load(repo_root)
     loaded: dict = {}
 
+    @cache
     def why_not(name: str) -> str | None:
         try:
             p = loaded[name] = load_profile(name, repo_root)
         except (KeyError, ProfileError) as e:
             return str(e)
-        resolved = routing_model(p, repo_root)
+        with _launch_step("profile_supervisor_routing_model_s"):
+            resolved = routing_model(p, repo_root)
         if resolved != p.model:
             p = replace(p, model=resolved)
-        why = policy.refusal(p) or unusable(p.provider, p.env)
+        with _launch_step("profile_supervisor_routing_policy_s"):
+            why = policy.refusal(p, loaded_profile=True)
+        if not why:
+            with _launch_step("profile_supervisor_routing_account_s"):
+                why = _shared_supervisor_account(p)
         if why:
             return why
-        health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
-                                       profile=name, repo_root=repo_root, env=p.env, installed=False)
+        with _launch_step("profile_supervisor_routing_health_s"):
+            health = provider_health.check(p.provider, model=effective_profile_model(p, repo_root) or None,
+                                           profile=name, repo_root=repo_root, env=p.env, installed=False)
         return None if health.ok else health.reason
 
     pinned = bool(cfg.routing_locked.get("supervisor"))
-    if not cfg.supervisor_profile and not cfg.supervisor_fallbacks:
-        return None   # nothing chosen: the launch picks a usable provider itself (service.sessions)
     configured = existing_profiles([cfg.supervisor_profile, *cfg.supervisor_fallbacks], repo_root)
     lead = next(iter(configured), None)
     if lead and why_not(lead) is None:
@@ -992,15 +1007,30 @@ def supervisor_choice(repo_root: str):
     return loaded[found.first] if found.first else None
 
 
+def _shared_supervisor_account(profile):
+    """Share account probes while checking routing and health on each launch."""
+    if _shared_checks.get() is None:
+        return unusable(profile.provider, profile.env)
+
+    from brindle import provider_homes, providers_install
+    from brindle.launch_health import account_revision
+
+    provider = profile.provider
+    environment = {**os.environ, **provider_homes.launch_env(provider), **profile.env}
+    env_key = hashlib.sha256(json.dumps(sorted(environment.items())).encode()).hexdigest()
+    install = json.dumps(providers_install._load().get(provider), sort_keys=True)
+    key = ("supervisor_account", provider, env_key, install,
+           providers._last_invalidated(provider), account_revision(provider, environment))
+    return _shared(lambda: key, lambda: unusable(provider, profile.env))
+
+
 def _with_supervisor_choice(profile, provider: str, repo_root: str):
     """``profile`` (the supervisor's) running on the owner's choice's provider,
     model and effort, when this chat was launched on that choice's provider
     (a provider asked for by name keeps the profile's own)."""
     from dataclasses import replace
 
-    # Within a recovery, worked out once per repo (its profiles, policy and provider
-    # health) and shared by the chats coming back side by side: each cold took ~0.6 s.
-    choice = _shared(lambda: ("supervisor_choice", repo_root), lambda: supervisor_choice(repo_root))
+    choice = supervisor_choice(repo_root)
     if choice is None or choice.provider != provider:
         return profile
     if provider == "native":
@@ -1045,6 +1075,76 @@ def _with_overrides(profile, kind: str | None, repo_root: str):
     return profile
 
 
+def _profile_inputs(agent: Agent, ws: Workspace):
+    return ws.repo_root, agent.mode, agent.agent, agent.profile, agent.provider, agent.config_home
+
+
+def _base_launch_profile(agent: Agent, ws: Workspace):
+    from brindle import profiles
+
+    if not agent.agent:
+        return _named_launch_profile(agent, ws, agent.profile)
+    if _shared_checks.get() is None:
+        with _launch_step("profile_compose_s"):
+            return profiles.compose(agent.agent, agent.profile, ws.repo_root)
+    return _resolve_launch_profile(
+        "profile_compose", _profile_inputs(agent, ws),
+        lambda: profiles.compose_sources(agent.agent, agent.profile, ws.repo_root),
+    )
+
+
+def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
+    from brindle import profiles
+
+    if ws is None or _shared_checks.get() is None:
+        with _launch_step("profile_named_s"):
+            return load_profile(name, ws.repo_root if ws else None)
+    # The recorded profile alone (no composed role): a role-less launch and
+    # the credential names its api_key_env adds.
+    key =ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
+    return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
+
+
+def _resolve_launch_profile(span: str, key: tuple, prepare):
+    from copy import deepcopy
+
+    from brindle.profiles import launch_profile
+
+    source = _shared_profile_input(span, key, prepare)
+    with _launch_step("profile_settings_s"):
+        return launch_profile(deepcopy(source), key[0])
+
+
+def _launch_credentials(agent: Agent, ws: Workspace, name: str) -> frozenset[str]:
+    if agent.provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        # A native supervisor's are its route's (its own key's name), not its base profile's.
+        return native_supervisor.credential_names(agent, ws.repo_root)
+    if _shared_checks.get() is None:
+        return secrets.agent_credentials(agent.provider, name, ws.repo_root)
+    try:
+        key_env = _named_launch_profile(agent, ws, name).api_key_env
+    except (KeyError, ValueError):
+        key_env = None
+    return secrets.provider_credentials(agent.provider, key_env)
+
+
+def _launch_rule_prompt(profile, agent: Agent, ws: Workspace) -> str:
+    from brindle import profiles
+
+    if _shared_checks.get() is None:
+        with _launch_step("profile_rules_s"):
+            return profiles.rules_prompt(profiles.load_rule_packs(profile, ws.repo_root))
+    with _launch_step("profile_required_rules_s"):
+        required = profiles.required_rule_packs(ws.repo_root)
+    key = (*_profile_inputs(agent, ws), tuple(profile.rules), required)
+    return _shared_profile_input(
+        "profile_rules", key,
+        lambda: profiles.rules_prompt(profiles.load_rule_packs(profile, ws.repo_root, required=required)),
+    )
+
+
 def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     """``agent``'s profile as launched: autopilot sessions add their guide, a
     supervisor gets the rules for acting on findings, the person's standing
@@ -1057,9 +1157,8 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     from brindle.config import load_repo_config
 
     from brindle import guardrails
-    from brindle.profiles import load_rule_packs, rules_prompt
-
-    profile = guardrails.effective(_load_agent_profile(agent, ws.repo_root))
+    profile = _base_launch_profile(agent, ws)
+    profile = guardrails.effective(profile)
     if agent.mode == "doc_question":
         return replace(profile, provider=agent.provider, permission_mode="plan", headless=False,
                        strict_mcp=True, add_dirs=[], read_dirs=[], allowed_tools=[],
@@ -1073,10 +1172,12 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
 
     recorded = native_supervisor.recorded_route(db, agent, profile) is not None
     if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
-        choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
-        profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
-                   else _with_supervisor_choice(profile, agent.provider, ws.repo_root))
-    profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
+        with _launch_step("profile_supervisor_choice_s"):
+            choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
+            profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
+                       else _with_supervisor_choice(profile, agent.provider, ws.repo_root))
+    with _launch_step("profile_kind_overrides_s"):
+        profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
 
     if visuals.enabled():
@@ -1111,49 +1212,54 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
     # The profile's rule packs: their text joins the prompt here, for every
     # provider; their mechanical rules are checked by brindle.rule_checks.
     # So do its guardrails (write and read scope), which that check enforces.
-    rules = assemble([Block(TASK_AND_RULES, rules_prompt(load_rule_packs(profile, ws.repo_root))),
+    rules = assemble([Block(TASK_AND_RULES, _launch_rule_prompt(profile, agent, ws)),
                       Block(TASK_AND_RULES, guardrails.scope_prompt(profile))])
     if rules:
         profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{rules}".strip())
-    cfg = load_repo_config(ws.repo_root)
-    if brief_in_profile(ws, agent.provider, cfg.prompt_cache_prefix) and \
-            (agent.mode in _WORKER_MODES or agent.mode == "review"):
-        # Role prompt, rule packs, then the repo brief: the same for every
-        # agent of this profile. decorate_worker_prompt, spawn and
-        # _request_review leave it out of the task.
-        brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
-                 else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
-        profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
-    keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
-    if keep is not None:
-        try:
-            hidden = _hidden_brindle_tools(keep)
-        except Exception:  # noqa: BLE001 - a smaller tool list is only a saving
-            log.warning("could not list brindle's tools; %s keeps them all", agent.id, exc_info=True)
-            hidden = None
-        # agy's tool list is the checkout's: agy_tools_to_hide checks its
-        # neighbours again as the launch writes it.
-        profile = replace(profile, hidden_brindle_tools=hidden, short_cache=True)
-    autopilot_on = db.get_autopilot(agent.id) is not None
-    if autopilot_on:
-        profile = replace(profile, prompt=profile.prompt + pilot.guide(cfg, ws.repo_root))
-    if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
-        profile = replace(profile, prompt="\n\n".join(
-            p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
+    with _launch_step("profile_repo_guidance_s"):
+        cfg = load_repo_config(ws.repo_root)
+        if brief_in_profile(ws, agent.provider, cfg.prompt_cache_prefix) and \
+                (agent.mode in _WORKER_MODES or agent.mode == "review"):
+            # Role prompt, rule packs, then the repo brief: the same for every
+            # agent of this profile. decorate_worker_prompt, spawn and
+            # _request_review leave it out of the task.
+            brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
+                     else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
+            profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
+        keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
+        if keep is not None:
+            try:
+                hidden = _hidden_brindle_tools(keep)
+            except Exception:  # noqa: BLE001 - a smaller tool list is only a saving
+                log.warning("could not list brindle's tools; %s keeps them all", agent.id, exc_info=True)
+                hidden = None
+            # agy's tool list is the checkout's: agy_tools_to_hide checks its
+            # neighbours again as the launch writes it.
+            profile = replace(profile, hidden_brindle_tools=hidden, short_cache=True)
+    with _launch_step("profile_session_guidance_s"):
+        autopilot_on = db.get_autopilot(agent.id) is not None
+        if autopilot_on:
+            profile = replace(profile, prompt=profile.prompt + pilot.guide(cfg, ws.repo_root))
+        if agent.mode == "interactive" and (autopilot_on or agent.profile == "supervisor"):
+            profile = replace(profile, prompt="\n\n".join(
+                p for p in (profile.prompt.strip(), pilot.supervisor_rules(cfg), pilot.delegation_rule(cfg)) if p))
     if agent.mode == "interactive":
         from brindle import codemap, repos
 
-        repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
-        # Other sessions is read for each launch, never shared within a recovery's
-        # shared_launch_checks like the repo map: it says which sessions' panes are live
-        # and which workers run, and a recovery is what brings those back, one launch
-        # after another. A snapshot from its first launch would leave them out of every
-        # later chat's prompt. It is in the launch command, so it can't wait for the pane.
-        extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
-            codemap.guidance(ws), repo_map, repos.guidance(db, agent.id))]   # attached repos: a session root's
-            + [Block(OTHER_SESSIONS, knowledge.other_sessions_block(db, knowledge.repo_key(ws.repo_root), agent.id))])
-        if extra:
-            profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
+        with _launch_step("profile_repo_guidance_s"):
+            repo_map = _shared_supervisor_map(ws) if autopilot_on or agent.profile == "supervisor" else None
+            map_guidance = codemap.guidance(ws)
+        with _launch_step("profile_session_guidance_s"):
+            # Pane liveness and running tasks can change as each session comes back.
+            attached = repos.guidance(db, agent.id)
+            with _launch_step("profile_other_sessions_repo_key_s"):
+                repo_key = _shared_guidance_repo_key(ws.repo_root)
+            with _launch_step("profile_other_sessions_s"):
+                others = knowledge.other_sessions_block(db, repo_key, agent.id)
+            extra = assemble([Block(TASK_AND_RULES, (text or "").rstrip()) for text in (
+                map_guidance, repo_map, attached)] + [Block(OTHER_SESSIONS, others)])
+            if extra:
+                profile = replace(profile, prompt=f"{profile.prompt}\n\n{extra}".strip())
     if agent.headless:
         profile = replace(profile, headless=True)
     # An org's managed models (Enterprise): a profile pointing elsewhere is
@@ -1171,11 +1277,14 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
         why = managed_models.refusal(m, profile)
         if why:
             raise AgentError(f"managed models: {why}")
-        profile = managed_models.apply_profile(m, profile)
+        with _launch_step("profile_env_s"):
+            profile = managed_models.apply_profile(m, profile)
     if review_launch := getattr(agent, "_review_launch", None):
         return replace(profile, model=review_launch.model)
-    profile = _with_newest_model(profile, ws, agent=agent, m=m)
-    return _with_default_model(profile, ws, agent, m)
+    with _launch_step("profile_newest_model_s"):
+        profile = _with_newest_model(profile, ws, agent=agent, m=m)
+    with _launch_step("profile_default_model_s"):
+        return _with_default_model(profile, ws, agent, m)
 
 
 def _open_window(db: DB, agent: Agent, ws: Workspace, name: str, argv: list[str],
@@ -1326,10 +1435,7 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
     # reach the pane, kept or not.
     env = (agent_env(ws, agent.id, agent, m, identity=False) if _reading_environment.get() is not None
            else agent_env(ws, agent.id, agent, m))
-    from brindle.native import supervisor as native_supervisor
-
-    # A native supervisor's are its route's (its own key's name), not its base profile's.
-    credentials = native_supervisor.credential_names(agent, ws.repo_root)
+    credentials = _launch_credentials(agent, ws, agent.profile)
     # Keys stored with `brindle keys` reach this window's env only (never the
     # tmux server's), unless the environment already has the name or an org's
     # deny_personal_keys keeps it out. deny/allow strip it as they do an exported key.
@@ -1439,7 +1545,8 @@ def _with_newest_model(profile, ws: Workspace, *, agent: Agent | None = None, m=
         if agent is None:
             agent = Agent("preflight", ws.id, profile.name, provider, None,
                           "assign", "starting", "", None, time.time())
-        effective = _effective_window_env(agent, ws, m)
+        with _launch_step("profile_env_s"):
+            effective = _effective_window_env(agent, ws, m)
     model = _model_checker.first_listed(
         profile, candidates, effective_env=effective, cwd=ws.path,
         account_identity=account_revision(provider, effective),
@@ -1464,7 +1571,9 @@ def _with_default_model(profile, ws: Workspace, agent: Agent, m=_UNREAD):
     if profile.model or not default_model(agent.provider):
         return profile
     profile = replace(profile, provider=agent.provider)
-    model = providers.default_launch_model(profile, ws.path, env=_effective_window_env(agent, ws, m))
+    with _launch_step("profile_env_s"):
+        effective = _effective_window_env(agent, ws, m)
+    model = providers.default_launch_model(profile, ws.path, env=effective)
     return replace(profile, model=model)
 
 
@@ -1758,13 +1867,7 @@ def launch_identity(agent: Agent, ws: Workspace, profile=None, m=_UNREAD) -> tup
     deny = pane_auth.deny_names(agent.provider, profile.auth, m,
                                 agent.provider == "claude" and bool(providers.claude_org_managed()))
     org_key = managed_models.has_org_key(m, agent.provider)
-    from brindle.native import supervisor as native_supervisor
-
-    prov_creds = set() if org_key else (
-        native_supervisor.credential_names(agent, ws.repo_root)
-        if agent.provider == "native"
-        else secrets.agent_credentials(agent.provider, profile.name, ws.repo_root)
-    )
+    prov_creds = set() if org_key else _launch_credentials(agent, ws, profile.name)
     eff_env = _window_environment(agent, ws, m)[0]
     names = prov_creds | (cloud_login.IDENTITY_ENV if agent.provider in ("claude", "opencode") else frozenset())
     probe_env = {**launch_env, **{k: eff_env[k] for k in names if k in eff_env}}
@@ -1868,9 +1971,29 @@ class _SharedChecks:
         self._lock = threading.Lock()
         self._results: dict[tuple, tuple] = {}     # key: (its lock, [its result once known])
 
-    def get(self, key: tuple, check):
+    def get(self, key: tuple, check, *, span: str | None = None):
         with self._lock:
             lock, box = self._results.setdefault(key, (threading.Lock(), []))
+        if span is not None:
+            # The preparation returns its source validator alongside its value.
+            if not lock.acquire(blocking=False):
+                with _launch_step(f"{span}_wait_s"):
+                    lock.acquire()
+            try:
+                valid = False
+                if box:
+                    with _launch_step(f"{span}_validate_s"):
+                        valid = box[0][1]()
+                if valid:
+                    steps = _launch_steps.get()
+                    if steps is not None:
+                        steps[f"{span}_hits"] = steps.get(f"{span}_hits", 0) + 1
+                else:
+                    with _launch_step(f"{span}_s"):
+                        box[:] = [check()]
+                return box[0][0]
+            finally:
+                lock.release()
         with lock:
             if not box:
                 box.append(check())
@@ -1880,13 +2003,27 @@ class _SharedChecks:
 _shared_checks: ContextVar[_SharedChecks | None] = ContextVar("brindle_shared_checks", default=None)
 
 
+def _shared_profile_input(span: str, key: tuple, prepare):
+    from brindle.profiles import source_reads
+
+    def compute():
+        with source_reads(key[0]) as unchanged:
+            return prepare(), unchanged
+
+    return _shared_checks.get().get((span, *key), compute, span=span)
+
+
 @contextmanager
 def shared_launch_checks():
     """Within it, launches share their model checks and preflights (_SharedChecks):
     a daemon start's recovery, whose threads each run in a copy of this context."""
-    token = _shared_checks.set(_SharedChecks())
+    from brindle.pro import team_policy
+
+    checks = _SharedChecks()
+    token = _shared_checks.set(checks)
     try:
-        yield
+        with team_policy.share_cached_policy_reads(checks.get):
+            yield
     finally:
         _shared_checks.reset(token)
 
@@ -1939,17 +2076,45 @@ def _shared_supervisor_map(ws: Workspace) -> str | None:
                    lambda: codemap.supervisor_map(ws))
 
 
+def _shared_guidance_repo_key(repo_root: str) -> str:
+    shared = _shared_checks.get()
+    if shared is None:
+        return knowledge.repo_key(repo_root)
+
+    from pathlib import Path
+
+    from brindle.pro.orgkey import GIT_TIMEOUT
+    from brindle.status_cache import config_entries
+
+    root = Path(repo_root).resolve()
+    deadline = time.monotonic() + GIT_TIMEOUT
+
+    def read():
+        entries = config_entries(root, deadline=deadline)
+        if entries is None:
+            return knowledge.repo_key(repo_root, budget=deadline - time.monotonic()), lambda: False
+        key = knowledge.repo_key_from_config(root, entries)
+        return key, lambda: entries == config_entries(root, read=False)
+
+    return shared.get(("guidance_repo_key", root), read, span="profile_guidance_repo_key")
+
+
+def _refresh_launch_signins() -> None:
+    _shared(lambda: ("refresh_launch_signins",), providers.invalidate_signed_in)
+
+
 def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     """Start working out, within shared_launch_checks, what the launches of
     sessions ``root_ids`` and their workers read per repo before anything
-    else (the org's managed models, a supervisor chat's supervisor_choice
-    and repo map): cold, ~2 s for a repo's first launch. One thread per
-    step, in a copy of this context, so they run beside each other and the
-    sessions' key loads (one after another, the first launch waited for all
-    three, ~1.1 s); a launch that gets there first waits for it rather than
-    run it again (_SharedChecks). Nothing it can't work out is kept: the
+    else (managed models, supervisor routing and the repo map).
+    Each step runs in its own thread with a copy of this context, alongside
+    the sessions' key loads. A launch takes the prepared result or waits
+    for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
     launch tries again. Its threads, unjoined."""
+    from brindle import provider_homes
+
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
+    routes: set[tuple[str, str, str | None]] = set()
     for root_id in root_ids:
         for a in tree(db, root_id):
             ws = db.get_workspace(a.workspace_id)
@@ -1958,14 +2123,20 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
             chats = repos.setdefault(ws.repo_root, [])
             if a.profile == SUPERVISOR and a.mode == "interactive":
                 chats.append(ws)
+                routes.add((ws.repo_root, a.provider, a.config_home))
 
     steps: list[tuple[str, Callable[[], object]]] = []
     for repo_root, chats in repos.items():
         steps.append((repo_root, lambda r=repo_root: _shared_managed(r)))
-        if chats:
-            steps.append((repo_root, lambda r=repo_root: _shared(lambda: ("supervisor_choice", r),
-                                                                  lambda: supervisor_choice(r))))
-            steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+        steps += [(repo_root, lambda ws=ws: _shared_supervisor_map(ws)) for ws in chats]
+
+    def warm_routing(repo_root, provider, home):
+        _refresh_launch_signins()
+        with provider_homes.using(provider, home):
+            supervisor_choice(repo_root)
+
+    steps += [(repo, lambda r=repo, p=provider, h=home: warm_routing(r, p, h))
+              for repo, provider, home in routes]
 
     def warm(repo_root: str, step) -> None:
         try:
@@ -2062,13 +2233,15 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      model_checked: bool = False, hold: ExitStack | None = None,
                      prompt_sender: str | None = None) -> None:
     with _launch_step("profile_s"):
-        m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
+        with _launch_step("profile_managed_s"):
+            m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
         profile = _profile_for(db, agent, ws, m)
         _airgap_check(profile, ws.repo_root)
         model = (company_login.claude_model(profile.model, ws.path)
                  if agent.provider == "claude" else profile.model)
         if agent.provider != "claude" or agent.mode in REPORTING_MODES:
-            _check_launch_model(ws.repo_root, agent.provider, model)
+            with _launch_step("profile_check_launch_model_s"):
+                _check_launch_model(ws.repo_root, agent.provider, model)
     provider = get_provider(agent.provider)
     if not model_checked:
         with _launch_step("model_check_s"):
@@ -2436,8 +2609,8 @@ def ready(db: DB, agent_id: str) -> None:
 # -- sessions: pause and continue ----------------------------------------------
 
 RESUME_NOTE = (
-    "\n\n(You were paused and have just been restarted. Before continuing, check "
-    "`git status` and `git log` in your working directory to see what you already did.)"
+    "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
+    "`git status` and `git log` in your working directory to see what you already did."
 )
 
 
@@ -2897,12 +3070,12 @@ def _launch_step(name: str):
 
 def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settle=False, unstarted=None,
             prompts: dict[str, str] | None = None, on_chat_up=None) -> list[Agent]:
-    from brindle import identity_lock, providers
+    from brindle import identity_lock
 
     _gate_check()
     began = time.monotonic()
     timing = _ResumeTiming(_launch_gate.get() is not None)
-    timing.call("invalidate_s", providers.invalidate_signed_in)
+    timing.call("invalidate_s", _refresh_launch_signins)
     from brindle import keystore, secrets
 
     # A resume refreshes only credentials its session can use. Use the same
@@ -7546,6 +7719,13 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         from brindle import launch_health
         launch_health.accepted(db, agent)
         if agent.mode == "interactive" and person:
+            if (agent.provider == "claude" and agent.profile == SUPERVISOR
+                    and agent.parent_id is None and not agent.headless
+                    and isinstance(payload.get("prompt"), str)
+                    and prompt.strip() and not prompt.lstrip().startswith("brindle delivered")):
+                from brindle import active_ping
+
+                active_ping.note_supervisor_prompt(db, agent)
             from brindle import autopilot as pilot
 
             pilot.user_spoke(db, agent)
