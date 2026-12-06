@@ -47,6 +47,7 @@ def _wait(path, text, timeout=10.0):
     return False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
 def test_ctrl_c_reaches_the_chat_after_a_drag_left_it_in_copy_mode(session, tmp_path):
     """Root cause of the dead Ctrl+C: a drag in the chat pane enters copy mode
     and, when the release lands outside the pane, never leaves it; there tmux

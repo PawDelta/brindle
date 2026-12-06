@@ -72,6 +72,7 @@ def test_a_view_that_cant_open_says_why_and_closes(db):
 
 @pytest.mark.variant("the real-tmux test passes whenever something else sizes the window after the switch: this is the ordering it left to chance (a Linux CI flake)")
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty and SIGWINCH for a real tmux client: Windows has neither (and no pty_view)")
 def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch(db, monkeypatch):
     # The window is sized to tmux's latest client, and any message from a client (a resize, a
     # key) makes it latest. The person's terminal sending one right after take()'s switch (the
@@ -182,6 +183,7 @@ def test_a_view_that_fails_once_its_session_is_made_leaves_no_session(db, monkey
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty for a real tmux client: Windows has no pty (and no pty_view)")
 def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatch):
     tmux._tmux("new-session", "-d", "-s", "agent", "-x", "80", "-y", "24", "cat")
     window = tmux._tmux("display-message", "-p", "-t", "=agent:", "#{window_id}").stdout.strip()

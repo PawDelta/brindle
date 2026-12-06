@@ -5,6 +5,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+import sys
 import threading
 import time
 from unittest import mock
@@ -1393,6 +1394,7 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         assert says in opened["w1"] if says else agents.HEADLESS_CONTINUE not in opened["w1"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty")
 def test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar(db, root, monkeypatch, tmp_path):
     status, chat_rows = "on", 39
     # #264: the resumed conversation was drawn in a detached 80x24 window, then

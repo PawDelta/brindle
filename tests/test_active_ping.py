@@ -41,6 +41,9 @@ HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
 
 
+_MY_UID = os.getuid() if hasattr(os, "getuid") else 1000     # Windows has no uid: a stand-in for a faked process table
+
+
 def seen():
     """The app's record of the notice it showed, for the engine's current policy."""
     return {"notice_seen": True, "policy_version": active_ping.POLICY_VERSION}
@@ -1532,6 +1535,7 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
     assert len(_bodies(ping)) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and nothing wakes a waiting send")
 def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
     """A send waiting in another process (a command's detached helper, the
     daemon) is woken by the notice recorded here: each waiter has its own
@@ -3103,7 +3107,7 @@ def test_cli_detected_agent_can_opt_out_and_cannot_turn_counts_on(ping, monkeypa
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
             (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         build ="/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
         monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
         if agent == "brindle ancestry":
@@ -3176,7 +3180,7 @@ def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
         env = b"".join(f"{k}={v}\0".encode() for k, v in p["env"].items())
         return p["ppid"], b"\0".join(a.encode() for a in p["argv"]) if command else b"", env if environment else b""
 
-    monkeypatch.setattr(os, "getuid", lambda: ME)
+    monkeypatch.setattr(os, "getuid", lambda: ME, raising=False)
     monkeypatch.setattr(process_probe, "_read", read)
     monkeypatch.setattr(process_probe, "identity", lambda pid: (
         (table[pid]["ppid"], table[pid]["uids"]) if pid in table else None))
@@ -3600,7 +3604,7 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
         kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (4240, b"claude\0", parent_env),
                   4240: (1, b"tmux\0", b"")}
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         monkeypatch.setattr(process_probe, "name", lambda pid: "tmux" if pid == 4240 else "env")
 
         def read(pid, *, environment, command):
@@ -4190,6 +4194,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     assert ping.requests == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and there is no wait to set up")
 def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypatch):
     """The notice is recorded right as the app's send sets up its wait (its
     FIFO made, its ends not yet open): the wake doesn't take that waiter for
@@ -4240,6 +4245,7 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
 
 
 @pytest.mark.variant("an open FIFO descriptor above FD_SETSIZE must still receive a wakeup")
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo, fcntl and resource.RLIMIT_NOFILE: Windows has no FIFOs or descriptor limit, so there is no FIFO waiter (_Unwoken)")
 def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
     """A long-lived daemon can hand a waiter's FIFO a descriptor past
     select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""

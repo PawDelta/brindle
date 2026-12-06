@@ -233,8 +233,9 @@ class _Waiter:
         opened: list[int] = []
         self._selector: selectors.BaseSelector | None = None
         try:
-            opened.append(os.open(hidden, os.O_RDONLY | os.O_NONBLOCK))
-            opened.append(os.open(hidden, os.O_WRONLY | os.O_NONBLOCK))
+            nonblocking = getattr(os, "O_NONBLOCK", 0)      # always there once mkfifo is
+            opened.append(os.open(hidden, os.O_RDONLY | nonblocking))
+            opened.append(os.open(hidden, os.O_WRONLY | nonblocking))
             self._read, self._write = opened
             self._selector = selectors.DefaultSelector()
             self._selector.register(self._read, selectors.EVENT_READ)
@@ -3039,7 +3040,7 @@ def _wake_waiting_sends() -> None:
         if entry.name.startswith("."):     # a waiter still opening its ends (_Waiter)
             continue
         try:
-            fd = os.open(entry, os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(entry, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
         except OSError as failed:
             if failed.errno == errno.ENXIO:     # no reader: its process has ended
                 entry.unlink(missing_ok=True)

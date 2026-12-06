@@ -2,6 +2,7 @@
 rules) and the ``brindle account`` plugin."""
 import io
 import json
+import os
 import ssl
 import threading
 import time
@@ -524,7 +525,8 @@ def test_refresh_lock_times_out(tmp_path):
         th.start()
         th.join(5)
     assert result == ["lock_timeout"] and time.monotonic() - t0 >= 0.2
-    assert oct(auth.lock_path().stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":      # Windows has no mode bits to read: its file is made private by an ACL
+        assert oct(auth.lock_path().stat().st_mode & 0o777) == "0o600"
 
 
 def test_server_errors_are_sanitized(store, backend):

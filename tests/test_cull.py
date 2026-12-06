@@ -55,11 +55,9 @@ def alive(pid):
 def proc_cleanup():
     started = []
     yield started
-    import signal
-
     for p in started:
         try:
-            os.killpg(p.pid, signal.SIGKILL)  # the stand-in and the child it started
+            procs.pidctl.kill_tree(p.pid)  # the stand-in and the child it started
         except (ProcessLookupError, PermissionError):
             # Already gone, or (macOS) a group whose exited leader isn't reaped yet.
             p.kill()
@@ -100,13 +98,14 @@ def test_sweep_stops_processes_of_paused_agents(db, ws, proc_cleanup):
 
 @pytest.mark.variant("the only assertion that procs.terminate escalates to SIGKILL after the grace period; the sweep tests run these lines without checking the signal order")
 def test_a_process_ignoring_sigterm_is_killed_after_the_grace_period(monkeypatch):
-    import signal
-
     sent = []
-    monkeypatch.setattr(procs.pidctl, "os", SimpleNamespace(kill=lambda pid, sig: sent.append((pid, sig))))
+    # The POSIX path, whatever runs this: Windows ends a process once (pidctl.windows_end), with no escalation.
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)
+    monkeypatch.setattr(procs.pidctl, "terminate", lambda pid: sent.append((pid, "SIGTERM")))
+    monkeypatch.setattr(procs.pidctl, "kill", lambda pid: sent.append((pid, "SIGKILL")))
     monkeypatch.setattr(procs, "alive", lambda pid: True)   # it ignores SIGTERM: still running
     assert procs.terminate([4242], grace=0) == 1
-    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert sent == [(4242, "SIGTERM"), (4242, "SIGKILL")]
 
 
 def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypatch):

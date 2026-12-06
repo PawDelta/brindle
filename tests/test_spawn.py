@@ -300,6 +300,9 @@ def _a_hung_up_sidebar_leaves_no_read_running(tmp_path):
     """tmux hangs up the sidebar while its costs thread waits on `claude -p
     /usage` (its own session, so the hangup never reaches it): the read is
     stopped as the sidebar exits, not left running for good."""
+    if sys.platform == "win32":
+        pytest.skip("signal.SIGHUP and os.mkfifo: Windows has no hangup signal (spawn.exit_on_hangup installs "
+                    "only SIGTERM there) and no FIFOs")
     started = tmp_path / "started"
     os.mkfifo(started)
     script = (f"import signal, threading\nfrom brindle import spawn\nspawn.exit_on_hangup()\n"

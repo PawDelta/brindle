@@ -997,7 +997,7 @@ def _observe_wrapper_record(state_path: str) -> tuple[bool, WrapperStatus | None
     try:
         # Non-blocking, so a FIFO or device at the path can't stall recovery
         # inside its transaction; only a regular file is a record.
-        fd = os.open(state_path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(state_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))   # Windows has no FIFOs to stall on
     except FileNotFoundError:
         return False, None
     except OSError:
