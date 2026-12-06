@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import time
 from pathlib import Path
 from urllib.response import addinfourl
@@ -167,8 +168,8 @@ def test_pr_rows_carry_preparation_results_and_changed_files(db, repo, library, 
     from brindle.daemon import session_review
 
     ws = workspaces.create(db, str(repo), "feat/pr-facts").workspace
-    # A filename with a newline still counts as one file.
-    (Path(ws.path) / "one\nfile.txt").write_text("change\n")
+    # A filename with a newline still counts as one file (Windows names can't hold one: a space there).
+    (Path(ws.path) / ("one file.txt" if sys.platform == "win32" else "one\nfile.txt")).write_text("change\n")
     git.run(["add", "."], ws.path)
     git.run(["commit", "-m", "change"], ws.path)
     sha = git.head(ws.path)

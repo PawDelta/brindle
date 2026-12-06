@@ -158,6 +158,9 @@ class App:
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """brindle running from a complete stand-in app it has vouched for."""
+    if sys.platform == "win32":
+        pytest.skip("app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, "
+                    "dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)")
     home = tmp_path / "home"
     monkeypatch.setenv("BRINDLE_HOME", str(home))
     path = str(tmp_path / "Applications" / "brindle.app")

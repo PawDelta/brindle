@@ -130,7 +130,9 @@ def docker_path() -> str | None:
 
 def _docker(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess | None:
     try:
-        return spawn.action(["docker", *args], timeout=timeout)
+        # The docker that was looked for on PATH, not whichever one the OS finds
+        # by a bare name (Windows searches other places first).
+        return spawn.action([docker_path() or "docker", *args], timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         _say(f"docker {args[0]} failed: {e}")
         return None

@@ -154,9 +154,12 @@ def _lifecycle_lock() -> Iterator[None]:
     """Serialize daemon startup and cleanup across processes."""
     home = brindle_home()
     _private_dir(home)
-    fd = os.open(home / "daemon.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    lock = home / "daemon.lock"
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        if not pidctl.WINDOWS:     # its files have no such mode
+        if pidctl.WINDOWS:     # its files have no such mode: its ACL says who may open it
+            private_file.restrict_file(lock)
+        else:
             os.fchmod(fd, 0o600)
         with filelock.held(fd):
             yield

@@ -1,4 +1,5 @@
 import functools
+import json
 import os
 import shutil
 import time
@@ -84,6 +85,8 @@ def test_unreported_alert_still_fires_once_when_nothing_is_running(db, ws, monke
     assert len(sent) == 2
 
 
+@pytest.mark.skipif(pidctl.WINDOWS, reason="command_running always says no on Windows: a command can't "
+                    "be told from what brings it up (a console's host, Git's bash)")
 def test_command_running_sees_a_command_under_an_antigravity_worker_so_not_stopped(db, ws, monkeypatch):
     from brindle import procs
 
@@ -349,10 +352,13 @@ def test_paste_blocked_or_draft_holds_message_then_delivers_it_once(db, ws, monk
         real_tmux = tmux._tmux
 
         def tmux_call(*args, **k):
-            if args[0] != "list-clients":
-                return real_tmux(*args, **k)
-            rows = f"%9\t{int(time.time())}\n@0\t{int(s['typed'])}\n"   # another pane's keys don't count
-            return SimpleNamespace(returncode=0, stdout=rows, stderr="")
+            if args[0] == "list-clients":
+                rows = f"%9\t{int(time.time())}\n@0\t{int(s['typed'])}\n"   # another pane's keys don't count
+                return SimpleNamespace(returncode=0, stdout=rows, stderr="")
+            if isinstance(tmux.DIALECT, tmux.Psmux) and args[0] == "display-message" and tmux.DIALECT.TYPED in args[-1]:
+                # psmux: keys typed in a view, kept on the pane (Psmux.TYPED)
+                return SimpleNamespace(returncode=0, stdout=f"{args[3]}\t{int(s['typed'])}\n", stderr="")
+            return real_tmux(*args, **k)
         monkeypatch.setattr(tmux, "pane_input", _REAL_PANE_INPUT, raising=False)
         monkeypatch.setattr(tmux, "_tmux", tmux_call)
 
@@ -443,6 +449,9 @@ def test_person_typing_mid_paste_stops_it_and_message_goes_in_once_later(db, ws,
                    else CLAUDE_IDLE.replace("❯ ", "❯ " + s["composer"]))
         elif args[0] == "list-clients" and s["typed"]:
             out = f"@0\t{int(s['typed'])}\n"
+        elif args[0] == "display-message" and isinstance(tmux.DIALECT, tmux.Psmux):
+            # psmux: capture asks the width to join wrapped rows; pane_input asks for keys typed in a view
+            out = "200\n" if args[-1] == "#{pane_width}" else f"{args[3]}\t{int(s['typed'] or 0) or ''}\n"
         elif args[0] == "load-buffer":
             s["buffer"] = input
             person_types("load-buffer")
@@ -818,13 +827,23 @@ def test_supervisor_resume_keeps_prompt(db, ws, monkeypatch, provider):
     assert "continue the task" in delivered
 
 
-def test_repo_read_dirs_become_read_only_allow_rules(ws):
+def claude_rule_path(path):
+    """A folder as Claude Code's permission docs spell an absolute rule path: ``//`` then the
+    path, and on Windows ``C:\\Users\\alice`` is ``/c/Users/alice`` (``//c/Users/alice``)."""
+    posix = Path(path).as_posix()
+    return "/" + (f"/{posix[0].lower()}{posix[2:]}" if pidctl.WINDOWS else posix)
+
+
+def test_repo_read_dirs_become_read_only_allow_rules(ws, tmp_path):
     """worker_extra_read_dirs reach Claude Code as Read allow rules, never --add-dir (which also writes)."""
     (Path(ws.repo_root) / ".brindle").mkdir(exist_ok=True)
-    (Path(ws.repo_root) / ".brindle" / "config.json").write_text('{"worker_extra_read_dirs": ["results", "/srv/data/"]}')
+    data = tmp_path / "data"        # absolute on every platform ("/srv/data" is not one on Windows)
+    (Path(ws.repo_root) / ".brindle" / "config.json").write_text(
+        json.dumps({"worker_extra_read_dirs": ["results", f"{data}{os.sep}"]}))
     argv = ClaudeCode().command(LaunchContext("abc", load_profile("developer", ws.repo_root), "do the thing"))
     allowed = argv[argv.index("--allowedTools") + 1].split(",")
-    assert f"Read(/{Path(ws.repo_root).resolve()}/results/**)" in allowed and "Read(//srv/data/**)" in allowed
+    assert f"Read({claude_rule_path(Path(ws.repo_root).resolve() / 'results')}/**)" in allowed
+    assert f"Read({claude_rule_path(data)}/**)" in allowed
     assert "--add-dir" not in argv
     # --add-dir is variadic: a flag must follow the last one, or Claude Code reads the prompt as a directory.
     from dataclasses import replace
@@ -835,12 +854,13 @@ def test_repo_read_dirs_become_read_only_allow_rules(ws):
     assert argv[last + 2].startswith("--"), argv[last:]
 
 
-def test_spawn_reports_a_missing_add_dir_once(db, ws, monkeypatch, capsys):
+def test_spawn_reports_a_missing_add_dir_once(db, ws, monkeypatch, capsys, tmp_path):
     """Claude Code ignores an --add-dir that does not exist, so launch says so,
     once, however many times the profile is loaded on the way."""
     config = Path(ws.repo_root) / ".brindle" / "config.json"
     config.parent.mkdir(exist_ok=True)
-    config.write_text('{"add_dirs": ["/no/such/cache"]}')
+    missing = tmp_path / "no" / "such" / "cache"    # absolute on every platform, so named as written
+    config.write_text(json.dumps({"add_dirs": [str(missing)]}))
     # Stopped at the window, so every profile load on the way (spawn's own and
     # _profile_for's) has happened.
     monkeypatch.setattr(agents, "_open_window", Mock(side_effect=RuntimeError("launch captured")))
@@ -848,7 +868,7 @@ def test_spawn_reports_a_missing_add_dir_once(db, ws, monkeypatch, capsys):
 
     with pytest.raises(RuntimeError, match="launch captured"):
         agents.spawn(db, ws, "developer", prompt="hi", mode="assign")
-    assert capsys.readouterr().err.count("/no/such/cache") == 1
+    assert capsys.readouterr().err.count(str(missing)) == 1
 
 
 @pytest.mark.parametrize("tool, reports, ends", [
@@ -964,9 +984,10 @@ def test_a_new_worker_waits_for_room_visibly_and_starts_when_load_falls(db, repo
         real_start = spawn.start   # the admission gate is off here, as in a plain MCP process
         monkeypatch.setattr(spawn, "start", lambda argv, **kw: wrapped.append(argv) or real_start(argv, **kw))
         monkeypatch.setattr(gates, "SLOT_POLL", 0)
-        ok, _ = gates.run_checked(db, wws, "touch ran.txt", {}, 60, cancel=cancel, full=True)
+        check = "type nul > ran.txt" if pidctl.WINDOWS else "touch ran.txt"    # a check runs in cmd.exe there
+        ok, _ = gates.run_checked(db, wws, check, {}, 60, cancel=cancel, full=True)
         assert ok and seen and not any(seen) and ran.exists()
-        assert wrapped == ["touch ran.txt"]
+        assert wrapped == [spawn.shell_line(check) if pidctl.WINDOWS else check]
         db.set_status(worker.id, "idle")                # reported, but its check run is still going
         with gates.marker("checks-running", wws.id):
             assert tasks.load_counts(db) == (0, 1)

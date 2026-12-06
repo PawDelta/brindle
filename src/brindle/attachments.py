@@ -7,6 +7,7 @@ import binascii
 import contextlib
 import fnmatch
 import os
+import posixpath
 import re
 import secrets
 import stat
@@ -78,7 +79,8 @@ def _system_path(path: Path) -> Path:
 def _path_key(path: str | Path) -> str:
     # Fail closed for case and Unicode aliases even on case-sensitive volumes.
     # This changes comparisons only; the source walk still refuses symlinks.
-    return unicodedata.normalize("NFD", str(path)).casefold()
+    # Slashes only: on Windows every prefix test below is written with "/".
+    return unicodedata.normalize("NFD", str(path)).replace(os.sep, "/").casefold()
 
 
 def _denied(path: Path, worktree: Path) -> bool:
@@ -90,7 +92,7 @@ def _denied(path: Path, worktree: Path) -> bool:
     # WSL drive mounts need not be /mnt: recognize the Users/<profile> suffix
     # at any mount root, including native/extended aliases from other clients.
     # Normalize only the comparison; the source still gets the no-symlink walk.
-    windows_key = _path_key(os.path.normpath(str(path).replace("\\", "/")))
+    windows_key = _path_key(posixpath.normpath(str(path).replace("\\", "/")))
     windows_key = "/".join(part.rstrip(" .") for part in windows_key.split("/"))
     if profiles := list(re.finditer(r"(?:^|/)users/[^/]+(?=/|$)", windows_key)):
         stores = [*permissions._CREDENTIAL_DIRS, *permissions._CREDENTIAL_FILES,
@@ -163,6 +165,8 @@ def _read_file(path: Path, name: str) -> bytes:
             "missing", f"{name} could not be found; it may have been moved or deleted.",
         ) from None
     except PermissionError:
+        if os.path.isdir(path):     # Windows refuses to open a folder, where elsewhere fstat tells it is one
+            raise ServiceError("directory", f"{name} is a folder; zip it before attaching it.") from None
         raise ServiceError(
             "unreadable", f"{name} cannot be read because the operating system denied access.",
         ) from None

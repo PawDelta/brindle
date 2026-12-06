@@ -8,7 +8,7 @@ import pytest
 from conftest import sh
 from platform_marks import no_macos_app
 
-from brindle import agents, build_caches, gates, providers, workspaces
+from brindle import agents, build_caches, gates, pidctl, providers, workspaces
 from brindle.config import RepoConfig
 from brindle.profiles import Profile, load_profile
 from brindle.providers import ClaudeCode, Codex, LaunchContext
@@ -19,6 +19,7 @@ def global_caches(tmp_path, monkeypatch):
     for key in ("UV_CACHE_DIR", "CARGO_TARGET_DIR"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "xdg"))
 
 
 @pytest.mark.parametrize("stored, profile_home, enforced, variable, flagged", [
@@ -87,7 +88,8 @@ def test_worker_and_check_env_share_build_caches(db, repo, tmp_path, monkeypatch
         monkeypatch.setattr(gates, "_run_queued", lambda db, ws, cmd, env, *a, **kw: (seen.append(env), (True, "ok"))[1])
         gates.check_summary(db, ws, cfg)
         [env] = seen
-    assert env["UV_CACHE_DIR"] == str(tmp_path / "xdg" / "uv")
+    # uv's global cache: <cache home>/uv, and on Windows %LOCALAPPDATA%\uv\cache.
+    assert env["UV_CACHE_DIR"] == str(tmp_path / "xdg" / "uv" / ("cache" if pidctl.WINDOWS else ""))
     if shared_target:
         assert env["CARGO_TARGET_DIR"] == str(build_caches.cargo_target_dir(repo))
         assert not env["CARGO_TARGET_DIR"].startswith(ws.path)
@@ -104,7 +106,9 @@ def test_no_browser_block_for_sandboxed_codex_worker_not_claude(db, repo):
     codex = Codex().command(ctx)
     assert "shell_environment_policy.set.BRINDLE_NO_BROWSER=\"1\"" in codex
     assert any(a.startswith("shell_environment_policy.set.PLAYWRIGHT_BROWSERS_PATH=") for a in codex)
-    assert any(a.startswith("shell_environment_policy.set.NODE_OPTIONS=") and str(preload) in a for a in codex)
+    # NODE_OPTIONS reads backslashes as escapes, so the path is written with them doubled; the TOML value is JSON.
+    spelled = json.dumps(str(preload).replace("\\", "\\\\"))[1:-1]
+    assert any(a.startswith("shell_environment_policy.set.NODE_OPTIONS=") and spelled in a for a in codex)
     assert providers.NO_BROWSER_NOTE in codex[-1]
     claude = ClaudeCode().command(ctx)
     assert not any("BRINDLE_NO_BROWSER" in a or "PLAYWRIGHT" in a for a in claude)

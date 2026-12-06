@@ -82,13 +82,14 @@ def ask_keys(req: Request) -> list[str]:
 def ask_key(req: Request) -> str:
     """What a saved action's pattern is matched against: a push's "source →
     destination @ remote" (the first, when a command pushes several), a
-    file's path relative to the worktree, the command, the URL or the tool name."""
+    file's path relative to the worktree, the command, the URL or the tool name.
+    A path has forward slashes on Windows too, as saved patterns (``src/**``) are written."""
     kind = grant_kind(req)
     if kind == "push":
         return permissions.push_calls(req.command or "")[0].key()
     if req.kind in permissions.PATH_KINDS:
         pattern = permissions.learnable_pattern(req)
-        return pattern[1] if pattern else (req.path or "")
+        return pathkeys.slashed(pattern[1] if pattern else (req.path or ""))
     if req.kind == "bash":
         return " ".join((req.command or "").split())
     if req.kind == "fetch":
@@ -669,6 +670,10 @@ def scope_matches(kind: str, pattern: str, key: str, loose: bool = False, req: R
             head = pattern[:-2].split()
             return key.split()[:len(head)] == head
         return pattern == key or fnmatch.fnmatchcase(key, pattern)
+    if kind in permissions.PATH_KINDS and pathkeys.windows():
+        # Each spelling of one file meets the pattern alike (paths.match_key): SRC\Auth\x.ts
+        # is src/auth/x.ts, so a saved deny of src/auth/** holds for it.
+        key, pattern = pathkeys.match_key(key), pathkeys.match_key(pattern, pattern=True)
     return key == pattern or fnmatch.fnmatchcase(key, pattern)
 
 

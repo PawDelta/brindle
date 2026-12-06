@@ -145,6 +145,8 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
         monkeypatch.delenv(name, raising=False)
 
     def read(args, **kwargs):
+        if args[1:3] == ["-c", "core.longpaths=true"]:      # what git.run adds on Windows (git.long_paths_config)
+            args = [args[0], *args[3:]]
         if args == ["git", "--version"]:
             if not git_usable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="unusable Git")
