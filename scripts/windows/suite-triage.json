@@ -2129,7 +2129,6 @@
   },
   {
    "order": 7,
-   "status": "done",
    "task": "Daemon stop, restart and upgrade with sessions running: a stop request the daemon answers by pausing, and a way for running MCP servers onto the new install",
    "buckets": [
     "mcp-never-reloads"
@@ -2140,13 +2139,13 @@
     "src/brindle/upgrade.py",
     "src/brindle/wake.py"
    ],
-   "open_by_reading": "mcp-never-reloads: no test shows it, and mcp_stdio._should_reload is unchanged",
    "test_files": [],
    "shares_files_with": [
     13
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47588315470: the part's tests pass, the MCP proxy's move to a new install among them"
   },
   {
    "order": 8,
