@@ -97,10 +97,6 @@
   // A colour written out: hex, a colour function, a named colour or one of the browser's. Not
   // currentColor or transparent, nor a width, a line style or a position.
   const COLOUR = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\\(|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "i");
-  // Each colour of a value: one written out (a function with its arguments), or a custom property read.
-  const COLOURS = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|var)\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "gi");
-  // An innermost rule: its selector, then its declarations.
-  const RULE = /([^{};]+)\{([^{}]*)\}/g;
   // Values that take a text or ground colour away, back to what is behind it or the browser's own.
   const CLEARED = /^(?:transparent|none|inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
   const TEXT_OR_GROUND = /^(?:color|background(?:-color)?)$/i;
@@ -109,16 +105,11 @@
   const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
   // A value that is only widths and line styles: no colour, nor a colour's parts (bare numbers).
   const GEOMETRY = /^(?:\s*(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
-  // The shorthand a colour-bearing property belongs to: border-color and border-top answer for border.
-  const FAMILY = /^(?:background|border|outline|text-decoration|column-rule)/i;
-  const bare = (value) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
+  const bare =(value) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
   // Whether a value names a colour, or reads a custom property that may hold one, whole or in parts
   // (rgb(var(--surface))). A picture's address and quoted text name none, nor does a custom
   // property that only ever holds widths (`geometry`).
   const namesColour = (value, geometry) => referenced(bare(value)).some((name) => !geometry.has(name)) || COLOUR.test(bare(value));
-  // The colours of a value, apart from its widths, line styles and positions.
-  const palette = (value) => (bare(value).match(COLOURS) || []).map((colour) => colour.replace(/\s+/g, "").toLowerCase()).join(" ");
-  const ruleKey = (selector, property) => `${selector.trim().replace(/\s+/g, " ")}|${((FAMILY.exec(property) || [property])[0]).toLowerCase()}`;
   // The custom properties that only ever hold widths and line styles.
   const geometryProperties = (css) => {
     const only = new Map();
@@ -126,42 +117,6 @@
       only.set(definition[1], (only.has(definition[1]) ? only.get(definition[1]) : true) && GEOMETRY.test(definition[2].replace(/!\s*important/i, "")));
     }
     return new Set(Array.from(only).filter(([, widths]) => widths).map(([name]) => name));
-  };
-  // A sheet's plain rules that stand under no at-rule and hold no nested rule, and the rest of it.
-  const byDepth = (css) => {
-    let top = "";
-    let nested = "";
-    let from = 0;
-    let depth = 0;
-    for (let at = 0; at < css.length; at++) {
-      if (css[at] === "{") depth++;
-      else if (css[at] === "}" && depth && !--depth) {
-        const block = css.slice(from, at + 1);
-        if (block.indexOf("{") === block.lastIndexOf("{") && !/^[\s;]*@/.test(block)) top += block;
-        else nested += block;
-        from = at + 1;
-      }
-    }
-    return { top, nested };
-  };
-  // What the page's unconditional rules give each selector's colour-bearing property (by its
-  // shorthand): the palette, or null where it is not settled. Rules of one selector that disagree
-  // settle nothing, nor does a rule under another condition (@media (min-width), @supports, a
-  // nested rule): it may not apply where the scheme condition does.
-  const settledColours = (css) => {
-    const settled = new Map();
-    const { top, nested } = byDepth(css);
-    for (const rule of top.matchAll(RULE)) {
-      for (const declared of rule[2].matchAll(COLOURED)) {
-        const key = ruleKey(rule[1], declared[1]);
-        const colours = palette(declared[2]);
-        settled.set(key, settled.has(key) && settled.get(key) !== colours ? null : colours);
-      }
-    }
-    for (const rule of nested.matchAll(RULE)) {
-      for (const declared of rule[2].matchAll(COLOURED)) settled.set(ruleKey(rule[1], declared[1]), null);
-    }
-    return settled;
   };
   // The custom properties a colour reads, directly or through another custom property.
   const colourProperties = (css) => {
@@ -179,39 +134,23 @@
   // Rules under a scheme condition may change the palette when a declaration there names a colour
   // (the browser's Canvas too) or reads a custom property, or clears the text or ground colour, or
   // a custom property a colour reads is given another value, whatever it is (a whole colour, its
-  // parts, transparent). A new border width does not, around currentColor or the colour the same
-  // selector already has unconditionally, or through a custom property that only holds widths; nor
-  // another picture, nor new spacing. When in doubt this says yes (an !important declaration can
-  // beat rules it is not compared with): the page then gets the app's color-scheme, as every page
-  // did before this check.
-  const repaints = (css, read, geometry, settled) => {
-    const changes = (property, written, selector) => {
-      const value = written.replace(/!\s*important/i, "").trim();
-      if (TEXT_OR_GROUND.test(property) && CLEARED.test(value)) return true;
-      if (!namesColour(value, geometry)) return false;
-      return selector === null || value !== written.trim() || settled.get(ruleKey(selector, property)) !== palette(value);
-    };
-    return Array.from(css.matchAll(RULE)).some((rule) => Array.from(rule[2].matchAll(COLOURED)).some((declared) => changes(declared[1], declared[2], rule[1])))
-      // A declaration outside a plain rule (nested CSS) has no selector to compare by.
-      || Array.from(css.replace(RULE, "").matchAll(COLOURED)).some((declared) => changes(declared[1], declared[2], null))
-      || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]) && !geometry.has(definition[1]));
-  };
-  // A sheet's text split by scheme: the rules inside each @media block that asks for one, and the rest.
-  const byScheme = (css) => {
-    const conditional = [];
-    let rest = "";
-    let from = 0;
-    for (const rule of css.matchAll(BLOCK)) {
-      if (rule.index < from) continue;
-      const start = rule.index + rule[0].length;
-      let end = start;
-      for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
-      conditional.push(css.slice(start, end));
-      rest += css.slice(from, rule.index);
-      from = end;
-    }
-    return { conditional, rest: rest + css.slice(from) };
-  };
+  // parts, transparent). A new border width around currentColor, or through a custom property that
+  // only holds widths, does not; nor another picture, nor new spacing.
+  // A colour named there counts even when it repeats the one the element already has: telling that
+  // apart takes the cascade, which the page's text does not give. Such a page gets the app's
+  // color-scheme, as every page did before this check.
+  const repaints = (css, read, geometry) =>
+    Array.from(css.matchAll(COLOURED)).some((declared) => {
+      const value = declared[2].replace(/!\s*important/i, "").trim();
+      return namesColour(value, geometry) || (TEXT_OR_GROUND.test(declared[1]) && CLEARED.test(value));
+    }) || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]) && !geometry.has(definition[1]));
+  // The rules inside each @media block that asks for a scheme.
+  const blocks = (css) => Array.from(css.matchAll(BLOCK), (rule) => {
+    const start = rule.index + rule[0].length;
+    let end = start;
+    for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    return css.slice(start, end);
+  });
   const oneScheme = () => {
     // A sheet's text stays as the page wrote it; a media attribute this script rewrote is read from its copy.
     const sheets = Array.from(document.querySelectorAll("style"), (style) => ({
@@ -223,15 +162,10 @@
       ...Array.from(document.querySelectorAll("[style]"), (element) => element.getAttribute("style") || ""),
       ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
     ].join(";");
-    const asksScheme = (sheet) => /prefers-color-scheme/i.test(sheet.media);
-    // A sheet under another media condition reads as an @media block of that condition.
-    const split = byScheme(sheets.filter((sheet) => !asksScheme(sheet))
-      .map((sheet) => (sheet.media.trim() ? `@media ${sheet.media}{${sheet.css}}` : sheet.css)).join(";"));
-    const conditional = [...split.conditional, ...sheets.filter(asksScheme).map((sheet) => sheet.css)];
+    const conditional = [...blocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
     const read = colourProperties(css);
     const geometry = geometryProperties(css);
-    const settled = settledColours(split.rest);
-    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, geometry, settled))) return false;
+    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, geometry))) return false;
     return paints(css);
   };
   // While this script's color-scheme stands on the root: what it set, and the page's own inline
