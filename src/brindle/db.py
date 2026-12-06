@@ -3805,12 +3805,13 @@ class DB:
                                  now if line is not None else None))
                 message_id = int(cur.lastrowid)
                 ids.append(f"message {message_id}")
-                # A report: whichever row its supervisor claims credits the worker.
-                self._record_worker(c, message_id, sender, now)
+                # A report: whichever row its supervisor claims credits the worker, timed to
+                # when the report was received, not to this (perhaps much later) delivery.
+                self._record_worker(c, message_id, sender, row["created_at"])
                 if line is not None:
                     cur = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,?,?,?)",
                                     (to, sender, mask(line(message_id)), now))
-                    self._record_worker(c, int(cur.lastrowid), sender, now)
+                    self._record_worker(c, int(cur.lastrowid), sender, row["created_at"])
             if agent_fields:
                 cols = ", ".join(f"{k}=?" for k in agent_fields)
                 c.execute(f"UPDATE agents SET {cols} WHERE id=?", (*agent_fields.values(), row["agent_id"]))
@@ -3857,6 +3858,15 @@ class DB:
                       " WHERE id=? AND state='delivered' AND delivery=?",
                       (mask(reason), time.time(), row["id"], f"review {report}"))
             return c.execute("SELECT * FROM report_outbox WHERE id=?", (row["id"],)).fetchone()
+
+    def report_received_at(self, agent_id: str, reviewing_since: float | None) -> float | None:
+        """When the report whose review claim is ``reviewing_since`` was received (its receipt's
+        created_at), or None if no receipt holds that claim."""
+        if reviewing_since is None:
+            return None
+        row = self.conn.execute("SELECT created_at FROM report_outbox WHERE agent_id=? AND delivery=?"
+                                " ORDER BY id DESC LIMIT 1", (agent_id, f"review {reviewing_since}")).fetchone()
+        return row["created_at"] if row else None
 
     def outbox_stuck(self, before: float) -> list:
         """Reports received or accepted but not delivered since before ``before``."""

@@ -179,6 +179,42 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
          (None, "How is it going?")]]
 
 
+def test_report_credit_times_the_worker_to_its_report_not_its_delivery(db, root, monkeypatch):
+    """A worker's credit runs from its start to brindle receiving its report: a report delivered
+    late (outbox recovery), or merged long after its review began, isn't credited the wait."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(time, "time", lambda: clock["now"])
+    monkeypatch.setattr(agents, "is_alive", lambda *a: False)    # the lead's inbox holds what it's told
+    ws = Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root, None, "wsw", 1)
+    db.add_workspace(ws)
+    db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "done", "@1", None, 1000.0))
+    boss = db.get_agent("boss")
+
+    def receive(at: float, text: str) -> int:
+        clock["now"] = at
+        row = db.outbox_receive("w1", text, text)
+        db.outbox_accept(row["id"], "w1", text)
+        return row["id"]
+
+    # Received at 85s; delivered to the lead only at 300s.
+    first = receive(1085.0, "Farewell added.")
+    clock["now"] = 1300.0
+    assert db.outbox_deliver(first, message=agents._report_message(db, boss, "Farewell added.", "w1"))
+    # Received at 400s; its review claimed at 500s; merged at 700s.
+    second = receive(1400.0, "Fixed the double farewell.")
+    clock["now"] = 1500.0
+    assert db.outbox_deliver(second, agent_fields={"pipeline": "reviewing", "reviewing_since": 1500.0})
+    clock["now"] = 1700.0
+    monkeypatch.setattr(pipeline, "_try_merge", lambda *a: "Merged feat/farewell into main.")
+    monkeypatch.setattr(pipeline, "_still_in_use", lambda db, ws: "its worker is still open")
+    pipeline._finish_locked(db, db.get_agent("w1"), ws, None)
+
+    credits = []
+    while (got := supervisor.take_turn_input(db, "boss")) is not None:
+        credits.append(got.source.worker and got.source.worker["seconds"])
+    assert credits == [85, 400]
+
+
 def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, root, monkeypatch):
     """A message brindle sends a native lead for the person with fold_visuals=False (a visual's
     answer or dismissal, visuals.answer/dismiss) closes none of their open decisions when the

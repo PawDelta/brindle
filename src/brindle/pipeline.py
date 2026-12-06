@@ -1843,8 +1843,11 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
         if keep is not None:
             db.set_status(keep.id, "done")
         in_use = _still_in_use(db, ws)
-        # These carry the worker's report (on_report held it back): made when its branch went to review.
-        reported_at = worker.reviewing_since or time.time()
+        # These carry the worker's report (on_report held it back): timed to when brindle received
+        # it, its receipt, not the later review claim (reviewing_since) or this merge.
+        reported_at = db.report_received_at(worker.id, worker.reviewing_since) or worker.reviewing_since
+        if reported_at is None:
+            reported_at = time.time()
         if in_use:
             _tell(db, parent_id,
                   agents.condense(
