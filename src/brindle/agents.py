@@ -1101,7 +1101,7 @@ def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
             return load_profile(name, ws.repo_root if ws else None)
     # The recorded profile alone (no composed role): a role-less launch and
     # the credential names its api_key_env adds.
-    key =ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
+    key = ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
     return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
 
 
