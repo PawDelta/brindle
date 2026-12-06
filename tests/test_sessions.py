@@ -1638,3 +1638,108 @@ def test_sessions_cmd_lists_a_session_with_workers(db, root, repo, monkeypatch):
     res = CliRunner().invoke(app, ["sessions"])
     assert res.exit_code == 0, res.output
     assert "MB in worktrees" in res.output
+
+
+# --- TEMPORARY Windows diagnostic (diag branch only, never merged) ---------------------------
+_DIAG = os.environ.get("BRINDLE_TRIAGE_EVENTS")
+_DIAG_PATH = os.path.join(os.path.dirname(_DIAG), "diag-sessions.log") if _DIAG else None
+_DIAG_REAL_RUN = subprocess.run
+
+
+def _diag_write(line):
+    if _DIAG_PATH is not None:
+        with open(_DIAG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def _diag_procs():
+    """pid -> (ppid, name, cmdline) of psmux, python, conhost and OpenConsole processes."""
+    if sys.platform != "win32":
+        return {}
+    cmd = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(psmux|python|conhost|OpenConsole|pwsh|cmd)' }"
+           " | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|$($_.CommandLine)\" }")
+    out = _DIAG_REAL_RUN(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace").stdout
+    found = {}
+    for line in out.splitlines():
+        parts = line.split("|", 3)
+        if len(parts) == 4 and parts[0].isdigit():
+            found[int(parts[0])] = (int(parts[1] or 0), parts[2], parts[3])
+    return found
+
+
+def _diag_counts(ps):
+    psmux = [p for p, (_, n, _c) in ps.items() if n.lower().startswith("psmux")]
+    wrappers = [p for p, (_, _n, c) in ps.items() if "-m brindle.tmux" in c]
+    stand = [p for p, (_, _n, c) in ps.items() if "sys.stdin.read()" in c]
+    return f"psmux={len(psmux)} wrappers={len(wrappers)} standins={len(stand)}"
+
+
+def _diag_dump(ps, mine=None):
+    for pid, (ppid, n, c) in sorted(ps.items()):
+        if n.lower().startswith("psmux") or "brindle.tmux" in c or "sys.stdin.read()" in c:
+            if mine is None or mine in c or pid in mine_tree(ps, mine):
+                _diag_write(f"    {pid} <- {ppid} {n} {c[:220]}")
+
+
+def mine_tree(ps, name):
+    roots = {p for p, (_, _n, c) in ps.items() if name in c}
+    tree, grew = set(roots), True
+    while grew:
+        grew = False
+        for p, (pp, _n, _c) in ps.items():
+            if pp in tree and p not in tree:
+                tree.add(p)
+                grew = True
+    return tree
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _diag_module():
+    ps = _diag_procs()
+    _diag_write(f"##### module start {_diag_counts(ps)}")
+    _diag_dump(ps)
+    yield
+    ps = _diag_procs()
+    _diag_write(f"##### module end (before last test's conftest teardown?) {_diag_counts(ps)}")
+    _diag_dump(ps)
+
+
+@pytest.fixture(autouse=True)
+def _diag_test(request, test_tmux_server):
+    name = os.environ.get("BRINDLE_TMUX_SOCKET", "")
+    ps = _diag_procs()
+    _diag_write(f"=== {request.node.nodeid} server={name} START {_diag_counts(ps)}")
+    yield
+    before = set(ps)
+    ps = _diag_procs()
+    _diag_write(f"--- {request.node.nodeid} END(before reap) {_diag_counts(ps)} tree_of_mine={len(mine_tree(ps, name))}")
+    _diag_write("    new since start:")
+    _diag_dump({p: v for p, v in ps.items() if p not in before})
+    if sys.platform != "win32" or not name:
+        return
+    try:
+        ls = tmux._on(name, "list-sessions", "-F", "#{session_name}")
+        panes = tmux._on(name, "list-panes", "-a", "-F", "#{session_name} #{pane_id} #{pane_pid} #{pane_dead}")
+        _diag_write(f"    list-sessions rc={ls.returncode} {ls.stdout.split()} err={ls.stderr.strip()[:120]}")
+        _diag_write(f"    list-panes rc={panes.returncode} {panes.stdout.strip().splitlines()}")
+    except Exception as e:      # noqa: BLE001
+        _diag_write(f"    listing raised {e!r}")
+    try:
+        files = [str(p) for s, _, p in tmux.DIALECT.server_files() if s == name]
+        _diag_write(f"    files {files}")
+    except Exception as e:      # noqa: BLE001
+        _diag_write(f"    files raised {e!r}")
+    try:
+        tmux.reap_server(name)
+    except Exception as e:      # noqa: BLE001
+        _diag_write(f"    reap raised {e!r}")
+    ps = _diag_procs()
+    _diag_write(f"    AFTER reap_server {_diag_counts(ps)} tree_of_mine={len(mine_tree(ps, name))}")
+    _diag_write("    still new since start:")
+    _diag_dump({p: v for p, v in ps.items() if p not in before})
+    try:
+        files = [str(p) for s, _, p in tmux.DIALECT.server_files() if s == name]
+        _diag_write(f"    files after {files}")
+    except Exception as e:      # noqa: BLE001
+        _diag_write(f"    files raised {e!r}")
