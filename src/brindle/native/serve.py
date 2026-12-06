@@ -14,10 +14,11 @@ server's port, or a machine without ``ollama`` on PATH is left alone: those
 are someone else's to run. ``"local_models": false`` in the repo config turns
 all of this off.
 
-A server brindle started is brindle's to stop: its pid is recorded, and once no
-running brindle session uses it (the last chat closed or paused), it is stopped
-along with the model it holds in memory. A server that was already running
-when brindle looked (the Ollama app, or one you started) is never stopped.
+A server brindle started is brindle's to stop: its pid and birth (when it
+began) are recorded, and once no running brindle session uses it (the last chat
+closed or paused), it is stopped along with the model it holds in memory. A
+server that was already running when brindle looked (the Ollama app, or one you
+started) is never stopped, nor is a process that has since taken the pid.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from brindle.native.client import Endpoint
 from brindle.profiles import list_profiles
 
 LOG_NAME = "ollama.log"
-PIDS_NAME = "ollama-pids.json"  # host -> pid of each `ollama serve` brindle started
+PIDS_NAME = "ollama-pids.json"  # host -> pid and birth of each `ollama serve` brindle started
 KEEP_ALIVE = "0"            # release warmed models immediately
 CONTEXT_HEADROOM = 8192     # what doctor adds over context_tokens for the reply
 START_TIMEOUT = 20.0        # seconds to wait for a fresh server to answer
@@ -69,28 +70,48 @@ def pids_path() -> Path:
     return brindle_home() / PIDS_NAME
 
 
-def started_servers() -> dict[str, int]:
-    """The ``ollama serve`` processes brindle started, by host."""
+def _records() -> dict[str, tuple[int, str | None]]:
+    """Host -> (pid, birth). A record without a birth (an older brindle's, a
+    bare pid) can't say which process it meant, so nothing is stopped by it."""
     try:
         data = json.loads(pids_path().read_text())
     except (OSError, ValueError):
         return {}
-    return {h: p for h, p in data.items() if isinstance(p, int)} if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, tuple[int, str | None]] = {}
+    for host, entry in data.items():
+        pid, birth = (entry.get("pid"), entry.get("birth")) if isinstance(entry, dict) else (entry, None)
+        if isinstance(pid, int):
+            out[host] = (pid, birth if isinstance(birth, str) else None)
+    return out
 
 
-def _save_started(started: dict[str, int]) -> None:
+def started_servers() -> dict[str, int]:
+    """The ``ollama serve`` processes brindle started, by host."""
+    return {host: pid for host, (pid, _) in _records().items()}
+
+
+def _save_started(records: dict[str, tuple[int, str | None]]) -> None:
     path = pids_path()
-    if not started:
+    if not records:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(started))
+    path.write_text(json.dumps({h: {"pid": p, "birth": b} for h, (p, b) in records.items()}))
 
 
 def record_started(host: str, pid: int) -> None:
-    started = started_servers()
-    started[host] = pid
-    _save_started(started)
+    """Record the server just started, while ``pid`` is still surely it."""
+    from brindle import procs
+
+    try:
+        birth = procs.birth_of(pid, steady=True)
+    except (OSError, subprocess.SubprocessError, spawn.Busy):
+        birth = None     # it runs on, and brindle will never stop it
+    records = _records()
+    records[host] = (pid, birth)
+    _save_started(records)
 
 
 def is_local(base_url: str) -> bool:
@@ -235,31 +256,50 @@ PS_SECONDS = 5
 
 
 def _is_ollama_serve(pid: int) -> bool:
-    """Whether ``pid`` is still an ``ollama serve`` (not a reused pid)."""
-    try:
+    """Whether ``pid`` runs an ``ollama serve``. Raises when that can't be
+    told (OSError, SubprocessError, procs.Unlisted)."""
+    from brindle import procs
+
+    if pidctl.WINDOWS:
+        found = procs.table().get(pid)
+        out = procs.command_line(found) if found else ""
+    else:
         out = spawn.read(["ps", "-ww", "-o", "command=", "-p", str(pid)], timeout=PS_SECONDS).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
     return "ollama" in out and "serve" in out
 
 
-def _stop_group(pid: int, grace: float) -> None:
-    """SIGTERM the server's process group (it leads one: started with
-    ``start_new_session``, and its model runners share it), then SIGKILL
-    whatever is left after ``grace`` seconds."""
+def _stop_group(pid: int, birth: str, grace: float) -> bool:
+    """End the server born at ``birth`` and its model runners; False, with
+    nothing ended, when ``pid`` is no longer that process.
+
+    On POSIX, SIGTERM to its process group (it leads one: started with
+    ``start_new_session``, and its runners share it), then SIGKILL to whatever
+    is left after ``grace`` seconds. Windows has no group and no request: the
+    server and its descendants end at once, each identified by its birth."""
     from brindle import procs
 
+    if pidctl.WINDOWS:
+        listed = procs.table()
+        if pid not in listed or listed[pid].birth != birth:
+            return False
+        return procs.end(procs.descendants([pid], listed), listed) > 0
+    if procs.birth_of(pid, steady=True) != birth:
+        return False
     try:
         pidctl.terminate_tree(pid)
     except (ProcessLookupError, PermissionError):
-        return
+        return False
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline and procs.alive(pid):
         time.sleep(0.1)
-    try:
-        pidctl.kill_tree(pid)
-    except (ProcessLookupError, PermissionError):
-        pass
+    # With the server gone its group still holds the runners, and the pid isn't
+    # given out while it does; another birth at the pid means the group emptied.
+    if procs.birth_of(pid, steady=True) in (birth, None):
+        try:
+            pidctl.kill_tree(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return True
 
 
 def hosts_in_use(db) -> set[str]:
@@ -290,21 +330,30 @@ def hosts_in_use(db) -> set[str]:
 def stop_unused(db, grace: float = 5.0) -> list[str]:
     """Stop each ``ollama serve`` brindle started that no running session uses,
     freeing the model it holds. Returns one line per server stopped."""
-    started = started_servers()
-    if not started:
+    from brindle import procs
+
+    records = _records()
+    if not records:
         return []
     in_use = hosts_in_use(db)
+    unknown = (OSError, subprocess.SubprocessError, procs.Unlisted)
     lines = []
-    for host, pid in list(started.items()):
+    for host, (pid, birth) in list(records.items()):
         if host in in_use:
             continue
-        is_ollama = _is_ollama_serve(pid)
+        try:
+            ours = birth is not None and procs.birth_of(pid, steady=True) == birth and _is_ollama_serve(pid)
+        except unknown:
+            continue     # can't be told: keep the record for the next sweep
         # Refused (spawn.Busy) past the request's deadline with nothing stopped
         # or forgotten; else the stop and the record run to their end.
         spawn.begin_write()
-        del started[host]
-        if is_ollama:
-            _stop_group(pid, grace)
-            lines.append(f"stopped ollama serve at {host} (pid {pid}): no brindle session uses it")
-    _save_started(started)
+        if ours:
+            try:
+                if _stop_group(pid, birth, grace):
+                    lines.append(f"stopped ollama serve at {host} (pid {pid}): no brindle session uses it")
+            except unknown:
+                continue
+        del records[host]
+    _save_started(records)
     return lines

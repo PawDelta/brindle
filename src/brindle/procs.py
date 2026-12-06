@@ -761,9 +761,13 @@ def _handed_path() -> Path:
     return brindle_home() / HANDED
 
 
-def birth_of(pid: int) -> str | None:
+def birth_of(pid: int, steady: bool = False) -> str | None:
     """The birth of the process ``pid`` is now (as lineage gives it), read
-    for it alone; None when no process has that pid."""
+    for it alone; None when no process has that pid.
+
+    ``steady``: the same string whoever reads it, for a birth one process
+    records and another compares. It matters on macOS, where ps writes the date
+    in the caller's locale and timezone; such a birth isn't lineage's."""
     if pidctl.WINDOWS:
         try:
             return _windows_birth(pidctl.windows_began(pid))
@@ -779,7 +783,8 @@ def birth_of(pid: int) -> str | None:
         except (OSError, IndexError):
             return None
         return f"{boot}:{after[19]}" if len(after) > 19 else None
-    started = spawn.read(["ps", "-o", "lstart=", "-p", str(int(pid))], timeout=PS_LIMIT).stdout.split()
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"} if steady else None
+    started = spawn.read(["ps", "-o", "lstart=", "-p", str(int(pid))], env=env, timeout=PS_LIMIT).stdout.split()
     return " ".join(started) if len(started) == 5 else None
 
 

@@ -995,12 +995,15 @@ def test_a_count_under_a_repo_that_doesnt_answer_is_lost_not_waited_for(usage, t
         return real_root(path)
 
     monkeypatch.setattr(usage_events, "main_root", main_root)
+    read_limit = active_ping.REPO_READ_LIMIT
     monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", 0.05)
     try:
         counting = threading.Thread(target=usage_events.count, args=("worker_started", hung))
         counting.start()
         counting.join(WAIT / 2)
         assert not counting.is_alive()
+        # The short limit is for the stalled repo only: under it a healthy repo read on a busy machine is lost too.
+        monkeypatch.setattr(active_ping, "REPO_READ_LIMIT", read_limit)
         usage_events.count("worker_started", other)
     finally:
         unblock.set()
