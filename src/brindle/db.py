@@ -6425,7 +6425,7 @@ class DB:
             inserted = c.execute(
                 "INSERT INTO routing_decisions (repo_root, ts, task_id, agent_id, weight, "
                 "baseline_profile, profile, learned, prior, demoted_from) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (repo_root, time.time() if ts is None else ts, task_id, agent_id, weight,
+                (paths.native(repo_root), time.time() if ts is None else ts, task_id, agent_id, weight,
                  baseline_profile, profile, int(learned), int(learned and prior), demoted_from),
             )
             if agent is not None:
@@ -6463,7 +6463,8 @@ class DB:
         return _load(RoutingDecision, row) if row else None
 
     def list_routing_decisions(self, repo_root: str | None = None) -> list[RoutingDecision]:
-        where, args = ("WHERE repo_root=?", (repo_root,)) if repo_root else ("", ())
+        where, args = ((f"WHERE {_same_path('rd.repo_root')}", (_path_arg(repo_root),))
+                       if repo_root else ("", ()))
         rows = self.conn.execute("SELECT rd.*, r.agent FROM routing_decisions rd "
                                  "LEFT JOIN routing_decision_agents r ON r.decision_id=rd.id "
                                  f"{where} ORDER BY rd.id", args)
@@ -6477,8 +6478,8 @@ class DB:
             "SELECT rd.*, r.agent, t.task_text AS _text, t.files AS _files, t.weight AS _tweight "
             "FROM routing_decisions rd LEFT JOIN tasks t ON t.id = rd.task_id "
             "LEFT JOIN routing_decision_agents r ON r.decision_id=rd.id "
-            "WHERE rd.repo_root=? AND rd.seeded_at IS NULL "
-            "AND rd.outcome IN ('merged', 'removed_unmerged') ORDER BY rd.id", (repo_root,))
+            f"WHERE {_same_path('rd.repo_root')} AND rd.seeded_at IS NULL "
+            "AND rd.outcome IN ('merged', 'removed_unmerged') ORDER BY rd.id", (_path_arg(repo_root),))
         out = []
         for r in rows:
             d = _load(RoutingDecision, r)
