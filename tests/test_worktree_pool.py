@@ -493,15 +493,21 @@ def test_sweep_recovers_claim_after_rebind_before_workspace_registration(db, rep
     assert not git.branch_exists(str(repo), target_branch)
 
 
-def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db, repo, monkeypatch):
+@pytest.mark.parametrize("spelled", [
+    lambda path: path.replace("/", "\\").upper(),
+    pytest.param(lambda path: "J:\\junction\\stranger", marks=pytest.mark.variant(
+        "a spelling paths.key can't match (a junction): the checkout's own HEAD must say whose it is")),
+])
+def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db, repo, monkeypatch, spelled):
     """On Windows the folder listing and git spell one folder two ways
-    (slashes, case): the 'not a pool worktree' guard must still see it."""
+    (slashes, case, or a junction's other path): the 'not a pool worktree'
+    guard must still see it."""
     stranger = pool.pool_dir(str(repo)) / "stranger"
     stranger.parent.mkdir(parents=True, exist_ok=True)
     sh(f"git worktree add -q -b mine {stranger}", repo)
     listed = git.list_worktrees
     monkeypatch.setattr(git, "list_worktrees", lambda root: [
-        {**wt, "worktree": wt["worktree"].replace("/", "\\").upper()} for wt in listed(root)])
+        {**wt, "worktree": spelled(wt["worktree"])} for wt in listed(root)])
     monkeypatch.setattr(disk, "live_in", lambda *a: False)
     monkeypatch.setattr(sys, "platform", "win32")
     pool.sweep(db, str(repo))

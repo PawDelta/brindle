@@ -3103,11 +3103,12 @@ class DB:
     # -- workspaces --------------------------------------------------------
 
     def _insert_workspace(self, c: sqlite3.Connection, ws: Workspace) -> None:
+        # Folders are kept in one spelling (paths.native), however the caller spelled them.
         c.execute(
             "INSERT INTO workspaces (id, repo_root, name, kind, branch, base_branch, path, port_base,"
             " tmux_session, created_at, session_root) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (ws.id, ws.repo_root, ws.name, ws.kind, ws.branch, ws.base_branch,
-             ws.path, ws.port_base, ws.tmux_session, ws.created_at, ws.session_root),
+            (ws.id, paths.native(ws.repo_root), ws.name, ws.kind, ws.branch, ws.base_branch,
+             paths.native(ws.path), ws.port_base, ws.tmux_session, ws.created_at, ws.session_root),
         )
 
     def add_workspace(self, ws: Workspace) -> None:
@@ -3124,7 +3125,8 @@ class DB:
                 "WHERE claim_token=?",
                 (claim_token,),
             ).fetchone()
-            if (claim is None or claim["path"] != ws.path or claim["repo_root"] != ws.repo_root
+            if (claim is None or not paths.same(claim["path"], ws.path)
+                    or not paths.same(claim["repo_root"], ws.repo_root)
                     or claim["base_branch"] != ws.base_branch):
                 raise ValueError("pool claim does not match the workspace being registered")
             self._insert_workspace(c, ws)
@@ -3154,7 +3156,7 @@ class DB:
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
             rows = self.conn.execute(
-                "SELECT * FROM workspaces WHERE repo_root=? ORDER BY created_at", (repo_root,)
+                "SELECT * FROM workspaces WHERE repo_root=? ORDER BY created_at", (paths.native(repo_root),)
             )
         else:
             rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at")
@@ -3177,7 +3179,7 @@ class DB:
         """The workspace at ``path``, however it is spelled: on Windows a row
         written with the other slashes or drive-letter case still matches
         (``paths.key``)."""
-        row = self.conn.execute("SELECT * FROM workspaces WHERE path=?", (path,)).fetchone()
+        row = self.conn.execute("SELECT * FROM workspaces WHERE path=?", (paths.native(path),)).fetchone()
         if row:
             return _load(Workspace, row)
         if not paths.windows():
@@ -3193,7 +3195,7 @@ class DB:
         ``branch`` (either matches), other than ``exclude_id``."""
         rows = self.conn.execute(
             "SELECT * FROM workspaces WHERE repo_root=? AND kind='worktree' ORDER BY created_at",
-            (repo_root,),
+            (paths.native(repo_root),),
         )
         found = [_load(Workspace, r) for r in rows]
         return [w for w in found if w.id != exclude_id
@@ -3262,18 +3264,18 @@ class DB:
             c.execute(
                 "INSERT INTO pool_entries (path, repo_root, base_branch, base_sha, branch, "
                 "fingerprint, port_base, ready, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (e.path, e.repo_root, e.base_branch, e.base_sha, e.branch,
+                (paths.native(e.path), paths.native(e.repo_root), e.base_branch, e.base_sha, e.branch,
                  e.fingerprint, e.port_base, e.ready, e.created_at),
             )
 
     def mark_pool_ready(self, path: str) -> None:
         with self.tx() as c:
-            c.execute("UPDATE pool_entries SET ready=1 WHERE path=?", (path,))
+            c.execute("UPDATE pool_entries SET ready=1 WHERE path=?", (paths.native(path),))
 
     def pool_entries(
         self, repo_root: str, base_branch: str | None = None, ready_only: bool = True
     ) -> list[PoolEntry]:
-        clauses, params = ["repo_root=?"], [repo_root]
+        clauses, params = ["repo_root=?"], [paths.native(repo_root)]
         if base_branch:
             clauses.append("base_branch=?")
             params.append(base_branch)
@@ -3288,7 +3290,7 @@ class DB:
     def count_pool_entries(self, repo_root: str, base_branch: str) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1",
-            (repo_root, base_branch),
+            (paths.native(repo_root), base_branch),
         ).fetchone()
         return int(row[0])
 
@@ -3299,7 +3301,7 @@ class DB:
             row = c.execute(
                 "SELECT * FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1 "
                 "ORDER BY created_at LIMIT 1",
-                (repo_root, base_branch),
+                (paths.native(repo_root), base_branch),
             ).fetchone()
             if not row:
                 return None
@@ -3322,7 +3324,7 @@ class DB:
         with self.tx() as c:
             row = c.execute(
                 "SELECT * FROM pool_entries WHERE repo_root=? AND path=?",
-                (repo_root, path),
+                (paths.native(repo_root), paths.native(path)),
             ).fetchone()
             if row is None:
                 return None
@@ -3392,7 +3394,7 @@ class DB:
         row = self.conn.execute(
             "SELECT * FROM pool_claims WHERE repo_root=? AND path=? "
             "AND state IN ('cleanup_pending', 'remove_pending')",
-            (repo_root, path),
+            (paths.native(repo_root), paths.native(path)),
         ).fetchone()
         return _load(PoolClaim, row) if row else None
 
@@ -3411,7 +3413,7 @@ class DB:
         if repo_root:
             rows = self.conn.execute(
                 "SELECT * FROM pool_claims WHERE repo_root=? ORDER BY claimed_at",
-                (repo_root,),
+                (paths.native(repo_root),),
             ).fetchall()
         else:
             rows = self.conn.execute(
@@ -3446,7 +3448,7 @@ class DB:
         may have already removed the row, in which case the worktree now
         belongs to a workspace and must not be discarded."""
         with self.tx() as c:
-            cur = c.execute("DELETE FROM pool_entries WHERE path=?", (path,))
+            cur = c.execute("DELETE FROM pool_entries WHERE path=?", (paths.native(path),))
             return cur.rowcount
 
     def record_pool_failure(self, repo_root: str, base_branch: str) -> None:

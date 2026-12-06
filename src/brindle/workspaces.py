@@ -221,7 +221,7 @@ def _db_slug(db: DB, repo_root: str) -> str:
         if Path(row["path"]).parent.parent.parent == legacy:
             owners.setdefault(Path(row["path"]).parent.parent.name, row["repo_root"])
     slug, n = base, 2
-    while owners.get(slug, repo_root) != repo_root:
+    while not paths.same(owners.get(slug, repo_root), repo_root):
         slug, n = f"{base}-{n}", n + 1
     return slug
 
