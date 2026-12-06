@@ -12,6 +12,8 @@ import json
 import os
 import stat
 import sys
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +21,7 @@ from brindle import ci_federation, jobs_progress, private_file, providers, spawn
 from brindle.db import DB
 
 ICACLS_LIMIT = 30.0
+THREAD_LIMIT = 10.0     # seconds a thread below is given to reach its next step
 
 
 def _loosen(folder):
@@ -82,3 +85,43 @@ def test_a_secret_file_is_private_whatever_its_folder_allows(make, brindle_home)
     finally:
         os.umask(old)
     _assert_private(path)
+
+
+def _umask() -> int:
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows makes a folder private by its ACL, never the umask")
+def test_folders_made_on_two_threads_at_once_leave_the_process_umask_as_it_was(tmp_path, monkeypatch):
+    """make_dir set the process's umask to 0o077 and put back what it found. With two
+    threads in it at once the second found the first's 0o077 and put that back last, so
+    from then on every file the process made was 0600, for good. (A test that faked Windows
+    took the Windows-only write path because of this and failed in a whole-suite run.)"""
+    first, second = tmp_path / "a" / "first", tmp_path / "b" / "second"
+    entered = {first: threading.Event(), second: threading.Event()}
+    go = {first: threading.Event(), second: threading.Event()}
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self in go:      # held inside make_dir until the test lets it go on
+            entered[self].set()
+            assert go[self].wait(THREAD_LIMIT)
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    before = os.umask(0o022)
+    try:
+        threads = {path: threading.Thread(target=private_file.make_dir, args=(path,)) for path in (first, second)}
+        for path in (first, second):        # the second enters while the first is still inside
+            threads[path].start()
+            assert entered[path].wait(THREAD_LIMIT)
+        for path in (first, second):        # and leaves after it
+            go[path].set()
+            threads[path].join()
+        assert _umask() == 0o022
+    finally:
+        os.umask(before)
+    for made in (first, first.parent, second, second.parent):
+        assert stat.S_IMODE(made.stat().st_mode) == 0o700

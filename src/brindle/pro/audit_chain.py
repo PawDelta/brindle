@@ -144,11 +144,7 @@ def audit_dir(home: Path | None = None) -> Path:
         except private_file.NotPrivate as e:
             raise AuditError(f"refusing to use {d}: {e}") from None
         return d
-    old = os.umask(0o077)
-    try:
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    finally:
-        os.umask(old)
+    private_file.make_dir(d)
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode):
         raise AuditError(f"{d} is not a directory")
@@ -181,11 +177,7 @@ def _open_private(path: Path, flags: int) -> int:
     its ACL), never a link. One that isn't private, and can't be made so, is refused."""
     if pidctl.WINDOWS:
         return _open_private_windows(path, flags)
-    old = os.umask(0o077)
-    try:
-        fd = private_file.open_no_link(path, flags, 0o600)
-    finally:
-        os.umask(old)
+    fd = private_file.open_no_link(path, flags, 0o600)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
