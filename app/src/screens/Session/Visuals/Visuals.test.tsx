@@ -14,7 +14,7 @@ import dockChoicesHtml from "../../../test/fixtures/choices-test.html?raw";
 import publishedChoicesHtml from "../../../test/fixtures/v_bfc81230923b.html?raw";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
 import { atPhase, versionReply } from "../../../test/planSteps";
-import { VisualFrame, inertSource, inlineStyles, type VisualFrameProps, type VisualSource } from "./frame";
+import { VisualFrame, inertSource, inlineStyles, paintsOneScheme, type VisualFrameProps, type VisualSource } from "./frame";
 import { PARKED, closeParkedVisuals, themeMessage } from "./NativeFrame";
 // The page's side of the app theme, the very file the prelude embeds (visual_scheme.rs).
 import pageScript from "../../../../src-tauri/src/visual_theme.js?raw";
@@ -1952,6 +1952,83 @@ describe("visual theme", () => {
     expect(canvas(doc, "dark", 0)).toBe("#f4f6f6");
     expect(darkQuery.matches).toBe(false);
     resize(900);
+    delete document.documentElement.dataset.theme;
+    frame.remove();
+  });
+
+  // White cards with text in the browser's default: under the dark defaults it is white on white, so a
+  // page with no second palette keeps its own color-scheme. The app is dark and the system light.
+  it.each([
+    { page: "white cards and nothing else", css: "", card: "board", follows: false },
+    // A scheme condition that only picks a picture is no second palette.
+    { page: "white cards and a dark-mode picture", css: "",
+      card: "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\"><img alt=\"\"></picture>", follows: false },
+    // Nor is one that only changes spacing, through a custom property no colour reads.
+    { page: "white cards whose dark rules only change spacing", css: ".card{padding:var(--gap,12px)}@media (prefers-color-scheme:dark){.card{--gap:16px}}", card: "board", follows: false },
+    // Nor a wider border around the same currentColor, or another background picture.
+    { page: "white cards whose dark rules only thicken a currentColor border", css: ".card{border:1px solid currentColor}@media (prefers-color-scheme:dark){.card{border:2px solid currentColor}}", card: "board", follows: false },
+    { page: "white cards whose dark rules only swap a background picture", css: "@media (prefers-color-scheme:dark){.card{background-image:url(dark.png)}}", card: "board", follows: false },
+    // Nor a wider border through a custom property that only holds its width.
+    { page: "white cards whose dark rules only widen a border through a custom property", css: ":root{--width:1px}.card{border:var(--width) solid currentColor}@media (prefers-color-scheme:dark){:root{--width:2px}}", card: "board", follows: false },
+    // Nor a style attribute whose value quotes a dark rule: only a sheet holds one.
+    { page: "white cards with a dark rule quoted in a style attribute", css: "",
+      card: "<span style='--note:\"@media (prefers-color-scheme: dark) { color: red }\"'>board</span>", follows: false },
+    // A colour named in dark counts even where it repeats one the page already uses: whether it is
+    // the same colour on the same element takes the cascade. A known limit: the first of these
+    // pages only thickens its border, and gets the app's color-scheme as it did before this check.
+    { page: "white cards whose dark rules thicken a border in its own colour", css: "@media (prefers-color-scheme:dark){.card{border:2px solid #d0d7de}}", card: "board", follows: true },
+    { page: "a ground darkened in dark as a wide-only rule already does", css: "@media (min-width:1000px){body{background:#181818}}@media (prefers-color-scheme:dark){body{background:#181818}}", card: "board", follows: true },
+    { page: "a ground darkened in dark in the colour of a one-pixel gradient", css: "body{background-image:linear-gradient(#181818 0 100%);background-size:1px 1px;background-repeat:no-repeat}@media (prefers-color-scheme:dark){body{background-color:#181818}}", card: "board", follows: true },
+    // Dark rules that take the card's ground away leave the browser's canvas showing: they need its dark scheme.
+    { page: "white cards cleared in dark", css: "@media (prefers-color-scheme:dark){.card{background:none}}", card: "board", follows: true },
+    // The browser's own colours under a scheme condition are a second palette: they need its dark scheme.
+    { page: "white cards repainted in the browser's colours in dark", css: "@media (prefers-color-scheme:dark){.card{background:Canvas;color:CanvasText}}", card: "board", follows: true },
+    // As is a custom property a colour reads through another.
+    { page: "white cards whose ground is a custom property, redefined in dark", css: ":root{--panel:#fff;--ground:var(--panel)}.card{background:var(--ground)}@media (prefers-color-scheme:dark){:root{--panel:#202023}}", card: "board", follows: true },
+    // A custom property may hold only a colour's parts, or clear the ground it gives.
+    { page: "white cards whose ground is built from a custom property's parts, redefined in dark", css: ":root{--surface:255 255 255}.card{background:rgb(var(--surface))}@media (prefers-color-scheme:dark){:root{--surface:24 24 24}}", card: "board", follows: true },
+    { page: "white cards whose ground is a custom property, cleared in dark", css: ":root{--surface:#fff}.card{background:var(--surface)}@media (prefers-color-scheme:dark){:root{--surface:transparent}}", card: "board", follows: true },
+  ])("a page of $page takes the app's color-scheme only when it has a palette for it", ({ css, card, follows }) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const page = frame.contentWindow! as typeof globalThis & Window;
+    const doc = frame.contentDocument!;
+    const html = `<head><style>.card{background:#fff;border:1px solid #d0d7de}${css}</style></head><body><div class="card">${card}</div></body>`;
+    doc.documentElement.innerHTML = html;
+    new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: /light/.test(query), addEventListener() {}, removeEventListener() {} }));
+    document.documentElement.dataset.theme = "dark";
+    page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+    expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(follows ? "dark" : "");
+    // The app's reader and export decide the same way.
+    expect(paintsOneScheme(new DOMParser().parseFromString(html, "text/html"))).toBe(!follows);
+    delete document.documentElement.dataset.theme;
+    frame.remove();
+  });
+
+  // The app's theme arrives before the page has styled itself: the page's own inline color-scheme outlives the app's.
+  it.each([
+    { set: "before the app's theme arrived", early: true },
+    { set: "together with its palette", early: false },
+  ])("keeps a one-scheme page's own inline color-scheme, set $set", async ({ early }) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const page = frame.contentWindow! as typeof globalThis & Window;
+    const doc = frame.contentDocument!;
+    const root = doc.documentElement.style;
+    doc.documentElement.innerHTML = "<head></head><body>board</body>";
+    if (early) root.setProperty("color-scheme", "dark");
+    new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
+    document.documentElement.dataset.theme = "light";
+    page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
+    expect(root.getPropertyValue("color-scheme")).toBe("light");
+    // The page finishes styling: dark cards, and no light variant of them.
+    if (!early) root.setProperty("color-scheme", "dark");
+    doc.head.appendChild(doc.createElement("style")).textContent = ".card{background:#111;color:#eee}";
+    // The script's pass over the change puts data-theme back, then settles the color-scheme.
+    doc.documentElement.removeAttribute("data-theme");
+    await waitFor(() => expect(doc.documentElement.dataset.theme).toBe("light"));
+    expect(root.getPropertyValue("color-scheme")).toBe("dark");
+    expect(root.getPropertyPriority("color-scheme")).toBe("");
     delete document.documentElement.dataset.theme;
     frame.remove();
   });

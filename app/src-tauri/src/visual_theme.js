@@ -79,14 +79,124 @@
       if (rule.cssRules) visit(rule.cssRules);
     }
   };
+  // Whether the page paints colours of its own and has no light/dark variant of them: it was
+  // written for one scheme. The app's color-scheme would only swap the browser's defaults under it
+  // (canvas, text, links, controls), white text on the page's own white card, so such a page keeps
+  // its scheme. Only a second palette counts as a variant: a prefers-color-scheme condition that
+  // picks a picture, or that a script asks about, leaves the page's colours as they are.
+  // The app's reader decides the same way (Visuals/frame.tsx `paintsOneScheme`).
+  const SWITCH = /light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+  const BLOCK = /@media[^{};]*prefers-color-scheme[^{};]*\{/gi;
+  const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
+  const NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
+  // A declaration that can carry a colour: its property, then its value.
+  const COLOURED = /(?:^|[^\w-])(color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-start|-end)?)?(?:-color)?|outline(?:-color)?|box-shadow|text-shadow|fill|stroke|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|stop-color|flood-color)\s*:\s*([^;}]+)/gi;
+  const DEFINED = /(?:^|[^\w-])(--[\w-]+)\s*:\s*([^;}]+)/g;
+  const NAMED_COLOUR = "aliceblue|antiquewhite|aqua|aquamarine|azure|beige|bisque|black|blanchedalmond|blue|blueviolet|brown|burlywood|cadetblue|chartreuse|chocolate|coral|cornflowerblue|cornsilk|crimson|cyan|darkblue|darkcyan|darkgoldenrod|darkgray|darkgreen|darkgrey|darkkhaki|darkmagenta|darkolivegreen|darkorange|darkorchid|darkred|darksalmon|darkseagreen|darkslateblue|darkslategray|darkslategrey|darkturquoise|darkviolet|deeppink|deepskyblue|dimgray|dimgrey|dodgerblue|firebrick|floralwhite|forestgreen|fuchsia|gainsboro|ghostwhite|gold|goldenrod|gray|green|greenyellow|grey|honeydew|hotpink|indianred|indigo|ivory|khaki|lavender|lavenderblush|lawngreen|lemonchiffon|lightblue|lightcoral|lightcyan|lightgoldenrodyellow|lightgray|lightgreen|lightgrey|lightpink|lightsalmon|lightseagreen|lightskyblue|lightslategray|lightslategrey|lightsteelblue|lightyellow|lime|limegreen|linen|magenta|maroon|mediumaquamarine|mediumblue|mediumorchid|mediumpurple|mediumseagreen|mediumslateblue|mediumspringgreen|mediumturquoise|mediumvioletred|midnightblue|mintcream|mistyrose|moccasin|navajowhite|navy|oldlace|olive|olivedrab|orange|orangered|orchid|palegoldenrod|palegreen|paleturquoise|palevioletred|papayawhip|peachpuff|peru|pink|plum|powderblue|purple|rebeccapurple|red|rosybrown|royalblue|saddlebrown|salmon|sandybrown|seagreen|seashell|sienna|silver|skyblue|slateblue|slategray|slategrey|snow|springgreen|steelblue|tan|teal|thistle|tomato|turquoise|violet|wheat|white|whitesmoke|yellow|yellowgreen";
+  const SYSTEM_COLOUR = "canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext";
+  // A colour written out: hex, a colour function, a named colour or one of the browser's. Not
+  // currentColor or transparent, nor a width, a line style or a position.
+  const COLOUR = new RegExp(`#[0-9a-f]{3,8}(?![\\w-])|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\\(|(?<![\\w-])(?:${NAMED_COLOUR}|${SYSTEM_COLOUR})(?![\\w(-])`, "i");
+  // Values that take a text or ground colour away, back to what is behind it or the browser's own.
+  const CLEARED = /^(?:transparent|none|inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
+  const TEXT_OR_GROUND = /^(?:color|background(?:-color)?)$/i;
+  const referenced = (value) => Array.from(value.matchAll(/var\(\s*(--[\w-]+)/g), (use) => use[1]);
+  // Whether the page fixes a text or ground colour of its own, which the browser's defaults must go with.
+  const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+  // A value that is only widths and line styles: no colour, nor a colour's parts (bare numbers).
+  const GEOMETRY = /^\s*(?:(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
+  const bare =(value) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
+  // Whether a value names a colour, or reads a custom property that may hold one, whole or in parts
+  // (rgb(var(--surface))). A picture's address and quoted text name none, nor does a custom
+  // property that only ever holds widths (`geometry`).
+  const namesColour = (value, geometry) => referenced(bare(value)).some((name) => !geometry.has(name)) || COLOUR.test(bare(value));
+  // The custom properties that only ever hold widths and line styles.
+  const geometryProperties = (css) => {
+    const only = new Map();
+    for (const definition of css.matchAll(DEFINED)) {
+      only.set(definition[1], (only.has(definition[1]) ? only.get(definition[1]) : true) && GEOMETRY.test(definition[2].replace(/!\s*important/i, "")));
+    }
+    return new Set(Array.from(only).filter(([, widths]) => widths).map(([name]) => name));
+  };
+  // The custom properties a colour reads, directly or through another custom property.
+  const colourProperties = (css) => {
+    const read = new Set(Array.from(css.matchAll(COLOURED)).flatMap((declared) => referenced(declared[2])));
+    const defined = Array.from(css.matchAll(DEFINED), (definition) => [definition[1], referenced(definition[2])]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [name, inner] of defined) {
+        if (!read.has(name)) continue;
+        for (const other of inner) if (!read.has(other)) { read.add(other); grew = true; }
+      }
+    }
+    return read;
+  };
+  // Rules under a scheme condition may change the palette when a declaration there names a colour
+  // (the browser's Canvas too) or reads a custom property, or clears the text or ground colour, or
+  // a custom property a colour reads is given another value, whatever it is (a whole colour, its
+  // parts, transparent). A new border width around currentColor, or through a custom property that
+  // only holds widths, does not; nor another picture, nor new spacing.
+  // A colour named there counts even when it repeats the one the element already has: telling that
+  // apart takes the cascade, which the page's text does not give. Such a page gets the app's
+  // color-scheme, as every page did before this check.
+  const repaints = (css, read, geometry) =>
+    Array.from(css.matchAll(COLOURED)).some((declared) => {
+      const value = declared[2].replace(/!\s*important/i, "").trim();
+      return namesColour(value, geometry) || (TEXT_OR_GROUND.test(declared[1]) && CLEARED.test(value));
+    }) || Array.from(css.matchAll(DEFINED)).some((definition) => read.has(definition[1]) && !geometry.has(definition[1]));
+  // The rules inside each @media block that asks for a scheme.
+  const blocks = (css) => Array.from(css.matchAll(BLOCK), (rule) => {
+    const start = rule.index + rule[0].length;
+    let end = start;
+    for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    return css.slice(start, end);
+  });
+  const oneScheme = () => {
+    // A sheet's text stays as the page wrote it; a media attribute this script rewrote is read from its copy.
+    const sheets = Array.from(document.querySelectorAll("style"), (style) => ({
+      media: style.getAttribute("data-brindle-media") || style.getAttribute("media") || "",
+      css: (style.textContent || "").replace(/\/\*[\s\S]*?\*\//g, ""),
+    }));
+    const css = [
+      ...sheets.map((sheet) => sheet.css),
+      ...Array.from(document.querySelectorAll("[style]"), (element) => element.getAttribute("style") || ""),
+      ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
+    ].join(";");
+    // Only a sheet holds @media blocks: a style attribute is declarations, whatever its values spell.
+    const conditional = [...sheets.flatMap((sheet) => blocks(sheet.css)),
+      ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+    const read = colourProperties(css);
+    const geometry = geometryProperties(css);
+    if (SWITCH.test(css) || conditional.some((rules) => repaints(rules, read, geometry))) return false;
+    return paints(css);
+  };
+  // While this script's color-scheme stands on the root: what it set, and the page's own inline
+  // declaration it stands in for, put back when the page turns out one-scheme.
+  let held = null;
+  const applyScheme = (root) => {
+    const style = root.style;
+    const value = style.getPropertyValue("color-scheme");
+    const priority = style.getPropertyPriority("color-scheme");
+    // The page wrote its own since: that one is the page's now, and nothing of this script's is left.
+    if (held && (value !== held.set || priority !== "important")) held = null;
+    if (oneScheme()) {
+      if (held) {
+        if (held.value) style.setProperty("color-scheme", held.value, held.priority);
+        else style.removeProperty("color-scheme");
+      }
+      held = null;
+    } else if (!held || held.set !== scheme) {
+      const own = held || { value, priority };
+      style.setProperty("color-scheme", scheme, "important");
+      held = { set: scheme, value: own.value, priority: own.priority };
+    }
+  };
   const apply = () => {
     if (!scheme) return;
     const root = document.documentElement;
     if (root) {
       if (root.getAttribute("data-theme") !== scheme) root.setAttribute("data-theme", scheme);
-      if (root.style.getPropertyValue("color-scheme") !== scheme || root.style.getPropertyPriority("color-scheme") !== "important") {
-        root.style.setProperty("color-scheme", scheme, "important");
-      }
+      applyScheme(root);
     }
     for (const sheet of Array.from(document.styleSheets)) {
       rewrite(sheet.media);
