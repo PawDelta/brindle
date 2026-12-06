@@ -1,5 +1,8 @@
 """A profile's ``auth: auto | subscription | api_key``. Fake keys only."""
 import itertools
+import json
+import shlex
+import sys
 import time
 
 import pytest
@@ -41,7 +44,18 @@ def pane_script(db, repo, monkeypatch, brindle_home, profile, m=None, provider="
     db.add_agent(a)
     agents._open_window(db, a, ws, f"c{n}", ["true"], watch_pane=False, m=m)
     [script] = (brindle_home / "launch").iterdir()
-    return script.read_text()
+    return launch_text(script)
+
+
+def launch_text(script):
+    """A launch file's text as the POSIX script reads: its ``export NAME=value`` lines, then
+    the command under ``env -u NAME``. On Windows the file is JSON (env, unset, argv)."""
+    text = script.read_text()
+    if sys.platform != "win32":
+        return text
+    spec = json.loads(text)
+    exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in spec["env"].items())
+    return exports + shlex.join(["env", *(a for n in spec["unset"] for a in ("-u", n)), "--", *spec["argv"]])
 
 
 @pytest.fixture

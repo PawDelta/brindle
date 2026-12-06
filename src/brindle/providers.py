@@ -1736,7 +1736,14 @@ def _replace_text(config: str, text: str, mode: int) -> None:
 
     tmp = f"{config}.brindle-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        from brindle import private_file
+
+        # A mode means nothing on Windows (stat says 0o666 of any file): a private file's ACL names this
+        # user alone, and a replacement keeps that, as it keeps the mode elsewhere.
+        if pidctl.WINDOWS and (not mode & 0o077 or private_file.is_private(config)):
+            fd = private_file.create(tmp)
+        else:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.chmod(tmp, mode)  # the umask may have narrowed it

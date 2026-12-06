@@ -43,7 +43,8 @@ def baseline_repo(tmp_path_factory):
     (root / "src" / "branch_only.py").write_text("value = 1\n")
     proc = spawn.action([sys.executable, "-m", "venv", "--without-pip", str(root / ".venv")])
     assert proc.returncode == 0, proc.stderr
-    packages = root / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    packages = (root / ".venv" / "Lib" / "site-packages" if sys.platform == "win32" else
+                root / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
     (packages / "dependencies.pth").write_text("\n".join([*sys.path, str(root / "src")]) + "\n")
     # PEP 660 backends can install finders instead of adding source to sys.path.
     (packages / "dependency.py").write_text("value = 3\n")
@@ -98,7 +99,9 @@ def test_cli_checks_base_with_live_tests_without_changing_checkout(baseline_repo
     before = git.out(["status", "--porcelain"], root), git.out(["diff", "HEAD"], root)
     index = (root / ".git" / "index").read_bytes()
     runner = CliRunner()
-    command = [str(root / ".venv" / "bin" / "python"), "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    python = root / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / (
+        "python.exe" if sys.platform == "win32" else "python")
+    command = [str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     failed = runner.invoke(app, ["baseline", "--", *command, "tests/test_answer.py::test_regression"])
     assert failed.exit_code == 0, failed.output
     assert "fails on base" in failed.output
@@ -163,8 +166,9 @@ def test_errors_and_interrupts_remove_scratch(tmp_path, monkeypatch):
 
     monkeypatch.setattr(git, "run", worktree)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".venv" / "bin").mkdir(parents=True)
-    (tmp_path / ".venv" / "bin" / "python").touch()
+    windows = sys.platform == "win32"     # a venv's layout there
+    (tmp_path / ".venv" / ("Scripts" if windows else "bin")).mkdir(parents=True)
+    (tmp_path / ".venv" / ("Scripts" if windows else "bin") / ("python.exe" if windows else "python")).touch()
     monkeypatch.setenv("GIT_DIR", str(tmp_path / ".git"))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "src"))
 

@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
-from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pipeline, policy, quota, repos, routing_goal, savings, sessions, tasks, upgrade, workspaces
+from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -110,11 +110,16 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
-        return [t for t in await super().list_tools()
-                if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                and doc_questions.tool_allowed(agent, t.name)]
+        tools = [t for t in await super().list_tools()
+                 if coordinator.refusal(agent, t.name) is None and t.name not in hidden
+                 and doc_questions.tool_allowed(agent, t.name)]
+        if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
+            tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
+                     if t.name in CHECK_TOOLS else t for t in tools]
+        return tools
 
 
+CHECK_TOOLS = ("set_goal", "add_checks", "assign", "handoff")   # each takes a check or a done_when
 VISUAL_TOOLS = ("publish_visual", "list_visuals", "offer_visual", "propose_plan",
                 "reply_plan_thread", "read_plan")   # hidden while the capability is off
 
@@ -2252,6 +2257,9 @@ async def add_checks(checks: list[str], ctx: Context) -> str:
     if any(not c.isprintable() or len(c) > 500 for c in cleaned):
         # A newline or invisible character could fake lines in brindle's dialog.
         return "Each check must be one line of printable text, at most 500 characters."
+    refusal = autopilot.check_refusals(cleaned)
+    if refusal:
+        return refusal   # before the dialog: the person isn't asked about a check that can't run here
     text, rules = autopilot.propose_checks(db, found[0], cleaned)
     try:
         answer = await ctx.elicit(text, _ApproveChecksAndRules if rules else _ApproveChecks)

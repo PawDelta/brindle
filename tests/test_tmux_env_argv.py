@@ -7,6 +7,8 @@ import pytest
 
 from brindle import tmux
 
+from test_profile_auth import launch_text
+
 
 def test_a_stored_key_never_reaches_argv_or_the_tmux_environment(db, repo, monkeypatch, brindle_home):
     from brindle import agents, keystore, workspaces
@@ -33,7 +35,7 @@ def test_a_stored_key_never_reaches_argv_or_the_tmux_environment(db, repo, monke
     assert "set-environment" not in argv
     # it travels in the private launch script, which the shell deletes as it starts
     [script] = (brindle_home / "launch").iterdir()
-    assert f"export ANTHROPIC_API_KEY={fake}" in script.read_text()
+    assert f"export ANTHROPIC_API_KEY={fake}" in launch_text(script)
 
     with pytest.raises(tmux.TmuxError):
         tmux._short(["true"], {"A B; rm -rf /": "x"})

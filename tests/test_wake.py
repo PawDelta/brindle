@@ -60,8 +60,14 @@ def _settings(mode):
     return json.loads(argv[argv.index("--settings") + 1])
 
 
+def _line(hook):
+    """A hook's command as one line: on Windows Claude Code starts the program
+    with ``args``, not through a shell string."""
+    return " ".join([hook["command"], *hook.get("args", [])])
+
+
 def _waiters(hooks):
-    return [h for group in hooks for h in group["hooks"] if wake.EVENT in h["command"]]
+    return [h for group in hooks for h in group["hooks"] if wake.EVENT in _line(h)]
 
 
 def test_waiter_leaves_quietly(db, boss, monkeypatch):
@@ -89,7 +95,7 @@ def test_messages_go_to_the_waiter_not_the_peer_inbox(db, boss, peer_inbox, monk
     for event in ("SessionStart", "Stop"):
         [w] = _waiters(hooks[event])
         assert w["asyncRewake"] is True and w["timeout"] == wake.TIMEOUT
-        assert "--agent a1" in w["command"]
+        assert "--agent a1" in _line(w)
 
     pasted = []
     monkeypatch.setattr(agents.tmux, "paste", lambda *a, **k: pasted.append(a))

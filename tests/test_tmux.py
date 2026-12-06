@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -32,13 +33,14 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     assert panes.exits == {"%1": (143, None), "%2": (None, 15), "%3": (None, 15),
                            "%4": (None, "zzz")}
     assert panes["%5"] and not panes["%1"] and panes.tags == {"%5": {tmux.AGENT_TAG: "abc"}}
-    assert panes.activity == {"%5": 1700000000.0}
+    # psmux's window_activity never moves, so it isn't read there (list_panes).
+    assert panes.activity == ({} if isinstance(tmux.DIALECT, tmux.Psmux) else {"%5": 1700000000.0})
 
 
 def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values(monkeypatch):
     """A variable of a workspace's services can hold a password, and the
     error is logged and shown."""
-    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **k: SimpleNamespace(returncode=1, stderr="no"))
+    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **k: subprocess.CompletedProcess(args, 1, "", "no"))
     chain = tmux._chain([["new-session", "-d", "-e", "FIRST_KEY=first=secret", "--", "cat"],
                          ["set-environment", "-t", "=s_t", "SECOND_KEY", "-second secret"],
                          ["set-environment", "-g", "THIRD_KEY", "third-secret"]])
@@ -122,6 +124,12 @@ def test_an_agents_window_keeps_the_long_history(tmp_path):
     assert int(limit) >= 50_000
 
 
+NO_WINDOW_STYLES = pytest.mark.skipif(
+    sys.platform == "win32", reason="psmux is sent no window styles (tmux.Psmux.STYLES): there is no "
+    "pane background to set or re-theme")
+
+
+@NO_WINDOW_STYLES
 @pytest.mark.variant("regression: light mode black-on-black came from a fixed window-style bg; failed on base")
 def test_theme_leaves_the_pane_background_to_the_terminal(tmp_path):
     """A fixed pane bg painted over the app's light palette: black text on black."""
@@ -168,6 +176,7 @@ def test_theme_uses_client_palette_with_fallback_for_older_tmux(monkeypatch, rej
     assert ("@1", "pane-border-style") in options
 
 
+@NO_WINDOW_STYLES
 def test_daemon_start_rethemes_running_brindle_sessions_only(tmp_path, monkeypatch):
     """An update leaves running panes with the old dark window-style: the
     daemon's start (serve) re-themes brindle's sessions, not the person's own."""
