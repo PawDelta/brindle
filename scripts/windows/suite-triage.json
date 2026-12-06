@@ -2080,8 +2080,9 @@
    "shares_files_with": [
     2
    ],
-   "remaining": 32,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47614054677: none of this part's bucket failures left"
   },
   {
    "order": 9,
