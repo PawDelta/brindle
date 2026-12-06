@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, autopilot, bus, config, gates, git, pipeline, session_sync, status_cache, tasks, workspaces
 from brindle.daemon import session_review
 from brindle.db import Agent, Workspace
@@ -44,8 +44,7 @@ def other(repo, tmp_path, _repo_template):
     the template's checkout, a clone of the same origin, pointed at this one."""
     path = tmp_path / "other"
     shutil.copytree(_repo_template / "proj", path, symlinks=True)
-    cfg = path / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([path / ".git" / "config"], str(_repo_template), str(tmp_path))
     return path
 
 

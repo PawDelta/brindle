@@ -49,7 +49,8 @@ def asks(tmp_path, monkeypatch):
     seen = tmp_path / "asked"
     asker = _script(tmp_path / "asker", f'echo "$*" >> "{seen}"')
     home_config = tmp_path / "gitconfig"
-    home_config.write_text(f'[credential]\n\thelper = !{asker}\n[core]\n\taskPass = {asker}\n'
+    # Forward slashes: git reads a backslash in a config value as an escape (Windows paths).
+    home_config.write_text(f'[credential]\n\thelper = !{asker.as_posix()}\n[core]\n\taskPass = {asker.as_posix()}\n'
                            f'[user]\n\tname = n\n\temail = a@b.c\n')
     for name, value in (("GIT_CONFIG_GLOBAL", str(home_config)), ("GIT_CONFIG_NOSYSTEM", "1"),
                         ("GIT_ASKPASS", str(asker)), ("SSH_ASKPASS", str(asker)),
@@ -75,7 +76,7 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}"
     # As `gh auth setup-git` writes it: a helper for that host only.
-    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker}\n')
+    asks.config.write_text(f'{asks.config.read_text()}[credential "{url}"]\n\thelper = !{asks.asker.as_posix()}\n')
     last_fetched = sh("git rev-parse origin/main", repo)
     config.set_local(str(repo), "delete_pushed_branches", True)
     sh(f"git remote set-url origin {url}/private", repo)

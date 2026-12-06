@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, autopilot, cull, git, session_sync, tmux, workspaces
 from brindle.daemon import events, session_review
 from brindle.db import Agent, Workspace
@@ -30,8 +30,7 @@ def _sessions_template(tmp_path_factory, _repo_template):
     for name in ("origin.git", "proj"):
         shutil.copytree(_repo_template / name, base / name, symlinks=True)
     proj = base / "proj"
-    cfg = proj / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(base)))
+    rewrite_git_paths([proj / ".git" / "config"], str(_repo_template), str(base))
     work = proj / ".brindle" / "worktrees"
     for branch, from_ in _BRANCHES.items():
         sh(f"git worktree add -q --no-track -b {branch} {work / branch} {from_}"
@@ -55,11 +54,8 @@ def _session_repo(tmp_path, template):
     for name in ("origin.git", "proj"):
         shutil.copytree(template / name, tmp_path / name, symlinks=True)
     proj = tmp_path / "proj"
-    old = str(template)
-    files = [proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
-             *(proj / ".brindle" / "worktrees").glob("*/.git")]
-    for f in files:
-        f.write_text(f.read_text().replace(old, str(tmp_path)))
+    rewrite_git_paths([proj / ".git" / "config", *(proj / ".git" / "worktrees").glob("*/gitdir"),
+                       *(proj / ".brindle" / "worktrees").glob("*/.git")], str(template), str(tmp_path))
     return proj
 
 
@@ -111,8 +107,7 @@ def test_an_unchanged_sweep_starts_no_process(db, tmp_path, _repo_template, _ses
     _root(db, _adopt(db, repo, "clash"), "clash-lead", "idle")
     other = tmp_path / "other"
     shutil.copytree(_repo_template / "proj", other, symlinks=True)
-    cfg = other / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([other / ".git" / "config"], str(_repo_template), str(tmp_path))
     (other / "app.py").write_text("main\n")
     sh("git commit -qam main && git push -q origin HEAD:main", other)
     feat = _adopt(db, repo, "feat")
