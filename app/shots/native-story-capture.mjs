@@ -3,7 +3,8 @@
    For each theme it writes, in a new folder <out>/<theme>-frames-XXXXXX, the frames NNNN.png and
    frames.txt (an ffmpeg concat list, each frame with how long it shows), and the key states as
    <out>/<theme>-1-lead.png, -2-worker.png, -3-task.png, and the lead's reply mid-stream as -stream-1.png (inside
-   its `code` span) and -stream-2.png (just after it closes).
+   its `code` span) and -stream-2.png (just after it closes). The story plays in the GIF's layout
+   (&size=gif): a 1000x700 shot, each of its five steps captioned above the frame.
    --scene bubbles does the same for the bubble prototype (&bubbles=1, native-bubbles.css): the worker's
    chat opened, then its Task bubble, with key states <out>/<theme>-bubbles-1-worker.png and
    -2-task.png, and <out>/<theme>-rows-vs-bubbles.png: the worker's chat in each style, side by side.
@@ -15,31 +16,38 @@
    beside four calmer takes on it in <out>/<theme>-pill-vs-calmer.png, the same with the Task message
    opened in <out>/<theme>-task-expanded.png and <out>/<theme>-<take>-task.png, the Pill with its filled
    shapes outlined in <out>/<theme>-pill-outlined.png, and the GIF frames of --favourite (default light).
-   Then, for each frames.txt:
+   Then, for the story's frames.txt (already 1000 wide; a 1 fps contact sheet with fps=1,scale=500:-1,tile=4x7):
+     ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=25,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" <name>.gif
+   and for the others':
      ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=20,scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" <name>.gif */
 
 import { copyFileSync, mkdtempSync, rmdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-/* A pointer drawn over the page, so the clicks read in the GIF; it takes no clicks itself. */
-const POINTER = `<svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 14 L10.5 20.5 L13 19.4 L10.1 13 L16 13 Z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
+/* A pointer drawn over the page, so the clicks read in the GIF; it takes no clicks itself. `size` px
+   square; its tip is at (3, 2) of the 22-unit drawing. */
+const pointer = (size) => `<svg width="${size}" height="${size}" viewBox="0 0 22 22"><path d="M3 2 L3 18 L7.5 14 L10.5 20.5 L13 19.4 L10.1 13 L16 13 Z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>`;
 
 /* The story page in a fresh context, with what a capture needs to play it and record frames into
-   `dir` (a new folder: nothing that was there before is cleared). */
-async function open(browser, base, out, theme, prefix, query = "", scale = 1) {
+   `dir` (a new folder: nothing that was there before is cleared). `gif`: the GIF's layout (&size=gif),
+   a 1000-wide frame under its caption strip, recorded whole (#shot) with a larger pointer. */
+async function open(browser, base, out, theme, prefix, query = "", scale = 1, { gif = false } = {}) {
   const dir = mkdtempSync(resolve(out, `${prefix}-frames-`));
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: theme, deviceScaleFactor: scale });
+  const viewport = gif ? { width: 1000, height: 700 } : { width: 1440, height: 900 };
+  const ctx = await browser.newContext({ viewport, colorScheme: theme, deviceScaleFactor: scale });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror", e.message));
-  await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=story${query}`);
+  await page.goto(`${base}/shots/native-conversation.html?theme=${theme}&f=story${query}${gif ? "&size=gif" : ""}`);
   await page.waitForSelector("html[data-ready]");
-  await page.evaluate((svg) => {
+  const size = gif ? 34 : 22;
+  const tip = { x: (3 * size) / 22, y: (2 * size) / 22 };
+  await page.evaluate(([svg, x, y]) => {
     const p = document.createElement("div");
     p.id = "pointer";
     p.innerHTML = svg;
-    Object.assign(p.style, { position: "fixed", left: "1100px", top: "700px", zIndex: 99, pointerEvents: "none" });
+    Object.assign(p.style, { position: "fixed", left: `${x}px`, top: `${y}px`, zIndex: 99, pointerEvents: "none" });
     document.body.append(p);
-  }, POINTER);
+  }, [pointer(size), viewport.width * 0.76, viewport.height * 0.78]);
 
   const list = [];
   let n = 0;
@@ -48,22 +56,30 @@ async function open(browser, base, out, theme, prefix, query = "", scale = 1) {
   const snap = async (seconds, key) => {
     await settle();
     const file = resolve(dir, `${String(n++).padStart(4, "0")}.png`);
-    await page.locator("#frame").screenshot({ path: file });
+    await page.locator(gif ? "#shot" : "#frame").screenshot({ path: file });
     list.push(`file '${file}'`, `duration ${seconds}`);
     if (key) copyFileSync(file, resolve(out, `${prefix}-${key}.png`));
     return file;
   };
   const story = (fn, ...a) => page.evaluate(([fn, a]) => window.story[fn](...a), [fn, a]);
-  /* Glide the pointer to an element's centre over a few frames, then click it for real. */
-  const pointTo = async (locator, frames = 6) => {
-    const box = await locator.boundingBox();
-    const to = { x: box.x + Math.min(box.width / 2, 120), y: box.y + box.height / 2 };
+  /* Glide the pointer's tip to an element's centre (or a point {x, y}) over a few frames; returns where
+     it landed. */
+  const glide = async (target, frames = 6) => {
+    const box = "x" in target ? null : await target.boundingBox();
+    const to = box ? { x: box.x + Math.min(box.width / 2, 120), y: box.y + box.height / 2 } : target;
     const from = await page.evaluate(() => { const p = document.getElementById("pointer"); return { x: parseFloat(p.style.left), y: parseFloat(p.style.top) }; });
+    from.x += tip.x;
+    from.y += tip.y;
     for (let i = 1; i <= frames; i++) {
       const t = i / frames, e = t * t * (3 - 2 * t);
-      await page.evaluate(([x, y]) => Object.assign(document.getElementById("pointer").style, { left: `${x}px`, top: `${y}px` }), [from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e]);
+      await page.evaluate(([x, y]) => Object.assign(document.getElementById("pointer").style, { left: `${x}px`, top: `${y}px` }), [from.x + (to.x - from.x) * e - tip.x, from.y + (to.y - from.y) * e - tip.y]);
       await snap(0.04);
     }
+    return to;
+  };
+  /* Glide to an element, then click it for real. */
+  const pointTo = async (locator, frames = 6) => {
+    const to = await glide(locator, frames);
     await page.mouse.click(to.x, to.y);
   };
   const toTop = () => page.evaluate(() => { document.querySelector("[data-testid=native-conversation] > div").scrollTop = 0; });
@@ -76,72 +92,162 @@ async function open(browser, base, out, theme, prefix, query = "", scale = 1) {
     writeFileSync(frames, `${list.join("\n")}\nfile '${resolve(dir, `${String(n - 1).padStart(4, "0")}.png`)}'\n`);
     return frames;
   };
-  return { page, ctx, snap, settle, story, pointTo, toTop, finish };
+  return { page, ctx, snap, settle, story, glide, pointTo, toTop, finish };
 }
 
-/* theme: "light" or "dark" (the caller checks); returns the frames.txt written. */
+/* The story's five steps, each named in the caption strip as it starts. */
+const STEPS = [
+  "You ask the lead",
+  "The lead hands it to a worker; brindle's notes stay hidden",
+  "1m 25s later: the result, credited to the worker",
+  "Open the worker's chat",
+  "brindle's messages are small pills; open the Task",
+];
+
+/* theme: "light" or "dark" (the caller checks); returns the frames.txt written. The GIF's layout
+   (open's `gif`): each step captioned, the time jump before the result shown as a pause, the worker's
+   row arriving with the hand-off, and each click hovered and marked. Key states hold about 2 s. */
 export async function captureStory(browser, base, out, theme) {
-  const { page, ctx, snap, settle, story, pointTo, toTop, finish } = await open(browser, base, out, theme, theme);
+  const { page, ctx, snap, settle, story, glide, toTop, finish } = await open(browser, base, out, theme, theme, "", 1, { gif: true });
   try {
     const texts = await page.evaluate(() => window.story.texts);
-
-    // 1. The lead: the person writes and sends; the lead's reply streams; the worker's result lands.
-    // The in-between pauses are short so the whole story stays near 14 s; the key states hold ~1.5 s.
-    await snap(0.5);
-    await pointTo(page.locator("textarea"));
-    for (let i = 0; i < texts.ASK.length; i += 3) {
-      await page.keyboard.type(texts.ASK.slice(i, i + 3));
-      await snap(0.05);
-    }
-    await snap(0.3);
-    await page.keyboard.press("Enter");
-    await story("feed", 1);
-    await snap(0.3);
-    await story("feed", 3);
-    await snap(0.4);
+    const FADE = 4;
+    const setCaption = (step, opacity) => page.evaluate(([text, n, o]) => {
+      if (text !== null) {
+        document.getElementById("caption-text").textContent = text;
+        document.getElementById("caption-step").textContent = `${n} / 5`;
+      }
+      for (const id of ["caption-text", "caption-step"]) document.getElementById(id).style.opacity = String(o);
+    }, [step === null ? null : STEPS[step], (step ?? 0) + 1, opacity]);
+    const captionOut = async () => {
+      for (let i = FADE - 1; i >= 0; i--) {
+        await setCaption(null, i / FADE);
+        await snap(0.05);
+      }
+    };
+    const captionIn = async (step) => {
+      for (let i = 1; i <= FADE; i++) {
+        await setCaption(step, i / FADE);
+        await snap(0.05);
+      }
+    };
+    const caption = async (step) => {
+      await captionOut();
+      await captionIn(step);
+    };
+    // A row's background, set over the page's own (the rows have no hover or arrival style).
+    const rowStyle = (id, style) => page.evaluate(([id, style]) => Object.assign(document.querySelector(`[data-row=${id}]`).style, style), [id, style]);
+    const HOVER = "color-mix(in srgb, var(--ink) 8%, transparent)";
+    // Hover an element (the pointer there, the real mouse over it), then click it with a ring at the tip.
+    const hoverThenClick = async (locator, frames, hold, onHover = async () => {}) => {
+      const to = await glide(locator, frames);
+      await page.mouse.move(to.x, to.y);
+      await onHover();
+      await snap(hold);
+      await page.evaluate(([x, y]) => {
+        const r = document.createElement("div");
+        r.id = "ring";
+        Object.assign(r.style, { position: "fixed", left: `${x - 18}px`, top: `${y - 18}px`, width: "36px", height: "36px", borderRadius: "50%", border: "3px solid var(--pass)", zIndex: 98, pointerEvents: "none" });
+        document.body.append(r);
+      }, [to.x, to.y]);
+      for (const [s, o] of [[0.5, 0.9], [0.8, 0.8], [1.1, 0.55], [1.4, 0.3]]) {
+        await page.evaluate(([s, o]) => Object.assign(document.getElementById("ring").style, { transform: `scale(${s})`, opacity: String(o) }), [s, o]);
+        await snap(0.05);
+      }
+      await page.evaluate(() => document.getElementById("ring").remove());
+      await page.mouse.click(to.x, to.y);
+    };
     // A reply streams a token (one delta of native-story.tsx's PIECE characters) a frame, after the
-    // lead's n-th event. `holds` maps a length streamed to a key frame shown longer. No frame may show
-    // raw markdown: a backtick or ** of a span still arriving is drawn as the span, never as the marks.
+    // lead's n-th event; `keys` maps a length streamed to a key frame's name. No frame may show raw
+    // markdown: a backtick or ** of a span still arriving is drawn as the span, never as the marks.
     const PIECE = 4;
-    const streamIn = async (n, text, holds = new Map()) => {
+    const streamIn = async (n, text, keys = new Map()) => {
       for (let k = PIECE; k < text.length + PIECE; k += PIECE) {
         await story("feed", n, text, k);
         await settle();
         const raw = await page.evaluate(() => /`|\*\*/.test(document.querySelector("[data-testid=native-conversation]").textContent));
         if (raw) throw new Error(`raw markdown on screen with ${k} characters of "${text.slice(0, 24)}…" streamed`);
-        await snap(holds.has(k) ? 0.7 : 0.04, holds.get(k));
+        await snap(0.04, keys.get(k));
       }
     };
-    // The hand-off holds twice: inside its `code` span, and just after the span closes.
+
+    // 1. You ask the lead: the person writes and sends.
+    await setCaption(0, 0);
+    await snap(0.3);
+    await captionIn(0);
+    await snap(0.9);
+    const box = await glide(page.locator("textarea"), 8);
+    await page.mouse.click(box.x, box.y);
+    for (let i = 0; i < texts.ASK.length; i += 3) {
+      await page.keyboard.type(texts.ASK.slice(i, i + 3));
+      await snap(0.05);
+    }
+    await snap(1.0);
+    await page.keyboard.press("Enter");
+    await story("feed", 1);
+    await snap(0.3);
+    // The pointer steps off the message box, so it hides no words while the chat plays.
+    await glide({ x: box.x + 520, y: box.y - 80 }, 5);
+    await snap(0.5);
+
+    // 2. The lead hands it to a worker: the developer's row arrives in the sidebar, lit, as the hand-off
+    // streams; brindle's notes to the lead stay out of the chat.
+    await caption(1);
+    await story("feed", 3);
+    await settle();
+    await rowStyle("dev2", { opacity: "0", transform: "translateY(-6px)", background: "color-mix(in srgb, var(--pass) 16%, transparent)" });
+    for (let i = 1; i <= 6; i++) {
+      await rowStyle("dev2", { opacity: String(i / 6), transform: `translateY(${-6 + i}px)` });
+      await snap(0.05);
+    }
+    await snap(0.6);
     const opens = texts.HANDED.indexOf("`"), closes = texts.HANDED.indexOf("`", opens + 1);
     const token = (k) => Math.ceil(k / PIECE) * PIECE;
     await streamIn(3, texts.HANDED, new Map([[token(opens + 8), "stream-1"], [token(closes + 8), "stream-2"]]));
     await story("feed", 5);
-    await snap(1.1);
-    // brindle's note that the worker started and the worker's question come and go behind the scenes.
+    await snap(2.0);
+    for (let i = 3; i >= 0; i--) {
+      await rowStyle("dev2", { background: `color-mix(in srgb, var(--pass) ${i * 4}%, transparent)` });
+      await snap(0.05);
+    }
+    await rowStyle("dev2", { background: "" });
+
+    // 3. Time passes: the caption fades and the chat rests while the worker works (brindle's note that it
+    // started and its question come and go behind the scenes); then the result, credited to the worker.
+    await captionOut();
     await story("feed", 8);
-    await snap(0.3);
-    await story("feed", 12);
-    await snap(0.3);
-    // The worker's credit lands, then the lead's words on its result stream in.
-    await story("feed", 15);
     await snap(0.6);
+    await story("feed", 12);
+    await snap(0.6);
+    await captionIn(2);
+    await snap(0.7);
+    await story("feed", 15);
+    await snap(0.8);
     await streamIn(15, texts.RESULT);
     await story("feed", 17);
-    await snap(0.2);
     await story("feed", 20);
-    await snap(1.8, "1-lead");
+    await snap(2.2, "1-lead");
 
-    // 2. The worker's chat: brindle's messages are soft pills; the worker's steps a quiet line over its words.
-    await pointTo(page.locator("[data-row=dev2]"), 8);
+    // 4. Open the worker's chat: hover its row, click.
+    await caption(3);
+    await snap(0.4);
+    await hoverThenClick(page.locator("[data-row=dev2]"), 12, 0.9, () => rowStyle("dev2", { background: HOVER }));
+    await rowStyle("dev2", { background: "" });
     await settle();
     await toTop();
-    await snap(1.8, "2-worker");
+    await snap(2.0, "2-worker");
 
-    // 3. The task pill opens in place to the whole task.
-    await pointTo(page.locator("[data-testid=native-conversation] details summary").first(), 8);
+    // 5. brindle's messages are soft pills; the Task pill opens in place to the whole task.
+    await caption(4);
+    await snap(1.2);
+    const task = page.locator("[data-testid=native-conversation] details summary").first();
+    await hoverThenClick(task, 10, 0.5);
+    await settle();
     await toTop();
-    await snap(1.8, "3-task");
+    await snap(0.2);
+    const sum = await task.boundingBox();
+    await glide({ x: sum.x + sum.width - 120, y: sum.y + sum.height / 2 }, 5);
+    await snap(2.4, "3-task");
     await snap(0.3);
     return await finish();
   } catch (e) {

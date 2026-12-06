@@ -8,7 +8,9 @@
      window.story.open("dev2")           the worker's chat (its whole log at once, as opening it does)
      window.story.texts                  what the person types and the lead streams
 
-   The two rows in the sidebar's place are only this page's way to switch chats. ?theme=light|dark */
+   The two rows in the sidebar's place are only this page's way to switch chats. ?theme=light|dark
+   &size=gif: the GIF's frame, 1000 wide with a slim sidebar so the text reads at GIF size, under a
+   caption strip (#caption, #caption-step, #caption-text) the capture writes each step's words into. */
 
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -38,6 +40,7 @@ const calmer = CALMER.find((d) => d === params.get("bubbles"));
 const outlined = params.get("outline") === "1";
 const design = calmer ? "pill" : DESIGNS.find((d) => d === params.get("bubbles"));
 const bubbles = params.get("bubbles") === "1";
+const gif = params.get("size") === "gif";
 const v3 = () => (calmer || outlined ? import("./native-bubbles-v3.css") : undefined);
 const styled = design ? import("./native-bubbles-v2.css").then(v3) : bubbles ? import("./native-bubbles.css") : Promise.resolve();
 const styleClass = [design ? `bubbles-${design}` : bubbles ? "bubbles" : "", calmer ? `v3-${calmer}` : "", outlined ? "outlined" : ""].filter(Boolean).join(" ");
@@ -185,8 +188,15 @@ function Frame() {
   const status = open === "lead1" && busy ? working : idle;
   return (
     <DaemonContext.Provider value={client}>
-      <div id="frame" className={`flex bg-canvas font-sans text-ink ${styleClass}`} style={{ width: 1440, height: 900 }}>
-        <aside className="flex w-[300px] shrink-0 flex-col gap-1 border-r border-line bg-canvas-2 p-3 pt-5">
+      <div id="shot" className="w-fit bg-canvas font-sans text-ink">
+      {gif && (
+        <div id="caption" className="flex h-[60px] items-center gap-3 border-b border-line-strong bg-canvas-2 px-6">
+          <span id="caption-step" className="text-[14px] tabular-nums text-ink-3" />
+          <span id="caption-text" className="text-[20px] font-medium leading-[28px] text-ink" />
+        </div>
+      )}
+      <div id="frame" className={`flex bg-canvas font-sans text-ink ${styleClass}`} style={gif ? { width: 1000, height: 640 } : { width: 1440, height: 900 }}>
+        <aside className={`flex ${gif ? "w-[190px]" : "w-[300px]"} shrink-0 flex-col gap-1 border-r border-line bg-canvas-2 p-3 pt-5`}>
           <Row id="lead1" label="brindle" sub="Add a farewell line" active={open === "lead1"} />
           {shown >= 3 && <Row id="dev2" label="developer" sub="feat/farewell" active={open === "dev2"} />}
         </aside>
@@ -202,6 +212,7 @@ function Frame() {
             </div>
           </div>
         </div>
+      </div>
       </div>
     </DaemonContext.Provider>
   );
