@@ -2118,8 +2118,7 @@ class Psmux(Dialect):
         would change (``$``, ``&``, a backtick) is a TmuxError."""
         import base64
         import json
-
-        from brindle import private_file
+        import tempfile
 
         if set("$&`").intersection(sys.executable):
             raise TmuxError(f"psmux can't start {sys.executable}: its path has a $, & or backtick in it")
@@ -2128,7 +2127,7 @@ class Psmux(Dialect):
             gate, command = command[1], command[2:]
         spec = {"argv": command, "cwd": cwd, "env": env, "unset": sorted(unset), "gate": gate,
                 "bin": shutil.which(_bin()) or _bin(), "server": current_server()}
-        fd, path = private_file.create_temp(self.launch_dir(), "launch-")     # its env may hold keys
+        fd, path = tempfile.mkstemp(prefix="launch-", suffix=".json", dir=self.launch_dir())
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(spec, f)
         agent = tag[1] if tag and tag[0] == AGENT_TAG else "-"

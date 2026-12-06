@@ -2638,13 +2638,11 @@ class DB:
         if self.path == ":memory:":
             return
         import os
-
-        from brindle import private_file
         base = str(self.path)
         for target in (base, base + "-wal", base + "-shm"):
             if os.path.exists(target):
                 try:
-                    private_file.restrict_file(target)     # 0600; on Windows an ACL for this user alone
+                    os.chmod(target, 0o600)
                 except OSError:
                     pass
 

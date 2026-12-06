@@ -36,6 +36,7 @@ goes on with whatever credential the workflow gave it.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import http.client
 import http.server
@@ -310,11 +311,19 @@ def jwt_expiry(token: str) -> float | None:
 
 
 def _write_private(path: str, text: str) -> None:
-    """Replace ``path`` with ``text``, this user's alone from the moment it exists
-    (0600; on Windows an ACL of its own, not the folder's)."""
-    from brindle import private_file
+    """Replace ``path`` with ``text``, mode 0600 from the moment it exists."""
+    import os
 
-    private_file.write_text(path, text)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 class CloudTokenRefresher:

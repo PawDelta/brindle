@@ -242,7 +242,20 @@ def ci_token(env: Mapping[str, str]) -> str:
 
 def write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    private_file.write_text(path, text)
+    if pidctl.WINDOWS:     # no modes there: a new file with an ACL for this user alone, put in place of any old one
+        fd, tmp = private_file.create_temp(path.parent, f".{path.name}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
 
 
 # -- plans ---------------------------------------------------------------------------------------
