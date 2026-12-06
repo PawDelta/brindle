@@ -1895,14 +1895,29 @@ def phase(db: DB, plan_id: str) -> str:
     """Plan ``plan_id``'s phase: ``draft`` while a draft is open and no version builds,
     ``paused`` while a draft is open and version N is paused under it, else the latest
     version's state (``asking``, ``approved`` or ``building``)."""
-    raise NotImplementedError("plan versions: phase")
+    p = _row(db, plan_id)
+    versions = db.plan_versions(p["id"])
+    latest = versions[-1] if versions else None
+    if _draft_open(p, latest):
+        states = {v["state"] for v in versions}
+        if V_PAUSED in states:
+            return P_PAUSED
+        if V_BUILDING not in states:
+            return P_DRAFT
+    return latest["state"]
+
+
+def _draft_open(p: dict, latest: dict | None) -> bool:
+    """Whether plan ``p``'s current revision is a draft: no version yet, or not the latest one's."""
+    return latest is None or latest["rev"] != p["rev"]
 
 
 def is_quiet(db: DB, plan_id: str) -> bool:
     """True while the plan's current revision is a draft: no reviewer notification is
     sent for it (shared_docs.ask_to_sign, review requests) and no build gate applies
     (gate() answers None for a draft). Asking for approval ends the quiet."""
-    raise NotImplementedError("plan versions: is_quiet")
+    p = _row(db, plan_id)
+    return _draft_open(p, db.latest_plan_version(p["id"]))
 
 
 def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any, now: float | None = None) -> dict:
@@ -1910,8 +1925,86 @@ def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any, now: floa
     screen): freeze it as Version N (N = latest + 1) in state ``asking``, close the draft,
     and only now ask the reviewers (a shared plan's Library freeze, POST /design/freeze).
     Refused (``stale``) when ``rev`` isn't the draft's newest revision, and (``no_draft``)
-    when no draft is open. Returns ``{"version": N, "rev": rev}``."""
-    raise NotImplementedError("plan versions: ask_for_approval")
+    when no draft is open. Returns ``{"version": N, "rev": rev}``; for a live draft ``rev``
+    is the revision the frozen text came in as here."""
+    from brindle import approval_sources, plan_docs
+
+    visuals.require_enabled()
+    if not isinstance(approval, approval_sources.Approval):
+        approval = None
+    if not approval_sources.may_release(approval_sources.Release(plan_id, approval)):
+        raise ServiceError("forbidden", "only the person asks for approval of a plan, from the app", 403)
+    p = _row(db, plan_id)
+    visuals._unlocked(p["root_id"])
+    _check_draft(db, p, rev)            # before the Library is asked anything
+    at = time.time() if now is None else now
+    rev, library_rev = _library_ask(db, p, rev, at)
+    with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
+        # Read again under the write lock: a revision or another ask may have landed meanwhile.
+        latest = _check_draft(db, _row(db, p["id"]), rev)
+        version = latest["version"] + 1 if latest else 1
+        plan_docs.keep(c, plan_docs.revision(db, p["id"]))      # a version points at a stored revision
+        c.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, library_rev)"
+                  " VALUES (?,?,?,?,?,?,?)",
+                  (p["id"], version, rev, V_ASKING, plan_docs.PERSON, at, library_rev))
+        c.execute("UPDATE plans SET state='open', decision=NULL, updated_at=? WHERE id=? AND state='redirected'",
+                  (at, p["id"]))
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
+    return {"version": version, "rev": rev}
+
+
+def _check_draft(db: DB, p: dict, rev: Any) -> dict | None:
+    """Refuse unless ``rev`` is the newest revision of an open draft on plan ``p``;
+    returns the plan's latest version, if any."""
+    if not isinstance(rev, int) or isinstance(rev, bool):
+        raise ServiceError("invalid", "rev (the revision on screen) is required", 400)
+    if p["state"] == WRITING:
+        raise ServiceError("writing", "the supervisor is still writing this plan", 409)
+    if rev != p["rev"]:
+        raise ServiceError("stale", f"the plan has a newer revision (r{p['rev']}); read that one", 409, rev=p["rev"])
+    latest = db.latest_plan_version(p["id"])
+    if not _draft_open(p, latest):
+        raise ServiceError("no_draft", f"version {latest['version']} is this text already; there is no new draft", 409)
+    if p["state"] not in ("open", "redirected"):
+        raise ServiceError("decided", "this plan is already decided", 409)
+    return latest
+
+
+def _library_ask(db: DB, p: dict, rev: int, at: float) -> tuple[int, int | None]:
+    """A shared plan's side of an ask: ``(rev, library_rev)``. With a live draft the
+    Library freezes it, which is what asks the reviewers, and the sync after brings
+    the frozen text in (``rev`` is then that revision). Without one, ``library_rev``
+    is the Library revision already holding ``rev``, if any. None for an unshared
+    plan, or one whose Team plan has ended."""
+    from brindle.pro import shared_docs
+
+    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
+    if row is None or shared_docs.lapse_stands(row, p):
+        return rev, None
+    if not isinstance(json.loads(row["review"]).get("draft"), dict):
+        return rev, row["remote_rev"] if row["local_rev"] == rev else None
+    from brindle.pro import live_docs
+
+    if live_docs.unsent(db, row["doc_id"]):
+        raise ServiceError("unsent", "edits made here haven't reached the Library yet, so nothing was frozen. "
+                                     "Ask again in a moment.", 409)
+    try:
+        frozen = live_docs._library_freeze(row["doc_id"], False)
+    except Exception as e:  # noqa: BLE001 - refused or unreachable: nothing was asked
+        raise ServiceError("library_refused", f"The Library couldn't freeze this draft: {redact.mask(str(e))}",
+                           503) from e
+    earlier = next((v for v in db.plan_versions(p["id"]) if v["library_rev"] == frozen), None)
+    if type(frozen) is not int or earlier is not None:
+        # An earlier version's freeze is not this draft's: its sign-offs must not count for a new version.
+        held = f" It still has version {earlier['version']} frozen." if earlier else ""
+        raise ServiceError("library_refused", f"The Library didn't freeze this draft.{held}", 409)
+    shared_docs.record_freeze(db, row["doc_id"], frozen, False, at)
+    try:
+        shared_docs.sync(db, p["id"])
+    except Exception:  # noqa: BLE001 - the freeze stands: a later sync brings the text in
+        log.info("brindle: couldn't sync plan %s after freezing it", p["id"], exc_info=True)
+    synced = _row(db, p["id"])
+    return (synced["rev"] if came_in_as(db, synced, frozen) else rev), frozen
 
 
 def approve_version(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | None = None) -> dict:

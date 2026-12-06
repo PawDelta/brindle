@@ -1276,7 +1276,8 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
-    approval_notice TEXT           -- author inbox notice retained after a cancelled share is removed
+    approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
+    library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
@@ -1310,7 +1311,24 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     ask TEXT,
     changed TEXT NOT NULL,         -- JSON: the section ids this revision changed
     created_at REAL NOT NULL,
+    discarded_at REAL,             -- a discarded draft's revision: kept as history, never a version
     PRIMARY KEY (plan_id, rev)
+);
+-- A plan's frozen versions (docs/design/plan-versions.md): "Ask for approval"
+-- freezes the draft revision as Version N. Approval is per version.
+CREATE TABLE IF NOT EXISTS plan_versions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- 1, 2, ...: the person's numbering
+    rev INTEGER NOT NULL,          -- the plan_revisions row frozen as this version
+    state TEXT NOT NULL,           -- asking | approved | building | paused | archived
+    asked_by TEXT NOT NULL,        -- person | teammate:<sub>
+    asked_at REAL NOT NULL,
+    approved_at REAL,
+    built_at REAL,
+    paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
+    archived_at REAL,
+    library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    PRIMARY KEY (plan_id, version)
 );
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
@@ -2832,6 +2850,7 @@ class DB:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN review_asked INTEGER NOT NULL DEFAULT 0")
             # What these shares saw before it was kept is unknown: nothing may be assumed unreviewed.
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
+        self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
@@ -6613,20 +6632,61 @@ class DB:
         """Create plan_versions and the new plans / plan_revisions columns, and give every
         existing plan its versions: an approved plan one ``building`` version at its approved
         revision (decision.rev), an open plan whose shared copy is frozen one ``asking``
-        version at that revision, every other open plan a draft and no version."""
-        raise NotImplementedError("plan versions: migrate_plan_versions")
+        version at that revision, every other open plan a draft and no version.
+
+        plans.library_doc_id marks the move as made: it is added in the same transaction
+        as the versions, so it runs once, and wholly or not at all."""
+        def has(c: sqlite3.Connection, table: str, col: str) -> bool:
+            return col in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+        if has(self.conn, "plans", "library_doc_id"):
+            return
+        with self.tx() as c:
+            if has(c, "plans", "library_doc_id"):
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plans ADD COLUMN library_doc_id TEXT")
+            if not has(c, "plan_revisions", "discarded_at"):
+                c.execute("ALTER TABLE plan_revisions ADD COLUMN discarded_at REAL")
+            c.execute("UPDATE plans SET library_doc_id=(SELECT doc_id FROM plan_shares WHERE plan_id=plans.id)")
+            insert = ("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                      " approved_at, built_at, library_rev) VALUES (?,1,?,?,?,?,?,?,?)")
+            for p in c.execute("SELECT id, rev, decision, updated_at FROM plans WHERE state='approved'").fetchall():
+                decision = json.loads(p["decision"] or "{}")
+                at = decision.get("at", p["updated_at"])     # one approval was asking, approving and building
+                c.execute(insert, (p["id"], decision.get("rev", p["rev"]), "building", "person", at, at, at, None))
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.doc_id, s.review FROM plans p"
+                    " JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')").fetchall():
+                draft = json.loads(p["review"] or "{}").get("draft")
+                frozen = draft.get("frozen") if isinstance(draft, dict) else None
+                if type(frozen) is not int:
+                    continue
+                local = c.execute("SELECT MAX(local_rev) FROM plan_share_revs WHERE plan_id=? AND doc_id=?"
+                                  " AND remote_rev=?", (p["id"], p["doc_id"], frozen)).fetchone()[0]
+                asked = c.execute("SELECT actor, at FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                                  (p["id"], f"freeze:{frozen}")).fetchone()
+                by, at = (asked["actor"], asked["at"]) if asked else ("person", p["updated_at"])
+                c.execute(insert, (p["id"], p["rev"] if local is None else local, "asking", by, at, None, None,
+                                   frozen))
 
     def plan_versions(self, plan_id: str) -> list[dict]:
         """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
         approved_at, built_at, paused_at, archived_at, library_rev}``."""
-        raise NotImplementedError("plan versions: plan_versions")
+        return [dict(r) for r in self.conn.execute(
+            "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
+            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
 
     def latest_plan_version(self, plan_id: str) -> dict | None:
         """The plan's newest version (a plan_versions row as plan_versions gives it), or
         None before the first ask."""
-        raise NotImplementedError("plan versions: latest_plan_version")
+        versions = self.plan_versions(plan_id)
+        return versions[-1] if versions else None
 
     def next_plan_rev(self, c: sqlite3.Connection, plan_id: str) -> int:
         """The number of the plan's next revision: MAX(rev)+1 over plan_revisions, discarded
-        revisions included, so a draft opened after a discard never reuses a number."""
-        raise NotImplementedError("plan versions: next_plan_rev")
+        revisions included, so a draft opened after a discard never reuses a number. A plan
+        from before revisions were kept has its current one only on its plans row, so that
+        counts too."""
+        return c.execute(
+            "SELECT 1 + MAX(COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=?), 0),"
+            " COALESCE((SELECT rev FROM plans WHERE id=?), 0))", (plan_id, plan_id)).fetchone()[0]

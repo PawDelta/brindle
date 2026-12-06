@@ -14,7 +14,7 @@ import pytest
 
 from brindle import bus, plans
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.db import Agent, Workspace
+from brindle.db import DB, Agent, Workspace
 from brindle.pro import analysis_docs, shared_docs
 from brindle.service.errors import ServiceError
 
@@ -136,6 +136,35 @@ def building(db, clock, rev: int = 1) -> None:
     plans.build(db, PID, v["version"], approval=PERSON_IN_APP, now=clock.tick())
 
 
+def test_migration_gives_existing_plans_their_versions(tmp_path):
+    path = str(tmp_path / "old.db")
+    old = DB(path)
+    with old.tx() as c:         # a database from before versions: no new columns
+        c.execute("ALTER TABLE plans DROP COLUMN library_doc_id")
+        c.execute("ALTER TABLE plan_revisions DROP COLUMN discarded_at")
+        add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
+               " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
+        c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
+        c.execute(add, ("frozen", 4, "open", None))
+        c.execute(add, ("writing", 1, "open", None))
+        # The frozen plan's local r4 is the Library's r2.
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
+                  " VALUES ('frozen', 'doc1', 'me', 2, 4, ?)", (json.dumps({"draft": {"frozen": 2}}),))
+    old.conn.close()
+
+    db = DB(path)
+
+    def versions(plan_id):
+        return [(v["version"], v["rev"], v["state"], v["asked_at"], v["built_at"], v["library_rev"])
+                for v in db.plan_versions(plan_id)]
+
+    assert versions("built") == [(1, 3, "building", 5, 5, None)]
+    assert versions("frozen") == [(1, 4, "asking", 9, None, 2)]
+    assert versions("writing") == []
+    assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
+    db.conn.close()
+
+
 @unwritten
 def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
     share_with_reviewer(db)
@@ -147,7 +176,6 @@ def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
     assert told["asked"] == []
 
 
-@unwritten
 def test_ask_freezes_version_and_ends_the_quiet(db, plan, clock, told):
     share_with_reviewer(db)
     revise(db, clock, 2, "Presets per org, kept in one file.")
