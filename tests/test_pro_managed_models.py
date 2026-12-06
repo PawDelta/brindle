@@ -2,6 +2,7 @@
 ``deny_personal_keys`` on the client."""
 import itertools
 import json
+import sys
 import time
 
 import pytest
@@ -205,6 +206,12 @@ def test_the_pane_is_opened_without_personal_keys(db, ws, monkeypatch):
     assert "deny" not in seen["kw"]
 
 
+def dump_env(out):
+    """A pane command that writes its environment to ``out``, as ``env`` does (there is no sh on Windows)."""
+    return [sys.executable, "-c",
+            f"import os; open({str(out)!r}, 'w').write(''.join(f'{{k}}={{v}}\\n' for k, v in os.environ.items()))"]
+
+
 def test_real_panes_keep_the_federation_proxys_token_under_deny(tmp_path, monkeypatch):
     """In federated CI the pane's ANTHROPIC_AUTH_TOKEN is the credential proxy's own
     secret: deny_personal_keys strips a person's token but not that one."""
@@ -221,7 +228,7 @@ def test_real_panes_keep_the_federation_proxys_token_under_deny(tmp_path, monkey
     tmux.ensure_session(session, str(tmp_path), {})
     out = tmp_path / "env.txt"
     try:
-        tmux.new_window(session, "w", str(tmp_path), ["/bin/sh", "-c", f'env > "{out}"'], {},
+        tmux.new_window(session, "w", str(tmp_path), dump_env(out), {},
                         keep=secrets.provider_credentials("claude"), deny=secrets.PERSONAL_KEYS)
         for _ in range(50):
             if out.exists() and out.stat().st_size:
@@ -231,7 +238,7 @@ def test_real_panes_keep_the_federation_proxys_token_under_deny(tmp_path, monkey
         # a personal token in the same slot, with the proxy's URL, is still stripped
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-mine")
         out2 = tmp_path / "env2.txt"
-        tmux.new_window(session, "w2", str(tmp_path), ["/bin/sh", "-c", f'env > "{out2}"'], {},
+        tmux.new_window(session, "w2", str(tmp_path), dump_env(out2), {},
                         keep=secrets.provider_credentials("claude"), deny=secrets.PERSONAL_KEYS)
         for _ in range(50):
             if out2.exists() and out2.stat().st_size:

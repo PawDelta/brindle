@@ -6,6 +6,7 @@ CODEX_API_KEY over the login and ignores OPENAI_API_KEY."""
 import json
 import os
 import stat
+import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -21,9 +22,10 @@ TOKEN = "tok-secret-chatgpt-refresh-7777"
 
 @pytest.fixture
 def codex(monkeypatch, tmp_path, brindle_home):
-    monkeypatch.setattr(providers, "claude_binary", lambda: "/bin/sh")
-    monkeypatch.setattr(providers, "codex_binary", lambda: "/bin/sh")
-    monkeypatch.setattr(antigravity, "binary", lambda: "/bin/sh")
+    # Any installed program stands in for the CLIs (there is no /bin/sh on Windows).
+    monkeypatch.setattr(providers, "claude_binary", lambda: sys.executable)
+    monkeypatch.setattr(providers, "codex_binary", lambda: sys.executable)
+    monkeypatch.setattr(antigravity, "binary", lambda: sys.executable)
     for keys in providers._ENV_AUTH.values():
         for k in keys:
             monkeypatch.delenv(k, raising=False)
@@ -110,7 +112,8 @@ def test_set_agy_gemini_failed_write_leaves_the_original(tmp_path, monkeypatch):
     assert [p.name for p in path.parent.iterdir()] == ["settings.json"]
     providers.set_agy_gemini()
     assert json.loads(path.read_text()) == {"theme": "dark", "modelProvider": "gemini"}
-    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    if sys.platform != "win32":     # Windows keeps no permission bits beyond read-only
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
 
 
 @pytest.mark.variant("two launches racing on one CLI config must not share a temp file")

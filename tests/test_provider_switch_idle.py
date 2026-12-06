@@ -1,13 +1,23 @@
 """The provider-switch sweep only loads routes when its inputs change."""
 
+import sys
 from collections import Counter
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 
 import pytest
 
-from brindle import autopilot, config, keystore, preflight, provider_health, provider_switch, providers, quota, sessions
+from brindle import (
+    autopilot, config, keystore, preflight, provider_health, provider_switch, providers, quota, sessions, tmux,
+)
 from brindle.db import Agent, Workspace
+
+
+def _install(bin_dir, *names):
+    """Programs on ``bin_dir``: the multiplexer brindle runs (psmux on Windows) and ``names``,
+    each as the platform finds it on PATH (an .exe on Windows)."""
+    for name in (tmux._bin(), *names):
+        (bin_dir / (name + (".exe" if sys.platform == "win32" else ""))).touch(mode=0o755)
 
 
 def _workspace(db, repo, now):
@@ -125,7 +135,7 @@ def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp
     _root(db, "root", now)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "tmux").touch(mode=0o755)
+    _install(bin_dir)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(preflight, "_binary", lambda provider: "codex" if provider == "codex"
                         else str(bin_dir / provider))
@@ -136,7 +146,7 @@ def test_sweep_refreshes_targets_after_install_signin_and_policy_changes(db, tmp
     ))
 
     assert provider_switch.sweep(db, now) == []
-    (bin_dir / "codex").touch(mode=0o755)
+    _install(bin_dir, "codex")
     [offer] = provider_switch.sweep(db, now + 30)
     assert offer.to_provider == "codex"
     assert [item.request_id for item in provider_switch.inbox_items(db, str(repo), now=now + 30)] == [offer.id]
@@ -186,8 +196,7 @@ def test_sweep_refreshes_gemini_target_after_stored_key_changes(db, tmp_path, mo
     _root(db, "root", now)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("tmux", "agy"):
-        (bin_dir / name).touch(mode=0o755)
+    _install(bin_dir, "agy")
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setattr(preflight, "_binary", lambda provider: "agy" if provider == "antigravity"
                         else str(bin_dir / provider))
