@@ -17,8 +17,8 @@ exist there by design. Your part's tests cover behaviour that exists on Windows,
    `gh workflow run ci.yml --repo PawDelta/brindle --ref <branch> -f windows_suite=true -f files="<your test files>"`.
    That job is green even when tests fail: read the per-file results in its artifacts and quote
    passed, failed and skipped for each file.
-5. Update your tests' entries in `skip-audit.json` (class `ported`, the run id) and keep
-   `uv run python scripts/windows/skip_audit.py --check scripts/windows/skip-audit.json` passing.
+5. Do not edit `skip-audit.json` (every part's worker would conflict on it): give the run id and the
+   per-test outcome in your report, and the supervisor records them.
 
 Rules: no added line may match `sleep`, `retry` or `timeout.*=.*[0-9]+`; a new process starts only
 through `brindle.spawn`; nothing personal (names, home paths) in commits or logs you paste; never put
