@@ -79,13 +79,39 @@
       if (rule.cssRules) visit(rule.cssRules);
     }
   };
+  // Whether the page paints colours of its own and has no light/dark variant of them: it was
+  // written for one scheme. The app's color-scheme would only swap the browser's defaults under it
+  // (canvas, text, links, controls), white text on the page's own white card, so such a page keeps
+  // its scheme. The app's reader decides the same way (Visuals/frame.tsx `paintsOneScheme`).
+  const SWITCH = /prefers-color-scheme|light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+  const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
+  const NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
+  const oneScheme = () => {
+    const text = (selector, read = (element) => element.textContent) => Array.from(document.querySelectorAll(selector), (element) => read(element) || "");
+    const css = [
+      ...text("style"),
+      ...text("[style]", (element) => element.getAttribute("style")),
+      // A list this script rewrote is read as the page wrote it.
+      ...text("style[media], link[media], source[media]", (element) => element.getAttribute("data-brindle-media") || element.getAttribute("media")),
+      ...text('meta[name="color-scheme" i]', (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
+    ].join(";").replace(/\/\*[\s\S]*?\*\//g, "");
+    // A script that asks for the scheme switches the page too.
+    if (SWITCH.test(css) || text("script").some((source) => /prefers-color-scheme/i.test(source))) return false;
+    return Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+  };
+  // Whether the root's color-scheme is this script's, to take back when the page turns out one-scheme.
+  let forced = false;
   const apply = () => {
     if (!scheme) return;
     const root = document.documentElement;
     if (root) {
       if (root.getAttribute("data-theme") !== scheme) root.setAttribute("data-theme", scheme);
-      if (root.style.getPropertyValue("color-scheme") !== scheme || root.style.getPropertyPriority("color-scheme") !== "important") {
+      if (oneScheme()) {
+        if (forced) root.style.removeProperty("color-scheme");
+        forced = false;
+      } else if (root.style.getPropertyValue("color-scheme") !== scheme || root.style.getPropertyPriority("color-scheme") !== "important") {
         root.style.setProperty("color-scheme", scheme, "important");
+        forced = true;
       }
     }
     for (const sheet of Array.from(document.styleSheets)) {

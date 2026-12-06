@@ -1940,4 +1940,19 @@ describe("visual theme", () => {
     delete document.documentElement.dataset.theme;
     frame.remove();
   });
+
+  it("leaves a page written for one scheme on its own color-scheme", () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const page = frame.contentWindow! as typeof globalThis & Window;
+    const doc = frame.contentDocument!;
+    // White cards, no dark variant, text in the browser's default: the dark defaults would make it white on white.
+    doc.documentElement.innerHTML = "<head><style>.card{background:#fff;border:1px solid #d0d7de}</style></head><body><div class=\"card\">board</div></body>";
+    new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
+    document.documentElement.dataset.theme = "dark";
+    page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+    expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("");
+    delete document.documentElement.dataset.theme;
+    frame.remove();
+  });
 });
