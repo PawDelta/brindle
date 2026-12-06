@@ -143,11 +143,15 @@ def test_stop_on_windows_ends_the_daemon_and_no_process_that_got_its_pid(brindle
     began, pid = 134_000_000_000_000_000, 4242
     brindle_home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(lifecycle, "ASKS_TO_STOP", True)
     for now, ended in ((began + 1, []), (began, [pid])):
         kernel = _Kernel32(now)
         monkeypatch.setattr(pidctl, "_kernel32", lambda kernel=kernel: kernel)
         lifecycle.info_path().write_text(json.dumps({"pid": pid, "began": began, "port": 1, "token": TOKEN}))
         assert (lifecycle.running() is not None) == bool(ended)
-        lifecycle.stop()
+        clock = [0.0]
+        # Asked, it doesn't answer and doesn't say it's pausing: ended once STOP_GRACE is over.
+        lifecycle.stop(clock=lambda: clock[0], wait=lambda s: clock.__setitem__(0, clock[0] + s),
+                       ask=lambda info: False)
         assert kernel.ended == ended
         assert lifecycle.read_info() is None      # its file goes either way
