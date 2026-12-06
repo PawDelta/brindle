@@ -33,6 +33,20 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     assert panes.activity == {"%5": 1700000000.0}
 
 
+def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values(monkeypatch):
+    """A variable of a workspace's services can hold a password, and the
+    error is logged and shown."""
+    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **k: SimpleNamespace(returncode=1, stderr="no"))
+    chain = tmux._chain([["new-session", "-d", "-e", "FIRST_KEY=first=secret", "--", "cat"],
+                         ["set-environment", "-t", "=s_t", "SECOND_KEY", "-second secret"],
+                         ["set-environment", "-g", "THIRD_KEY", "third-secret"]])
+    with pytest.raises(tmux.TmuxError) as error:
+        tmux._tmux(*chain)
+    text = str(error.value)
+    assert all(name in text for name in ("FIRST_KEY", "SECOND_KEY", "THIRD_KEY"))
+    assert "secret" not in text
+
+
 def test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted(tmp_path, monkeypatch):
     doomed, worktree = tmp_path / "started-here", tmp_path / "worktree"
     doomed.mkdir()
