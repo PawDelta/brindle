@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from fast_repo import no_screen_gap, repo, repo_template  # noqa: F401
+from portable import py
 from brindle import agents, autopilot, config, knowledge, mcp_server, pipeline, providers, sessions, tmux
 from brindle.config import RepoConfig
 from brindle.db import Agent, Task, Workspace
@@ -160,7 +161,7 @@ def test_submit_review_succeeds_for_completion_auditor(db, ws, monkeypatch, fake
 
 
 def test_check_milestones_preserves_prior_audit_note_on_re_audit(db, ws, sup, monkeypatch):
-    db.set_milestones(sup.id, [("M1", "true", "")])
+    db.set_milestones(sup.id, [("M1", py("pass"), "")])   # `true`, which cmd.exe lacks
     db.record_check(db.milestones(sup.id)[0].id, True, "passed")
     db.update_autopilot(sup.id, state="running", note="Prior audit accepted exclusion of X", audit_ok=0,
                         audit_sha="oldsha")

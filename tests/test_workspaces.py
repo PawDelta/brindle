@@ -15,6 +15,7 @@ from brindle.config import load_repo_config
 from brindle.db import Task, Workspace
 
 from conftest import sh
+from portable import py
 from git_snapshots import fast_host_tools, repo, workspaces_once  # noqa: F401  (fixtures)
 from test_merge_order import add
 
@@ -125,7 +126,9 @@ def test_session_config_setup_comes_from_base_branch(db, repo, monkeypatch):
     # setup and its services' env, check scoping and the review's checks.
     monkeypatch.setattr(services, "entitled", lambda: True)
     monkeypatch.setattr(services, "docker_path", lambda: None)
-    write_config(repo, setup=["echo main:$DB_URL > marker"], checks=["pytest -q"], scoped_checks="off",
+    # setup reads the service's env as cmd.exe and /bin/sh both can (cmd.exe leaves $DB_URL as text)
+    write_config(repo, setup=[py("import os; open('marker','w').write('main:' + os.environ['DB_URL'])")],
+                 checks=["pytest -q"], scoped_checks="off",
                  services=[{"name": "db", "image": "img", "port": 5432, "env": {"DB_URL": "db:{port}"}}])
     sh("git add -A && git commit -qm config && git checkout -qb import/app", repo)
     write_config(repo, setup=["echo app > marker"], checks=[], scoped_checks="infer")
@@ -140,18 +143,20 @@ def test_session_config_setup_comes_from_base_branch(db, repo, monkeypatch):
     assert reviewed == [["pytest -q"]]
     # A session's own workspace reads its own branch; its worker reads the session branch as its base.
     sess = workspaces.create(db, str(repo), "brindle/session-2", base="main", apply_prefix=False).workspace
-    write_config(Path(sess.path), setup=["echo $SESS_URL > marker"], checks=["echo $SESS_URL > seen"],
+    sess_setup, sess_check = (py(f"import os; open('{name}','w').write(os.environ['SESS_URL'])")
+                              for name in ("marker", "seen"))
+    write_config(Path(sess.path), setup=[sess_setup], checks=[sess_check],
                  scoped_checks="off", services=[{"name": "db", "image": "img", "port": 5432, "env": {"SESS_URL": "s:{port}"}}])
     sh("git add -A && git commit -qm sess-config", sess.path)
     add(db, sess, "boss", "interactive", profile="supervisor")
     worker = workspaces.create(db, str(repo), "w2", base=sess.branch).workspace
-    assert workspaces.config_for(db, sess).checks == ["echo $SESS_URL > seen"]   # not main's ["pytest -q"]
-    assert workspaces.config_for(db, worker).checks == ["echo $SESS_URL > seen"]   # its base is the session branch
+    assert workspaces.config_for(db, sess).checks == [sess_check]   # not main's ["pytest -q"]
+    assert workspaces.config_for(db, worker).checks == [sess_check]   # its base is the session branch
     cfg = workspaces.config_for(db, sess)
     want = f"s:{sess.port_base + 1}"
     reviewed.clear()
     asyncio.run(mcp_server.request_review(sess.id))
-    assert reviewed == [["echo $SESS_URL > seen"]]
+    assert reviewed == [[sess_check]]
     # Check execution, `brindle setup` and `brindle services` all see the session branch's service env.
     gates.check_summary(db, sess, cfg)
     assert open(os.path.join(sess.path, "seen")).read().strip() == want
