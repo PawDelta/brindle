@@ -1979,7 +1979,8 @@
     4
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 13,
@@ -2090,7 +2091,8 @@
     16
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 19,
@@ -2172,8 +2174,9 @@
     "tests/test_worktree_pool.py"
    ],
    "shares_files_with": [],
-   "remaining": 1,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
   },
   {
    "order": 25,
