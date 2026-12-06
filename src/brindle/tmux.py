@@ -1873,6 +1873,9 @@ class Dialect:
 
     binary = "tmux"
     sidebar = True                              # the in-terminal sidebar, its key tables, hooks and theme work
+    # Whether killing a pane (or its window or session) ends every process started from it, one that
+    # left its session and terminal too: tmux only hangs the pane up, psmux ends the process tree.
+    kills_pane_tree = False
     shells: frozenset[str] = frozenset()        # more names a bare shell goes by (SHELLS)
     inherited_window_size = ""                  # what show-options -w prints for a window that sets no window-size
 
@@ -1904,6 +1907,7 @@ class Psmux(Dialect):
 
     binary = "psmux"
     sidebar = False
+    kills_pane_tree = True
     shells = frozenset({"powershell", "pwsh", "cmd"})
     inherited_window_size = "latest"
 

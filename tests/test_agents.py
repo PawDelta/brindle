@@ -670,40 +670,30 @@ def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
+def test_a_pause_closes_the_chats_session_last_where_closing_a_pane_ends_its_processes(db, ws, monkeypatch):
+    # psmux ends a pane's process tree with it: a pause run from the chat's own pane (_ended)
+    # ended itself with the chat's window, before its session was closed.
+    a = agents.spawn(db, ws, "developer", provider_name="shell")
+    monkeypatch.setattr(tmux.DIALECT, "kills_pane_tree", True, raising=False)
+    steps = []
+    kill_window, kill_session, paused = tmux.kill_window, tmux.kill_session, agents._paused
+    monkeypatch.setattr(tmux, "kill_window", lambda w: steps.append(("window", w)) or kill_window(w))
+    monkeypatch.setattr(tmux, "kill_session", lambda s: steps.append(("session", s)) or kill_session(s))
+    monkeypatch.setattr(agents, "_paused", lambda db_, closing: steps.append(("paused",)) or paused(db_, closing))
+    agents.pause(db, a.id, stop_procs=False, stop_local_models=False)
+    assert steps == [("paused",), ("session", ws.tmux_session)]
+    assert not tmux.has_session(ws.tmux_session)
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
 @pytest.mark.slow("starts a real tmux session; runs long when the machine is loaded")
-@pytest.mark.parametrize("attempt", [1, 2, 3])  # DIAGNOSTIC, temporary
-def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws, attempt):
-    t0 = time.time()
+def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws):
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)
     tmux._tmux("new-window", "-d", "-t", f"={ws.tmux_session}:", "-n", "extra")  # something the user opened
-    marks = {"spawned": time.time() - t0}
     tmux.send_keys(a.tmux_window, "exit", "Enter")
-    marks["sent"] = time.time() - t0
-    deadline = time.time() + 40
+    deadline = time.time() + 30
     while time.time() < deadline and tmux.has_session(ws.tmux_session):
-        if "paused" not in marks and db.get_agent(a.id).status == "paused":
-            marks["paused"] = time.time() - t0
-        if "window gone" not in marks and a.tmux_window not in tmux._tmux(
-                "list-panes", "-a", "-F", "#{pane_id}", check=False).stdout:
-            marks["window gone"] = time.time() - t0
         time.sleep(0.2)
-    marks["session gone" if not tmux.has_session(ws.tmux_session) else "session stays"] = time.time() - t0
-    from brindle.config import brindle_home
-    log = brindle_home() / "hooks.log"
-    extra = ""
-    if tmux.has_session(ws.tmux_session):
-        listing = tmux._tmux("list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{window_name}|#{session_name}|"
-                             f"#{{{tmux.AGENT_TAG}}}|#{{pane_start_command}}", check=False).stdout
-        try:
-            in_use = agents._sessions_in_use(agents.Closing(a.id, [db.get_agent(a.id)], [], {ws.tmux_session},
-                                                             ws.tmux_session, ws.repo_root))
-        except Exception as e:  # noqa: BLE001
-            in_use = repr(e)
-        k = tmux._tmux("kill-session", "-t", f"={ws.tmux_session}", check=False)
-        extra = (f" status={db.get_agent(a.id).status} panes={listing!r} agent_panes={tmux.agent_panes()!r}"
-                 f" in_use={in_use!r} kill={k.returncode} {k.stderr!r} after={tmux.has_session(ws.tmux_session)}")
-    assert False, (f"DIAG {marks}{extra} hooks.log: "
-                   f"{log.read_text(errors='replace')[-2500:] if log.exists() else '(none)'}")
     assert not tmux.has_session(ws.tmux_session)
     assert db.get_agent(a.id).status == "paused"
 
