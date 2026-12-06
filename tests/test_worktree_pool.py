@@ -710,3 +710,71 @@ def test_failed_rebind_does_not_delete_concurrent_target_branch(db, repo, monkey
     assert not os.path.exists(claimed_entry.path)
     assert db.pool_claims(str(repo)) == []
 
+
+# --- TEMPORARY Windows diagnostic (diag branch only, never merged) ---------------------------
+import subprocess as _sp  # noqa: E402
+import time as _time  # noqa: E402
+
+_DIAG = os.environ.get("BRINDLE_TRIAGE_EVENTS")
+_DIAG_PATH = Path(_DIAG).parent / "diag-worktree-pool.log" if _DIAG else None
+_REAL_INIT, _REAL_WAIT = _sp.Popen.__init__, _sp.Popen.wait
+
+
+def _diag_write(line):
+    if _DIAG_PATH is not None:
+        with open(_DIAG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+
+def _diag_processes():
+    if sys.platform != "win32":
+        return "n/a"
+    cmd = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -match "
+           "'^(python|git|psmux|cmd|uv|brindle)' } | ForEach-Object { \"$($_.ProcessId) $($_.Name) "
+           "$($_.CommandLine)\" }")
+    out = _REAL_RUN(["powershell", "-NoProfile", "-Command", cmd])
+    return out
+
+
+def _REAL_RUN(argv):
+    p = _sp.Popen.__new__(_sp.Popen)
+    _REAL_INIT(p, argv, stdout=_sp.PIPE, stderr=_sp.STDOUT, stdin=_sp.DEVNULL)
+    out = p.communicate()[0]
+    return out.decode("utf-8", "replace")
+
+
+@pytest.fixture(autouse=True)
+def _windows_diag(request, monkeypatch):
+    calls = []
+
+    def init(self, args, *a, **kw):
+        self._diag_t = _time.monotonic()
+        self._diag_argv = [os.path.basename(str(x)) for x in (args if isinstance(args, (list, tuple)) else [args])][:3]
+        return init.prev(self, args, *a, **kw)
+
+    def wait(self, *a, **kw):
+        result = _REAL_WAIT(self, *a, **kw)
+        if getattr(self, "_diag_t", None) is not None:
+            calls.append((" ".join(self._diag_argv), _time.monotonic() - self._diag_t))
+            self._diag_t = None
+        return result
+
+    init.prev = _sp.Popen.__init__
+    t0 = _time.monotonic()
+    procs = _diag_processes()
+    t1 = _time.monotonic()
+    monkeypatch.setattr(_sp.Popen, "__init__", init)
+    monkeypatch.setattr(_sp.Popen, "wait", wait)
+    _diag_write(f"=== {request.node.nodeid} start={t1:.2f} listing={t1 - t0:.2f}s")
+    _diag_write("procs before:\n" + procs.strip())
+    yield
+    t2 = _time.monotonic()
+    totals = {}
+    for argv, secs in calls:
+        n, s = totals.get(argv, (0, 0.0))
+        totals[argv] = (n + 1, s + secs)
+    _diag_write(f"call+teardown-of-later-fixtures-not-included end={t2:.2f} body={t2 - t1:.2f}s "
+                f"subprocesses={len(calls)} subprocess_wall={sum(s for _, s in calls):.2f}s")
+    for argv, (n, s) in sorted(totals.items(), key=lambda kv: -kv[1][1]):
+        _diag_write(f"  {s:7.2f}s  x{n:<3} {argv}")
+
