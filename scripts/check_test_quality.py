@@ -17,9 +17,13 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import sys
 from typing import NamedTuple
 
 import pytest
+
+sys.path.append(str(Path(__file__).resolve().parent))
+import windows_allowlist  # noqa: E402  (scripts/: on Windows only the allowlisted tests are judged)
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_PERMUTATIONS = 12
@@ -455,17 +459,19 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as error:
             print(f"Test quality: invalid baseline {baseline_path}: {error}")
             return 1
+    listed = windows_allowlist.allowlisted(root)   # None off Windows: the whole of tests/
+    targets = [str(tests)] if listed is None else [str(root / f) for f in listed]
     collection = Collection(root)
     output = io.StringIO()
     with redirect_stdout(output):
-        status = pytest.main([str(tests), "--collect-only", "-q", "-o", "addopts=", "-m", "", "-k", ""],
+        status = pytest.main([*targets, "--collect-only", "-q", "-o", "addopts=", "-m", "", "-k", ""],
                              plugins=[collection])
     if status != 0:
         print(output.getvalue(), end="")
         print(f"Test quality: collection failed (exit {status})")
         return 1
     issues = list(collection.issues)
-    for path in sorted(tests.rglob("*.py")):
+    for path in sorted(tests.rglob("*.py")) if listed is None else sorted(root / f for f in listed):
         issues.extend(sleep_issues(path, root))
     if args.dump_baseline:
         print(json.dumps({"version": 1, "violations": dict(sorted(Counter(i.key for i in issues).items()))},
@@ -475,6 +481,9 @@ def main(argv=None) -> int:
     failures = [i.message for i in new]
     for issue in failures:
         print(issue)
+    if listed is not None:
+        print(f"Test quality: Windows: judged only the {len(listed)} test files {windows_allowlist.LIST} lists; "
+              "the rest can't be collected here")
     print(f"Test quality: {collection.count} tests; {len(failures)} new issue(s); "
           f"{len(issues) - len(new)} grandfathered")
     return int(bool(failures))
