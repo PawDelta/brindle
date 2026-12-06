@@ -217,6 +217,18 @@ jobs:
           python-version: "3.12"
       - run: uv sync
         if: env.CODE == 'true'
+      # brindle's sessions run in psmux on Windows; the listed tests that start one need it, as a user's machine has it.
+      - name: Install psmux 3.4.0
+        if: env.CODE == 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\psmux.zip"
+          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
       # PowerShell, not bash: Git's sh and Unix tools stay off PATH, as for a Windows user.
       # In parallel: one at a time the list takes about half an hour on this runner.
       # -v and the limit: a test that hangs ends the step, and the log names the ones that never ended.
