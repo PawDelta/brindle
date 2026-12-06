@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import sys
 import threading
 from contextlib import contextmanager
 from datetime import timedelta
@@ -15,10 +16,18 @@ ROUTE = "/v1/active-ping"
 
 
 @pytest.fixture
-def usage(ping):
+def usage(ping, monkeypatch):
     """The ping fixture at noon (the local and UTC days agree), the notice
     seen, no staff answer kept (a batch goes without staff), and a command
     already pinged (a batch goes only for an id whose ping was answered)."""
+    if sys.platform == "win32":
+        # The fixture's desktop app is a Linux package path, which is no absolute path on Windows:
+        # a Cargo build folder is the app's on every OS (peer.desktop_app_caller).
+        from brindle.daemon import process_probe
+
+        fixture_probe = process_probe.executable
+        monkeypatch.setattr(process_probe, "executable", lambda pid: (
+            r"C:\brindle\app\target\release\brindle-desktop" if pid == os.getpid() else fixture_probe(pid)))
     ping.clock.seconds = 12 * 3600.0
     ping.app.post(ROUTE, json=seen())
     ping.command()
