@@ -43,7 +43,7 @@ class _FakeAcls:
             monkeypatch.setattr(private_file, name, fake, raising=False)
 
     @staticmethod
-    def open_no_link(path, flags):     # a file it makes takes its folder's ACL: none of its own here
+    def open_no_link(path, flags):     # posix-only: the fake stands in for Windows on other hosts; a file it makes has no ACL of its own
         return os.open(path, flags | os.O_NOFOLLOW, 0o666)
 
     def _key(self, target):
