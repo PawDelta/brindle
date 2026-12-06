@@ -10,6 +10,10 @@
    each design in <out>/<theme>-rows-vs-bubbles.png, the same with the Task message opened in
    <out>/<theme>-task-expanded.png and <out>/<theme>-<design>-task.png, and the GIF frames of
    --favourite pill|chat|named (default pill).
+   --scene bubbles3 is the third round (&bubbles=round|bare|rail|light, native-bubbles-v3.css): the Pill
+   beside four calmer takes on it in <out>/<theme>-pill-vs-calmer.png, the same with the Task message
+   opened in <out>/<theme>-task-expanded.png and <out>/<theme>-<take>-task.png, the Pill with its filled
+   shapes outlined in <out>/<theme>-pill-outlined.png, and the GIF frames of --favourite (default light).
    Then, for each frames.txt:
      ffmpeg -f concat -safe 0 -i <frames>/frames.txt -vf "fps=20,scale=1080:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none" <name>.gif */
 
@@ -221,5 +225,34 @@ export async function captureBubblesV2(browser, base, out, theme, favourite) {
   }
   await sheet(browser, theme, resolve(out, `${theme}-rows-vs-bubbles.png`), closed, 2);
   await sheet(browser, theme, resolve(out, `${theme}-task-expanded.png`), opened, 2);
+  return bubbleFrames(browser, base, out, theme, `${theme}-${favourite}`, `&bubbles=${favourite}`);
+}
+
+/* The third round's calmer takes on the Pill (native-bubbles-v3.css), each named in the stills. */
+const CALMER = [
+  ["round", "A1 · One card a round", "brindle's message heads that round's steps card"],
+  ["bare", "A2 · No fill", "the braid and the words; the steps cards are the only fill"],
+  ["rail", "A3 · Rail", "brindle's events on one thin line: the braid once, then dots"],
+  ["light", "A4 · Light steps", "the pill keeps its fill; the steps are a quiet line over the worker's words"],
+];
+
+/* The third round: the Pill beside each calmer take, three to a row, in <theme>-pill-vs-calmer.png; the
+   same with the Task message opened in <theme>-task-expanded.png and, per take, <theme>-<take>-task.png;
+   the Pill with its filled shapes outlined in <theme>-pill-outlined.png (the diagnosis's picture); and
+   the favourite's GIF frames. Returns the frames.txt written. */
+export async function captureBubblesV3(browser, base, out, theme, favourite) {
+  if (!CALMER.some(([id]) => id === favourite)) throw new Error(`--favourite takes ${CALMER.map(([id]) => id).join(", ")}`);
+  const styles = [["pill", "A · Pill", "as picked"], ...CALMER];
+  const closed = [], opened = [];
+  for (const [id, title, note] of styles) {
+    closed.push([title, await workerStill(browser, base, out, theme, id, `&bubbles=${id}`, { height: 520 }), note]);
+    const task = await workerStill(browser, base, out, theme, `${id}-task`, `&bubbles=${id}`, { task: true });
+    opened.push([title, task, note]);
+    if (id !== "pill") writeFileSync(resolve(out, `${theme}-${id}-task.png`), Buffer.from(task, "base64"));
+  }
+  await sheet(browser, theme, resolve(out, `${theme}-pill-vs-calmer.png`), closed, 3);
+  await sheet(browser, theme, resolve(out, `${theme}-task-expanded.png`), opened, 3);
+  const outlined = await workerStill(browser, base, out, theme, "pill-outlined", "&bubbles=pill&outline=1", { height: 520 });
+  writeFileSync(resolve(out, `${theme}-pill-outlined.png`), Buffer.from(outlined, "base64"));
   return bubbleFrames(browser, base, out, theme, `${theme}-${favourite}`, `&bubbles=${favourite}`);
 }

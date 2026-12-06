@@ -30,11 +30,17 @@ const params = new URLSearchParams(location.search);
 applyTheme(params.get("theme") === "dark" ? "dark" : "light");
 // &bubbles=1: brindle's messages to a worker drawn as bubbles, a render prototype (native-bubbles.css).
 // &bubbles=pill|chat|named: the second round's three bubble designs (native-bubbles-v2.css).
+// &bubbles=round|bare|rail|light: the third round, four calmer takes on the Pill (native-bubbles-v3.css,
+// over the Pill's own styles); &outline=1 outlines each filled shape, for the diagnosis still.
 const DESIGNS = ["pill", "chat", "named"];
-const design = DESIGNS.find((d) => d === params.get("bubbles"));
+const CALMER = ["round", "bare", "rail", "light"];
+const calmer = CALMER.find((d) => d === params.get("bubbles"));
+const outlined = params.get("outline") === "1";
+const design = calmer ? "pill" : DESIGNS.find((d) => d === params.get("bubbles"));
 const bubbles = params.get("bubbles") === "1";
-const styled = design ? import("./native-bubbles-v2.css") : bubbles ? import("./native-bubbles.css") : Promise.resolve();
-const styleClass = design ? `bubbles-${design}` : bubbles ? "bubbles" : "";
+const v3 = () => (calmer || outlined ? import("./native-bubbles-v3.css") : undefined);
+const styled = design ? import("./native-bubbles-v2.css").then(v3) : bubbles ? import("./native-bubbles.css") : Promise.resolve();
+const styleClass = [design ? `bubbles-${design}` : bubbles ? "bubbles" : "", calmer ? `v3-${calmer}` : "", outlined ? "outlined" : ""].filter(Boolean).join(" ");
 
 type Draft = Parameters<typeof log>[0][number];
 const call = (id: string, name: string, args: Record<string, unknown>, at: number): Draft => ({ type: "tool_call", id, name, arguments: args, at });
