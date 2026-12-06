@@ -237,7 +237,7 @@ jobs:
           $env:PATH = ($env:PATH -split ';' | Where-Object {
             $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$' -and -not [IO.File]::Exists("$_\node.exe")
           }) -join ';'
-          uv run --no-sync python scripts/windows/suite_triage.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --known tests/windows_known_failures.txt --jobs 2 --stall 60
+          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --jobs 2 --stall 60
       - uses: actions/upload-artifact@v7
         if: always()
         with:
