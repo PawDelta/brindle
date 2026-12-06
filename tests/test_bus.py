@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from brindle import bus
+from brindle import bus, paths
 
 
 @pytest.mark.variant("same-kind events from another repository must be excluded from a filtered tail")
@@ -46,8 +46,9 @@ def test_stage_timing_rollup(db, monkeypatch):
     for off, *_ in script:                 # one pass per event: every stage spans a prune
         bus.prune(db, older_than=0, now=day + off + 0.5)
     assert db.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
-    rows = {r["stage"]: (r["n"], r["median_s"], r["p90_s"]) for r in db.conn.execute(
-        "SELECT * FROM stage_timings WHERE day='2023-11-14' AND repo_root='/r'")}
+    rows = {r["stage"]: (r["n"], r["median_s"], r["p90_s"]) for r in db.conn.execute(   # kept in paths.native
+        f"SELECT * FROM stage_timings WHERE day='2023-11-14' AND {paths.sql_same('repo_root')}",
+        (paths.sql_arg("/r"),))}
     assert rows == {"report_to_review": (2, 35, 60), "review": (3, 100, 120),
                     "fix_round": (1, 30, 30), "report_to_merge": (1, 80, 80)}
     assert not db.conn.execute("SELECT * FROM stage_open").fetchall()    # the merge closed the workspace
