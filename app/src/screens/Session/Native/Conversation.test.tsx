@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
-import { FAILED, LEAD, LONG, WAITING, WORKING, log } from "./fixtures";
+import { BUSY, FAILED, LEAD, LONG, WAITING, WORKING, log } from "./fixtures";
 import { setNoteStyle } from "./notes";
 import { build } from "./turns";
 
@@ -110,6 +110,28 @@ describe("native conversation", () => {
     } finally {
       setNoteStyle("cards");
     }
+  });
+
+  it("behind the scenes hidden: a lead's view keeps the person's words and the lead's answers", () => {
+    render(<Conversation conversation={build(BUSY)} agent="brindle" role="lead" />);
+    // Only the person's two messages and the lead's two real answers are drawn.
+    expect(screen.getAllByTestId("message")).toHaveLength(2);
+    expect(screen.getAllByTestId("turn")).toHaveLength(3);
+    for (const id of ["notice", "worker-report", "steps", "step", "folded-work"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
+    for (const ack of ["Noted.", "Review requested."]) expect(screen.queryByText(ack)).toBeNull();
+    // The answer to the worker's report carries its credit: profile, branch, start note to report.
+    const [credit] = screen.getAllByTestId("credit");
+    expect(credit.textContent).toMatch(/developer.*on feat\/farewell.*1m 25s/);
+    expect(credit.parentElement!.textContent).toContain("reviewed, merged");
+    expect(screen.getByText(/prints the farewell line on exit/).closest("[data-testid=turn]")!.querySelector("[data-testid=credit]")).toBeNull();
+    cleanup();
+
+    // A turn brindle started that is still running stays drawn: what the lead is writing shows.
+    const open = BUSY.slice(0, BUSY.findIndex((e) => e.type === "tool_call" && e.id === "b4"));
+    const { seq, ts } = open[open.length - 1];
+    render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Merging it" }])} agent="brindle" role="lead" />);
+    expect(screen.getByText("Merging it")).toBeTruthy();
+    expect(screen.queryAllByTestId("notice")).toHaveLength(0);
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

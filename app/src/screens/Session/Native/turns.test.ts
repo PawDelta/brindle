@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NativeEvent } from "./events";
-import { LONG, STOPPED, WAITING, WORKING } from "./fixtures";
+import { BUSY, LONG, STOPPED, WAITING, WORKER_BUSY, WORKING } from "./fixtures";
 import { outcomeOf } from "./steps";
 import { build, layout, pendingPermission, reduce, resendingOf, stopped, withDeltas, type Steps } from "./turns";
 
@@ -39,6 +39,15 @@ describe("native turns", () => {
     expect(again).toBe(once);
     const d = (dseq: number, text: string) => ({ v: 1, type: "delta" as const, after: once.seq, dseq, ts: 0, text });
     expect(withDeltas(once, [d(1, "Looking "), d(2, "at it"), d(1, "Looking ")]).live).toBe("Looking at it");
+  });
+
+  it("reads a review's verdict from brindle's note: the branch, and for changes how many and the first", () => {
+    const notices = build(BUSY).turns.concat(build(WORKER_BUSY).turns).map((t) => t.prompt?.activity).filter((a) => a?.kind === "notice" && a.about === "review");
+    expect(notices).toEqual([
+      expect.objectContaining({ verdict: "approved", branch: "feat/farewell" }),
+      expect.objectContaining({ verdict: "changes", branch: null, changes: 1, finding: expect.stringMatching(/^app\.py:41 /) }),
+      expect.objectContaining({ verdict: "approved", branch: "feat/farewell" }),
+    ]);
   });
 
   it("shows a backoff as a request being resent until the next event or streamed text", () => {

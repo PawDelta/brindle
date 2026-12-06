@@ -21,7 +21,7 @@ import { noteOf, planNotes, type TurnNote, type Worker } from "./notes";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
 import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
-import { acknowledgementOf, foldOf, isOpen, layout, pendingPermission, stopped, tidy, type Conversation as State, type Failure, type Item, type Message, type Said, type Step, type Turn } from "./turns";
+import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
 const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
@@ -60,12 +60,16 @@ export interface ConversationProps {
   onResendNow?: () => void;
   onContinue?: () => void;
   continuing?: boolean;
+  /* A lead's conversation or a worker's: what brindle does behind the scenes is left out of the
+     person's view (turns.forPerson). Without it, everything is drawn. */
+  role?: Role;
 }
 
-export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing }: ConversationProps) {
+export function Conversation({ conversation, agent, where, now = null, permission = null, resending = null, onResendNow, onContinue, continuing, role }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [atFoot, setAtFoot] = useState(true);
-  const { folded, summary, shown } = useMemo(() => layout(conversation), [conversation]);
+  const view = useMemo(() => forPerson(conversation.turns, role), [conversation.turns, role]);
+  const { folded, summary, shown } = useMemo(() => layout({ ...conversation, turns: view.turns }), [conversation, view]);
   const asked = pendingPermission(conversation);
   const failure = stopped(conversation);
   const lastCompleted = conversation.turns.reduce(
@@ -89,7 +93,7 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   };
 
   const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
@@ -125,6 +129,9 @@ interface Ctx {
   continuing?: boolean;
   /* How brindle's notes are condensed (notes.ts); empty for the cards. */
   notes: Map<number, TurnNote>;
+  role?: Role;
+  /* The lead's words that answer a worker's report (turns.forPerson). */
+  credits: Map<Said, Credit>;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
@@ -187,7 +194,7 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   if (!note.label && turn.prompt?.activity && turn.reason === "done" && !turn.summarised && (turn.items.length === 0 || acknowledgement)) {
     return (
       <div data-activity="" className="[&+[data-activity]]:-mt-5">
-        <MessageView message={turn.prompt} acknowledgement={acknowledgement?.text} />
+        <MessageOf message={turn.prompt} acknowledgement={acknowledgement?.text} ctx={ctx} />
       </div>
     );
   }
@@ -198,15 +205,54 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   const folds = fold && (drawn(work).length > 0 || unfolded || !!note.label);
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
-      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageView message={turn.prompt} />}
+      {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageOf message={turn.prompt} ctx={ctx} />}
       {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} />}
-      {folds && unfolded && note.label && turn.prompt && <MessageView message={turn.prompt} />}
-      {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <ReplyText reply={said} />}
+      {folds && unfolded && note.label && turn.prompt && <MessageOf message={turn.prompt} ctx={ctx} />}
+      {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <Words reply={said} ctx={ctx} />}
       {folds && unfolded && note.workers?.map((w) => w.report && <MessageView key={w.branch ?? w.who} message={w.report} />)}
       {live && <Prose text={live} tail={<Caret />} />}
       {resending && <Retrying resending={resending} onResendNow={onResendNow} />}
     </section>
   );
+}
+
+/* What the agent said; in a lead's view, words that answer a worker's report carry its credit line. */
+function Words({ reply, ctx }: { reply: Said; ctx: Ctx }) {
+  const credit = ctx.credits.get(reply);
+  if (!credit) return <ReplyText reply={reply} />;
+  return (
+    <div className="flex flex-col gap-3.5">
+      <CreditLine credit={credit} />
+      <ReplyText reply={reply} />
+    </div>
+  );
+}
+
+/* Who did the work the words report: a dot, the worker's profile, its branch, how long it took. */
+function CreditLine({ credit }: { credit: Credit }) {
+  return (
+    <div className="flex items-center gap-1.5 text-[12px] leading-[19px] text-ink-3" data-testid="credit">
+      <span className="size-1.5 shrink-0 rounded-full bg-pass" aria-hidden />
+      <span className="text-ink-2">{credit.who}</span>
+      <span className="min-w-0 truncate">
+        {credit.branch && `on ${credit.branch}`}
+        {credit.branch && credit.seconds !== null && " · "}
+        {credit.seconds !== null && duration(credit.seconds)}
+      </span>
+    </div>
+  );
+}
+
+/* A message in the flow: in a worker's chat, a note from brindle or another agent goes through WorkerNote. */
+function MessageOf({ message, acknowledgement, ctx }: { message: Message; acknowledgement?: string; ctx: Ctx }) {
+  if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} acknowledgement={acknowledgement} />;
+  return <MessageView message={message} acknowledgement={acknowledgement} />;
+}
+
+/* brindle's note in a worker's chat (its task, a review's findings, the verdict), kept condensed. How
+   it is drawn is still being chosen: for now as everywhere else, one line that opens on the raw note. */
+function WorkerNote({ message, acknowledgement }: { message: Message; acknowledgement?: string }) {
+  return <MessageView message={message} acknowledgement={acknowledgement} />;
 }
 
 function ReplyText({ reply }: { reply: Said }) {
@@ -222,9 +268,9 @@ function ReplyText({ reply }: { reply: Said }) {
 function ItemView({ item, resolved, ctx }: { item: Item; resolved: boolean; ctx: Ctx }) {
   switch (item.kind) {
     case "said":
-      return <ReplyText reply={item} />;
+      return <Words reply={item} ctx={ctx} />;
     case "message":
-      return <MessageView message={item} />;
+      return <MessageOf message={item} ctx={ctx} />;
     case "note":
       return <p className="text-[12px] leading-[19px] text-ink-3">{item.text}</p>;
     case "error":

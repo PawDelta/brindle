@@ -78,6 +78,7 @@ export function NativeSurface({ agent, name, recovery, inbox = [], where }: Nati
         <Conversation
           conversation={conversation}
           agent={name}
+          role={agent.parent_id ? "worker" : "lead"}
           where={where}
           now={now}
           permission={permission}

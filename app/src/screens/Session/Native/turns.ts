@@ -5,6 +5,7 @@
    copies only the turn an event touches. */
 
 import type { NativeDelta, NativeEvent } from "./events";
+import { didOf } from "./steps";
 
 /* Who sent a message: null for the person; else the agent (its profile) or "brindle". */
 export interface Message {
@@ -12,7 +13,22 @@ export interface Message {
   text: string;
   from: string | null;
   at: number;
-  activity?: { kind: "notice"; text: string; raw: string } | { kind: "report"; branch: string | null; summary: string };
+  activity?: Notice | { kind: "report"; branch: string | null; summary: string };
+}
+
+/* A note from brindle (or another agent) as the view reads it: `text` is its one-line summary,
+   `raw` what was delivered. What it is about, when the view can tell: a worker started (its
+   profile and branch), or a review's verdict (the branch, and for changes, how many and the first). */
+export interface Notice {
+  kind: "notice";
+  text: string;
+  raw: string;
+  about?: "started" | "review";
+  who?: string;
+  branch?: string | null;
+  verdict?: "approved" | "changes";
+  changes?: number | null;
+  finding?: string | null;
 }
 
 export interface Said {
@@ -155,8 +171,10 @@ function activityOf(text: string, sender: string, raw: string): NonNullable<Mess
   const started = /^Started worker [\w-]+ \(([^)]+)\)(?: for task [\w-]+)?(?: in workspace [\w-]+)?(?: on branch (\S+?))?\.(?=\s|$)/.exec(head);
   if (started) {
     const [, profile, branch] = started;
-    return { kind: "notice", text: `${profile} started${branch ? ` on ${branch}` : ""}`, raw };
+    return { kind: "notice", text: `${profile} started${branch ? ` on ${branch}` : ""}`, raw, about: "started", who: profile, branch: branch ?? null };
   }
+  const review = reviewOf(head);
+  if (review) return { ...review, raw };
   const report = /^(?:Assigned task finished|[\w-]+ reported)(?: on branch `?([^`\s:]+)`?(?: \(workspace [^)]+\))?)?:\s*([\s\S]*)$/.exec(head);
   if (report && sender !== "brindle") {
     // What the worker wrote stays as written (a commit hash, an indented command); `tidy` is for a preview of it.
@@ -165,6 +183,26 @@ function activityOf(text: string, sender: string, raw: string): NonNullable<Mess
   const system = sender === "brindle" || /^\[brindle(?: [^\]]+)?\]/i.test(head);
   const bodyText = tidy(head.replace(/^\[brindle(?: [^\]]+)?\]\s*/i, "")).replace(/`([^`]+)`/g, "$1").replace(/\s+/g, " ");
   return { kind: "notice", text: system ? bodyText || "Message from brindle" : `${who(sender)} · ${bodyText}`, raw };
+}
+
+/* A review's verdict, as brindle words it to a lead ("Review of <branch> (agent <id>): approved.",
+   agents._review_text's "... at <sha>: CHANGES REQUESTED") or a worker's fix round
+   (pipeline._send_back: "Review of your branch (round 1 of 3) requested changes:"). */
+function reviewOf(head: string): Omit<Notice, "raw"> | null {
+  const m = /^Review of (?:your branch|`?([^`\s:()]+)`?)(?: \([^)]*\))*(?: at [0-9a-f]+)?:?\s+(approved|changes requested|requested changes)\b[.:]?\s*([\s\S]*)$/i.exec(head);
+  if (!m) return null;
+  const branch = m[1] ?? null;
+  if (/^approved$/i.test(m[2])) return { kind: "notice", text: "review approved", about: "review", branch, verdict: "approved" };
+  const body = m[3].split(/\n\s*\n\s*Fix what's valid/)[0].trim();
+  let changes: number | null = null;
+  let finding: string | null = null;
+  const counted = /^(\d+) findings?:\s*([\s\S]*)$/i.exec(body);
+  const listed = [...body.matchAll(/^\s*(?:[-*•]|\d+[.)])\s+(.+)$/gm)].map((l) => l[1].trim());
+  if (counted) [changes, finding] = [Number(counted[1]), counted[2].split("\n")[0].trim() || null];
+  else if (listed.length) [changes, finding] = [listed.length, listed[0]];
+  else finding = body.split("\n").find((l) => l.trim())?.trim() ?? null;
+  const asked = changes === null ? "changes" : `${changes} ${changes === 1 ? "change" : "changes"}`;
+  return { kind: "notice", text: `review asked for ${asked}${finding ? `: ${finding}` : ""}`, about: "review", branch, verdict: "changes", changes, finding };
 }
 
 export function acknowledgementOf(turn: Turn): Said | null {
@@ -334,7 +372,99 @@ export function layout(c: Conversation): { folded: Turn[]; summary: { at: number
   return { folded: c.turns.slice(0, from), summary, shown: c.turns.slice(from) };
 }
 
-/* A finished turn as it folds: its question, its work on one line, and its answer (the last thing it said). */
+/* -- what the person sees ---------------------------------------------------- */
+
+/* Whose conversation it is: a lead's (the session's supervisor) or a worker's. */
+export type Role = "lead" | "worker";
+
+/* The worker whose report the lead's words answer: who, on which branch, and how long it took
+   (from its start to its report, both read from brindle's notes). */
+export interface Credit {
+  who: string;
+  branch: string | null;
+  seconds: number | null;
+}
+
+export interface PersonView {
+  turns: Turn[];
+  /* The lead's words that answer a worker's report, with that worker. */
+  credits: Map<Said, Credit>;
+}
+
+/* A bare acknowledgement of brindle's note: nothing for the person. */
+const ACK = /^(?:noted|acknowledged|got it|ok(?:ay)?|understood|thanks|thank you|on it|will do|review requested|merged|done)[.!]?$/i;
+const HANDS_OFF = /^(?:mcp__brindle__)?(?:assign|handoff)$/;
+const waiting = (s: Step) => s.asked && !s.result;
+
+/* The conversation as the person sees it. brindle sends the agent everything; what is behind the
+   scenes is only left out of the view (the raw view still has it all).
+
+   A lead: a turn brindle or a worker started (its prompt names a sender) keeps only the lead's own
+   words, its failures and a call waiting on the person's yes, and is gone when that leaves nothing
+   and it has ended. The note itself, the lead's steps and a bare "Noted." aren't drawn. In the
+   person's turns, the hand-off (assign, handoff) isn't drawn, nor is mail arriving mid-turn. The
+   lead's first words after a worker's report are credited to that worker.
+
+   A worker: brindle's notes stay, condensed (workerTurn). With no role, everything is drawn. */
+export function forPerson(turns: Turn[], role?: Role): PersonView {
+  const credits = new Map<Said, Credit>();
+  if (role === "worker") return { turns: turns.map(workerTurn), credits };
+  if (role !== "lead") return { turns, credits };
+  const started = new Map<string, number>();
+  const key = (who: string, branch: string | null | undefined) => branch || who;
+  const credit: { pending: Credit | null } = { pending: null };
+  const heard = (m: Message) => {
+    const a = m.activity;
+    if (a?.kind === "notice" && a.about === "started" && a.who) started.set(key(a.who, a.branch), m.at);
+    if (a?.kind === "report") {
+      const who = m.from ?? "worker";
+      const since = started.get(key(who, a.branch)) ?? (a.branch ? undefined : started.get(who));
+      credit.pending = { who, branch: a.branch, seconds: since !== undefined && m.at > since ? m.at - since : null };
+    }
+  };
+  const out: Turn[] = [];
+  for (const turn of turns) {
+    const behind = !!turn.prompt && turn.prompt.from !== null;
+    if (turn.prompt && !behind) credit.pending = null;    // the person spoke: what follows answers them
+    if (turn.prompt) heard(turn.prompt);
+    const items: Item[] = [];
+    for (const item of turn.items) {
+      if (item.kind === "message") {
+        if (item.from === null) items.push(item);
+        else heard(item);
+      } else if (item.kind === "steps") {
+        for (const s of item.steps) {
+          if (!HANDS_OFF.test(s.name) || !s.result || s.result.isError) continue;
+          for (const d of didOf([s])) if (d.kind === "assign") started.set(key(d.who, d.branch), s.end ?? s.start);
+        }
+        const steps = item.steps.filter((s) => waiting(s) || (!behind && !HANDS_OFF.test(s.name)));
+        if (steps.length) items.push(steps.length === item.steps.length ? item : { kind: "steps", steps });
+      } else if (item.kind === "said") {
+        if (behind && !item.stopped && ACK.test(item.text.trim())) continue;
+        if (credit.pending) credits.set(item, credit.pending);
+        credit.pending = null;
+        items.push(item);
+      } else items.push(item);
+    }
+    // Two runs of steps that only a hidden one kept apart read as one.
+    const merged = items.reduce<Item[]>((acc, i) => {
+      const prev = acc[acc.length - 1];
+      if (i.kind === "steps" && prev?.kind === "steps") acc[acc.length - 1] = { kind: "steps", steps: [...prev.steps, ...i.steps] };
+      else acc.push(i);
+      return acc;
+    }, []);
+    if (behind && !merged.length && !isOpen(turn) && !turn.summarised) continue;
+    const changed = behind || merged.length !== turn.items.length || merged.some((i, n) => i !== turn.items[n]);
+    out.push(changed ? { ...turn, prompt: behind ? null : turn.prompt, items: merged } : turn);
+  }
+  return { turns: out, credits };
+}
+
+/* A turn in a worker's chat as the person sees it. brindle's notes in it stay, condensed: how they
+   are drawn is still being chosen (Conversation's WorkerNote), so nothing is left out yet. */
+export const workerTurn = (turn: Turn): Turn => turn;
+
+/* A finished turn as it folds:its question, its work on one line, and its answer (the last thing it said). */
 export function foldOf(turn: Turn): { answer: Said | null; work: Item[]; steps: Step[] } {
   const last = turn.items.length - 1;
   const answer = last >= 0 && turn.items[last].kind === "said" ? (turn.items[last] as Said) : null;
