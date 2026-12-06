@@ -3535,7 +3535,10 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
     agent = get(db, to_id)
     identity_lock.ensure(agent)
-    if person:
+    from brindle.native import supervisor as native_supervisor
+
+    if person and not native_supervisor.is_native_supervisor(agent):
+        # A native supervisor's runner does this when it claims the message (take_turn_input).
         from brindle import visual_offers
 
         visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
@@ -3555,11 +3558,11 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     # person's own input is always delivered whole.
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
-                         and agent.provider != "shell")
+                         and agent.provider != "shell", person=person)
 
 
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False) -> str:
+                  condensed: bool = False, notice: bool = False, person: bool = False) -> str:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3584,7 +3587,13 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         text = format_delivered_message(text)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
-        # over if a turn is still running.
+        # over if a turn is still running. A native runner tells the person's
+        # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
+        # the text, all its model reads, is the same either way.
+        if person and agent.provider == "native":
+            from brindle.native.supervisor import PERSON_SENDER
+
+            sender_id = PERSON_SENDER
         db.enqueue(agent.id, text, sender_id)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -50,6 +50,8 @@ class InboxInput:
     # Who sent it, for the drawn view: "person", "brindle", or "<profile> agent <id>".
     sender: str | None = None
     display_content: str | None = None
+    # A lead's message from one of its workers: who, on which branch, how long it had worked (supervisor._credit).
+    worker: dict | None = None
 
 
 @dataclass
@@ -112,12 +114,14 @@ class NativeAgent:
     # -- one turn ------------------------------------------------------------
 
     def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "",
-            sender: str | None = None, display_content: str | None = None) -> str:
+            sender: str | None = None, display_content: str | None = None,
+            worker: dict | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good. ``prefix``: the line that says who sent queued message
         ``message_id`` (a supervisor's turn input), kept with it for recovery.
-        ``sender``: who that was, recorded on turn_start (InboxInput.sender)."""
+        ``sender``: who that was, recorded on turn_start (InboxInput.sender);
+        ``worker``: the worker it is from, for a lead (InboxInput.worker)."""
         cutoffs = 0
         start, reason = self.steps, "error"
         # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
@@ -143,7 +147,8 @@ class NativeAgent:
                 self.pending_message_id = None
             else:
                 self.input_ids.clear()
-                source = InboxInput(message_id, prompt, prefix, sender, display_content) if message_id is not None else None
+                source = (InboxInput(message_id, prompt, prefix, sender, display_content, worker)
+                          if message_id is not None else None)
                 self._user(prefix + prompt, "turn_start", source=source)
             opened = True
             for _ in range(self.config.max_steps):
@@ -342,6 +347,8 @@ class NativeAgent:
                 view["display_content"] = source.display_content
             elif kind == "message":
                 view["display_content"] = source.text
+            if source.worker is not None:
+                view["worker"] = source.worker
         if kind == "turn_start":
             self._record("turn_start", content=source.text if source else text, **view)
         else:
@@ -395,7 +402,8 @@ class NativeAgent:
         for source in self._inbox():
             text = source.prefix + source.text
             if not text.startswith(DELIVERY_PREFIX):
-                source = InboxInput(source.id, source.text, f"{DELIVERY_PREFIX}:\n\n")
+                # The model's generic delivery line; who sent it stays for the drawn view.
+                source = replace(source, prefix=f"{DELIVERY_PREFIX}:\n\n")
                 text = source.prefix + source.text
             self._user(text, "message", source=source)
 

@@ -4,8 +4,7 @@
    event at a time, so a replay and a live follow build the same thing; it
    copies only the turn an event touches. */
 
-import type { NativeDelta, NativeEvent } from "./events";
-import { didOf } from "./steps";
+import type { NativeDelta, NativeEvent, WorkerRef } from "./events";
 
 /* Who sent a message: null for the person; else the agent (its profile) or "brindle". */
 export interface Message {
@@ -14,6 +13,8 @@ export interface Message {
   from: string | null;
   at: number;
   activity?: Notice | { kind: "report"; branch: string | null; summary: string };
+  /* From one of a lead's workers: that worker, as brindle recorded it with the delivery. */
+  credit?: Credit;
 }
 
 /* A note from brindle (or another agent) as the view reads it: `text` is its one-line summary,
@@ -125,7 +126,13 @@ export const EMPTY: Conversation = { turns: [], seq: 0, live: "", dseq: 0, backo
    agent wrapped by agents.format_message ("<details><summary>Message from
    <profile> agent <id></summary> ... </details>") and/or after the line
    agents.message_lead types ("brindle delivered this message from <profile> agent <id>:"). */
-function parseMessage(raw: string, at: number, sender?: string, display = raw): Message {
+function parseMessage(raw: string, at: number, sender?: string, display = raw, worker?: WorkerRef): Message {
+  const m = parseText(at, sender, display);
+  if (!worker?.who || m.from === null) return m;
+  return { ...m, credit: { who: worker.who, branch: worker.branch ?? null, seconds: worker.seconds ?? null } };
+}
+
+function parseText(at: number, sender: string | undefined, display: string): Message {
   let text = display.replace(/\r\n?/g, "\n").trim();
   if (sender === "person") return { kind: "message", text, from: null, at };
   let from = sender ?? null;
@@ -253,7 +260,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     // with it, so it shows once and stays with the live turn even when the stopped one folds away.
     const turns = state.turns.slice();
     const prev = turns[turns.length - 1];
-    let prompt = parseMessage(e.content, e.ts, e.sender, e.display_content);
+    let prompt = parseMessage(e.content, e.ts, e.sender, e.display_content, e.worker);
     if (e.resumed && prev) {
       prompt = prev.prompt ?? prompt;
       turns[turns.length - 1] = { ...prev, prompt: null };
@@ -290,7 +297,7 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
       break;
     }
     case "note":
-      if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts, e.sender, e.display_content));
+      if (e.kind === "message") turn.items.push(parseMessage(e.text, e.ts, e.sender, e.display_content, e.worker));
       else if (e.kind === "fold") turn.summarised = { at: e.ts, text: e.text };
       else if (e.kind === "max_steps" || e.kind === "stopped") turn.items.push({ kind: "note", text: e.text, at: e.ts });
       // A nudge is the loop talking to its model, not to anyone reading.
@@ -382,8 +389,9 @@ export function layout(c: Conversation): { folded: Turn[]; summary: { at: number
 /* Whose conversation it is: a lead's (the session's supervisor) or a worker's. */
 export type Role = "lead" | "worker";
 
-/* The worker whose report the lead's words answer: who, on which branch, and how long it took
-   (from its start to its report, both read from brindle's notes). */
+/* The worker whose message (its report, brindle's note that its branch merged) the lead's words
+   answer: who, on which branch, and how long it had worked, as brindle recorded them with the
+   delivery (the event's `worker`), never read from the message's words. */
 export interface Credit {
   who: string;
   branch: string | null;
@@ -410,7 +418,8 @@ const waiting = (s: Step) => s.asked && !s.result;
    words, its failures and a call waiting on the person's yes, and is gone when that leaves nothing
    and it has ended. The note itself, the lead's steps and a bare "Noted." aren't drawn. In the
    person's turns, the hand-off (assign, handoff) isn't drawn, nor is mail arriving mid-turn. The
-   lead's first words after a worker's report are credited to that worker.
+   lead's first words after a message from a worker (its report, or brindle's note that its branch
+   merged, which carries the report when the pipeline merges it) are credited to that worker.
 
    A worker: brindle's messages stay, each one quiet line, its task the first (workerTurn).
    With no role, everything is drawn. */
@@ -421,17 +430,9 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
     return { turns: turns.map(workerTurn), credits, task: first && first.from !== null ? first : null };
   }
   if (role !== "lead") return { turns, credits };
-  const started = new Map<string, number>();
-  const key = (who: string, branch: string | null | undefined) => branch || who;
   const credit: { pending: Credit | null } = { pending: null };
   const heard = (m: Message) => {
-    const a = m.activity;
-    if (a?.kind === "notice" && a.about === "started" && a.who) started.set(key(a.who, a.branch), m.at);
-    if (a?.kind === "report") {
-      const who = m.from ?? "worker";
-      const since = started.get(key(who, a.branch)) ?? (a.branch ? undefined : started.get(who));
-      credit.pending = { who, branch: a.branch, seconds: since !== undefined && m.at > since ? m.at - since : null };
-    }
+    if (m.credit) credit.pending = m.credit;
   };
   const out: Turn[] = [];
   for (const turn of turns) {
@@ -444,10 +445,6 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
         if (item.from === null) items.push(item);
         else heard(item);
       } else if (item.kind === "steps") {
-        for (const s of item.steps) {
-          if (!HANDS_OFF.test(s.name) || !s.result || s.result.isError) continue;
-          for (const d of didOf([s])) if (d.kind === "assign") started.set(key(d.who, d.branch), s.end ?? s.start);
-        }
         const steps = item.steps.filter((s) => waiting(s) || (!behind && !HANDS_OFF.test(s.name)));
         if (steps.length) items.push(steps.length === item.steps.length ? item : { kind: "steps", steps });
       } else if (item.kind === "said") {

@@ -39,7 +39,7 @@ from mcp import Client, StdioServerParameters
 from mcp.types import TextContent
 
 from brindle import providers
-from brindle.db import DB
+from brindle.db import DB, Message
 from brindle.native.loop import InboxInput
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, ToolResult
@@ -182,8 +182,27 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
         kept = db.get_message(agent_id, kept_id)
         if kept is not None and kept.held and kept.delivered_at is not None and kept.sender_id == msg.sender_id:
             display_content = kept.body
-    source = InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender or PERSON_SENDER, display_content)
+    source = InboxInput(msg.id, msg.body, f"{_lead(sender)}\n", sender or PERSON_SENDER, display_content,
+                        _credit(db, msg))
     return TurnInput(source, person)
+
+
+def view_sender(db: DB, sender_id: str | None) -> str:
+    """Who sent an inbox row, as the drawn view's events name it (InboxInput.sender):
+    PERSON_SENDER, "brindle" (no sending agent), else "<profile> agent <id>"."""
+    return _sender(db, sender_id) or PERSON_SENDER
+
+
+def _credit(db: DB, msg: Message) -> dict | None:
+    """A message from one of this lead's workers (its report, the pipeline's note that its
+    branch merged, which then carries the report): the worker's profile, branch and time at
+    work, as recorded when the message was queued (db.message_worker: by now a merge may have
+    removed the worktree and the worker). The drawn view credits the lead's answer with it."""
+    worker = db.message_worker(msg.id)
+    if worker is None:
+        return None
+    profile, branch, seconds = worker
+    return {"who": profile, "branch": branch, "seconds": round(seconds)}
 
 
 def drain(db: DB, agent_id: str) -> list[str]:

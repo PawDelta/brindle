@@ -12,14 +12,16 @@ from pathlib import Path
 import pytest
 
 from brindle import agents, autopilot, chat, config, keystore, visual_offers, workspaces
-from brindle.db import Agent
-from brindle.native import runner, supervisor
-from brindle.native.client import Reply
+from brindle.db import Agent, Workspace
+from brindle.native import events, runner, supervisor
+from brindle.native.client import Reply, ToolCall
+from brindle.native.tools import Tool, ToolResult
 from brindle.pro import managed_models
 from brindle.pro.managed_models import Managed
 from brindle.pro.team_policy import Access, ProviderConfig
-from brindle.profiles import SUBSCRIPTION_TOKEN, load_profile
+from brindle.profiles import SUBSCRIPTION_TOKEN, Profile, load_profile
 from brindle.providers import DELIVERY_NOTE
+from brindle.service import sessions
 from brindle.service.dto import ChatMessageDTO
 from brindle.service.routing import RoutingPolicy
 
@@ -130,7 +132,9 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     monkeypatch.setattr(supervisor, "SupervisorTools", lambda *a, **kw: _NoTools())
     monkeypatch.setattr(autopilot, "on_stop", lambda db, agent, payload: None)
-    db.add_agent(Agent("w1", root.id, "developer", "native", None, "assign", "done", "@1", None, time.time()))
+    db.add_workspace(Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root,
+                               None, "wsw", 1))
+    db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "done", "@1", None, time.time() - 85))
     opener = FakeOpener(*(as_json(openai_reply("ok")) for _ in range(3)))
     monkeypatch.setattr("brindle.native.client._opener", opener)
     supervisor.record_choice(db, "boss", replace(
@@ -141,20 +145,72 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     db.mark_delivered(kept)
     preview = agents.one_line(db, kept, report, "w1")
     # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
+    def report_then_merge():
+        db.enqueue("boss", preview, "w1")       # a worker's report
+        db.delete_workspace("wsw")               # merged: its worktree, and the worker with it, go first
+
     for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
-                  lambda: db.enqueue("boss", preview, "w1"),                 # a worker's report
+                  report_then_merge,
                   lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
         queue()
         assert supervisor.run_supervisor(db, "boss", exit_when_idle=True) == 0
 
     lines = open(db.get_agent("boss").transcript_path, encoding="utf-8").read().splitlines()
     starts = [e for e in map(json.loads, lines) if e["type"] == "turn_start"]
-    assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", supervisor.PERSON_SENDER]
+    # The worker's row went with its worktree, so the sender is only its id now...
+    assert [e.get("sender") for e in starts] == ["brindle", "agent w1", supervisor.PERSON_SENDER]
     assert starts[1]["display_content"] == report
+    # ...but its report still credits it, as brindle recorded it on queueing: only the worker's message.
+    assert [e.get("worker") for e in starts] == [None, {"who": "developer", "branch": "feat/farewell", "seconds": 85}, None]
     # What the model reads still carries the delivery line, unchanged.
     assert [json.loads(r.data)["messages"][-1]["content"] for r in opener.requests] == [
         f"{supervisor._lead(supervisor._sender(db, s))}\n{body}" for s, body in
         [(None, "Started worker w1."), ("w1", preview), (supervisor.PERSON_SENDER, "How is it going?")]]
+
+
+def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):
+    """A native worker's drawn view tells brindle's messages from the person's, between turns and
+    mid-turn, as they are really sent (a pipeline task with no sending agent, the app's message
+    box); what its model reads is the queued text, as before."""
+    db.add_workspace(Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root,
+                               None, "wsw", 1))
+    db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "idle", "@1", None, time.time(),
+                       headless=1))
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    monkeypatch.setattr(agents, "_profile_for", lambda *a: Profile(
+        "developer", "", "native", "", api="openai", base_url="https://model.example/v1", model="tiny"))
+    monkeypatch.setattr(runner, "ollama_kind", lambda *a: False)
+    monkeypatch.setattr(runner, "permission_decision", lambda *a: "allow")
+
+    def look(args):   # the person writes while the worker is busy: drained into this turn
+        sessions.send(db, "w1", "Keep it on stderr.")
+        return ToolResult("looked")
+
+    monkeypatch.setattr(runner, "core_tools", lambda *a, **kw: [Tool("Look", "Look", {"type": "object"}, look)])
+    read = []
+
+    class Model:
+        def __init__(self, *a, **kw):
+            pass
+
+        def complete(self, system, messages, tools, **kw):
+            read.append(messages[-1]["content"])
+            if len(read) == 1:
+                return Reply("", [ToolCall("c1", "Look", {})], "tool_calls")
+            return Reply("Done.", [], "stop")
+
+    monkeypatch.setattr(runner, "Client", Model)
+    task = "Merging brindle/session-71 into feat/farewell conflicts in app.py. Resolve it."
+    db.set_result("w1", "Done")                                # reported: no reminder turns
+    agents.send_message(db, "w1", task, sender_id=None)      # as pipeline sends a conflict task
+    assert runner.run_native(db, "w1", exit_when_idle=True) == 0
+    sessions.send(db, "w1", "Why stderr?")                     # the person, between turns
+    assert runner.run_native(db, "w1", exit_when_idle=True) == 0
+
+    log = events.read(db.get_agent("w1").transcript_path)["events"]
+    said = [(e["type"], e.get("sender")) for e in log if e["type"] == "turn_start" or e.get("kind") == "message"]
+    assert said == [("turn_start", "brindle"), ("note", supervisor.PERSON_SENDER), ("turn_start", supervisor.PERSON_SENDER)]
+    assert read == [task, "brindle delivered this message:\n\nKeep it on stderr.", "Why stderr?"]
 
 
 class _NoTools:

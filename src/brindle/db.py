@@ -134,6 +134,15 @@ CREATE TABLE IF NOT EXISTS inbox (
     noticed_at REAL,               -- when a "new messages" notice covering it went out
     supervisor_context INTEGER    -- authenticated before a handover changed the recipient's ancestry
 );
+-- A message from one of the recipient's workers (not a reviewer): that worker as it was when the
+-- message was queued, kept because merging removes its worktree, and the worker's row with it,
+-- before its supervisor may read it (supervisor._credit).
+CREATE TABLE IF NOT EXISTS inbox_workers (
+    message_id INTEGER PRIMARY KEY REFERENCES inbox(id) ON DELETE CASCADE,
+    profile TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    seconds REAL NOT NULL          -- how long it had been working
+);
 -- Autopilot: one row per session (keyed by its supervisor) that has it on.
 CREATE TABLE IF NOT EXISTS autopilot (
     root_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
@@ -4160,6 +4169,13 @@ class DB:
                 (agent_id, sender_id, mask(body), now, now if notice else None),
             )
             message_id = int(cur.lastrowid)
+            c.execute(
+                "INSERT INTO inbox_workers (message_id, profile, branch, seconds)"
+                " SELECT ?, a.profile, w.branch, MAX(0, ? - a.created_at) FROM agents a"
+                " JOIN workspaces w ON w.id = a.workspace_id"
+                " WHERE a.id = ? AND a.parent_id = ? AND a.mode != 'review'",
+                (message_id, now, sender_id, agent_id),
+            )
         if not notice:
             bus.publish_agent(self, "message.queued", agent_id, message_id=message_id,
                               sender_id=sender_id)
@@ -4547,6 +4563,13 @@ class DB:
             bus.publish_agent(self, "message.queued", agent_id, message_id=message_id,
                               sender_id=sender_id, held=True)
         return message_id
+
+    def message_worker(self, message_id: int) -> tuple[str, str, float] | None:
+        """If ``message_id`` came from one of its recipient's workers: that worker's profile,
+        branch and seconds at work when it was queued (recorded by ``enqueue``)."""
+        row = self.conn.execute("SELECT profile, branch, seconds FROM inbox_workers WHERE message_id=?",
+                                (message_id,)).fetchone()
+        return (row["profile"], row["branch"], row["seconds"]) if row else None
 
     def get_message(self, agent_id: str, message_id: int) -> Message | None:
         row = self.conn.execute(
