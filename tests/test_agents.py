@@ -637,6 +637,16 @@ def test_handoff_wait_is_bounded_and_detaches(db, ws, monkeypatch):
     assert db.get_agent("w1") is None
 
 
+def test_shell_provider_starts_powershell_on_windows(monkeypatch):
+    # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
+    from brindle import pidctl, providers
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setenv("SHELL", "/usr/bin/bash")
+    monkeypatch.setattr(providers.shutil, "which", lambda name: {"powershell": r"C:\ps\powershell.exe"}.get(name))
+    assert providers.Shell().command(None) == [r"C:\ps\powershell.exe", "-NoLogo"]
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="tmux not installed")
 def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
     a = agents.spawn(db, ws, "developer", provider_name="shell", watch_pane=True)

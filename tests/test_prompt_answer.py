@@ -227,6 +227,12 @@ def test_unrecognized_startup_prompt(db, launch, question, options, reply, keys,
     assert all(str(worktrees_dir()) not in p for p in asked)  # folder paths never leave the machine
 
 
+def test_a_windows_folder_path_is_hidden_from_the_model():
+    # A drive path with an 8.3 short name and a forward slash after it, as a CLI shows a Windows worktree.
+    screen = "Trust this folder?\nC:\\Users\\RUNNER~1\\proj\\feature/README.md\n> Yes"
+    assert "C:" not in prompt_answer.normalize(screen)
+
+
 @pytest.mark.variant("a thread beside the test calls the patched time functions: CI run 46520797103's flake")
 def test_other_thread_waiting_beside_the_sweeps_never_tells_the_supervisor_twice(db, launch):
     # The first sweep asks boss about w1's permission prompt and gives it

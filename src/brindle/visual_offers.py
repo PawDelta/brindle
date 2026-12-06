@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import secrets
+import sys
 import time
 import unicodedata
 
@@ -26,6 +27,37 @@ MAX_KEPT_MESSAGES = 8   # per session
 MAX_KEPT_CHARS = 32000  # the most the app's input route accepts: a long message can end with an ask
 MARK_WINDOW = 15        # how long before its prompt was sent an Enter's report can stand for it
 SAID_AT_TICK = 0.001    # a transcript's send times are whole milliseconds, rounded down
+
+
+def _precise_windows_clock():
+    """Windows' precise wall clock, where time.time() is not: Python before 3.13
+    reads GetSystemTimeAsFileTime there, which moves in steps of about 15.6 ms
+    and lags the true time by up to one step. None elsewhere, or if unavailable."""
+    if sys.platform != "win32" or sys.version_info >= (3, 13):
+        return None
+    try:
+        import ctypes
+
+        read = ctypes.WinDLL("kernel32").GetSystemTimePreciseAsFileTime  # type: ignore[attr-defined]
+    except (AttributeError, OSError):
+        return None
+
+    def now() -> float:
+        filetime = ctypes.c_uint64()   # 100 ns steps since 1601, as FILETIME's two little-endian halves
+        read(ctypes.byref(filetime))
+        return (filetime.value - 116_444_736_000_000_000) / 10_000_000
+
+    return now
+
+
+_PRECISE = _precise_windows_clock()
+
+
+def wall_clock() -> float:
+    """The time in seconds since the epoch, finer than a millisecond: what a
+    direct message's invalidated_at is stamped with, for the app's submitted_at
+    (a millisecond Date.now()) to be compared with."""
+    return _PRECISE() if _PRECISE is not None else time.time()
 
 
 def _expire(c, root: str, now: float) -> None:
@@ -384,7 +416,7 @@ def person_spoke(db: DB, agent: Agent, text: str, *, expires_at: float | None = 
             c.execute("INSERT INTO visual_input_state (root_id,generation,sequence,observer,invalidated_at) "
                       "VALUES (?,1,0,0,?) ON CONFLICT(root_id) DO UPDATE SET "
                       "generation=generation+1, invalidated_at=MAX(invalidated_at,excluded.invalidated_at)",
-                      (root.id, time.time()))
+                      (root.id, wall_clock()))
         if not fold_only:
             turn = take_turn(c, root.id)   # a model call reading earlier messages sees it came in
         if not mid_turn:

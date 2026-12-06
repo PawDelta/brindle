@@ -3653,6 +3653,11 @@ class Shell(Provider):
     name = "shell"
 
     def command(self, ctx: LaunchContext) -> list[str]:
+        # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start:
+        # PowerShell (7 when installed, else the one Windows ships), else cmd.
+        if pidctl.WINDOWS:
+            powershell = shutil.which("pwsh") or shutil.which("powershell")
+            return [powershell, "-NoLogo"] if powershell else [os.environ.get("COMSPEC") or "cmd.exe"]
         return [os.environ.get("SHELL", "/bin/sh")]
 
 
