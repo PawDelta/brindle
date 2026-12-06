@@ -1978,7 +1978,10 @@ describe("visual theme", () => {
     // The page finishes styling: dark cards, and no light variant of them.
     if (!early) root.setProperty("color-scheme", "dark");
     doc.head.appendChild(doc.createElement("style")).textContent = ".card{background:#111;color:#eee}";
-    await waitFor(() => expect(root.getPropertyValue("color-scheme")).toBe("dark"));
+    // The script's pass over the change puts data-theme back, then settles the color-scheme.
+    doc.documentElement.removeAttribute("data-theme");
+    await waitFor(() => expect(doc.documentElement.dataset.theme).toBe("light"));
+    expect(root.getPropertyValue("color-scheme")).toBe("dark");
     expect(root.getPropertyPriority("color-scheme")).toBe("");
     delete document.documentElement.dataset.theme;
     frame.remove();
