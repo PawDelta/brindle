@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import json
 import time
+from types import SimpleNamespace
 
 import loro
 import pytest
@@ -1321,7 +1322,7 @@ def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, bac
 
 
 @pytest.mark.variant("from review: a write the Library committed before a 500 was pulled as a teammate's and resent")
-def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(db, parts, backend):
+def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, **net)
     mine = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Which ones?")
@@ -1333,6 +1334,8 @@ def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(
 
     assert delivery() == "waiting"
     lib.answer_status = 200
+    now = time.time()   # a sent item shows for 3 s of the module's clock, which a slow runner outlasted
+    monkeypatch.setattr(sd, "time", SimpleNamespace(time=lambda: now))
     sd.sync(db, pid, **net)
     assert delivery() == "sent"
     assert len(lib.threads) == 1 and len(sent(backend, f"POST {DESIGN}/comments")) == 1
