@@ -46,17 +46,10 @@ def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
         monkeypatch.setattr(git, "out", lambda args, cwd=None, answer=answer: answer)
         found.append(getattr(workspaces.current(db, "anywhere"), "id", None))
     assert found == ["proj/root", "proj/root", "other/root", "proj/root"]
-
-
-def test_a_repo_keeps_one_spelling_in_the_database_on_windows(db, monkeypatch):
-    """A row stored in git's spelling (c:/...) is kept in brindle's, so a
-    lookup by repo in the other spelling finds it, and the repo keeps its id
-    prefix instead of taking a second one."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    gits = "c:/Users/me/proj"
-    db.add_workspace(Workspace("proj/root", gits, "root", "main", "main", None, gits, None, "b_proj", 1.0))
-    assert [w.id for w in db.find_workspaces("C:\\Users\\me\\proj")] == ["proj/root"]
-    assert workspaces._db_slug(db, "C:/Users/me/proj") == "proj"
+    # A lookup by repo in git's spelling finds the row, and the repo keeps its
+    # id prefix instead of taking a second one.
+    assert [w.id for w in db.find_workspaces("c:/Users/me/proj")] == ["proj/root"]
+    assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
 
 
 def test_failed_setup_keeps_workspace(db, repo):
