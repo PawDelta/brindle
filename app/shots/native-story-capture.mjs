@@ -231,10 +231,11 @@ export async function captureBubblesV2(browser, base, out, theme, favourite) {
 /* The rows against two calmer takes, one picture each, to read one at a time: for rows (as merged), a1
    (&bubbles=round) and a4 (&bubbles=light), <out>/<style>-collapsed.png (the worker's chat as it opens) and
    <out>/<style>-task-open.png (its Task message opened). Each is the conversation's column and message box
-   with a margin, under the header, cropped the same in all six so they line up. Returns the files written. */
-export async function captureCompare(browser, base, out, theme) {
+   with a margin, under the header, cropped the same in all six so they line up. `styles` picks others as
+   [id, query]: [["a4", ""]] is the real components alone, now that A4 is built. Returns the files written. */
+export async function captureCompare(browser, base, out, theme, styles = [["rows", ""], ["a1", "&bubbles=round"], ["a4", "&bubbles=light"]]) {
   const files = [];
-  for (const [id, query] of [["rows", ""], ["a1", "&bubbles=round"], ["a4", "&bubbles=light"]]) {
+  for (const [id, query] of styles) {
     for (const task of [false, true]) {
       const { page, story, settle, toTop, finish } = await open(browser, base, out, theme, `${theme}-${id}-compare`, query, 2);
       await story("feed", 20);

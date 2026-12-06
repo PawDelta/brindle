@@ -177,13 +177,18 @@ describe("native conversation", () => {
     expect(screen.queryByText("Noted.")).toBeNull();
   });
 
-  it("behind the scenes hidden: a worker's chat draws brindle's messages as lines and keeps its own work", () => {
+  it("brindle pill: a worker's chat draws brindle's messages as pills, its steps as a line, and keeps its own work", () => {
     render(<Conversation conversation={build(WORKER_BUSY)} agent="developer" role="worker" />);
-    // Its task, the review's findings and the verdict: one line each, none drawn as the person's.
+    // Its task, the review's findings and the verdict: one pill each, none drawn as the person's.
     const lines = screen.getAllByTestId("brindle-line");
     expect(lines.map((l) => l.dataset.state)).toEqual(["task", "note", "note"]);
     for (const id of ["message", "notice"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
-    // The line opens on the full task.
+    // A pill is the braid and the words: the braid says whose it is, so no "brindle" label.
+    for (const pill of lines) {
+      expect(pill.querySelector("summary svg")).toBeTruthy();
+      expect(pill.querySelector("summary")!.textContent).not.toMatch(/brindle/);
+    }
+    // The Task pill opens in place on the full task.
     const task = lines[0] as HTMLDetailsElement;
     expect(task.open).toBe(false);
     fireEvent.click(task.querySelector("summary")!);
@@ -193,10 +198,28 @@ describe("native conversation", () => {
     expect(screen.getByText(/^Added the farewell line/)).toBeTruthy();
     expect(screen.getByText(/^Fixed: the farewell prints once/)).toBeTruthy();
     expect(screen.queryByText("Noted.")).toBeNull();
-    for (const fold of screen.getAllByTestId("folded-work")) fireEvent.click(fold);
+    // Each round's steps are a quiet line, no card; clicked, the line still opens on its steps.
+    const folds = screen.getAllByTestId("folded-work");
+    expect(folds.map((f) => f.parentElement!.dataset.look)).toEqual(["line", "line"]);
+    for (const fold of folds) fireEvent.click(fold);
     const steps = screen.getAllByTestId("step");
     expect(steps).toHaveLength(6);
     expect(steps.some((s) => /report/i.test(s.textContent ?? ""))).toBe(false);
+    cleanup();
+
+    // The lead's chat keeps its steps cards.
+    const lead = log([
+      { type: "turn_start", content: "What does app.py print on exit?", sender: "person" },
+      { type: "tool_call", id: "read", name: "Read", arguments: { path: "app.py" } },
+      { type: "tool_result", tool_call_id: "read", name: "Read", content: "print('Farewell')", is_error: false },
+      { type: "assistant", content: "It prints the farewell line.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+      { type: "turn_start", content: "Thanks.", sender: "person" },
+      { type: "assistant", content: "Any time.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    render(<Conversation conversation={build(lead)} agent="brindle" role="lead" />);
+    expect(screen.getAllByTestId("folded-work").map((f) => f.parentElement!.dataset.look)).toEqual(["card"]);
     cleanup();
 
     // As the runner records them: a task brindle sends on its own (no sending agent) is brindle's

@@ -16,7 +16,9 @@
      --scene bubbles3               the third round: the Pill beside four calmer takes on it, each with its Task
                                     opened, and the GIF frames of --favourite round|bare|rail|light (default light)
      --scene compare                the rows, A1 (round) and A4 (light), one picture each: <style>-collapsed.png and
-                                    <style>-task-open.png for rows, a1 and a4, cropped to the column alike */
+                                    <style>-task-open.png for rows, a1 and a4, cropped to the column alike
+     --scene built                  A4 as built, from the real components with no prototype styles, cropped as
+                                    compare does: a4-collapsed.png and a4-task-open.png */
 
 import "../scripts/noBrowser.mjs";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -43,7 +45,8 @@ const BUBBLES = SCENES.includes("bubbles");
 const BUBBLES2 = SCENES.includes("bubbles2");
 const BUBBLES3 = SCENES.includes("bubbles3");
 const COMPARE = SCENES.includes("compare");
-const STILLS = SCENES.filter((s) => s !== "story" && s !== "compare" && !s.startsWith("bubbles"));
+const BUILT = SCENES.includes("built");
+const STILLS = SCENES.filter((s) => s !== "story" && s !== "compare" && s !== "built" && !s.startsWith("bubbles"));
 const NOTES = option("--notes", "").split(",");
 const column = args.includes("--column");
 
@@ -63,6 +66,7 @@ try {
     if (BUBBLES2) console.log(await captureBubblesV2(browser, base, out, theme, option("--favourite", "pill")));
     if (BUBBLES3) console.log(await captureBubblesV3(browser, base, out, theme, option("--favourite", "light")));
     if (COMPARE) console.log(await captureCompare(browser, base, out, theme));
+    if (BUILT) console.log(await captureCompare(browser, base, out, theme, [["a4", ""]]));
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 960 }, colorScheme: theme, deviceScaleFactor: 2 });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => console.log("pageerror", e.message));

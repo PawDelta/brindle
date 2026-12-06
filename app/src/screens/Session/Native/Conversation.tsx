@@ -14,6 +14,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon } from "../../../components/icons";
+import Logo from "../../../components/Logo";
 import { button, main, quiet } from "../../../components/ui";
 import { hunksOf, type FileDiff } from "../../Branch/parseDiff";
 import { HunkLines } from "../SessionDiffEditor";
@@ -208,7 +209,7 @@ function TurnView({ turn, latest, live, resending, onResendNow, ctx }: { turn: T
   return (
     <section className="flex flex-col gap-4" data-testid="turn" data-state={isOpen(turn) ? "open" : "done"}>
       {note.line ? <WorkerLine worker={note.line} now={ctx.now} /> : turn.prompt && !note.bare && <MessageOf message={turn.prompt} ctx={ctx} />}
-      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} />}
+      {folds && <Folded turn={turn} steps={steps} work={work} resolved={!!resolved} open={unfolded} onToggle={() => setUnfolded(!unfolded)} note={note} now={ctx.now} light={ctx.role === "worker"} />}
       {folds && unfolded && note.label && turn.prompt && <MessageOf message={turn.prompt} ctx={ctx} />}
       {items ? items.map((item, i) => <ItemView key={i} item={item} resolved={item === resolved} ctx={ctx} />) : said && <Words reply={said} ctx={ctx} />}
       {folds && unfolded && note.workers?.map((w) => w.report && <MessageView key={w.branch ?? w.who} message={w.report} />)}
@@ -245,7 +246,7 @@ function CreditLine({ credit }: { credit: Credit }) {
   );
 }
 
-/* A message in the flow: in a worker's chat, every message brindle sends it is one quiet line (WorkerNote). */
+/* A message in the flow: in a worker's chat, every message brindle sends it is one soft pill (WorkerNote). */
 function MessageOf({ message, acknowledgement, ctx }: { message: Message; acknowledgement?: string; ctx: Ctx }) {
   if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} task={message === ctx.task} />;
   return <MessageView message={message} acknowledgement={acknowledgement} />;
@@ -266,19 +267,23 @@ function workerSummary(message: Message, task: boolean): { text: string; lines: 
   return { text: a?.kind === "notice" ? a.text : first, lines: null };
 }
 
-/* A message brindle sent a worker (its task, a review's findings, the verdict): a dot, "brindle",
-   and what it says in a few words. The line opens on the full text. */
+/* A pill's fill: a little firmer than a block's, as it is the only shape a round of a worker's chat fills. */
+const bubble = "bg-[color-mix(in_srgb,var(--surface-2)_72%,transparent)]";
+
+/* A message brindle sent a worker (its task, a review's findings, the verdict): a soft pill hugging
+   the braid and what it says in a few words; the braid says whose it is. It opens in place into a
+   card on the same fill: an open task is headed "Task · N lines", the whole text under it. */
 function WorkerNote({ message, task }: { message: Message; task: boolean }) {
   const { text, lines } = workerSummary(message, task);
   return (
-    <details className="group px-1 text-[12.5px] leading-[20px] text-ink-2" data-testid="brindle-line" data-state={task ? "task" : "note"}>
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-ctl [&::-webkit-details-marker]:hidden">
-        <span className="size-1.5 shrink-0 rounded-full bg-ink-3" aria-hidden />
-        <span className="shrink-0 text-ink">brindle</span>
-        <span className="min-w-0 truncate">{text}</span>
-        {lines !== null && <span className="shrink-0 text-ink-3">· {lines} lines</span>}
+    <details className={`group w-fit max-w-full rounded-[15px] text-[12.5px] leading-[20px] text-ink-2 open:w-auto open:rounded-[12px] ${bubble}`} data-testid="brindle-line" data-state={task ? "task" : "note"}>
+      <summary className="flex cursor-pointer list-none items-center gap-[7px] rounded-[15px] py-[5px] pl-[11px] pr-[13px] [&::-webkit-details-marker]:hidden">
+        <Logo mark className="shrink-0 text-ink-3 [&_path]:stroke-current! [&_svg]:h-[10.5px]! [&_svg]:w-[15px]!" />
+        <span className={`min-w-0 truncate ${task ? "group-open:hidden" : ""}`}>{text}</span>
+        {task && <span className="hidden shrink-0 group-open:inline">Task</span>}
+        {lines !== null && <span className="-ml-px shrink-0 text-ink-3">· {lines} lines</span>}
       </summary>
-      <p className={`mt-1.5 whitespace-pre-wrap break-words rounded-ctl ${soft} px-3 py-2 text-[13px] text-ink-2`}>{message.text}</p>
+      <p className="whitespace-pre-wrap break-words pb-[11px] pl-[33px] pr-4 pt-px text-[13px]">{message.text}</p>
     </details>
   );
 }
@@ -413,8 +418,10 @@ function DidView({ did }: { did: Did }) {
   }
 }
 
-/* A finished turn's work on one line: how many steps, what they did, how long. */
-function Folded({ turn, steps, work, resolved, open, onToggle, note, now }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null }) {
+/* A finished turn's work on one line: how many steps, what they did, how long. On a soft card; in a
+   worker's chat (light), a quiet line with no card over the worker's own words, as that work is
+   theirs, so a round there reads as two voices: brindle's pill, then the worker. */
+function Folded({ turn, steps, work, resolved, open, onToggle, note, now, light = false }: { turn: Turn; steps: Step[]; work: Item[]; resolved: boolean; open: boolean; onToggle(): void; note: TurnNote; now: number | null; light?: boolean }) {
   const did = didOf(steps);
   const n = steps.length;
   const said = work.filter((i) => i.kind !== "steps").length;
@@ -424,11 +431,11 @@ function Folded({ turn, steps, work, resolved, open, onToggle, note, now }: { tu
   const workers = note.workers ?? [];
   const only = workers.length === 1 ? workers[0] : null;
   return (
-    <div className={`flex flex-col rounded-card ${soft} p-1`}>
-      <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-8 items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]" data-testid="folded-work" data-state={resolved ? "resolved" : undefined}>
+    <div className={light ? "-mb-3 -mt-0.5 flex flex-col" : `flex flex-col rounded-card ${soft} p-1`} data-look={light ? "line" : "card"}>
+      <button type="button" aria-expanded={open} onClick={onToggle} className={light ? "flex h-[22px] w-fit max-w-full items-center gap-1.5 rounded-ctl pl-px text-left text-[12.5px]" : "flex h-8 items-center gap-2 rounded-ctl pl-2 pr-2.5 text-left text-[13px]"} data-testid="folded-work" data-state={resolved ? "resolved" : undefined}>
         <span className="text-ink-3">{open ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}</span>
-        <span className={`font-medium text-ink ${label ? "min-w-0 truncate" : ""}`}>{resolved ? credentialsResolved : label ? label.strong : count}</span>
-        <span className="min-w-0 flex-1 truncate text-ink-2">
+        <span className={`${light ? "shrink-0 text-ink-2" : "font-medium text-ink"} ${label ? "min-w-0 truncate" : ""}`}>{resolved ? credentialsResolved : label ? label.strong : count}</span>
+        <span className={`min-w-0 truncate text-ink-2 ${light ? "" : "flex-1"}`}>
           {label?.rest}
           {label && n > 0 && <span className="text-ink-3">{label.rest && <span className="mx-1.5">·</span>}{count}</span>}
           {did.map((d, i) => (
@@ -438,7 +445,9 @@ function Folded({ turn, steps, work, resolved, open, onToggle, note, now }: { tu
             </span>
           ))}
         </span>
-        {only ? <WorkerState worker={only} now={now} /> : turn.end !== null && <span className="font-mono text-[12px] text-ink-3">{duration(turn.end - turn.start)}</span>}
+        {only ? <WorkerState worker={only} now={now} /> : turn.end !== null && (
+          <span className="shrink-0 font-mono text-[12px] text-ink-3">{light && <span className="mr-2">·</span>}{duration(turn.end - turn.start)}</span>
+        )}
       </button>
       {workers.length > 1 && workers.map((w) => (
         <div key={w.branch ?? w.who} className="flex h-8 items-center gap-2 pl-7 pr-2.5 text-[13px]" data-testid="worker-row">
