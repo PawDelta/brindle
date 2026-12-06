@@ -52,7 +52,7 @@ describe("native conversation", () => {
     // What the worker wrote is its own: a commit hash and an indented command stay as written.
     const summary = "The farewell line is in app.py. ".repeat(12) + "Commit 1a2b3c4d adds it. Check with:\n    pytest  -q tests/test_app.py";
     const events = log([
-      { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell." },
+      { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell.", sender: "brindle" },
       { type: "assistant", content: "Noted.", stop_reason: "end_turn" },
       { type: "turn_end", reason: "done", steps: 1 },
       {
@@ -193,6 +193,42 @@ describe("native conversation", () => {
     expect(screen.getAllByTestId("message").map((m) => m.textContent)).toEqual([
       expect.stringContaining("Keep the farewell on stderr."), expect.stringContaining("Why stderr?"),
     ]);
+  });
+
+  it.each(["lead", "worker"] as const)("behind the scenes hidden: the %s answers a person who writes mid-turn", (role) => {
+    const opening = role === "lead"
+      ? {
+          type: "turn_start" as const,
+          content: "Assigned task finished on branch feat/farewell.",
+          sender: "developer agent 0ca045c4",
+          worker: { who: "developer", branch: "feat/farewell", seconds: 85 },
+        }
+      : { type: "turn_start" as const, content: "Check the farewell change.", sender: "brindle" };
+    const events = log([
+      opening,
+      { type: "note", kind: "message", text: "Which check passed?", sender: "person" },
+      { type: "assistant", content: "The lint check passed.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+      opening,
+      { type: "note", kind: "message", text: "Can you stop here?", sender: "person" },
+      { type: "assistant", content: "Okay.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    render(<Conversation conversation={build(events)} agent="brindle" role={role} />);
+    expect(screen.getByText("The lint check passed.")).toBeTruthy();
+    expect(screen.queryAllByTestId("credit")).toHaveLength(0);
+    expect(screen.getByText("Okay.")).toBeTruthy();
+  });
+
+  it("behind the scenes hidden: preserves a sender-less historical prompt that looks like a notice", () => {
+    const content = "[brindle pipeline] What does this message mean?";
+    const events = log([
+      { type: "turn_start", content },
+      { type: "assistant", content: "It describes the merge.", stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    render(<Conversation conversation={build(events)} agent="brindle" role="lead" />);
+    expect(screen.getByTestId("message").textContent).toContain(content);
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

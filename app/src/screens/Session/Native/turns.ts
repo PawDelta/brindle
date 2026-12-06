@@ -260,7 +260,8 @@ export function reduce(state: Conversation, e: NativeEvent): Conversation {
     // with it, so it shows once and stays with the live turn even when the stopped one folds away.
     const turns = state.turns.slice();
     const prev = turns[turns.length - 1];
-    let prompt = parseMessage(e.content, e.ts, e.sender, e.display_content, e.worker);
+    // Older prompts can contain any pasted text. Hide only prompts with a recorded sender.
+    let prompt = parseMessage(e.content, e.ts, e.sender ?? "person", e.display_content, e.worker);
     if (e.resumed && prev) {
       prompt = prev.prompt ?? prompt;
       turns[turns.length - 1] = { ...prev, prompt: null };
@@ -419,7 +420,8 @@ const waiting = (s: Step) => s.asked && !s.result;
    and it has ended. The note itself, the lead's steps and a bare "Noted." aren't drawn. In the
    person's turns, the hand-off (assign, handoff) isn't drawn, nor is mail arriving mid-turn. The
    lead's first words in the turn a worker's report arrives in (or brindle's note that its branch
-   merged, which carries the report when the pipeline merges it) are credited to that worker.
+   merged, which carries the report when the pipeline merges it) are credited to that worker
+   until the person writes again.
 
    A worker: brindle's messages stay, each one quiet line, its task the first (workerTurn).
    With no role, everything is drawn. */
@@ -430,28 +432,26 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
     return { turns: turns.map(workerTurn), credits, task: first && first.from !== null ? first : null };
   }
   if (role !== "lead") return { turns, credits };
-  const credit: { pending: Credit | null } = { pending: null };
-  const heard = (m: Message) => {
-    if (m.credit) credit.pending = m.credit;
-  };
   const out: Turn[] = [];
   for (const turn of turns) {
-    const behind = !!turn.prompt && turn.prompt.from !== null;
-    // A report credits only the lead's words in the turn it arrives in, never a later turn's.
-    credit.pending = null;
-    if (turn.prompt) heard(turn.prompt);
+    const startsBehind = !!turn.prompt && turn.prompt.from !== null;
+    let behind = startsBehind;
+    let pendingCredit = turn.prompt?.credit;
     const items: Item[] = [];
     for (const item of turn.items) {
       if (item.kind === "message") {
-        if (item.from === null) items.push(item);
-        else heard(item);
+        behind = item.from !== null;
+        if (!behind) {
+          pendingCredit = undefined;
+          items.push(item);
+        } else if (item.credit) pendingCredit = item.credit;
       } else if (item.kind === "steps") {
-        const steps = item.steps.filter((s) => waiting(s) || (!behind && !HANDS_OFF.test(s.name)));
+        const steps = item.steps.filter((s) => waiting(s) || (!startsBehind && !HANDS_OFF.test(s.name)));
         if (steps.length) items.push(steps.length === item.steps.length ? item : { kind: "steps", steps });
       } else if (item.kind === "said") {
         if (behind && !item.stopped && ACK.test(item.text.trim())) continue;
-        if (credit.pending) credits.set(item, credit.pending);
-        credit.pending = null;
+        if (pendingCredit) credits.set(item, pendingCredit);
+        pendingCredit = undefined;
         items.push(item);
       } else items.push(item);
     }
@@ -462,9 +462,9 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
       else acc.push(i);
       return acc;
     }, []);
-    if (behind && !merged.length && !isOpen(turn) && !turn.summarised) continue;
-    const changed = behind || merged.length !== turn.items.length || merged.some((i, n) => i !== turn.items[n]);
-    out.push(changed ? { ...turn, prompt: behind ? null : turn.prompt, items: merged } : turn);
+    if (startsBehind && !merged.length && !isOpen(turn) && !turn.summarised) continue;
+    const changed = startsBehind || merged.length !== turn.items.length || merged.some((i, n) => i !== turn.items[n]);
+    out.push(changed ? { ...turn, prompt: startsBehind ? null : turn.prompt, items: merged } : turn);
   }
   return { turns: out, credits };
 }
@@ -475,10 +475,13 @@ const REPORTS = /^(?:mcp__brindle__)?report_result$/;
    (Conversation's WorkerNote), and the worker's own steps and words stay as they are. Its
    report_result calls (brindle's own plumbing) aren't drawn, nor a bare "Noted." to a message. */
 export function workerTurn(turn: Turn): Turn {
-  const behind = !!turn.prompt && turn.prompt.from !== null;
+  let behind = !!turn.prompt && turn.prompt.from !== null;
   const items: Item[] = [];
   for (const item of turn.items) {
-    if (item.kind === "steps") {
+    if (item.kind === "message") {
+      behind = item.from !== null;
+      items.push(item);
+    } else if (item.kind === "steps") {
       const steps = item.steps.filter((s) => waiting(s) || !REPORTS.test(s.name));
       if (!steps.length) continue;
       const prev = items[items.length - 1];

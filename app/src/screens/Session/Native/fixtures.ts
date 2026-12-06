@@ -139,6 +139,7 @@ export const LONG = log([
   { type: "turn_end", reason: "done", steps: 2, at: 2405 },
   {
     type: "turn_start",
+    sender: "developer agent 5be07f13",
     content: "<details><summary>Message from developer agent 5be07f13</summary>\n\nReply with the brindle send_message tool, to_agent_id=5be07f13\n\nThe export takes the list's active filters, currency included. 318 tests pass.\n</details>",
     at: 3000,
   },
