@@ -649,6 +649,7 @@ class _Windows:
 
     def __init__(self):
         self.folders: dict[int, str | Exception] = {}
+        self.images: dict[int, str] = {}      # pid -> its image, where not node.exe
         self.then: dict[int, dict[int, str | Exception]] = {}
         self.held: set[str] = set()
         self.listings = 0
@@ -665,7 +666,7 @@ class _Windows:
             raise self.unlisted
         return [(4, "System", None), (616, "csrss.exe", None), (812, "svchost.exe", "S-1-5-18"),
                 (5640, "DefenderSessionHelper.exe", self.ME), (os.getpid(), "python.exe", self.ME),
-                *((pid, "node.exe", self.ME) for pid in self.folders)]
+                *((pid, self.images.get(pid, "node.exe"), self.ME) for pid in self.folders)]
 
     def folder(self, pid: int) -> str:
         from brindle import wincwd
@@ -946,8 +947,12 @@ IDS = f"Uid {UID} {UID} {UID} {UID}, Gid {GID} {GID} {GID} {GID}"
 STARTED = f"started {123456 / TICKS:.2f}s after boot, argv[0] Runner.Listener"
 
 
-@pytest.mark.skipif(pidctl.WINDOWS, reason="scans /proc and lsof's answers (Linux's and macOS's): Windows lists its "
-                    "processes from the system, with no ids to compare (the test_on_windows_ tests cover that scan)")
+# The rows whose process Windows has too: one this user's that can't be read, by its image. The rest
+# scan /proc and lsof's answers (Linux's and macOS's): Windows lists its processes from the system,
+# with no ids to compare (the test_on_windows_ tests cover that scan).
+ON_WINDOWS = ("ignored", "unknown", "own-config")
+
+
 @pytest.mark.parametrize("scan, refused, kept, logged", [
     ("proc-unreadable", None, True, "nor can its ids (PermissionError), so it counts as in use: pid 200, "
      "Name ?, State ?, PPid ? (?)"),
@@ -990,12 +995,15 @@ STARTED = f"started {123456 / TICKS:.2f}s after boot, argv[0] Runner.Listener"
         "systemd-not-from-pid-1", "ssh-agent", "live-check-ignore", "unknown-is-named",
         "worktree-config-ignored"])
 def test_a_partial_process_scan_keeps_every_worktree(db, repo, old_worktree, tmp_path, monkeypatch, caplog,
-                                                     real_process_scan, scan, refused, kept, logged):
+                                                     real_process_scan, request, scan, refused, kept, logged):
     """One live process whose folder can't be read (or an lsof that failed
     part way) must not read as no process at all, unless the process isn't
     this user's (it runs with another's uid or gid), or it is one that never
     runs in a project: a known service manager or agent, or one the repo's
-    ``live_check_ignore`` names."""
+    ``live_check_ignore`` names. On Windows (the ``ON_WINDOWS`` rows) the
+    process is one the system lists, imaged ``syncd``, whose folder is refused."""
+    if pidctl.WINDOWS and scan not in ON_WINDOWS:
+        pytest.skip("scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare")
     wt = old_worktree("idea")
     if scan == "ignored":
         (repo / ".brindle").mkdir(exist_ok=True)
@@ -1005,7 +1013,12 @@ def test_a_partial_process_scan_keeps_every_worktree(db, repo, old_worktree, tmp
     fake = tmp_path / "proc"
     (fake / "self").mkdir(parents=True)
     monkeypatch.setattr(procs, "PROC", fake)
-    if scan == "lsof-partial":
+    if pidctl.WINDOWS:
+        windows = request.getfixturevalue("as_windows")
+        windows.folders[1354] = PermissionError(errno.EACCES, "Access is denied")
+        windows.images[1354] = "syncd"
+        logged = logged and "the folder of process syncd (pid 1354) of this user can't be read"
+    elif scan == "lsof-partial":
         listing = subprocess.CompletedProcess([], 1, stdout=f"p{os.getpid()}\nfcwd\nn/\np200\n",
                                               stderr="lsof: can't stat a process")
         monkeypatch.setattr(spawn, "read", lambda *a, **kw: listing)
@@ -1042,7 +1055,7 @@ def test_a_partial_process_scan_keeps_every_worktree(db, repo, old_worktree, tmp
         monkeypatch.setattr(os, "readlink", readlink)
     try:
         if not kept:
-            assert set(procs.cwds(ignore)) == {100, *RUNNER}
+            assert set(procs.cwds(ignore)) == ({os.getpid()} if pidctl.WINDOWS else {100, *RUNNER})
         elif scan != "runner+shell":
             with pytest.raises(OSError):
                 procs.cwds(ignore)

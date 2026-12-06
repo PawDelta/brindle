@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import socket
 import sys
+import _thread
 import threading
 import time
 
@@ -27,7 +28,11 @@ TOKEN = "t" * 43
 ROUNDS = 2
 EVENT_CLIENTS = 10
 
-DEADLINE = 50.0     # seconds the whole test may wait on the daemon before it fails
+# Windows' handle count is the whole process's (thread, event and timer handles too) and drifts by a few
+# as pools settle; a leak of one per request, the least a real one is, adds over 50 in the second round.
+HANDLE_DRIFT = 16 if sys.platform == "win32" else 0
+
+DEADLINE = 120.0 if sys.platform == "win32" else 50.0   # seconds the whole test may wait on the daemon (Windows takes ~40)
 pause = threading.Event()   # never set: pause.wait(n) is a plain timed wait
 
 # path -> the status it must answer; the 404s and the 402 are deliberate error paths
@@ -44,17 +49,36 @@ READ_PATHS = {
 
 
 @contextlib.contextmanager
-def wall_clock(seconds: float):  # posix-only: only the soak tests use it, and they are skipped on Windows
+def wall_clock(seconds: float):
     """Interrupt the test thread after ``seconds`` wherever it is waiting (a
     handshake, an HTTP call, a receive, cleanup): the client's own waits have
-    no timeout. The serial pass runs tests on the main thread, where alarms land."""
+    no timeout. The serial pass runs tests on the main thread, where alarms land.
+    Windows has no interval timer signal: a watchdog thread raises KeyboardInterrupt
+    in the main thread (``_thread.interrupt_main``), turned into the same TimeoutError."""
+    message = f"the daemon soak took over {seconds:.0f}s: it is stalled"
+    # Should the raise itself be swallowed or cleanup block, print where and kill the run.
+    faulthandler.dump_traceback_later(seconds + 5, exit=True)
+    if sys.platform == "win32":
+        expired = threading.Event()
+        watchdog = threading.Timer(seconds, lambda: (expired.set(), _thread.interrupt_main()))
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            yield
+        except KeyboardInterrupt:
+            if expired.is_set():
+                raise TimeoutError(message) from None
+            raise
+        finally:
+            watchdog.cancel()
+            faulthandler.cancel_dump_traceback_later()
+        return
+
     def expire(signum, frame):
-        raise TimeoutError(f"the daemon soak took over {seconds:.0f}s: it is stalled")
+        raise TimeoutError(message)
 
     old = signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, seconds)
-    # Should the raise itself be swallowed or cleanup block, print where and kill the run.
-    faulthandler.dump_traceback_later(seconds + 5, exit=True)
     try:
         yield
     finally:
@@ -78,7 +102,19 @@ class Tracked(sqlite3.Connection):
 
 
 def open_fds() -> int:
-    return len(os.listdir("/dev/fd"))
+    """Descriptors open in this process; on Windows, its kernel handles (GetProcessHandleCount)."""
+    if sys.platform != "win32":
+        return len(os.listdir("/dev/fd"))
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    count = wintypes.DWORD()
+    if not kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return count.value
 
 
 def settled(measure, limit: float = 5.0) -> int:
@@ -124,10 +160,10 @@ class Sockets:
 
 @pytest.mark.serial
 @pytest.mark.slow("a leak soak must repeat every read route and the events feed against a real tmux server")
-@pytest.mark.skipif(sys.platform == "win32", reason="signal.SIGALRM/setitimer (the wall clock) and /dev/fd (the descriptor count): Windows has neither")
 def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
     ws = workspaces.create(db, str(repo), "feat/soak").workspace
-    pane = tmux._tmux("new-session", "-d", "-s", "soak", "-P", "-F", "#{pane_id}", "sh").stdout.strip()
+    shell = "cmd" if sys.platform == "win32" else "sh"
+    pane = tmux._tmux("new-session", "-d", "-s", "soak", "-P", "-F", "#{pane_id}", shell).stdout.strip()
     db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "idle", pane, None, 1000.0,
                        tmux_server=tmux.current_server()))
     # The daemon is the file's only user, as in production: SQLite keeps the fd
@@ -155,13 +191,12 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
         fds = settled(open_fds)
         conns = settled(lambda: len(Tracked.live))
         hammer(client, socks)
-        assert settled(open_fds) <= fds
+        assert settled(open_fds) <= fds + HANDLE_DRIFT
         assert settled(lambda: len(Tracked.live)) <= conns
 
 
 @pytest.mark.serial
 @pytest.mark.variant("Long supervisor history with clients abandoning and re-asking for attributed diffs")
-@pytest.mark.skipif(sys.platform == "win32", reason="signal.SIGALRM/setitimer (the wall clock): Windows has no interval timer signal")
 def test_session_diff_overload(db, repo, monkeypatch):
     # Import 204 worker commits and 12 genuine two-parent supervisor merges.
     # The final merge deletes a base file, making attribution walk the whole history.
