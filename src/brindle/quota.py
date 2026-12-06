@@ -226,8 +226,19 @@ def record(provider: str, windows: list[Window] | None = None, *,
         # even across independent CLI limit errors so re-reading an unchanged
         # rollout never renews relative window resets or inferred cooldowns.
         entry["event_seen"] = old["event_seen"]
-    if limited_until is None and keep_limit and (_number(old.get("limited_until")) or 0) > now:
-        entry["limited_until"] = old["limited_until"]
+    overruled = _number(old.get("limit_overruled")) or 0
+    if limited_until is not None:
+        entry["limited_at"] = now
+        if overruled > now:
+            # Refused again after a reading said there was room: readings don't speak for this limit.
+            entry["limit_firm"] = True
+    elif keep_limit and (_number(old.get("limited_until")) or 0) > now:
+        if windows and _reading_overrules(provider, windows, bool(unlimited), old, now):
+            entry["limit_overruled"] = old["limited_until"]
+        else:
+            entry.update({k: old[k] for k in ("limited_until", "limited_at", "limit_firm") if k in old})
+    if "limit_overruled" not in entry and overruled > now:
+        entry["limit_overruled"] = old["limit_overruled"]
     data[key] = entry
     _save(data)
     if windows is not None:
@@ -240,6 +251,21 @@ def record(provider: str, windows: list[Window] | None = None, *,
                 provider_health.record_reading(provider, w.used, w.resets_at, key=key)
             except OSError:
                 pass
+
+
+LIMIT_SETTLE_SECONDS = 15 * 60   # a reading this soon after a refusal may be from before it
+
+
+def _reading_overrules(provider: str, windows: list[Window], unlimited: bool, old: dict, now: float) -> bool:
+    """Whether a usage reading taken now says a recorded limit error no longer holds: every
+    window it reports has room, well after the refusal. Once per limit: one the provider
+    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends."""
+    if old.get("limit_firm") or now - (_number(old.get("limited_at")) or 0) < LIMIT_SETTLE_SECONDS:
+        return False
+    live = [w for w in windows if w.resets_at is None or w.resets_at > now]
+    if not live or any(w.name is not None and w.used >= 100.0 for w in live):
+        return False
+    return effective_windows(Quota(provider, live, overage_unlimited=unlimited), now=now)[1] is None
 
 
 def record_limit(provider: str, cfg: RepoConfig | None = None, *, now: float | None = None,
