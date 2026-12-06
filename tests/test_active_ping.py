@@ -537,6 +537,7 @@ def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, m
             {"pane_id": "%1", "session_name": "brindle_ws", "client_control_mode": "0"},
         ])
     else:
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())      # tmux's, on Windows too
         run_tmux = tmux._tmux
 
         def tmux_with_view(*args, **kwargs):
