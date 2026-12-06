@@ -58,10 +58,9 @@ def stand_in_for_stopping(monkeypatch, stopped):
 
 
 def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
+    # Never os.kill(pid, 0) on Windows: it ends the process there (and there are no zombies).
+    if pidctl.WINDOWS or not pidctl.exists(pid):
+        return pidctl.exists(pid)
     # A zombie still answers kill(0); check it's really running.
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
     return bool(out.strip()) and not out.strip().startswith("Z")

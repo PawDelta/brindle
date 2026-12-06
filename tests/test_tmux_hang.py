@@ -15,10 +15,12 @@ an empty pane list, the cull would have killed every agent's processes too.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import time
 
+import conftest
 import pytest
 import typer
 
@@ -29,22 +31,26 @@ from test_cull import alive, launch_as, proc_cleanup  # noqa: F401 (fixture)
 
 @pytest.fixture
 def fake_tmux(tmp_path, monkeypatch):
-    """A `tmux` on PATH that logs its argv and then does what ``body`` says;
-    returns the log path. Undone with the test, before conftest's teardown
-    talks to the real tmux."""
+    """The multiplexer brindle runs (BRINDLE_TMUX_BIN: tmux, psmux on Windows),
+    standing in as a program that logs its argv and then runs ``body``
+    (Python); returns the log path. Undone with the test, before conftest's
+    teardown talks to the real one."""
     def make(body: str):
-        if sys.platform == "win32":
-            pytest.skip("a /bin/sh script standing in for the tmux binary: Windows can't run it (psmux is its tmux)")
-        bin_ = tmp_path / "bin"
-        bin_.mkdir(exist_ok=True)
         log = tmp_path / "tmux.log"
-        script = bin_ / "tmux"
-        script.write_text('#!/bin/sh\n[ "$1" = __warm__ ] && exit 0\n'
-                          f'echo "$@" >> "{log}"\n{body}\n')
-        script.chmod(0o755)
+        script = (f"import sys\nif sys.argv[1:] == ['__warm__']:\n    sys.exit(0)\n"
+                  f"with open({str(log)!r}, 'a', encoding='utf-8') as f:\n"
+                  "    f.write(' '.join(sys.argv[1:]) + '\\n')\n" + body)
+        if sys.platform == "win32":     # a program Windows starts as it starts psmux.exe: there is no sh
+            stand_in = conftest._windows_program(tmp_path / "psmux", script)
+        else:
+            (tmp_path / "tmux.py").write_text(script)
+            stand_in = tmp_path / "tmux"
+            stand_in.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I '
+                                f'{shlex.quote(str(tmp_path / "tmux.py"))} "$@"\n')
+            stand_in.chmod(0o755)
         # Let macOS assess the new executable before the timed calls.
-        spawn.read([str(script), "__warm__"]).check_returncode()
-        monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+        spawn.read([str(stand_in), "__warm__"]).check_returncode()
+        monkeypatch.setenv("BRINDLE_TMUX_BIN", str(stand_in))
         return log
     return make
 
@@ -54,7 +60,7 @@ def hung_tmux(fake_tmux, monkeypatch):
     """Every tmux command blocks, as a wedged server's clients do, with
     brindle's patience cut to a fraction of a second."""
     monkeypatch.setenv("BRINDLE_TMUX_TIMEOUT", "0.3")
-    return fake_tmux("exec sleep 30")
+    return fake_tmux("import threading\nthreading.Event().wait(30)\n")
 
 
 def add(db, ws, agent_id, **kw):
@@ -179,13 +185,15 @@ def test_orphan_servers_keeps_the_socket_of_a_live_server_it_could_not_list(monk
 
 
 def test_kill_server_never_targets_the_default_server(fake_tmux, monkeypatch, tmp_path):
-    log = fake_tmux("exit 0")
+    log = fake_tmux("")
     monkeypatch.delenv("BRINDLE_TMUX_SOCKET", raising=False)
     monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    sockets = tmux.socket_dir()
-    sockets.mkdir(parents=True)
-    for name in ("default", "brindle-old", "brindle-mine"):
-        (sockets / name).touch()
+    # psmux (Windows) keeps no socket files (tmux.socket_dir raises there): only the refusal is checked.
+    sockets = None if sys.platform == "win32" else tmux.socket_dir()
+    if sockets:
+        sockets.mkdir(parents=True)
+        for name in ("default", "brindle-old", "brindle-mine"):
+            (sockets / name).touch()
 
     with pytest.raises(tmux.TmuxError):
         tmux.kill_server()                 # no private socket selected
@@ -194,16 +202,16 @@ def test_kill_server_never_targets_the_default_server(fake_tmux, monkeypatch, tm
     with pytest.raises(tmux.TmuxError):
         tmux.reap_server("")
     tmux.remove_socket("default")
-    assert (sockets / "default").exists()
+    assert not sockets or (sockets / "default").exists()
     assert not log.exists() or "kill-server" not in log.read_text()
 
     # A private server is still ours to stop, socket and all.
     tmux.reap_server("brindle-old")
-    assert not (sockets / "brindle-old").exists()
+    assert not sockets or not (sockets / "brindle-old").exists()
     assert "-L brindle-old kill-server" in log.read_text()
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", "brindle-mine")
     tmux.kill_server()
-    assert not (sockets / "brindle-mine").exists()
+    assert not sockets or not (sockets / "brindle-mine").exists()
     assert "-L brindle-mine kill-server" in log.read_text()
 
 

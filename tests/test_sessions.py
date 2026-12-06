@@ -11,6 +11,7 @@ import time
 from unittest import mock
 from urllib.parse import quote
 
+import conftest
 import pytest
 
 from brindle import (agents, company_identity, git, knowledge, login_shell_env, paths, pidctl, pipeline, procs,
@@ -762,6 +763,18 @@ def _real_launches(monkeypatch):        # on the suite's tmux server, with a har
     monkeypatch.setattr(spawn, "start", lambda argv, **kw: None)
 
 
+# A psmux that holds a pane's own tag (its set-option) until the file ``held`` exists, then passes
+# every command to the real one.
+HOLDER = """import pathlib, subprocess, sys, threading
+if {tag!r} in sys.argv:
+    for _ in range(600):
+        if pathlib.Path({held!r}).exists():
+            break
+        threading.Event().wait(0.05)
+sys.exit(subprocess.call([{real!r}, *sys.argv[1:]]))
+"""
+
+
 def _live_windows(agent_id=None):
     return [p for p in tmux.agent_panes() if p.alive and agent_id in (None, p.agent)]
 
@@ -781,10 +794,7 @@ def _open_pane(db, a, launched=True):   # what a launch leaves in tmux
     pytest.param("status", "w1", marks=pytest.mark.variant("worker launch dies before its status write, after its chat has launched")),
     pytest.param("session", "w1", marks=pytest.mark.variant("worker has a starting status but dies before ensuring its tmux session")),
     pytest.param("tag", "w1", marks=pytest.mark.variant("worker pane exists when the parent dies before writing its ownership tag")),
-    pytest.param("self_tag", "w1", marks=[
-        pytest.mark.variant("untagged child wakes after recovery and must not become a second worker"),
-        pytest.mark.skipif(pidctl.WINDOWS, reason="holds the /bin/sh wrapper that tags a pane (tmux._tags_itself); "
-                           "psmux's panes tag themselves in brindle's own launcher (Psmux.pane_main), which has no such wrapper")]),
+    pytest.param("self_tag", "w1", marks=pytest.mark.variant("untagged child wakes after recovery and must not become a second worker")),
     pytest.param("record", "w1", marks=pytest.mark.variant("owned worker pane exists before its window is recorded in the database")),
     pytest.param("helper", "w1", marks=pytest.mark.variant("worker window is recorded but its after-launch helper has not started")),
     pytest.param("mark", "w1", marks=pytest.mark.variant("worker helper started but the pane has no launch completion mark")),
@@ -792,7 +802,7 @@ def _open_pane(db, a, launched=True):   # what a launch leaves in tmux
     pytest.param("status", "chat", marks=pytest.mark.variant("root launch dies before its status write, leaving no live chat to recover around")),
     pytest.param("gate", "chat", marks=pytest.mark.variant("root pane exists but its child has not been released through the launch gate")),
 ])
-def test_recovery_reconciles_from_tmux_after_a_crash_at_each_step_of_a_launch(db, root, monkeypatch, step, who):
+def test_recovery_reconciles_from_tmux_after_a_crash_at_each_step_of_a_launch(db, root, monkeypatch, tmp_path, step, who):
     _recorded_sessions(db, root, monkeypatch, [("chat", "a")])
     add(db, root, "w1", mode="assign", parent="chat")
     _real_launches(monkeypatch)
@@ -815,7 +825,22 @@ def test_recovery_reconciles_from_tmux_after_a_crash_at_each_step_of_a_launch(db
         return ["/bin/sh", "-c", f'{wait}; exec "$@"', "x", *tagged] if armed[0] else tagged
 
     monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: current.__setitem__(0, a.id) or real_launch(db_, a, ws, **kw))
-    monkeypatch.setattr(tmux, "_tags_itself", held_self_tag if step == "self_tag" else real_self_tag)
+    held = tmp_path / "held"
+    if step == "self_tag" and isinstance(tmux.DIALECT, tmux.Psmux):
+        # psmux's pane tags itself in its launcher (Psmux.pane_main), through the psmux its launch
+        # file names: here a stand-in that holds the tag's set-option until ``held`` exists.
+        holder, real_pane_argv = conftest._windows_program(tmp_path / "psmux-held", HOLDER.format(
+            tag=tmux.AGENT_TAG, held=str(held), real=shutil.which(tmux._bin()) or tmux._bin())), tmux.Psmux.pane_argv
+
+        def held_pane_argv(self, *a, **kw):
+            with monkeypatch.context() as launch:
+                if armed[0]:
+                    launch.setenv("BRINDLE_TMUX_BIN", str(holder))
+                return real_pane_argv(self, *a, **kw)
+
+        monkeypatch.setattr(tmux.Psmux, "pane_argv", held_pane_argv)
+    elif step == "self_tag":
+        monkeypatch.setattr(tmux, "_tags_itself", held_self_tag)
     agent_tag = (tmux, "_set_for_launch", lambda pane, launch, key, value: key == tmux.AGENT_TAG)
     points = {"status": (DB, "set_status", lambda s, aid, status, *a, **kw: status != "paused"),
               "session": (tmux, "ensure_session"), "tag": agent_tag, "self_tag": agent_tag,
@@ -827,8 +852,10 @@ def test_recovery_reconciles_from_tmux_after_a_crash_at_each_step_of_a_launch(db
     with pytest.raises(Crash):
         agents.resume(db, "chat", settle=True)
     assert lifecycle.resume_after_start() == ["chat"]
-    if step == "self_tag":
-        tmux._tmux("wait-for", "-S", "held")    # the old child, let go now: it must have been closed
+    if step == "self_tag" and isinstance(tmux.DIALECT, tmux.Psmux):
+        held.touch()        # the old child, let go now: it must have been closed
+    elif step == "self_tag":
+        tmux._tmux("wait-for", "-S", "held")
     panes = _live_windows()
     assert sorted(p.agent for p in panes) == ["chat", "w1"] and all(p.launched for p in panes)
     assert sum("w1" in name for name in tmux.windows(root.tmux_session)) == 1 and lifecycle._read_resume() is None
@@ -1337,19 +1364,31 @@ def test_recovery_opened_session_first(db, root, monkeypatch, early):
     assert order == (["opened", "busy", "second"] if early else ["busy", "opened", "second"])
 
 
-@pytest.mark.skipif(pidctl.WINDOWS, reason="the /bin/sh wrapper that tags a pane (tmux._tags_itself) is POSIX's: "
-                    "psmux's panes tag themselves in brindle's own launcher (Psmux.pane_main)")
 @pytest.mark.variant("generated child shell must refuse to execute its payload when its tmux ownership write fails")
 def test_a_pane_that_cant_say_whose_it_is_runs_nothing(tmp_path, monkeypatch):
-    tmux._tmux("new-session", "-d", "-s", "own", "cat")
-    ran, real_base = tmp_path / "ran", tmux._base
-    monkeypatch.setattr(tmux, "_base", lambda: [real_base()[0], "-L", "no-such-server"])
-    command = tmux._tags_itself(["/bin/sh", "-c", f"touch {ran}"], (tmux.AGENT_TAG, "chat"))
-    monkeypatch.setattr(tmux, "_base", real_base)
-    over = shlex.join([*real_base(), "wait-for", "-S", "over"])
-    tmux._tmux("new-window", "-t", "=own:", "--", "/bin/sh", "-c", f'"$@"; {over}', "x", *command)
-    tmux._tmux("wait-for", "over")
-    assert not ran.exists()
+    if isinstance(tmux.DIALECT, tmux.Psmux):    # psmux's panes tag themselves in brindle's own launcher
+        argv = tmux.DIALECT.pane_argv(["prog"], str(tmp_path), {}, [], (tmux.AGENT_TAG, "chat"), "0123456789ab")
+        children = []
+
+        def start(base, args, input=None, **kwargs):    # every pane option set, but the tag refused
+            return subprocess.CompletedProcess(args, 1 if tmux.AGENT_TAG in args else 0, "", "")
+
+        monkeypatch.setattr(tmux, "_start", start)
+        monkeypatch.setattr(tmux.Psmux, "own_pane", lambda self: "%300001")
+        monkeypatch.setattr(tmux.Psmux, "run_child", lambda self, *a: children.append(a) or 0)
+        for name in ("BRINDLE_TMUX_BIN", "BRINDLE_TMUX_SOCKET"):    # what pane_main sets for its pane
+            monkeypatch.setenv(name, os.environ.get(name, ""))
+        assert tmux.DIALECT.pane_main(argv[4:]) == 1 and children == []
+    else:
+        tmux._tmux("new-session", "-d", "-s", "own", "cat")
+        ran, real_base = tmp_path / "ran", tmux._base
+        monkeypatch.setattr(tmux, "_base", lambda: [real_base()[0], "-L", "no-such-server"])
+        command = tmux._tags_itself(["/bin/sh", "-c", f"touch {ran}"], (tmux.AGENT_TAG, "chat"))
+        monkeypatch.setattr(tmux, "_base", real_base)
+        over = shlex.join([*real_base(), "wait-for", "-S", "over"])
+        tmux._tmux("new-window", "-t", "=own:", "--", "/bin/sh", "-c", f'"$@"; {over}', "x", *command)
+        tmux._tmux("wait-for", "over")
+        assert not ran.exists()
 
 
 @pytest.mark.parametrize("level, checks", [
