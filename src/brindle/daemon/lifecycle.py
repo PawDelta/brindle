@@ -116,7 +116,8 @@ def socket_path() -> Path:
 
 def read_info() -> dict | None:
     try:
-        info = json.loads(info_path().read_text())
+        with private_file.open_shared(info_path()) as f:     # the daemon may replace it meanwhile
+            info = json.loads(f.read())
     except (OSError, ValueError):
         return None
     return info if isinstance(info, dict) and isinstance(info.get("pid"), int) else None
@@ -196,7 +197,7 @@ def _write_private(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
-        os.replace(tmp, path)       # it keeps its mode or its ACL
+        private_file.replace(tmp, path)       # it keeps its mode or its ACL; readers open_shared
     except BaseException:
         tmp.unlink(missing_ok=True)     # it may hold the token
         raise
@@ -339,6 +340,13 @@ def _pausing_path() -> Path:
     return brindle_home() / PAUSING_FILE
 
 
+def _read_pausing() -> str:
+    """The pausing file's text, read as the app reads it: sharing delete on Windows, so
+    say_pausing's replace goes ahead while it is open here."""
+    with private_file.open_shared(_pausing_path()) as f:
+        return f.read()
+
+
 def say_pausing() -> None:
     """Tell whoever stops this daemon (the app, daemon.rs stop_daemon;
     ``brindle daemon stop``, stop) to give it time: it is on its way to
@@ -353,7 +361,7 @@ def say_pausing() -> None:
 def done_pausing() -> None:
     """The pause is over: the app's short wait applies again."""
     try:
-        if _pausing_path().read_text().strip() == str(os.getpid()):
+        if _read_pausing().strip() == str(os.getpid()):
             _pausing_path().unlink()
     except OSError:
         pass
@@ -1832,7 +1840,7 @@ PAUSE_GRACE = 20.0     # seconds in all `daemon stop` waits while the daemon say
 def _says_pausing(pid: int) -> bool:
     """Whether the daemon ``pid`` says it is pausing on its way out (say_pausing)."""
     try:
-        return _pausing_path().read_text().strip() == str(pid)
+        return _read_pausing().strip() == str(pid)
     except OSError:
         return False
 
