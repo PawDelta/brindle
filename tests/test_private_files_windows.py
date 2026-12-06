@@ -73,7 +73,7 @@ WINDOWS_ONLY = ("its bug is Windows': there the file took its folder's ACL and t
 
 
 @pytest.mark.parametrize("make", [
-    _cloud_token,
+    pytest.param(_cloud_token, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_job_history_key, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_database, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_replaced_config, marks=pytest.mark.variant(WINDOWS_ONLY)),

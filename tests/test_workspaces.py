@@ -182,7 +182,7 @@ def _fetch_notice_told_once_for_two_spellings(db, repo):
                  marks=_reader("history_after")),
     pytest.param(lambda db, repo: db.branch_worker_profile(repo, "feat", 10**9) == "builder",
                  marks=_reader("branch_worker_profile")),
-    lambda db, repo: db.history_tokens(repo, ["w1"]) == {"w1": ["{}"]},
+    pytest.param(lambda db, repo: db.history_tokens(repo, ["w1"]) == {"w1": ["{}"]}, marks=_reader("history_tokens")),
     pytest.param(lambda db, repo: db.prune_history(repo, 0) == 1, marks=_reader("prune_history")),
     pytest.param(lambda db, repo: getattr(db.goal_archive_for(repo, "feat"), "root_id", None) == "gone",
                  marks=_reader("goal_archive_for")),
