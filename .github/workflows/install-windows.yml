@@ -4,6 +4,8 @@ name: Install on Windows
 # machine, PowerShell, `-Source .` for the checked-out code), then opens a new shell and
 # checks that brindle and psmux answer there. Never part of ci.yml.
 on:
+  push:
+    branches: [feat/win-install-script-ci]   # TEMPORARY: dispatch needs the file on main
   workflow_dispatch:
   pull_request:
     paths:
