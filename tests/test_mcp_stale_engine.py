@@ -745,6 +745,7 @@ class _Client:
 
     def __init__(self, argv, cwd, log):
         self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        self.log = log.name
         self.frames, self._inbox = [], queue.Queue()
         # Read in a thread: Windows can't wait on a pipe. None: the server closed the connection.
         threading.Thread(target=self._read, daemon=True).start()
@@ -767,7 +768,8 @@ class _Client:
                 frame = self._inbox.get(timeout=left)
             except queue.Empty:
                 raise AssertionError(f"no answer to {id}") from None
-            assert frame is not None, f"the server closed the connection before answering {id}"
+            assert frame is not None, (f"the server closed the connection before answering {id}; it said:\n"
+                                       + open(self.log, errors="replace").read()[-4000:])
             self.frames.append(frame)
         return got[0]
 
