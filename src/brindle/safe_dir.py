@@ -105,7 +105,7 @@ def _classify(name: str, parent: int, exc: OSError) -> OSError:
     return LinkError() if linked else exc
 
 
-class _FdDir(Dir):
+class _FdDir(Dir):  # posix-only: open_root makes one only where has_dir_fd() finds O_DIRECTORY, O_NOFOLLOW and dir_fd
     def __init__(self, fd: int) -> None:
         self.fd = fd
 

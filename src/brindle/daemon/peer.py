@@ -659,7 +659,7 @@ def _endpoint(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ipaddress.ip_address(host).version == 6 else f"{host}:{port}"
 
 
-def _tcp_peer_lsof(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+def _tcp_peer_lsof(client: tuple[str, int], server: tuple[str, int]) -> int | None:  # posix-only: only tcp_peer_pid's darwin branch calls it
     from brindle import spawn
 
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
@@ -688,7 +688,7 @@ def _proc_address(hexed: str):
     return address, int(port, 16)
 
 
-def _tcp_peer_proc(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+def _tcp_peer_proc(client: tuple[str, int], server: tuple[str, int]) -> int | None:  # posix-only: only tcp_peer_pid's linux branch calls it
     import ipaddress
 
     def norm(end: tuple[str, int]):
