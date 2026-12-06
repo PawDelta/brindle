@@ -104,7 +104,7 @@
   // Whether the page fixes a text or ground colour of its own, which the browser's defaults must go with.
   const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
   // A value that is only widths and line styles: no colour, nor a colour's parts (bare numbers).
-  const GEOMETRY = /^(?:\s*(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
+  const GEOMETRY = /^\s*(?:(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
   const bare =(value) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
   // Whether a value names a colour, or reads a custom property that may hold one, whole or in parts
   // (rgb(var(--surface))). A picture's address and quoted text name none, nor does a custom

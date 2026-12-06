@@ -157,7 +157,7 @@ const referenced = (value: string) => Array.from(value.matchAll(/var\(\s*(--[\w-
 const paints = (css: string) => Array.from(css.matchAll(PAINTED)).some((declared) => !SCHEME_NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
 
 /* A value that is only widths and line styles: no colour, nor a colour's parts (bare numbers). */
-const GEOMETRY = /^(?:\s*(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
+const GEOMETRY = /^\s*(?:(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:px|r?em|ex|ch|vw|vh|vmin|vmax|pt|pc|cm|mm|in|q)|thin|medium|thick|solid|dashed|dotted|double|groove|ridge|inset|outset)\s*)+$/i;
 const bare = (value: string) => value.replace(/url\([^)]*\)/gi, "").replace(/(["'])(?:\\.|(?!\1).)*\1/g, "");
 /* Whether a value names a colour, or reads a custom property that may hold one, whole or in parts
    (rgb(var(--surface))). A picture's address and quoted text name none, nor does a custom
