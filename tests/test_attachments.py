@@ -1,5 +1,6 @@
 import base64
 import os
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -56,7 +57,8 @@ def test_attachment_system_alias(repo, tmp_path, monkeypatch):
     pytest.param("value_error", "invalid", marks=pytest.mark.variant("Malformed path instead of OS failure")),
 ])
 def test_attachment_refusal_reason(repo, tmp_path, monkeypatch, reason, expected):
-    source = tmp_path / f"unsafe\nname.{reason}"
+    # Windows cannot name a file with a control character: another character _safe_name replaces.
+    source = tmp_path / f"unsafe{';' if sys.platform == 'win32' else chr(10)}name.{reason}"
     if reason == "folder":
         source.mkdir()
         for suffix in (".pages", ".app", ".rtfd"):
@@ -107,7 +109,9 @@ def test_attachment_route(db, repo, world, tmp_path, monkeypatch):
     assert code == 200 and other != saved and other.parent == saved.parent
     assert other.name.endswith("-a_picture.png")
     assert other.read_bytes() == payload and saved.read_bytes() == b"image bytes"
-    assert git.out(["check-ignore", str(saved), str(other)], repo).splitlines() == [str(saved), str(other)]
+    # -z: git quotes the backslashes of a Windows path in its line output.
+    listed = git.run(["check-ignore", "-z", "--stdin"], repo, input=f"{saved}\0{other}\0").stdout
+    assert listed.strip("\0").split("\0") == [str(saved), str(other)]
     assert first["text"] == providers.PROVIDERS["claude"].format_attachment(str(saved))
     a = db.get_agent("wk")
     assert AgentDTO.model_validate(view.agent_entry(db, a, alive=False)).accepts_files
@@ -197,7 +201,8 @@ def test_attachment_atomic_failure(db, repo, world, monkeypatch):
     def refuse(*args, **kwargs):
         raise OSError("write failed")
 
-    for operation in ("fsync", "link"):
+    # Windows places the file by os.rename (it refuses an existing target); elsewhere by os.link.
+    for operation in ("fsync", "rename" if sys.platform == "win32" else "link"):
         with monkeypatch.context() as patch:
             patch.setattr(attachments.os, operation, refuse)
             code, _ = _send("POST", "/v1/agents/wk/attachments", {"name": "x.png", "data_base64": "YQ=="})
