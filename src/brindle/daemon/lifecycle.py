@@ -320,13 +320,12 @@ def _record_resume(entries: list[dict]) -> bool:
     """Replace the resume record with ``entries`` in one step: a reader sees
     the old record or the new one, never half of one. False when it couldn't
     be written: the old record, if any, is left as it was."""
-    path = _resume_path()
-    staged = path.with_name(f"{path.name}.{os.getpid()}")
+    # Not one name per process: the way out and the recovery thread both record, and on
+    # Windows a file one has open or is replacing can't be replaced by the other. Readers
+    # (_read_resume) share delete, so the replace goes ahead while one has it open.
     try:
-        staged.write_text(json.dumps(entries))
-        os.replace(staged, path)
+        _write_private(_resume_path(), json.dumps(entries))
     except OSError:
-        staged.unlink(missing_ok=True)
         log.warning("brindle: couldn't record the paused sessions for the next daemon", exc_info=True)
         return False
     return True
@@ -487,7 +486,8 @@ def pause_for_exit(recovery: Recovery | None = None) -> list[str]:
 def _read_resume() -> list[dict] | None:
     """The resume record's entries, or None when there is none to read."""
     try:
-        entries = json.loads(_resume_path().read_text())
+        with private_file.open_shared(_resume_path()) as f:     # _record_resume may replace it meanwhile
+            entries = json.loads(f.read())
     except (OSError, ValueError):
         return None
     if not isinstance(entries, list):

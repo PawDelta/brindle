@@ -137,6 +137,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
     from brindle.service import sessions as svc
 
     here = tmux.current_server()
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")    # Windows asks the CLI: none is run
 
     def window(session):
         return tmux._tmux("new-session", "-d", "-s", session, "-P", "-F", "#{window_id}", "cat").stdout.strip()
@@ -556,6 +557,18 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
     assert set(statuses(db).values()) == {"paused"}
     # Which sessions this start was about stays known after it has ended (the app's rows may predate it).
     assert recovery.brought() == ["first", "queued"]
+
+
+def test_recording_the_resume_list_stages_it_under_a_name_nothing_else_uses(brindle_home):
+    """The way out and the recovery thread both record it. A staged file under one name per
+    process let the second writer find the first's (open, or mid-replace: Windows then refused
+    the replace and the record was lost); each records under a name of its own."""
+    path = lifecycle._resume_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (path.parent / f"{path.name}.{os.getpid()}").mkdir()      # what the other writer's staged file would be
+
+    assert lifecycle._record_resume([{"id": "chat", "server": "here"}])
+    assert lifecycle._read_resume() == [{"id": "chat", "server": "here"}]
 
 
 @pytest.mark.variant("concurrent recovery must overlap distinct tmux sessions while serializing chats sharing one session")
