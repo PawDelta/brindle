@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import pytest
 
@@ -9,6 +10,8 @@ from brindle import agents, antigravity, company_identity, company_login, doctor
 from brindle.db import Agent
 from brindle.pro.team_policy import (AgentSetup, AwsFederation, AwsSetup, AzureFederation, AzureSetup,
                                      ClaudeSetup, GatewaySetup, GcpFederation, GcpSetup)
+
+ICACLS_LIMIT = 30.0     # seconds icacls is given to change a file's ACL
 
 ORG = "acme"
 CLAUDE_ORG = "11111111-2222-3333-4444-555555555555"
@@ -223,17 +226,34 @@ def test_aws_credential_env_vars_reprobe_without_being_stored(monkeypatch):
 
 @pytest.mark.variant("security: identity cache fingerprints must work without reading private credential file contents")
 def test_the_fingerprint_never_reads_file_contents(monkeypatch, tmp_path):
-    import os
+    import sys
+
+    from brindle import spawn
 
     f = touch(tmp_path / "home" / ".aws" / "credentials", "secret")
-    f.chmod(0)
-    if os.access(f, os.R_OK):
-        pytest.skip("files are readable regardless of mode here")
-    fake = cloud_cache_case(monkeypatch, "bedrock", aws=AWS)
-    company_identity.launch_problem("claude")
-    company_identity.launch_problem("claude")
-    assert fake.count("aws", "sts") == 1
-    f.chmod(0o600)
+    # Unreadable: no mode bits on POSIX; on Windows, mode bits mean nothing, so an ACL denying everyone
+    # the file's data (its attributes stay readable: the fingerprint stats it).
+    deny = ["icacls", str(f), "/deny", "*S-1-1-0:(RD)"]
+    allow = ["icacls", str(f), "/remove:d", "*S-1-1-0"]
+    if sys.platform == "win32":
+        done = spawn.action(deny, timeout=ICACLS_LIMIT)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        f.chmod(0)
+    try:
+        with contextlib.suppress(PermissionError):
+            f.read_bytes()
+            assert sys.platform != "win32", "the ACL left the file readable"
+            pytest.skip("files are readable regardless of mode here")    # root reads whatever its mode says
+        fake = cloud_cache_case(monkeypatch, "bedrock", aws=AWS)
+        company_identity.launch_problem("claude")
+        company_identity.launch_problem("claude")
+        assert fake.count("aws", "sts") == 1
+    finally:
+        if sys.platform == "win32":
+            spawn.action(allow, timeout=ICACLS_LIMIT)
+        else:
+            f.chmod(0o600)
 
 
 def test_launch_refuses_the_agent(db, repo, monkeypatch):
