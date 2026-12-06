@@ -32,7 +32,7 @@ def private_dir(create: bool = True) -> Path | None:
 def read_private(path: Path, limit: int) -> bytes | None:
     """The file's bytes (at most ``limit``), or None if it doesn't exist."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = private_file.open_no_link(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     except OSError as e:

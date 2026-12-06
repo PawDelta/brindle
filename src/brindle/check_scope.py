@@ -182,14 +182,16 @@ def inferred(cmd: str, mode: str | None) -> CheckScope | None:
 
 def _without_tests_root(cmd: str) -> str:
     """A trailing full-suite root can be replaced by coverage targets.
-    Explicit files and other directories keep their caller-chosen scope."""
-    if pytest_selectors(cmd) is True:
-        toks = shlex.split(cmd)
-        if toks[-1] in ("tests", "tests/", "./tests", "./tests/"):
-            candidate = shlex.join(toks[:-1])
-            if pytest_selectors(candidate) is False:
-                return candidate
+    Explicit files and other directories keep their caller-chosen scope.
+    The root is cut off the line as written: joining its words again would
+    quote them for sh, which cmd.exe doesn't read."""
+    root = _TESTS_ROOT.search(cmd)
+    if root and pytest_selectors(cmd) is True and pytest_selectors(cmd[:root.start()]) is False:
+        return cmd[:root.start()]
     return cmd
+
+
+_TESTS_ROOT = re.compile(r"""\s+(["']?)(?:\./)?tests/?\1\s*$""")
 
 
 def _changes_checks(ws: Workspace, base: str, path: str) -> bool:

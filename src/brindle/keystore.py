@@ -445,7 +445,7 @@ class FileStore:
             return None
         self._check_dir()
         try:
-            fd = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = private_file.open_no_link(self.path, os.O_RDONLY)
         except FileNotFoundError:
             return None
         except OSError as e:

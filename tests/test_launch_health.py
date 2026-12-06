@@ -241,15 +241,21 @@ def test_a_folder_is_trusted_on_windows_where_no_directory_opens(tmp_path, claud
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
 
 
-@pytest.mark.variant("failed trust write preserves config")
-def test_trust_cleans_up_its_temp_file_when_the_write_fails(tmp_path, claude_config, monkeypatch):
+@pytest.mark.parametrize("target, name", [
+    pytest.param(os, "replace", id="write",
+                 marks=pytest.mark.variant("failed trust write preserves config")),
+    # Claude Code's lock directory is made, then can't be held: it must not stay for Claude Code to wait out.
+    pytest.param(providers._ClaudeLock, "__init__", id="lock",
+                 marks=pytest.mark.variant("failed hold on Claude Code's lock leaves no lock directory")),
+])
+def test_trust_cleans_up_what_it_made_when_it_fails(tmp_path, claude_config, monkeypatch, target, name):
     config = claude_config / ".claude.json"
     before = config.read_text()
 
-    def fail(src, dst):
+    def fail(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(target, name, fail)
     assert trust_folder(str(tmp_path)) is False
     assert config.read_text() == before
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]

@@ -33,7 +33,8 @@ def feature(db, repo, tmp_path, tmp_path_factory):
 
 def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     """On Windows git answers C:/... while the row was stored as C:\\..., and
-    the drive letter's case varies: one folder all the same. A row written
+    the drive letter's case varies, or a \\\\?\\ prefix is put before it:
+    one folder all the same. A row written
     before in git's own spelling (C:/...) is still found, unrewritten."""
     stored = "C:\\Users\\me\\proj"
     db.add_workspace(Workspace("proj/root", stored, "root", "main", "main", None, stored, None, "b_proj", 1.0))
@@ -41,10 +42,14 @@ def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     db.add_workspace(Workspace("other/root", legacy, "root", "main", "main", None, legacy, None, "b_other", 2.0))
     monkeypatch.setattr(sys, "platform", "win32")
     found = []
-    for answer in ("C:/Users/me/proj", "c:\\Users\\me\\proj", "C:\\Users\\me\\other"):
+    for answer in ("C:/Users/me/proj", "c:\\Users\\me\\proj", "C:\\Users\\me\\other", "\\\\?\\C:\\Users\\me\\proj"):
         monkeypatch.setattr(git, "out", lambda args, cwd=None, answer=answer: answer)
         found.append(getattr(workspaces.current(db, "anywhere"), "id", None))
-    assert found == ["proj/root", "proj/root", "other/root"]
+    assert found == ["proj/root", "proj/root", "other/root", "proj/root"]
+    # A lookup by repo in git's spelling finds the row, and the repo keeps its
+    # id prefix instead of taking a second one.
+    assert [w.id for w in db.find_workspaces("c:/Users/me/proj")] == ["proj/root"]
+    assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
 
 
 def test_failed_setup_keeps_workspace(db, repo):

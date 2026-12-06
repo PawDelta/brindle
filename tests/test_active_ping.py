@@ -2070,6 +2070,8 @@ def _marker_stuck():
     "login refused",
     pytest.param("login, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced failed the login (marker_unwritable)")),
+    pytest.param("login, marker stuck, no pwrite", marks=pytest.mark.variant(
+        "where os has no pwrite (Windows) the generation fallback raised AttributeError and failed the login")),
     pytest.param("logout, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced failed the logout, leaving the person signed in")),
     pytest.param("org switch, marker stuck", marks=pytest.mark.variant(
@@ -2089,6 +2091,8 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     else:
         monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: ("signed-entitlement", None))
+    if change.endswith("no pwrite"):
+        monkeypatch.delattr(os, "pwrite", raising=False)
     monkeypatch.setattr(auth, "start_device_flow",
                         lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
     monkeypatch.setattr(auth, "poll_device_token", lambda client, flow, **kwargs: {
