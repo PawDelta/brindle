@@ -3,6 +3,7 @@ closed agents are hidden for good and stopped if running, and nothing on
 disk is removed."""
 
 import os
+import sys
 import time
 
 import pytest
@@ -23,7 +24,8 @@ def add_agent(db, ws, agent_id, *, mode="assign", status="idle", window="", pare
 def running_window(ws):
     """A real (private-socket) tmux pane standing in for an agent's CLI."""
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    return tmux.new_window(ws.tmux_session, "agent", ws.path, ["sleep", "300"], {})
+    return tmux.new_window(ws.tmux_session, "agent", ws.path,
+                           [sys.executable, "-c", "import time; time.sleep(300)"], {})
 
 
 @pytest.fixture
