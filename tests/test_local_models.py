@@ -40,6 +40,7 @@ def fake_ollama(monkeypatch):
 
     class FakePopen:
         pid = 4242
+        stdin = stdout = stderr = None     # as a real Popen with no pipes (spawn.start reads stdin on Windows)
 
         def __init__(self, argv, env=None, **kw):
             state["popen"].append((argv, env))
@@ -99,12 +100,20 @@ def _group_gone(pgid: int, timeout: float = 5.0) -> bool:
     import subprocess
     import time
 
+    from brindle import pidctl, procs
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout
-        if not any(line.split()[0] == str(pgid) and not line.split()[1].startswith("Z")
-                   for line in out.splitlines() if line.strip()):
-            return True
+        if pidctl.WINDOWS:
+            # No process group there: the server's tree, as the server and what it started
+            # (a child keeps its parent's id after the parent ends).
+            if not any(q.pid == pgid or q.ppid == pgid for q in procs.table().values()):
+                return True
+        else:
+            out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout
+            if not any(line.split()[0] == str(pgid) and not line.split()[1].startswith("Z")
+                       for line in out.splitlines() if line.strip()):
+                return True
         time.sleep(0.1)
     return False
 
