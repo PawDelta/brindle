@@ -98,12 +98,15 @@ def match_key(path: str, pattern: bool = False) -> str:
 
 def below(path: str, root: str) -> str | None:
     """``path`` relative to the folder ``root`` (as os.path.relpath gives it)
-    when it lies inside it, else None (also when it is ``root``). Inside is
+    when it lies inside it, else None (also when it is ``root``). A file
+    system's root (``/``, ``C:\\``) holds every other path on it. Inside is
     decided by match_key, and the relative path taken from both unprefixed:
     to relpath ``\\\\?\\C:\\x`` and ``C:\\`` are on two drives."""
-    if not windows():    # (a root such as / holds every other path)
-        return os.path.relpath(path, root) if path.startswith(root.rstrip(os.sep) + os.sep) else None
-    key, root_key = match_key(path), match_key(root).rstrip("/")
+    if not windows():
+        base = root.rstrip(os.sep)
+        inside = path.startswith(base + os.sep) and path.rstrip(os.sep) != base
+        return os.path.relpath(path, root) if inside else None
+    key, root_key = match_key(path).rstrip("/"), match_key(root).rstrip("/")
     if not key.startswith(root_key + "/"):
         return None
     try:

@@ -909,7 +909,7 @@ def agy_output(decision: Decision | None, req: Request | None = None,
     if decision is not None and decision.decision == "deny":
         return {"decision": "deny", "reason": f"brindle: {decision.reason}"}
     if (req is not None and req.kind in ("read", "write", "edit") and req.path
-            and any(_inside(os.path.realpath(req.path), w) for w in workspaces or [])):
+            and any(_inside(_realpath(req.path), w) for w in workspaces or [])):
         return {"decision": "allow", "reason": "brindle: a file in the workspace (agy's default)"}
     why = decision.reason if decision is not None else "no decision"
     return {"decision": "ask", "reason": f"brindle: {why}"}
@@ -1068,7 +1068,7 @@ def agy_strict_output(decision: Decision | None, req: Request | None = None,
     # file in the workspace runs on agy's default then.
     explicit = decision is not None and decision.rule is not None and decision.rule.decision == "ask"
     if req is not None and not explicit:
-        path = os.path.realpath(req.path) if req.kind in PATH_KINDS and req.path else None
+        path = _realpath(req.path) if req.kind in PATH_KINDS and req.path else None
         # Protected wherever the workspaces list says the workspace is: the
         # anchors are brindle's own worktree and repo root.
         literal = os.path.normpath(req.path) if path else None
@@ -1365,7 +1365,7 @@ def is_tracked(path: str | None, roots: list[str]) -> bool:
     not under .git, and git tracks exactly that path there."""
     if not path:
         return False
-    real = os.path.realpath(path)
+    real = _realpath(path)
     if not os.path.isfile(real):
         return False
     for root in roots:
@@ -2704,7 +2704,7 @@ def _in_worktree(req: Request) -> bool:
     """A path (resolved) inside a checkout of the session (session_roots), not under .git."""
     if not req.path:
         return False
-    real = os.path.realpath(req.path)
+    real = _realpath(req.path)
     for root in session_roots(req):
         rel = _inside(real, root)
         if rel and ".git" not in Path(rel).parts:
@@ -3161,7 +3161,7 @@ def job_read_deny_paths(
     seen: dict[str, None] = {}
     for p in raw_paths:
         full = os.path.normpath(os.path.expanduser(str(p)))
-        real = os.path.realpath(full)
+        real = _realpath(full)
         seen.setdefault(full, None)
         seen.setdefault(real, None)
     return tuple(seen), None
@@ -3237,6 +3237,9 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     # (C:\proc\self\environ): the path without the drive is checked too.
     if pathkeys.windows():
         spellings |= {p[2:] for p in spellings if re.match(r"[a-z]:/", p)}
+        # Joined to a UNC folder (\\server\share\repo) it has no drive to strip: the word as written.
+        if re.match(r"[\\/](?![\\/])", name):
+            spellings.add(key(posixpath.normpath(name.replace("\\", "/"))))
     for path in spellings:
         if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
             return True
@@ -3783,23 +3786,56 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     if req.kind == "bash" and (windows_form := _backslash_paths_slashed(req.command)) != req.command:
         # On Windows an unquoted C:\Users\me\.ssh is two commands: bash drops each
         # backslash (C:Usersme.ssh), while a Windows tool, PowerShell or cmd reads the
-        # path. Both readings are decided and the stricter one stands; a deny of either is final.
+        # path. Both readings are decided, then combined by _both_readings.
         other = _decide_as_written(replace(req, command=windows_form), spend=False, **context)
         found = _decide_as_written(req, spend=False, **context)
-        for answer in (other, found):
-            if answer.decision == "deny":
-                return answer
-        if found.decision == "allow" and found.saved:
-            final = found    # the person approved this very command: that covers both its readings
-        elif found.decision == "allow" and other.decision != "allow":
-            final = other
-        else:
-            final = found
+        final = _both_readings(found, other, _once_approval(req, saved, session))
         # A saved use is spent once, and only on what runs.
         if spend and final.decision == "allow" and final.saved and not spend_saved_use(final.saved):
             return Decision("ask", f"your saved action {final.saved} has no uses left; asking the user")
         return final
     return _decide_as_written(req, spend=spend, **context)
+
+
+def _both_readings(found: Decision, other: Decision, once: SavedAction | None) -> Decision:
+    """The one answer for a command brindle reads two ways: ``found`` as
+    written (bash's reading), ``other`` as a Windows program reads it
+    (_backslash_paths_slashed). ``once``: the person's request-bound one-time
+    approval of the command as written, if one is unspent (_once_approval).
+
+        either reading denies               -> that deny (the Windows reading's first)
+        else either reading asks, and
+            ``once`` approves the command   -> allow, on ``once`` (decide spends its use)
+            no ``once``                     -> that ask (the Windows reading's first)
+        else (both allow)                   -> ``found``'s allow (on the saved action it used, if any)
+
+    Only ``once`` crosses from one reading to the other: a lasting saved
+    allow, a preset's or a rule's allow, and an org Ask settled within one
+    reading answer for that reading alone."""
+    for answer in (other, found):
+        if answer.decision == "deny":
+            return answer
+    asking = next((answer for answer in (other, found) if answer.decision == "ask"), None)
+    if asking is None:
+        return found
+    if once is not None:
+        return Decision("allow", "the person approved this exact request once", asking.rule, saved=once.id)
+    return asking
+
+
+def _once_approval(req: Request, saved: list[SavedAction] | None, session: str | None) -> SavedAction | None:
+    """The unspent request-bound one-time approval (save_once, Inbox's "once")
+    of exactly ``req``, from ``saved`` (the store's when None)."""
+    from brindle import permission_grants
+
+    now = time.time()
+    for action in load_store().saved if saved is None else saved:
+        if (action.decision == "allow" and "request" in action.binding and action.uses_left is not None
+                and action.uses_left > 0 and not action.expired(now)
+                and (action.life != "session" or session and action.session == session)
+                and permission_grants.covers(action, req, None)):
+            return action
+    return None
 
 
 def _backslash_paths_slashed(command: str | None) -> str | None:
@@ -7279,7 +7315,7 @@ def learnable_pattern(req: Request) -> tuple[str, str] | None:
     if req.kind in PATH_KINDS:
         if not req.path:
             return None
-        real = os.path.realpath(req.path)
+        real = _realpath(req.path)
         for root in session_roots(req):
             rel = _inside(real, root)
             if rel:

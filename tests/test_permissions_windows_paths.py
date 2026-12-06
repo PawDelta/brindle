@@ -11,7 +11,24 @@ import types
 import pytest
 
 from brindle import guardrails, paths, permission_grants, permissions, pidctl
-from brindle.permissions import Request, Rule
+from brindle.permissions import Request, Rule, SavedAction
+
+
+class _WindowsPath(types.ModuleType):
+    """ntpath as it behaves on Windows: realpath refuses a device path, as
+    GetFinalPathNameByHandle does ("the handle is invalid")."""
+
+    def __init__(self):
+        super().__init__("ntpath")
+
+    def __getattr__(self, name):
+        return getattr(ntpath, name)
+
+    @staticmethod
+    def realpath(path, **kwargs):
+        if "globalroot" in os.fspath(path).casefold():
+            raise OSError(6, "The handle is invalid", path)
+        return ntpath.realpath(path, **kwargs)
 
 
 class _WindowsOs(types.ModuleType):
@@ -19,7 +36,7 @@ class _WindowsOs(types.ModuleType):
 
     def __init__(self):
         super().__init__("os")
-        self.path, self.sep, self.altsep = ntpath, "\\", "/"
+        self.path, self.sep, self.altsep = _WindowsPath(), "\\", "/"
 
     def __getattr__(self, name):
         return getattr(os, name)
@@ -104,6 +121,40 @@ def test_a_once_approval_settles_both_readings_and_is_spent_once(windows):
     permissions.save_once(req)
     deny = Rule("bash", "mytool C:/repo/*", "glob", "deny")
     assert permissions.decide(req, rules=[deny], unmatched="ask", spend=True).decision == "deny"   # a deny wins
+    # Allowed as bash reads it, asked as Windows does: the once approval settles the ask, and is spent.
+    ask = Rule("bash", "mytool C:/repo/*", "glob", "ask")
+    assert permissions.decide(req, rules=[ask], unmatched="allow", spend=True).decision == "allow"
+    assert permissions.decide(req, rules=[ask], unmatched="allow", spend=True).decision == "ask"
+
+
+@pytest.mark.variant("bypass: a lasting grant settled the bash reading and so dropped the Windows reading's ask")
+def test_a_lasting_grant_never_crosses_to_the_other_reading(windows):
+    req = Request("claude", "bash", "Bash", r"C:\repo", r"C:\repo", r"C:\repo", command=r"mytool C:\secret\k")
+    everything = SavedAction("g1", "bash", "*", "allow", scope="general", level="general")
+    ask = Rule("bash", "mytool C:/secret/*", "glob", "ask", limits={"life": "once"})   # no lasting grant settles it
+    assert permissions.decide(req, rules=[ask], unmatched="ask", saved=[everything]).decision == "ask"
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param("cat /root/.aws/credentials",
+                 marks=pytest.mark.variant("bypass: a rooted word beside a UNC folder had no drive to strip")),
+    pytest.param("cat /proc/self/environ", marks=pytest.mark.variant("Git Bash's /proc beside a UNC folder")),
+    pytest.param("cat /home/other/.ssh/id_rsa", marks=pytest.mark.variant("another home beside a UNC folder")),
+])
+def test_a_rooted_store_is_seen_from_a_unc_folder(windows, command):
+    """Joined to \\\\server\\share\\repo a rooted word has no drive to strip."""
+    root = r"\\server\share\repo"
+    assert permissions.prints_credentials(Request("claude", "bash", "Bash", root, root, root, command=command))
+
+
+@pytest.mark.variant("bypass: realpath raised on a device path, and the failed hook said nothing")
+@pytest.mark.parametrize("kind, tool", [("read", "Read"), ("write", "Write"), ("edit", "Edit")])
+def test_a_device_path_never_breaks_the_default_rules(windows, kind, tool):
+    """Windows resolves no device path; every rule that resolves one must still answer, and never allow."""
+    permissions.apply_preset("standard")
+    req = Request("claude", kind, tool, r"C:\repo", r"C:\repo", r"C:\repo",
+                  path=r"\\?\GLOBALROOT\Device\HarddiskVolume3\repo\x.py")
+    assert permissions.decide(req).decision != "allow"
 
 
 @pytest.mark.parametrize("command, prints", [
@@ -175,3 +226,13 @@ def test_a_prefixed_path_meets_the_write_scope(windows, path, denied):
 ])
 def test_a_change_never_reaches_a_repo_root_in_another_spelling(windows, path, changeable):
     assert permission_grants._changeable(path, [r"C:\work", r"C:\work\lib"]) == changeable
+
+
+@pytest.mark.parametrize("on_windows, path, root", [
+    pytest.param(True, "C:\\repo\\", r"C:\repo", marks=pytest.mark.variant("a root with a trailing slash read as inside itself")),
+    pytest.param(False, "/repo/", "/repo", marks=pytest.mark.variant("POSIX's own branch")),
+])
+def test_a_folder_is_not_below_itself(request, on_windows, path, root):
+    if on_windows:
+        request.getfixturevalue("windows")
+    assert paths.below(path, root) is None
