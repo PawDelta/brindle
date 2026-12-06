@@ -22,6 +22,13 @@ permissions:
 
 jobs:
   install:
+    # winget: as the runner has it. no-winget: its folder is taken off PATH, as on a Windows
+    # Server without App Installer, so install.ps1 takes psmux from its release zip.
+    name: install (${{ matrix.winget }})
+    strategy:
+      fail-fast: false
+      matrix:
+        winget: [winget, no-winget]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -30,6 +37,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Take winget off PATH
+        if: matrix.winget == 'no-winget'
+        shell: pwsh
+        run: |
+          $dirs = @(Get-Command winget -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source | Split-Path })
+          if (-not $dirs) { throw "winget wasn't on PATH to begin with" }
+          function Without([string]$Path) { ($Path -split ';' | Where-Object { $_ -and ($dirs -notcontains $_.TrimEnd('\')) }) -join ';' }
+          # The saved PATH too: install.ps1 reads it back into its session after installing uv.
+          foreach ($scope in "Machine", "User") {
+            [Environment]::SetEnvironmentVariable("Path", (Without ([Environment]::GetEnvironmentVariable("Path", $scope))), $scope)
+          }
+          $env:Path = Without $env:Path
+          "PATH=$env:Path" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) { throw "winget is still on PATH" }
       - name: What the machine has before the install
         shell: pwsh
         run: |
