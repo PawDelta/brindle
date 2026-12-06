@@ -543,7 +543,7 @@ def other_server():
 def live_pane(ws, agent_id):
     """A real, running pane on the current server, tagged as ``agent_id``'s."""
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    return tmux.new_window(ws.tmux_session, agent_id, ws.path, [sys.executable, "-c", "import time;time.sleep(60)"], {},
+    return tmux.new_window(ws.tmux_session, agent_id, ws.path, [sys.executable, "-c", "import threading;threading.Event().wait(60)"], {},
                            tag=(agents.AGENT_TAG, agent_id))
 
 
