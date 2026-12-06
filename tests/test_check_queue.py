@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import full_text, sh
+from portable import hold
 from brindle import agents, autopilot, cli, gates, workspaces
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent
@@ -156,6 +157,8 @@ def test_check_timeout_kills_group(monkeypatch):
     killed, kw = [], {}
 
     class Hung:
+        stdin = stdout = stderr = None   # a real Popen's, with no pipes asked for (spawn.start reads stdin)
+
         def communicate(self, timeout=None):
             if not killed:
                 raise autopilot.subprocess.TimeoutExpired("suite", timeout)
@@ -231,7 +234,7 @@ def test_a_run_on_a_commit_the_branch_left_gives_up_and_frees_its_slot(db, repo,
     sh("git add -A && git commit -qm more", Path(ws.path))   # the head moves on
     t0 = time.monotonic()
     with pytest.raises(gates.Abandoned):
-        gates.run_checked(db, ws, "sleep 30", {}, 60, cancel=lambda: gates.head(ws) != sha)
+        gates.run_checked(db, ws, hold(30), {}, 60, cancel=lambda: gates.head(ws) != sha)
     assert time.monotonic() - t0 < 10
     with gates._check_slot(1):   # would hang if the stale run still held the slot
         pass

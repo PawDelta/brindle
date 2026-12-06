@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, TextIO, TypeVar
 
-from brindle import filelock
+from brindle import filelock, pidctl
 from brindle.db import DB
 from brindle.service.errors import ServiceError
 
@@ -199,8 +199,12 @@ def prune_cache(db_path: str, now: float) -> None:
                 if path.stat(follow_symlinks=False).st_mtime > cutoff:
                     continue
                 with _slot(path, block=False, create=False) as slot:
-                    if slot is not None and os.fstat(slot.fileno()).st_mtime <= cutoff:
+                    stale = slot is not None and os.fstat(slot.fileno()).st_mtime <= cutoff
+                    if stale and not pidctl.WINDOWS:
                         path.unlink()
+                        stale = False
+                if stale:     # Windows can't remove a file that is open, this one included; one a publisher has stays
+                    path.unlink()
 
 
 def _answer(turn: Turn, messages: list[str], kind: str, ask: Ask, deadline: float, warm: bool) -> int | None:

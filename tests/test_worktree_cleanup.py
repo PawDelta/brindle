@@ -42,7 +42,11 @@ def test_kept_merged_workspace_goes_once_nothing_is_in_it(db, repo, tmp_path, pr
     changes keeps the worktree, and the patch, the only copy left."""
     ws = workspaces.create(db, str(repo), "kept-at-merge").workspace
     marker = tmp_path / "torn-down"
-    teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
+    # A teardown runs in the platform's shell (spawn.shell_line): cmd.exe on Windows.
+    if sys.platform == "win32":
+        teardown = "del notes.txt" if holder == "teardown-deletes" else f'type nul > "{marker}"'
+    else:
+        teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
     configured = workspaces.config_for
     monkeypatch.setattr(workspaces, "config_for",
                         lambda *a: dataclasses.replace(configured(*a), teardown=[teardown]))
