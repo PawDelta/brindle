@@ -76,6 +76,7 @@ tests/test_load_speed_review.py
 tests/test_login_pause.py
 tests/test_mcp_server.py
 tests/test_mcp_servers_kept.py
+tests/test_mcp_stall.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_merge_order.py

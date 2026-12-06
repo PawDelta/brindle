@@ -197,6 +197,23 @@ def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
         raise _hung(base, args) from None
 
 
+def _redacted(args: tuple[str, ...]) -> list[str]:
+    """``args`` as an error may show them: the values given with ``-e
+    NAME=VALUE`` and ``set-environment NAME VALUE`` can be secrets, so only
+    the names stay."""
+    out = [f"{a.partition('=')[0]}=***" if before == "-e" and "=" in a else a
+           for before, a in zip(("", *args), args)]
+    start = 0
+    for end in [*(i for i, a in enumerate(args) if a == ";"), len(args)]:
+        if args[start:end][:1] == ("set-environment",):
+            i = start + 1
+            while i < end and args[i].startswith("-"):
+                i += 2 if re.fullmatch(r"-[Fhgru]*t", args[i]) else 1     # -t takes the next argument
+            out[i + 1:end] = ["***"] * len(out[i + 1:end])      # everything after the name
+        start = end + 1
+    return out
+
+
 def _tmux(*args: str, input: str | None = None, check: bool = True,
           server: object = _THIS_SERVER,
           authorize: Callable[[], None] | None = None) -> subprocess.CompletedProcess:
@@ -207,7 +224,7 @@ def _tmux(*args: str, input: str | None = None, check: bool = True,
     base = _base() if server is _THIS_SERVER else _argv(server)  # type: ignore[arg-type]
     proc = DIALECT.run(base, args, input, authorize)
     if check and proc.returncode != 0:
-        raise TmuxError(f"tmux {' '.join(args)}: {proc.stderr.strip()}")
+        raise TmuxError(f"tmux {' '.join(_redacted(args))}: {proc.stderr.strip()}")
     return proc
 
 
