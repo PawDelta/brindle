@@ -422,7 +422,8 @@ LONG_NAME = LONG_START.replace("/", "-")[:200] + "-1lpf2c"
 
 
 @pytest.mark.parametrize("start, folders", [
-    pytest.param(None, [("s", "863903759046")], id="short"),
+    pytest.param(None, [("s", "863903759046")], id="short",
+                 marks=pytest.mark.variant("only row whose granted scratchpad is in the short layout")),
     pytest.param(LONG_START, [(LONG_NAME, "sess")] + [("ff7943cfa8091957", "sess")] * (sys.platform == "win32"),
                  id="long-start"),
 ])
