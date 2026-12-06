@@ -1337,6 +1337,18 @@ CREATE TABLE IF NOT EXISTS plan_versions (
     library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
     PRIMARY KEY (plan_id, version)
 );
+-- A plan's private save to its one Library document (plans.library_doc_id; shared_docs.save_private):
+-- which revision the document holds. A plan whose latest version (its draft before the first) isn't
+-- local_rev owes a save, which the background pass (shared_docs.sync_open) makes. With the person's
+-- library on this Mac nothing is owed: the local library keeps the plan (plans._to_library).
+CREATE TABLE IF NOT EXISTS plan_library_saves (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,           -- the account whose Library holds the document
+    local_rev INTEGER,             -- the plan revision the document holds; NULL: none yet
+    remote_rev INTEGER,            -- the Library revision holding it; NULL: unknown (read the head)
+    claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
+    refused_at REAL                -- the Library refused the last save: the pass waits before the next
+);
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
 -- name their thread in parent_id.

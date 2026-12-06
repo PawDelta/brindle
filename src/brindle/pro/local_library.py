@@ -245,17 +245,17 @@ def effective(user: dict | None, store=None, *, group=...,
 
 
 def location(store=None, *, fetch: Callable[[], dict] | None = None,
-             learn: Callable[[], str | None] | None = None) -> str:
+             learn: Callable[[], str | None] | None = None, unknown: str | None = LOCAL) -> str | None:
     """Where this account's plans live now: an enforced org or team value,
     else the person's choice, else the defaults (brindle servers for Team
     and Enterprise, this Mac for other plans). Uses cached
     policy; ``fetch`` and ``learn`` fill in unknown settings. If a required
-    read fails, plans stay on this Mac."""
+    read fails, ``unknown``: by default plans stay on this Mac."""
     try:
         on = effective(_switch(person_choice(fetch, store)), store, learn=learn)
     except Exception as error:  # noqa: BLE001 - incomplete settings must not send plans
         log.info("library location could not be determined (%s)", type(error).__name__)
-        return LOCAL
+        return unknown
     return SERVER if on else LOCAL
 
 

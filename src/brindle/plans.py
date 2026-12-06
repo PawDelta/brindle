@@ -1820,7 +1820,12 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
     bus.publish(db, "visual.answered", repo_root=p["visual"]["repo_root"], root_id=p["root_id"], visual=p["id"],
                 rev=rev, option=state)
     if approved:
-        if gate(db, p) is None:             # a shared plan's one Library entry is its document
+        # A plan has one Library entry: a shared plan's is its document, and so is an unshared one's
+        # with the Library on brindle's servers, where the next pass saves the approved version to it.
+        # Elsewhere (on this Mac, no Library) the approval record is kept here, as it always was.
+        from brindle.pro import shared_docs
+
+        if gate(db, p) is None and not shared_docs.saves_approval(db, p["id"]):
             _to_library(p, picks, comments, note, titles, doc_record, answers=own)
         if then_build:
             build(db, p["id"], approves["version"], approval=approval, reply=reply)
@@ -2557,5 +2562,9 @@ def save_to_library(db: DB, plan_id: str, *, now: float | None = None) -> str | 
     """Save the plan's latest version (its draft before the first) to its one Library
     document (plans.library_doc_id), private (scope user) until it is shared: the same
     document a share then opens to teammates. Returns the doc id, or None while the
-    Library can't be reached (the save is owed and made by a later pass)."""
-    raise NotImplementedError("plan versions: save_to_library")
+    Library can't be reached (the save is owed and made by a later pass:
+    shared_docs.sync_open). Nothing waits on it: no gate or approval asks the Library
+    for a plan's private save."""
+    from brindle.pro import shared_docs
+
+    return shared_docs.save_private(db, plan_id, now=now)

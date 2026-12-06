@@ -4,24 +4,19 @@ to a later version; Build is the person's action on the latest version only; a n
 draft while version N builds pauses it, and the person either builds N+1 or discards
 the draft and N resumes.
 
-Each test is one worker's part of the design, written before the code: it is
-strict-xfail until its stubs (plans / plan_docs / db, "drafts and versions") are
-implemented, and the worker who writes a part takes its mark off."""
+Each test is one worker's part of the design, written before the code."""
 
 import contextlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from brindle import bus, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import DB, Agent, Task, Workspace
-from brindle.pro import analysis_docs, shared_docs
+from brindle.pro import analysis_docs, local_library, shared_docs
 from brindle.service.errors import ServiceError
-
-# How a part not yet written fails: its stub, or what it asserts.
-UNWRITTEN = (NotImplementedError, AssertionError)
-unwritten = pytest.mark.xfail(raises=UNWRITTEN, strict=True, reason="plan versions: not written yet")
 
 PID = "v_00000000000a"
 ROOT = "boss"
@@ -77,6 +72,10 @@ def clock():
 def library(monkeypatch):
     fake = FakeLibrary()
     monkeypatch.setattr(analysis_docs, "_call", fake)
+    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(analysis_docs, "require_entitlement", lambda store=None: SimpleNamespace(
+        sub="me", org_id="org_1", in_grace=False, features=frozenset((analysis_docs.FEATURE,))))     # signed in
+    monkeypatch.setattr(shared_docs, "library_location", lambda client=None, store=None: local_library.SERVER)
     return fake
 
 
@@ -457,7 +456,6 @@ def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock)
     assert plans.holding(db, ROOT) is None
 
 
-@unwritten
 def test_plan_flow_end_to_end_keeps_one_library_row(db, plan, clock, library):
     first = plans.save_to_library(db, plan, now=clock.now)      # a draft is saved, private
     building(db, clock)

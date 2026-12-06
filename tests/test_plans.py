@@ -691,6 +691,7 @@ def _shared(db, pid, review, local_rev=1, remote_rev=1):
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review) VALUES (?,'doc','me',?,?,?)"
                   " ON CONFLICT(plan_id) DO UPDATE SET remote_rev=excluded.remote_rev, local_rev=excluded.local_rev,"
                   " review=excluded.review", (pid, remote_rev, local_rev, json.dumps(review)))
+        c.execute("UPDATE plans SET library_doc_id='doc' WHERE id=?", (pid,))     # the share's link names it
     asked(db, pid)
 
 

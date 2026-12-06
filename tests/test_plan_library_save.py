@@ -1,0 +1,168 @@
+"""Every plan is saved to its one Library document, private until shared
+(docs/design/plan-versions.md, P8): plans.save_to_library, the background pass
+that makes owed saves (shared_docs.sync_open), and a share opening that same
+document."""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from brindle import plans
+from brindle.approval_sources import PERSON_IN_APP
+from brindle.db import Agent, Workspace
+from brindle.pro import analysis_docs, auth, local_library, shared_docs
+
+ROOT = "boss"
+REPO = "/repo"
+NOW = 1_000_000.0
+
+
+class Library:
+    """The Library's Bearer endpoints as analysis_docs._call reaches them. ``down``: every
+    call raises it; ``lookup_status``: what listing the person's documents answers."""
+
+    def __init__(self):
+        self.docs: dict[str, dict] = {}
+        self.calls: list[tuple[str, str]] = []
+        self.down: Exception | None = None
+        self.lookup_status = 200
+
+    def __call__(self, method, path, body=None, *, client=None, store=None):
+        if self.down is not None:
+            raise self.down
+        self.calls.append((method, path.split("?")[0]))
+        if method == "POST" and path == "/analysis-docs":
+            doc_id = f"doc{len(self.docs) + 1}"
+            self.docs[doc_id] = {"scope": body["scope"], "source": body["source"], "heads": [body["design"]],
+                                 "scopes": []}
+            return 200, {"id": doc_id, "version": 1}
+        if method == "GET" and path.startswith("/analysis-docs?"):
+            listed = [{"doc_id": d, "source": doc["source"], "created_at": n} for n, (d, doc) in enumerate(self.docs.items())]
+            return self.lookup_status, {"docs": listed} if self.lookup_status == 200 else {"error": "unavailable"}
+        doc = self.docs[path.split("/")[2]]
+        if method == "POST" and path.endswith("/design/revisions"):
+            doc["heads"].append({k: v for k, v in body.items() if k != "rev"})
+            return 200, {"rev": len(doc["heads"])}
+        if method == "GET" and path.endswith("/design"):
+            return 200, {"rev": len(doc["heads"])}
+        if method == "POST" and path.endswith("/share"):
+            doc["scopes"].append(body["scope"])
+            return 200, {}
+        return 200, {}
+
+    def text(self, doc_id: str) -> str:
+        return self.docs[doc_id]["heads"][-1]["sections"][0]["markdown"]
+
+
+@pytest.fixture
+def library(monkeypatch):
+    fake = Library()
+    fake.account = SimpleNamespace(sub="me", org_id="org_1", in_grace=False,
+                                   features=frozenset((analysis_docs.FEATURE, shared_docs.TEAM_FEATURE)))
+
+    def entitlement(store=None):
+        if fake.account is None:
+            raise analysis_docs.NotEntitled("The Library is unavailable on your current plan.")
+        return fake.account
+
+    monkeypatch.setattr(analysis_docs, "_call", fake)
+    monkeypatch.setattr(analysis_docs, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(analysis_docs, "require_entitlement", entitlement)
+    monkeypatch.setattr(shared_docs, "library_location", lambda client=None, store=None: local_library.SERVER)
+    return fake
+
+
+@pytest.fixture
+def session(db, monkeypatch):
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    db.add_workspace(Workspace("ws1", REPO, "main", "main", "main", None, REPO, None, "brindle-ws1", NOW))
+    db.add_agent(Agent(ROOT, "ws1", "supervisor", "claude", None, "interactive", "idle", "%1", None, NOW, headless=1))
+    return ROOT
+
+
+def new_plan(db, pid: str, text: str) -> str:
+    """An open draft at r1, as propose_plan leaves it."""
+    with db.tx() as c:
+        c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, options, created_at,"
+                  " updated_at) VALUES (?,?,?,?, 'plan', 'Org presets', 1, '[]', ?, ?)", (pid, ROOT, REPO, ROOT, NOW, NOW))
+        c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
+                  " VALUES (?,?,0,'', '[]', '[]', 'open', ?, ?)", (pid, ROOT, NOW, NOW))
+    revise(db, pid, 1, text)
+    return pid
+
+
+def revise(db, pid: str, rev: int, text: str) -> None:
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_revisions (plan_id, rev, author, source, lede, sections, markdown, decisions,"
+                  " split, ask, changed, created_at) VALUES (?,?, 'supervisor', 'proposal', '', ?, ?, '[]', '[]',"
+                  " NULL, '[\"goal\"]', ?)",
+                  (pid, rev, json.dumps([{"id": "goal", "title": "Goal", "kind": "markdown", "markdown": text}]),
+                   f"## Goal\n\n{text}", NOW))
+        c.execute("UPDATE plans SET rev=?, markdown=? WHERE id=?", (rev, f"## Goal\n\n{text}", pid))
+
+
+def doc_of(db, pid: str) -> str | None:
+    return db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0]
+
+
+def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, library):
+    drafting = new_plan(db, "v_00000000000a", "Presets per org.")
+    asked = new_plan(db, "v_00000000000b", "Cache for an hour.")
+    plans.ask_for_approval(db, asked, 1, approval=PERSON_IN_APP, now=NOW)
+    plans.start_draft(db, asked, author="person", now=NOW)
+    revise(db, asked, 3, "Cache for a day.")            # its new draft stays here: version 1 is what's saved
+
+    assert shared_docs.sync_open(db, now=NOW) == 0      # nothing shared to sync, every plan saved
+    assert shared_docs.sync_open(db, now=NOW) == 0      # and nothing saved twice
+
+    assert sorted(library.docs) == sorted([doc_of(db, drafting), doc_of(db, asked)])
+    assert {d["scope"]["kind"] for d in library.docs.values()} == {"user"}
+    assert all(not d["scopes"] for d in library.docs.values())
+    assert library.text(doc_of(db, drafting)) == "Presets per org."
+    assert library.text(doc_of(db, asked)) == "Cache for an hour."
+    assert [m for m, _ in library.calls].count("POST") == 2
+
+
+def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, library):
+    pid = new_plan(db, "v_00000000000a", "Presets per org.")
+    saved = plans.save_to_library(db, pid, now=NOW)
+
+    shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
+
+    assert list(library.docs) == [saved]
+    assert library.docs[saved]["scopes"] == [{"kind": "group", "id": "t_1"}]
+    assert shared_docs.link(db, pid)["doc_id"] == doc_of(db, pid) == saved
+
+
+@pytest.mark.parametrize("outage", [
+    pytest.param("unreachable", id="library-unreachable"),
+    pytest.param("lookup-fails", id="lookup-fails",
+                 marks=pytest.mark.variant("a failed lookup is unknown: read as 'none there' it would make a second doc")),
+    pytest.param("no-library", id="account-has-no-library",
+                 marks=pytest.mark.variant("an account without the Library must leave the plan owed, not raise")),
+])
+def test_a_plan_stays_local_while_the_library_is_down_and_the_next_pass_saves_it(db, session, library, outage):
+    pid = new_plan(db, "v_00000000000a", "Presets per org.")
+    library.docs["old"] = {"scope": {"kind": "user", "id": "me"}, "heads": [],          # an earlier approval's copy
+                           "source": {"kind": "goal", "ref": pid, "session": ROOT}, "scopes": []}
+    account = library.account
+    if outage == "unreachable":
+        library.down = auth.TransportError("no route to the Library")
+    elif outage == "lookup-fails":
+        library.lookup_status = 503
+    else:
+        library.account = None
+
+    assert plans.save_to_library(db, pid, now=NOW) is None
+    # A plan with no reviewers is never held by its save: ask, approve and build all go through.
+    v = plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)["version"]
+    plans.approve_version(db, pid, v, approval=PERSON_IN_APP, now=NOW)
+    plans.build(db, pid, v, approval=PERSON_IN_APP, now=NOW)
+    assert doc_of(db, pid) is None and list(library.docs) == ["old"]
+
+    library.down, library.lookup_status, library.account = None, 200, account
+    shared_docs.sync_open(db, now=NOW)
+
+    assert list(library.docs) == ["old"] and doc_of(db, pid) == "old"     # adopted: still one document
+    assert library.text("old") == "Presets per org."

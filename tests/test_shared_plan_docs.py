@@ -20,7 +20,7 @@ from brindle.crdt import SharedDoc
 from brindle.daemon import holds
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, credentials, license
+from brindle.pro import auth, credentials, license, local_library
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import BASE as BASE_URL, backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
@@ -1407,13 +1407,66 @@ def test_a_thread_closed_before_its_first_send_still_goes_up_then_closes(db, par
     assert (by_text["work"]["status"], by_text["Hosts"]["status"]) == ("rejected", "accepted")
 
 
-@pytest.mark.variant("other approvals run these lines but none checks the upload, so an inverted guard would pass")
-def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, monkeypatch):
-    pid, _, _ = parts
+def _private_saves(backend, lib, monkeypatch, kw, where=local_library.SERVER):
+    """The Library a plan is saved to privately: its lookup by plan (no design filter), and the
+    session and Library location every save and approval reads (``where``; None: read them)."""
+    backend.routes[f"GET {LIST.replace('&design=true', '')}"] = lib.list
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (client or kw["client"], store or kw["store"]))
+    if where is not None:
+        monkeypatch.setattr(sd, "library_location", lambda client=None, store=None: where)
+
+
+@pytest.mark.parametrize("order", [
+    "approve-then-pass",
+    pytest.param("save-then-approve", marks=pytest.mark.variant(
+        "the order that left two Library rows: the private save, then an approval record of its own")),
+])
+def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, backend, monkeypatch, order):
+    pid, lib, kw = parts
+    _private_saves(backend, lib, monkeypatch, kw)
     uploads = []
     monkeypatch.setattr(ad, "on_merged", lambda *a: uploads.append(a))
+    if order == "save-then-approve":
+        assert plans.save_to_library(db, pid) == DOC
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
-    assert len(uploads) == 1
+    sd.sync_open(db, **kw)
+    # The approval is recorded in the plan's one document: no second document is made for it.
+    assert uploads == [] and len(sent(backend, "POST /analysis-docs")) == 1
+    assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0] == DOC
+    assert lib.content["sections"][0]["markdown"] == SUMMARY
+
+
+def test_a_library_on_this_mac_gets_nothing_and_keeps_the_plan_here(db, parts, backend, monkeypatch):
+    pid, lib, kw = parts
+    _signed_in(backend, kw["store"], **NO_TEAM)
+    local_library.remember(local_library.LOCAL, kw["store"])        # Settings › Library location: this Mac
+    _private_saves(backend, lib, monkeypatch, kw, where=None)
+    repo = plans.get(db, pid)["visual"]["repo_root"]
+    up = ad.AnalysisDocs(repo, client=kw["client"], store=kw["store"], identity=lambda: "a" * 40, start_thread=False)
+    monkeypatch.setitem(ad._instances, repo, up)
+
+    sd.sync_open(db, **kw)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    assert up.flush()
+    sd.sync_open(db, **kw)
+
+    assert sent(backend, "POST /analysis-docs") == []
+    assert [r["source"]["ref"] for r in local_library.records(kw["store"])] == [pid]
+
+
+def test_an_unread_library_location_uploads_nothing_until_it_is_read(db, parts, backend, monkeypatch):
+    pid, lib, kw = parts
+    _signed_in(backend, kw["store"], **NO_TEAM)
+    _private_saves(backend, lib, monkeypatch, kw, where=None)
+    backend.routes["GET /me/analysis-docs/settings"] = lambda f, h: (503, {"error": "unavailable"})
+
+    sd.sync_open(db, **kw)
+    assert sent(backend, "POST /analysis-docs") == []
+
+    backend.routes["GET /me/analysis-docs/settings"] = lambda f, h: (200, {"switches": {"store": "on"}})
+    sd.sync_open(db, **kw)
+    assert len(sent(backend, "POST /analysis-docs")) == 1
+    assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0] == DOC
 
 
 def _signed_in(backend, store, **over):
