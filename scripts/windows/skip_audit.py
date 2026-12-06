@@ -462,8 +462,8 @@ def problems(doc: dict, results: str | None = None) -> list[str]:
     for part in _parts(tests):
         got = recorded.get(part["id"])
         if not part["tests"]:
-            out.append(f"part {part['id']} has no tests")
-        elif got is None or got.get("tests") != part["tests"] or got.get("count") != len(part["tests"]):
+            continue    # ported: none of its tests is skipped in this run any more
+        if got is None or got.get("tests") != part["tests"] or got.get("count") != len(part["tests"]):
             out.append(f"part {part['id']} doesn't list its could-run tests")
         if len(part["tests"]) > PART_MAX:
             out.append(f"part {part['id']} has {len(part['tests'])} tests, more than {PART_MAX}")
