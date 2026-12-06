@@ -46,7 +46,7 @@ import re
 import secrets
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
 
@@ -237,6 +237,10 @@ KICKOFF = (
     ".brindle/goals/{root_id}.md): {goal} ({n} milestones). "
     "Call get_progress, tell me your plan in a few lines, then start working toward it."
 )
+KICKOFF_REFUSED = (
+    "[brindle autopilot] The goal in .brindle/goals.md (now .brindle/goals/{root_id}.md) wasn't set: "
+    "{why} Call set_goal with that goal and checks that run here, then start working toward it."
+)
 
 
 class AutopilotError(RuntimeError):
@@ -251,6 +255,7 @@ class Plan:
     goal: str
     detail: str | None
     milestones: list[tuple]   # (title, check, detail[, profile[, repo[, phase]]])
+    refused: str | None = field(default=None, compare=False)   # why set_goal refused it (enable)
 
 
 PROFILE_RE = re.compile(r"^\s*profile:\s*`?([\w.-]+)`?\s*$", re.I)
@@ -668,11 +673,15 @@ def for_agent(db: DB, agent_id: str) -> Autopilot | None:
 
 def enable(db: DB, root_id: str, ws: Workspace, *, claim: bool = True) -> Plan | None:
     """Initialize a new session's goal driver. With ``claim``, a hand-written
-    ``.brindle/goals.md`` becomes this session's goal (and file), and is returned."""
+    ``.brindle/goals.md`` becomes this session's goal (and file), and is returned:
+    with ``refused`` set when set_goal refused it, for the kickoff to say."""
     db.add_autopilot(root_id)
     plan = _claim_seed(db, root_id, ws) if claim else None
     if plan:
-        set_goal(db, root_id, plan.goal, plan.milestones, plan.detail)
+        try:
+            set_goal(db, root_id, plan.goal, plan.milestones, plan.detail)
+        except AutopilotError as e:
+            plan = _replace_plan(plan, refused=str(e))
     elif claim:
         restore_archived_goal(db, root_id, ws)
     return plan
@@ -812,16 +821,23 @@ def milestone_items(db: DB, root_id: str, milestones: list[dict]) -> list[tuple]
 def set_goal(db: DB, root_id: str, goal: str,
              milestones: list[tuple], detail: str | None = None, *,
              summary: str | None = None, replace: bool = False,
-             drop: list[str] | None = None) -> list[str]:
+             drop: list[str] | None = None, carried: bool = False) -> list[str]:
     """Record the goal and its milestones, ``(title, check, detail[, profile[, repo[, phase]]])``.
     Append omitted milestones in their old order unless named in ``drop`` or
     replacing the goal. Return the titles removed from the goal in their old order.
     A milestone that keeps its title and check keeps its last result. A big
     goal may open brindle's offer to plan it first (``consider_plan_offer``).
     Rewording or growing the goal keeps the session's offer, answered or not;
-    only ``replace=True`` (an explicit, unrelated new goal) gives it a fresh one."""
+    only ``replace=True`` (an explicit, unrelated new goal) gives it a fresh one.
+    A check this platform's shell can't run is refused (spawn.check_refusal);
+    ``carried`` milestones move a goal already set (a handover) and aren't
+    checked again: a refused one fails when it runs instead."""
     if not goal.strip():
         raise AutopilotError("the goal needs a title")
+    for m in [] if carried else milestones:
+        refusal = spawn.check_refusal(m[1]) if m[1] else None
+        if refusal:
+            raise AutopilotError(f"Not set: milestone {m[0]!r}'s check {refusal}")
     # Before the goal changes: a shared goals.md still saying the old goal
     # would otherwise look unowned and seed the next session with it.
     _adopt_legacy(db, root_id)
@@ -1769,7 +1785,12 @@ def run_check(cmd: str, cwd: str, env: dict[str, str], timeout: int,
     """Run one check command, at normal priority (a throttled check only makes
     everything behind it wait longer). Returns (passed, the tail of its
     output). ``cancel``, if given, is polled while the command runs; when it
-    turns true the command is killed and ``CheckCancelled`` is raised."""
+    turns true the command is killed and ``CheckCancelled`` is raised.
+    A command this platform's shell can't run (a repo config's check, a
+    milestone set before that was refused) fails with the refusal, unrun."""
+    refusal = spawn.check_refusal(cmd)
+    if refusal:
+        return False, f"$ {cmd}\nNot run: the check {refusal}"
     proc = spawn.start(
         # shell=True is /bin/sh -c; on Windows it would be cmd without /d /s.
         spawn.shell_line(cmd) if pidctl.WINDOWS else cmd, shell=not pidctl.WINDOWS,
@@ -3530,11 +3551,25 @@ def proposing(ap: Autopilot) -> bool:
     return time.time() - at < PROPOSAL_TTL
 
 
+def check_refusals(checks: list[str]) -> str | None:
+    """Why ``checks`` can't be added, or None: the first one this platform's
+    shell can't run (spawn.check_refusal), for add_checks and its dialog."""
+    for check in checks:
+        refusal = spawn.check_refusal(check)
+        if refusal:
+            return f"Not added: the check {refusal}"
+    return None
+
+
 def add_checks(repo_root: str, checks: list[str], allow: bool = False) -> str:
     """Add approved ``checks`` to .brindle/config.json and, with ``allow``, one
-    narrow Bash allow rule per command in them to .claude/settings.local.json."""
+    narrow Bash allow rule per command in them to .claude/settings.local.json.
+    Writes nothing when one of them is refused (``check_refusals``)."""
     from brindle.config import CONFIG_FILE, _read_json
 
+    refusal = check_refusals(checks)
+    if refusal:
+        return f"{refusal} Nothing was written."
     root = Path(config_root(repo_root))
     path = root / CONFIG_DIR / CONFIG_FILE
     data = _read_json(path)
@@ -3584,10 +3619,14 @@ def guide(cfg: RepoConfig, repo_root: str | None = None) -> str:
         suggestion = (" (this repo looks like it runs: "
                       + "; ".join(f"`{c}`" for c in found) + ")") if found else ""
         text += NO_CHECKS.format(suggestion=suggestion)
+    if pidctl.WINDOWS:
+        text += f"- {spawn.CMD_CHECK_NOTE}\n"
     return text
 
 
 def kickoff(plan: Plan, root_id: str) -> str:
+    if plan.refused:
+        return KICKOFF_REFUSED.format(root_id=root_id, why=plan.refused)
     return KICKOFF.format(goal=plan.goal, n=len(plan.milestones), root_id=root_id)
 
 

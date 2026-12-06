@@ -3,7 +3,9 @@
  "done": {
   "g16": 47611128815,
   "g22": 47612042664,
-  "g18-helper": 47611610923
+  "g18-helper": 47611610923,
+  "g24a": 47615234029,
+  "g19a": 47616626642
  },
  "groups": {
   "g16": [
@@ -52,8 +54,6 @@
    "tests/test_worker_wake.py"
   ],
   "g19a": [
-   "tests/e2e/test_profiles_guardrails.py",
-   "tests/test_agents.py",
    "tests/test_agy_session_start.py",
    "tests/test_chat_send.py",
    "tests/test_load_speed_resume.py",
@@ -147,6 +147,10 @@
    "tests/test_open_pr_button.py",
    "tests/test_permission_presets.py",
    "tests/test_usage_events.py"
+  ],
+  "g19c": [
+   "tests/e2e/test_profiles_guardrails.py",
+   "tests/test_agents.py"
   ]
  }
 }

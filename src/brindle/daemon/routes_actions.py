@@ -1615,6 +1615,9 @@ def patch_config(db: DB, params: dict, body: Body) -> Any:
         default = False if key == "coordinator" else getattr(defaults, key)
         if not _fits(value, default):
             raise ServiceError("invalid", f"{key} must be a {type(default).__name__}")
+    refusal = autopilot.check_refusals([c for c in values.get("checks") or [] if isinstance(c, str)])
+    if refusal:
+        raise ServiceError("invalid", refusal)
     for key, value in values.items():
         if scope == "user":
             path = config.set_user(key, value)
