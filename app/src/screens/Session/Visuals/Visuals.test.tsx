@@ -1941,17 +1941,45 @@ describe("visual theme", () => {
     frame.remove();
   });
 
-  it("leaves a page written for one scheme on its own color-scheme", () => {
+  // White cards, no dark variant, text in the browser's default: the dark defaults would make it white on white.
+  it.each([
+    { page: "white cards", card: "board" },
+    // A scheme condition that only picks a picture is no second palette.
+    { page: "white cards and a dark-mode picture", card: "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.png\"><img alt=\"\"></picture>" },
+  ])("leaves a page of $page, written for one scheme, on its own color-scheme", ({ card }) => {
     const frame = document.body.appendChild(document.createElement("iframe"));
     const page = frame.contentWindow! as typeof globalThis & Window;
     const doc = frame.contentDocument!;
-    // White cards, no dark variant, text in the browser's default: the dark defaults would make it white on white.
-    doc.documentElement.innerHTML = "<head><style>.card{background:#fff;border:1px solid #d0d7de}</style></head><body><div class=\"card\">board</div></body>";
+    doc.documentElement.innerHTML = `<head><style>.card{background:#fff;border:1px solid #d0d7de}</style></head><body><div class="card">${card}</div></body>`;
     new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
     document.documentElement.dataset.theme = "dark";
     page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
     expect(doc.documentElement.dataset.theme).toBe("dark");
     expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe("");
+    delete document.documentElement.dataset.theme;
+    frame.remove();
+  });
+
+  // The app's theme arrives before the page has styled itself: the page's own inline color-scheme outlives the app's.
+  it.each([
+    { set: "before the app's theme arrived", early: true },
+    { set: "together with its palette", early: false },
+  ])("keeps a one-scheme page's own inline color-scheme, set $set", async ({ early }) => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const page = frame.contentWindow! as typeof globalThis & Window;
+    const doc = frame.contentDocument!;
+    const root = doc.documentElement.style;
+    doc.documentElement.innerHTML = "<head></head><body>board</body>";
+    if (early) root.setProperty("color-scheme", "dark");
+    new Function("window", "document", "MutationObserver", `(${pageScript.trim()})()`)(page, doc, page.MutationObserver);
+    document.documentElement.dataset.theme = "light";
+    page.dispatchEvent(new page.MessageEvent("message", { data: themeMessage(), origin: "brindle://host" }));
+    expect(root.getPropertyValue("color-scheme")).toBe("light");
+    // The page finishes styling: dark cards, and no light variant of them.
+    if (!early) root.setProperty("color-scheme", "dark");
+    doc.head.appendChild(doc.createElement("style")).textContent = ".card{background:#111;color:#eee}";
+    await waitFor(() => expect(root.getPropertyValue("color-scheme")).toBe("dark"));
+    expect(root.getPropertyPriority("color-scheme")).toBe("");
     delete document.documentElement.dataset.theme;
     frame.remove();
   });

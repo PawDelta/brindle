@@ -134,34 +134,54 @@ export function rewriteSchemeMedia(text: string, scheme: ColorScheme): string {
   }).join(", ");
 }
 
-const SCHEME_SWITCH = /prefers-color-scheme|light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+/* A palette for both schemes that needs no prefers-color-scheme block. */
+const SCHEME_SWITCH = /light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+const SCHEME_BLOCK = /@media[^{};]*prefers-color-scheme[^{};]*\{/gi;
 const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
 /* Values that paint nothing of the page's own: keywords, and the browser's colours, which follow the scheme. */
 const SCHEME_NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
+const uncommented = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+const paints = (css: string) => Array.from(css.matchAll(PAINTED)).some((declared) => !SCHEME_NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+/* Whether rules under a scheme condition change the palette: a colour, or a custom property colours read. */
+const repaints = (css: string) => paints(css) || /(?:^|[{;\s])--[\w-]+\s*:/.test(css);
+
+/* The rules inside each @media block that asks for a scheme. */
+function schemeBlocks(css: string): string[] {
+  return Array.from(css.matchAll(SCHEME_BLOCK), (rule) => {
+    const start = rule.index + rule[0].length;
+    let end = start;
+    for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    return css.slice(start, end);
+  });
+}
 
 /* Whether the page paints colours of its own and has no light/dark variant of them: it was written
    for one scheme. The app's color-scheme would only swap the browser's defaults under it (canvas,
    text, links, controls), white text on the page's own white card, so such a page keeps its scheme.
-   Read from the page's text, so it answers for a parsed document too; a choice group's inline
-   styles are the app's own (InlineChoices) and don't count. The shell's page script
-   (src-tauri/src/visual_theme.js) decides the same way. */
+   Only a second palette counts as a variant: a prefers-color-scheme condition that picks a picture,
+   or that a script asks about, leaves the page's colours as they are.
+   Read from the page's text as it was written (so before forceScheme rewrites its media), which
+   answers for a parsed document too; a choice group's inline styles are the app's own
+   (InlineChoices) and don't count. The shell's page script (src-tauri/src/visual_theme.js) decides
+   the same way. */
 export function paintsOneScheme(doc: Document): boolean {
+  const sheets = Array.from(doc.querySelectorAll("style"), (style) => ({ media: style.getAttribute("media") ?? "", css: uncommented(style.textContent ?? "") }));
   const css = [
-    ...Array.from(doc.querySelectorAll("style"), (element) => element.textContent ?? ""),
+    ...sheets.map((sheet) => sheet.css),
     ...Array.from(doc.querySelectorAll("[style]")).filter((element) => !element.closest("fieldset[data-choice]"))
       .map((element) => element.getAttribute("style") ?? ""),
-    ...Array.from(doc.querySelectorAll("style[media], link[media], source[media]"), (element) => element.getAttribute("media") ?? ""),
     ...Array.from(doc.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") ?? ""}`),
-  ].join(";").replace(/\/\*[\s\S]*?\*\//g, "");
-  // A script that asks for the scheme switches the page too.
-  if (SCHEME_SWITCH.test(css) || Array.from(doc.querySelectorAll("script")).some((script) => /prefers-color-scheme/i.test(script.textContent ?? ""))) return false;
-  return Array.from(css.matchAll(PAINTED)).some((declared) => !SCHEME_NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+  ].join(";");
+  const conditional = [...schemeBlocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+  if (SCHEME_SWITCH.test(css) || conditional.some(repaints)) return false;
+  return paints(css);
 }
 
 /* Make the document's own prefers-color-scheme conditions, data-theme and color-scheme answer
    `scheme`. Returns the undo. A page written for one scheme keeps its color-scheme (paintsOneScheme). */
 export function forceScheme(doc: Document, scheme: ColorScheme): () => void {
   const undo: (() => void)[] = [];
+  const oneScheme = paintsOneScheme(doc);
   const rewrite = (media: MediaList | null | undefined) => {
     const text = media?.mediaText ?? "";
     if (!media || !/prefers-color-scheme/i.test(text)) return;
@@ -190,7 +210,7 @@ export function forceScheme(doc: Document, scheme: ColorScheme): () => void {
     rootEl.setAttribute("data-theme", scheme);
     undo.push(() => priorTheme === null ? rootEl.removeAttribute("data-theme") : rootEl.setAttribute("data-theme", priorTheme));
   }
-  if (rootEl && !paintsOneScheme(doc)) {
+  if (rootEl && !oneScheme) {
     const root = rootEl.style;
     const prior = root?.getPropertyValue("color-scheme") ?? "";
     const priorPriority = root?.getPropertyPriority("color-scheme") ?? "";

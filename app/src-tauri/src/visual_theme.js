@@ -82,37 +82,65 @@
   // Whether the page paints colours of its own and has no light/dark variant of them: it was
   // written for one scheme. The app's color-scheme would only swap the browser's defaults under it
   // (canvas, text, links, controls), white text on the page's own white card, so such a page keeps
-  // its scheme. The app's reader decides the same way (Visuals/frame.tsx `paintsOneScheme`).
-  const SWITCH = /prefers-color-scheme|light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+  // its scheme. Only a second palette counts as a variant: a prefers-color-scheme condition that
+  // picks a picture, or that a script asks about, leaves the page's colours as they are.
+  // The app's reader decides the same way (Visuals/frame.tsx `paintsOneScheme`).
+  const SWITCH = /light-dark\(|\[\s*data-theme|color-scheme\s*:[^;}]*\b(?:light\b[^;}]*\bdark|dark\b[^;}]*\blight)\b/i;
+  const BLOCK = /@media[^{};]*prefers-color-scheme[^{};]*\{/gi;
   const PAINTED = /(?:^|[^\w-])(?:color|background(?:-color)?)\s*:\s*([^;}]+)/gi;
   const NEUTRAL = /^(?:transparent|inherit|initial|unset|revert|revert-layer|currentcolor|none|canvas|canvastext|linktext|visitedtext|activetext|buttonface|buttontext|buttonborder|field|fieldtext|highlight|highlighttext|selecteditem|selecteditemtext|mark|marktext|graytext|accentcolor|accentcolortext)$/i;
+  const paints = (css) => Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+  // Rules under a scheme condition change the palette with a colour, or a custom property colours read.
+  const repaints = (css) => paints(css) || /(?:^|[{;\s])--[\w-]+\s*:/.test(css);
+  // The rules inside each @media block that asks for a scheme.
+  const blocks = (css) => Array.from(css.matchAll(BLOCK), (rule) => {
+    const start = rule.index + rule[0].length;
+    let end = start;
+    for (let depth = 1; end < css.length && depth; end++) depth += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    return css.slice(start, end);
+  });
   const oneScheme = () => {
-    const text = (selector, read = (element) => element.textContent) => Array.from(document.querySelectorAll(selector), (element) => read(element) || "");
+    // A sheet's text stays as the page wrote it; a media attribute this script rewrote is read from its copy.
+    const sheets = Array.from(document.querySelectorAll("style"), (style) => ({
+      media: style.getAttribute("data-brindle-media") || style.getAttribute("media") || "",
+      css: (style.textContent || "").replace(/\/\*[\s\S]*?\*\//g, ""),
+    }));
     const css = [
-      ...text("style"),
-      ...text("[style]", (element) => element.getAttribute("style")),
-      // A list this script rewrote is read as the page wrote it.
-      ...text("style[media], link[media], source[media]", (element) => element.getAttribute("data-brindle-media") || element.getAttribute("media")),
-      ...text('meta[name="color-scheme" i]', (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
-    ].join(";").replace(/\/\*[\s\S]*?\*\//g, "");
-    // A script that asks for the scheme switches the page too.
-    if (SWITCH.test(css) || text("script").some((source) => /prefers-color-scheme/i.test(source))) return false;
-    return Array.from(css.matchAll(PAINTED)).some((declared) => !NEUTRAL.test(declared[1].replace(/!\s*important/i, "").trim()));
+      ...sheets.map((sheet) => sheet.css),
+      ...Array.from(document.querySelectorAll("[style]"), (element) => element.getAttribute("style") || ""),
+      ...Array.from(document.querySelectorAll('meta[name="color-scheme" i]'), (meta) => `color-scheme:${meta.getAttribute("content") || ""}`),
+    ].join(";");
+    const conditional = [...blocks(css), ...sheets.filter((sheet) => /prefers-color-scheme/i.test(sheet.media)).map((sheet) => sheet.css)];
+    if (SWITCH.test(css) || conditional.some(repaints)) return false;
+    return paints(css);
   };
-  // Whether the root's color-scheme is this script's, to take back when the page turns out one-scheme.
-  let forced = false;
+  // While this script's color-scheme stands on the root: what it set, and the page's own inline
+  // declaration it stands in for, put back when the page turns out one-scheme.
+  let held = null;
+  const applyScheme = (root) => {
+    const style = root.style;
+    const value = style.getPropertyValue("color-scheme");
+    const priority = style.getPropertyPriority("color-scheme");
+    // The page wrote its own since: that one is the page's now, and nothing of this script's is left.
+    if (held && (value !== held.set || priority !== "important")) held = null;
+    if (oneScheme()) {
+      if (held) {
+        if (held.value) style.setProperty("color-scheme", held.value, held.priority);
+        else style.removeProperty("color-scheme");
+      }
+      held = null;
+    } else if (!held || held.set !== scheme) {
+      const own = held || { value, priority };
+      style.setProperty("color-scheme", scheme, "important");
+      held = { set: scheme, value: own.value, priority: own.priority };
+    }
+  };
   const apply = () => {
     if (!scheme) return;
     const root = document.documentElement;
     if (root) {
       if (root.getAttribute("data-theme") !== scheme) root.setAttribute("data-theme", scheme);
-      if (oneScheme()) {
-        if (forced) root.style.removeProperty("color-scheme");
-        forced = false;
-      } else if (root.style.getPropertyValue("color-scheme") !== scheme || root.style.getPropertyPriority("color-scheme") !== "important") {
-        root.style.setProperty("color-scheme", scheme, "important");
-        forced = true;
-      }
+      applyScheme(root);
     }
     for (const sheet of Array.from(document.styleSheets)) {
       rewrite(sheet.media);

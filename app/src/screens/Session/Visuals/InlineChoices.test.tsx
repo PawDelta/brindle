@@ -80,6 +80,24 @@ it.each([
     scheme: "",
   },
   {
+    // A scheme condition that only swaps a picture is no second palette: the card stays white.
+    surface: "a light page card that swaps its picture in dark",
+    html: `
+      <style>
+        article { background: #fff; color: #232323; }
+        @media (prefers-color-scheme: dark) { .lit { display: none; } }
+      </style>
+      <article>
+        <i class="lit"></i>
+        <fieldset data-choice="first">
+          <button data-option="A">Option A</button>
+        </fieldset>
+      </article>`,
+    background: "rgb(255, 255, 255)",
+    ink: "rgb(35, 35, 35)",
+    scheme: "",
+  },
+  {
     surface: "an unstyled page",
     html: '<fieldset data-choice="first"><button data-option="A">Option A</button></fieldset>',
     background: "rgb(24, 24, 26)",
