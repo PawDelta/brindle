@@ -53,8 +53,6 @@
    "tests/test_worker_wake.py"
   ],
   "g19a": [
-   "tests/e2e/test_profiles_guardrails.py",
-   "tests/test_agents.py",
    "tests/test_agy_session_start.py",
    "tests/test_chat_send.py",
    "tests/test_load_speed_resume.py",
@@ -148,6 +146,10 @@
    "tests/test_open_pr_button.py",
    "tests/test_permission_presets.py",
    "tests/test_usage_events.py"
+  ],
+  "g19c": [
+   "tests/e2e/test_profiles_guardrails.py",
+   "tests/test_agents.py"
   ]
  }
 }
