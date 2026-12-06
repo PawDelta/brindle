@@ -53,6 +53,45 @@ def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
 
 
+def _reader(why):
+    """Each reader's fix is its own SQL text (or key compare), which line
+    coverage can't tell apart: every row failed on the unfixed code."""
+    return pytest.mark.variant(f"{why}: its own folder compare, not reached by the other rows")
+
+
+@pytest.mark.parametrize("found", [
+    pytest.param(lambda db, repo: [t.id for t in db.list_tasks(repo)] == ["t1"],
+                 marks=_reader("list_tasks")),
+    pytest.param(lambda db, repo: [h.kind for h in db.list_history(repo)] == ["worker_result"],
+                 marks=_reader("list_history")),
+    pytest.param(lambda db, repo: [h.kind for h in db.history_after(repo, "worker_result", 0)] == ["worker_result"],
+                 marks=_reader("history_after")),
+    pytest.param(lambda db, repo: db.branch_worker_profile(repo, "feat", 10**9) == "builder",
+                 marks=_reader("branch_worker_profile")),
+    lambda db, repo: db.history_tokens(repo, ["w1"]) == {"w1": ["{}"]},
+    pytest.param(lambda db, repo: db.prune_history(repo, 0) == 1, marks=_reader("prune_history")),
+    pytest.param(lambda db, repo: getattr(db.goal_archive_for(repo, "feat"), "root_id", None) == "gone",
+                 marks=_reader("goal_archive_for")),
+    pytest.param(lambda db, repo: [e["kind"] for e in bus.tail(db, repo_root=repo)] == ["task.queued"],
+                 marks=_reader("bus.tail")),
+    pytest.param(lambda db, repo: len(disk._repos(db, repo)) == 1,
+                 marks=_reader("disk._repos dedupes by key")),
+])
+def test_rows_stored_in_gits_spelling_are_found_on_windows(db, monkeypatch, found):
+    """Rows written before folders were kept in one spelling (git's c:/...)
+    are still found by a lookup in brindle's (C:\\...), and name one repo."""
+    monkeypatch.setattr(disk.os.path, "isdir", lambda path: True)
+    gits = "c:/Users/me/proj"
+    db.add_task(Task("t1", gits, None, None, "ws", "builder", "brief", "assign", 1,
+                     None, None, None, None, "pending", 1.0))
+    db.add_history(gits, "worker_result", agent_id="w1", branch="feat", profile="builder", tokens="{}")
+    db.conn.execute("INSERT INTO goal_archives (root_id, repo_root, branch, archived_at, goal)"
+                    " VALUES ('gone', ?, 'feat', 1.0, '{}')", (gits,))
+    bus.publish(db, "task.queued", repo_root=gits, task_id="t1")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert found(db, "C:\\Users\\me\\proj")
+
+
 def test_failed_setup_keeps_workspace(db, repo):
     write_config(repo, setup=["echo before", "false", "echo never"])
     created = workspaces.create(db, str(repo), "broken")

@@ -2583,6 +2583,7 @@ class _PromptActivity:
 
 def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
     """Discard pending CLI activity under the same state lock as its writes."""
+    from brindle import paths
     from brindle.db import DB
 
     if not config.db_path().exists():
@@ -2593,8 +2594,9 @@ def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
         else:
             conn.execute(
                 "DELETE FROM agent_marks WHERE kind=? AND agent_id IN "
-                "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE w.repo_root=? OR w.path=?)",
-                (_SUPERVISOR_PROMPT, repo_root, repo_root),
+                "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id"
+                f" WHERE {paths.sql_same('w.repo_root')} OR {paths.sql_same('w.path')})",
+                (_SUPERVISOR_PROMPT, paths.sql_arg(repo_root), paths.sql_arg(repo_root)),
             )
 
 

@@ -4,6 +4,7 @@ is in effect."""
 
 import json
 import os
+import sys
 import time
 
 import pytest
@@ -16,9 +17,10 @@ def installed(monkeypatch, tmp_path):
     """claude, codex and agy all installed; no environment keys set, and no
     Codex rollouts to read quota from."""
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setattr(providers, "claude_binary", lambda: "/bin/sh")
-    monkeypatch.setattr(providers, "codex_binary", lambda: "/bin/sh")
-    monkeypatch.setattr(antigravity, "binary", lambda: "/bin/sh")
+    # Any program that is there: /bin/sh isn't on Windows, and none of these tests runs it.
+    monkeypatch.setattr(providers, "claude_binary", lambda: sys.executable)
+    monkeypatch.setattr(providers, "codex_binary", lambda: sys.executable)
+    monkeypatch.setattr(antigravity, "binary", lambda: sys.executable)
     for keys in providers._ENV_AUTH.values():
         for k in keys:
             monkeypatch.delenv(k, raising=False)
@@ -132,8 +134,9 @@ def test_doctor_says_org_managed(installed, tmp_path, monkeypatch):
 BLOCKED_DOCTOR = """
 import sys, threading
 import typer
-from brindle import cli, disk, doctor, git, spawn
+from brindle import cli, disk, doctor, entry, git, spawn
 
+entry.configure_stdio()   # as the brindle command does: on Windows a pipe is cp1252, which has no "✓"
 stuck = threading.Event()
 echoed = []
 real_echo = typer.echo
@@ -172,8 +175,6 @@ def test_doctor_prints_as_it_goes_and_exits_though_checks_and_discovery_block(tm
     worker threads blocked forever: earlier results are already printed when
     the stuck check starts, each blocked part is reported, the rest still
     run, and the process exits."""
-    import sys
-
     from brindle import spawn
 
     LIMIT = 60

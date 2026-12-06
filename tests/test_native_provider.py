@@ -106,7 +106,7 @@ def test_runner_does_the_task_and_reports(db, ws, local_profile, fake, monkeypat
     fake.replies = [
         openai_reply(calls=[("c1", "Write", {"path": "hello.txt", "content": "hi\n"})]),
         openai_reply(calls=[("c2", "Bash", {"command": "git add hello.txt"})]),
-        openai_reply(calls=[("c3", "Bash", {"command": "git commit -qm 'add hello'"})]),
+        openai_reply(calls=[("c3", "Bash", {"command": 'git commit -qm "add hello"'})]),
         openai_reply(calls=[("c4", "report_result", {"result": "Added hello.txt and committed."})]),
         openai_reply("All done."),
     ]

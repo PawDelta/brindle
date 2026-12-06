@@ -51,7 +51,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from brindle.config import CONFIG_DIR, WEIGHTS, RepoConfig, config_root, load_repo_config, workspace_config
-from brindle import bus, escapes, knowledge, pidctl, spawn
+from brindle import bus, escapes, knowledge, paths, pidctl, spawn
 from brindle.db import SMALL_FIX, DB, Agent, Autopilot, GoalArchive, Milestone, Workspace, check_state
 from brindle.profiles import load_profile
 
@@ -2677,15 +2677,17 @@ def _goal_eta(db: DB, tree: list[Agent], live: list[Agent], now: float) -> float
         return [s / factor for s in json.loads(row["samples"]) if s > 0]
 
     def typical(repo: str, profile: str | None = None) -> float:
-        key = (repo, profile)
+        # One folder, however a row spells it (paths.key): a task, a workspace
+        # and an older history row may each have stored it otherwise.
+        key = (paths.key(repo), profile)
         if key not in medians:
             candidates = []
             # Prefer repo/profile, then repo-wide, then the same across all
             # repos. Keep durable and legacy samples separate to avoid counting
             # the same build twice while durable history fills up.
-            for scope in (repo, None):
-                rows = [r for r in history if scope is None or r["repo_root"] == scope]
-                old = [r for r in legacy if scope is None or r["repo_root"] == scope]
+            for scope in (key[0], None):
+                rows = [r for r in history if scope is None or paths.key(r["repo_root"]) == scope]
+                old = [r for r in legacy if scope is None or paths.key(r["repo_root"]) == scope]
                 if profile is None:
                     candidates.append([s for r in rows if r["stage"] == "report_to_merge"
                                        for s in samples_at_usual_speed(r)])
@@ -2838,9 +2840,10 @@ def _goal_eta(db: DB, tree: list[Agent], live: list[Agent], now: float) -> float
     opened: dict[tuple[str, str], float] = {}
     if home is not None:
         for r in db.conn.execute(
-                "SELECT agent_id, ts, kind, payload FROM events WHERE repo_root=? AND ts>=? AND ts<=?"
+                f"SELECT agent_id, ts, kind, payload FROM events WHERE {paths.sql_same('repo_root')}"
+                " AND ts>=? AND ts<=?"
                 " AND kind IN ('autopilot.checking', 'autopilot.audit_started', 'autopilot.audit') ORDER BY id",
-                (home.repo_root, since, now)):
+                (paths.sql_arg(home.repo_root), since, now)):
             check = r["kind"] == "autopilot.checking"
             stage = "check" if check else "audit"
             key = (r["agent_id"], stage)

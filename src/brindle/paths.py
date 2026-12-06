@@ -63,6 +63,20 @@ def same(a: str | os.PathLike[str] | None, b: str | os.PathLike[str] | None) -> 
     return a is not None and b is not None and key(a) == key(b)
 
 
+def sql_same(column: str) -> str:
+    """SQL that compares a folder ``column`` with a ``?`` given as
+    ``sql_arg``: on Windows by ``key`` on both sides (``path_key``, which
+    every brindle database connection has), so a row stored in another
+    spelling of the folder still matches; elsewhere as text, which can use
+    an index."""
+    return f"path_key({column})=?" if windows() else f"{column}=?"
+
+
+def sql_arg(path: str | os.PathLike[str]) -> str:
+    """The value for a ``sql_same`` comparison."""
+    return key(path)
+
+
 def slashed(path: str) -> str:
     """``path`` with forward slashes on Windows, for text that goes by
     prefixes and names split on ``/``; elsewhere unchanged."""
