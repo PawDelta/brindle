@@ -1923,7 +1923,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       const i = $('input[type=text]', f), v = i.value.trim(), ch = $$('input[type=checkbox]:checked', f).map((c) => c.value);
       if (!v) return warn(f, 'Give the agent a name. Nothing was registered.');
       if (!ch.length) return warn(f, 'Tick at least one channel. An outside agent cannot be registered for all of them.');
-      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + $('select', f).value + ' ' + ch.join(', ') + '</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="' + esc(v) + '">Revoke</button></div>');
+      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + esc($('select', f).value) + ' ' + esc(ch.join(', ')) + '</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="' + esc(v) + '">Revoke</button></div>');
       const cred = $('#agent-cred'); cred.hidden = false;
       cred.innerHTML = '<b>' + esc(v) + ' is registered.</b> Its credential is shown here once, to copy into the agent\'s configuration: <span class="mono dim">[ credential · shown once · left out of this mock-up ]</span> <button class="link u" data-act="cred-done">I have copied it</button>';
       i.value = '';
@@ -2117,7 +2117,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     const t = e.target.closest('[data-go], [data-act], button.svn');
     if (!t) return;
     if (t.matches('button.svn')) return openSv(t.dataset.sv);
-    if (t.dataset.act) { const fn = A[t.dataset.act]; return fn && fn(t.dataset.arg, t); }
+    if (t.dataset.act) { const fn = Object.prototype.hasOwnProperty.call(A, t.dataset.act) ? A[t.dataset.act] : null; return typeof fn === 'function' && fn(t.dataset.arg, t); }
     go(t.dataset.go, t.dataset.arg);
   });
   document.addEventListener('keydown', (e) => {
@@ -2150,7 +2150,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     session: () => go('session', 'migrate'), transcript: () => go('transcript', 'cache'), dm: () => go('dm', 'maya'), group: () => go('dm', 'group'),
     org: () => go('settings', 'org'), notifications: () => go('settings', 'notifications'), top: () => { chanLog.scrollTop = 0; }
   };
-  location.hash.slice(1).split(',').filter(Boolean).forEach((k) => { if (DEMO[k]) DEMO[k](); else if ($('[data-view="' + k + '"]')) go(k); });
+  location.hash.slice(1).split(',').filter(Boolean).forEach((k) => { if (Object.prototype.hasOwnProperty.call(DEMO, k)) DEMO[k](); else if ($('[data-view="' + k + '"]')) go(k); });
 })();
 </script>
 </body>
