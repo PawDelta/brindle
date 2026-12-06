@@ -413,6 +413,7 @@ def test_a_daemon_on_tcp_alone_is_found_listening(monkeypatch):
         assert active_ping._daemon_listening() is True
 
 
+@pytest.mark.variant("Windows: Popen refused pass_fds, so no command's helper ever started or held its reservation")
 def test_a_commands_helper_holds_the_reservation_it_was_handed(monkeypatch):
     """The helper a command starts (for real) is handed the pending send's
     reservation, and holds it once the command has let go: no other command
@@ -3921,7 +3922,8 @@ def _own_login_shell_read(monkeypatch, windows):
 
 
 @pytest.mark.parametrize("windows, fault, reads_on, known", [
-    pytest.param(True, None, True, True, id="windows"),
+    pytest.param(True, None, True, True, id="windows", marks=pytest.mark.variant(
+        "Windows' read never answered, so its proxies stayed unknown and nothing was sent")),
     pytest.param(True, None, False, False, id="windows-reads-off", marks=pytest.mark.variant(
         "login_shell_env off must leave the opt-outs unknown on Windows too")),
     pytest.param(False, "exit", True, False, id="failed-read", marks=pytest.mark.variant(
@@ -3941,7 +3943,7 @@ def test_the_daemons_opt_outs_and_proxies_are_known_once_its_read_answered(monke
 
 
 @pytest.mark.parametrize("held_by", [
-    None,
+    pytest.param(None, marks=pytest.mark.variant("the Windows daemon sent no app or command ping at all")),
     pytest.param("consent", marks=pytest.mark.variant("a consent region still holds sends on Windows")),
     *[pytest.param(name, marks=pytest.mark.variant(f"{name} in the Windows daemon's environment must hold sends"))
       for name in active_ping.OPT_OUTS],
