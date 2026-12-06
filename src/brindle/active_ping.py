@@ -209,7 +209,14 @@ def _now() -> float:
     return time.time()
 
 
-class _Waiter:
+_WINDOWS = sys.platform == "win32"
+
+
+def _waiter_name() -> str:
+    return f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(8)}"
+
+
+class _FifoWaiter:
     """A waiting send's own wake-up, which any process can deliver: a FIFO
     of its own in _waiters_dir (the waiter keeps both its ends open, so it
     blocks until a byte comes; one left by a process that ended has no
@@ -224,10 +231,10 @@ class _Waiter:
 
     def __init__(self) -> None:
         if not hasattr(os, "mkfifo"):
-            raise OSError("Windows has no FIFOs")
+            raise OSError("this system has no FIFOs")
         folder = _waiters_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        name = f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        name = _waiter_name()
         hidden, self.path = folder / f".{name}", folder / name
         os.mkfifo(hidden, 0o600)
         opened: list[int] = []
@@ -248,15 +255,17 @@ class _Waiter:
                 os.close(fd)
             raise
 
-    def wait(self, seconds: float) -> None:
-        """Until a wake comes (every byte waiting is taken) or ``seconds`` pass."""
+    def wait(self, seconds: float) -> bool:
+        """Until a wake comes (True; every byte waiting is taken) or ``seconds`` pass."""
         assert self._selector is not None
-        if self._selector.select(max(0.0, seconds)):
-            try:
-                while os.read(self._read, 4096):
-                    pass
-            except BlockingIOError:
+        if not self._selector.select(max(0.0, seconds)):
+            return False
+        try:
+            while os.read(self._read, 4096):
                 pass
+        except BlockingIOError:
+            pass
+        return True
 
     def close(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -266,14 +275,56 @@ class _Waiter:
         os.close(self._read)
 
 
+class _EventWaiter:
+    """The waiter on Windows, which has no FIFOs: a named event of its own
+    (wake_event: auto-resetting; only this user can open it, set it or
+    wait on it), its name an empty private file in _waiters_dir.
+    _wake_waiting_sends sets the event of each name it finds there; a name
+    whose event is gone (the kernel frees it when its process ends) is
+    removed.
+
+    The event is made first and the file only then: a wake never finds a
+    name without its event and takes it for a stale one."""
+
+    def __init__(self) -> None:
+        from brindle import private_file, wake_event
+
+        folder = _waiters_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = _waiter_name()
+        self.path = folder / name
+        self._event = wake_event.create(name)
+        try:
+            os.close(private_file.create(self.path))
+        except BaseException:
+            wake_event.close(self._event)
+            raise
+
+    def wait(self, seconds: float) -> bool:
+        """Until a wake comes (True; the event resets) or ``seconds`` pass."""
+        from brindle import wake_event
+
+        return wake_event.wait(self._event, seconds)
+
+    def close(self) -> None:
+        from brindle import wake_event
+
+        self.path.unlink(missing_ok=True)
+        wake_event.close(self._event)
+
+
+# This system's waiter: on POSIX a FIFO, on Windows a named event.
+_Waiter = _EventWaiter if _WINDOWS else _FifoWaiter
+
+
 class _Unwoken:
     """A wait no wake reaches (a waiter couldn't be set up): it ends on time."""
 
     def __init__(self) -> None:
         self._never = threading.Event()
 
-    def wait(self, seconds: float) -> None:
-        self._never.wait(max(0.0, seconds))
+    def wait(self, seconds: float) -> bool:
+        return self._never.wait(max(0.0, seconds))
 
     def close(self) -> None:
         pass
@@ -299,8 +350,8 @@ def _wait_for(ready, until: float) -> None:
     first checked, so a notice recorded (in this process or another) between
     a check and the wait wakes the wait at once: it can't go unseen."""
     try:
-        waiter: _Waiter | _Unwoken = _Waiter()
-    except OSError:     # no FIFO here: the wait still ends on time, unwoken
+        waiter: _FifoWaiter | _EventWaiter | _Unwoken = _Waiter()
+    except OSError:     # no waiter could be made: the wait still ends on time, unwoken
         waiter = _Unwoken()
     _waiting.waiter = waiter
     try:
@@ -3039,15 +3090,19 @@ def _wait_out_quiet(app: bool) -> None:
 
 def _wake_waiting_sends() -> None:
     """The notice was recorded: wake every waiting send, in any process
-    (each _Waiter's FIFO gets a byte). One whose process has ended is
-    removed. Best effort: a wake that can't be delivered leaves that send to
-    its own while, after which it reads the notice."""
+    (each _FifoWaiter's FIFO gets a byte, each _EventWaiter's event is set).
+    One whose process has ended is removed. Best effort: a wake that can't
+    be delivered leaves that send to its own while, after which it reads the
+    notice."""
     try:
         entries = list(_waiters_dir().iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name.startswith("."):     # a waiter still opening its ends (_Waiter)
+        if entry.name.startswith("."):     # a waiter still opening its ends (_FifoWaiter)
+            continue
+        if _WINDOWS:
+            _set_waiters_event(entry)
             continue
         try:
             fd = os.open(entry, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
@@ -3062,6 +3117,19 @@ def _wake_waiting_sends() -> None:
             pass
         finally:
             os.close(fd)
+
+
+def _set_waiters_event(entry: Path) -> None:
+    """Wake an _EventWaiter by the name its file in _waiters_dir gives. Its
+    file goes only when its event is gone (its process has ended); an event
+    that is there but can't be set (not this user's) is left alone."""
+    from brindle import wake_event
+
+    try:
+        if not wake_event.set_event(entry.name):
+            entry.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def send_later(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
