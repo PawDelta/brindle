@@ -228,7 +228,15 @@ def test_license_install_status_remove_round_trip(run, acct, brindle_home):
     assert code == 0 and "Installed offline license for org org_acme (plan enterprise" in out
     assert "air-gap mode is included" in out
     stored = brindle_home / "pro" / "license.jwt"
-    assert stored.exists() and stat.S_IMODE(stored.stat().st_mode) == 0o600
+    assert stored.exists()
+    if sys.platform == "win32":     # no modes there: the ACL names this user alone
+        fd = os.open(stored, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert stat.S_IMODE(stored.stat().st_mode) == 0o600
     code, out = run("account", "license", "status")
     assert code == 0 and "offline license: active" in out and "plan      enterprise" in out
     code, out = run("account")                         # used when there is no login

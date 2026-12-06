@@ -4,12 +4,13 @@ import base64
 import hashlib
 import json
 import os
+import sys
 import time
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from brindle import keystore
+from brindle import keystore, private_file, spawn
 from brindle.pro import auth, credentials, keys, license
 from brindle.pro.license import LicenseError
 from pro_fixtures import (  # noqa: F401 - fixtures
@@ -178,6 +179,27 @@ def logged_in(backend, entitlement, *, access_valid=True):
     return store
 
 
+def assert_private(path):
+    """0600; on Windows, where modes say nothing, an ACL that names this user alone."""
+    if sys.platform == "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def make_readable_by_others(path):
+    """0644; on Windows, Everyone may read it."""
+    if sys.platform == "win32":
+        done = spawn.action(["icacls", str(path), "/grant", "*S-1-1-0:R"], timeout=30.0)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        os.chmod(path, 0o644)
+
+
 def client(transport):
     return auth.Client(BASE, transport)
 
@@ -204,7 +226,7 @@ def test_license_cached(backend, token, monkeypatch):
     license._cache = None   # as in a new process
     monkeypatch.setattr(credentials, "default_store", lambda: pytest.fail("keystore read"))
     assert license.current() == first
-    assert oct(license._disk_cache_path().stat().st_mode & 0o777) == "0o600"
+    assert_private(license._disk_cache_path())
     license.clear_cache()
     with pytest.raises(pytest.fail.Exception):
         license.current()
@@ -242,7 +264,7 @@ def test_license_cached(backend, token, monkeypatch):
 
 def test_features_fail_closed_on_a_loose_credentials_file(backend, token):
     store = logged_in(backend, token())
-    os.chmod(store.path, 0o644)
+    make_readable_by_others(store.path)
     assert license.features() == frozenset()
 
 

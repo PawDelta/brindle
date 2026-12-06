@@ -154,6 +154,8 @@ def fake_inbox():
     shutil.rmtree(folder, ignore_errors=True)
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="Windows' Python has no Unix sockets, so Claude Code's inbox "
+                    "isn't used there: its messages go to the pane (inbox.deliverable)")
 def test_messages_go_through_the_inbox_without_waiting_for_idle(db, repo, fake_inbox, monkeypatch):
     path, received = fake_inbox
     ws = workspaces.adopt_root(db, str(repo))
@@ -197,19 +199,21 @@ def _without_machine_probes(monkeypatch):
 @pytest.mark.variant("e67a8d8c: doctor detects missing tmux")
 def test_doctor_reports_what_is_missing(repo, monkeypatch):
     _without_machine_probes(monkeypatch)
-    monkeypatch.setattr(doctor.shutil, "which", lambda name: None if name == "tmux" else f"/bin/{name}")
+    mux = doctor.mux_name()     # psmux on Windows
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: None if name == mux else f"/bin/{name}")
     results = doctor.checks(str(repo))
     by_name = {c.name: c for c in results}
-    assert by_name["tmux"].level == doctor.FAIL
+    assert by_name[mux].level == doctor.FAIL
     assert by_name["checks"].level == doctor.WARN
-    assert by_name["tmux"].detail in doctor.render(results)
+    assert by_name[mux].detail in doctor.render(results)
 
 
 def test_doctor_reports_a_missing_add_dir(repo, monkeypatch):
     _without_machine_probes(monkeypatch)
     (repo / ".brindle").mkdir(exist_ok=True)
-    (repo / ".brindle" / "config.json").write_text('{"add_dirs": ["/no/such/cache", "."]}')
+    missing = str(repo.parent / "no" / "such" / "cache")     # in the spelling the platform reports it
+    (repo / ".brindle" / "config.json").write_text(json.dumps({"add_dirs": [missing, "."]}))
     by_name = {c.name: c for c in doctor.checks(str(repo))}
     assert by_name["add_dirs"].level == doctor.WARN
-    assert "/no/such/cache" in by_name["add_dirs"].detail
+    assert missing in by_name["add_dirs"].detail
     assert str(repo) not in by_name["add_dirs"].detail
