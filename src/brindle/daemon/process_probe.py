@@ -90,7 +90,7 @@ def identity(pid: int) -> tuple[int, tuple[int, ...]] | None:
         raise
 
 
-def foreign(pid: int) -> bool | None:
+def foreign(pid: int) -> bool | None:  # posix-only: identity() reads libproc or /proc, so on Windows it is None first
     """Whether process ``pid`` is wholly another user's: none of its
     credentials (effective, real and saved uid, and Linux's filesystem uid)
     is this user's. None when it is gone. The Linux /proc/<pid> entry's own
@@ -128,6 +128,8 @@ def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, by
                 return None
             args, env = _procargs(pid) if environment or command else (b"", b"")
             return ppid, args if command else b"", env if environment else b""
+        if sys.platform == "win32":     # no /proc: what its missing entry answered (ENOENT), said outright
+            return None
         path = Path("/proc") / str(pid)
         if path.stat().st_uid != os.getuid():
             return None

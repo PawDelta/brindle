@@ -19,7 +19,7 @@ from brindle.db import Agent, Workspace
 TOKEN = "t" * 43
 WATCHDOG_SECONDS = 60.0
 # list-panes rows (LAYOUT_FORMAT): sidebar, left, right, top, bottom, width, height, zoomed, active, cursor_x
-def _openpty() -> tuple[int, int]:
+def _openpty() -> tuple[int, int]:  # posix-only: only tests skipped on Windows call it
     """A person's terminal. Windows has no pty, so the module is imported here, not at its top."""
     import pty
 

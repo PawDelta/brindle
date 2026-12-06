@@ -54,7 +54,7 @@ class _FakeAcls:
         if own:
             self.owners.pop(self._key(target), None)
 
-    def create(self, path):
+    def create(self, path):     # posix-only: the acls fixture makes a _FakeAcls only off Windows
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
         os.fchmod(fd, 0o666)
         self.protect(fd, own=True)

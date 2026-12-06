@@ -480,7 +480,7 @@ def _argv0(d: Path) -> str:
     return os.path.basename(argv0) or "?"
 
 
-def _excused(d: Path, ignore: frozenset[str] = frozenset()) -> bool:
+def _excused(d: Path, ignore: frozenset[str] = frozenset()) -> bool:  # posix-only: only cwds' /proc walk calls it, past its Windows raise
     """Whether the process at ``d`` (``/proc/<pid>``), whose folder this user
     was refused, can be left out of ``cwds``:
 
@@ -535,7 +535,7 @@ def _name(d: Path) -> str:
         return "?"
 
 
-def _describe(d: Path, status: dict[str, list[str]]) -> str:
+def _describe(d: Path, status: dict[str, list[str]]) -> str:  # posix-only: only _excused calls it
     """What the process at ``d`` is, for a log: its pid, Name, State, parent
     (pid and Name), ids, CapEff, NoNewPrivs, Seccomp, start (seconds since
     boot) and the basename of argv[0]. Nothing else of its command line and

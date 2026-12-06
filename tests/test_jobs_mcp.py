@@ -18,6 +18,8 @@ from test_mcp_stale_engine import INIT, _send
 
 
 def _fill_pipe(fd: int) -> int:
+    if not hasattr(os, "set_blocking"):     # Windows has it for pipes from Python 3.12
+        pytest.skip("filling a pipe needs os.set_blocking, which Windows lacks before Python 3.12")
     os.set_blocking(fd, False)
     filled = 0
     for size in (65536, 4096, 512, 1):
