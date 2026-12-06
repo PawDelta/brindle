@@ -22,7 +22,8 @@ import uuid
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
+from urllib.request import url2pathname    # file:///C:/x is C:\x on Windows
 
 from brindle import knowledge, secrets
 from brindle.db import DB
@@ -440,7 +441,7 @@ def map_documents(db: DB, repo_root: str, paths: list[str]) -> list[dict]:
         url = urlsplit(row["url"] or "")
         if url.scheme != "file" or url.netloc not in ("", "localhost"):
             continue
-        local = Path(unquote(url.path))
+        local = Path(url2pathname(url.path))
         if not local.is_absolute():
             continue
         path = local.relative_to(repo_root).as_posix() if local.is_relative_to(repo_root) else str(local)
@@ -499,7 +500,7 @@ def document(db: DB, repo_key: str, doc_id: int) -> dict | None:
     url = urlsplit(doc["url"] or "")
     if url.scheme != "file" or url.netloc not in ("", "localhost"):
         return None
-    path = Path(unquote(url.path))
+    path = Path(url2pathname(url.path))
     try:
         if path.is_symlink() or not path.resolve().is_relative_to(Path(doc["scope"]).resolve()) or not path.is_file():
             return None

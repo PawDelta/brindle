@@ -6345,6 +6345,7 @@ class _PartReader:
     def redirect(self, part: ShellPart, op: str, target: _Word) -> None:
         names, known, pattern = self.word(target)
         name = names[0] if known and len(names) == 1 and pattern is None else None
+        null_device = name == "/dev/null"     # as written: on Windows the join below makes it C:\dev\null
         if op == "<<<":
             return    # a here-string: the program's input
         part.redirect_glob |= pattern is not None    # it can select a protected file
@@ -6362,7 +6363,7 @@ class _PartReader:
             part.unresolved.append(name)
         if op == "<":
             part.reads.append(name)
-        elif name != "/dev/null":
+        elif not (null_device or name == "/dev/null"):
             part.writes.append(name)
 
     def directory(self, args: list[str], unknown: bool) -> str | None:
