@@ -116,8 +116,12 @@ def plan_folder(db, owner: str, repo: str, *, api: Api = _default_api) -> dict |
     Without one, leaving the folder unset uses the Library's personal Designs
     folder. The desktop presents that same folder within each plan's repo.
     """
+    from brindle import paths
+
+    # The repo is kept as the app spelled it: compared by paths.key, it is found in any spelling.
     known = {r["folder_id"] for r in db.conn.execute(
-        "SELECT folder_id FROM library_folder_repos WHERE scope_kind='user' AND scope_id=? AND repo=?", (owner, repo),
+        f"SELECT folder_id FROM library_folder_repos WHERE scope_kind='user' AND scope_id=? AND {paths.sql_same('repo')}",
+        (owner, paths.sql_arg(repo)),
     )}
     if not known:
         return None

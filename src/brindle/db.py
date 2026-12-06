@@ -3320,7 +3320,7 @@ class DB:
             if not row:
                 return None
             token = uuid.uuid4().hex
-            c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))
+            c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))  # spelling-ok: the row's own value
             c.execute(
                 "INSERT INTO pool_claims "
                 "(path, claim_token, repo_root, base_branch, base_sha, branch, "
@@ -3349,7 +3349,7 @@ class DB:
             ).fetchone():
                 return None
             # The row found, as it is stored.
-            deleted = c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))
+            deleted = c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))  # spelling-ok: as stored
             if deleted.rowcount != 1:
                 return None
 
@@ -5398,7 +5398,8 @@ class DB:
                 "INSERT INTO background_command_runs "
                 "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (repo_root, key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)), now, gap),
+                (paths.native(repo_root), key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)),
+                 now, gap),
             )
 
     def background_command_durations(self, repo_root: str, command: str, limit: int = 50) -> list[float]:
@@ -5408,8 +5409,8 @@ class DB:
             return []
         rows = self.conn.execute(
             "SELECT duration_seconds FROM background_command_runs "
-            "WHERE repo_root=? AND norm_command=? ORDER BY id DESC LIMIT ?",
-            (repo_root, norm, limit),
+            f"WHERE {_same_path('repo_root')} AND norm_command=? ORDER BY id DESC LIMIT ?",
+            (_path_arg(repo_root), norm, limit),
         ).fetchall()
         return [float(r["duration_seconds"]) for r in rows]
 
@@ -5431,7 +5432,8 @@ class DB:
                 "INSERT INTO background_command_runs "
                 "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.repo_root, job.command_key, mask(job.command_display)[:500], duration, job.finished_at, gap),
+                (paths.native(job.repo_root), job.command_key, mask(job.command_display)[:500], duration,
+                 job.finished_at, gap),
             )
             self._prune_owned_command_runs(c, before, job.repo_root)
         return True
@@ -5450,17 +5452,17 @@ class DB:
         if since is None:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                f"WHERE {_same_path('repo_root')} AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (repo_root, command_key, limit),
+                (_path_arg(repo_root), command_key, limit),
             ).fetchall()
         else:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                f"WHERE {_same_path('repo_root')} AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
                 "AND finished_at>=? "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (repo_root, command_key, float(since), limit),
+                (_path_arg(repo_root), command_key, float(since), limit),
             ).fetchall()
         return [_load(BackgroundCommandRun, r) for r in rows]
 
@@ -5474,7 +5476,7 @@ class DB:
         sql = "DELETE FROM background_command_runs WHERE norm_command GLOB ? AND finished_at<?"
         params = (f"{OWNED_JOB_KEY_PREFIX}*", before)
         if repo_root is not None:
-            return c.execute(sql + " AND repo_root=?", (*params, repo_root)).rowcount
+            return c.execute(f"{sql} AND {_same_path('repo_root')}", (*params, _path_arg(repo_root))).rowcount
         return c.execute(sql, params).rowcount
 
     # -- jobs & job incidents (brindle.jobs) ----------------------------------
@@ -6092,8 +6094,10 @@ class DB:
 
     def get_tree_check(self, repo_root: str, tree: str, command: str):
         return self.conn.execute(
-            "SELECT ok, output FROM check_tree_cache WHERE repo_root=? AND tree=? AND command=?",
-            (repo_root, tree, command),
+            # Newest first: a row from before folders were kept in one spelling may share the key.
+            f"SELECT ok, output FROM check_tree_cache WHERE {_same_path('repo_root')} AND tree=? AND command=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (_path_arg(repo_root), tree, command),
         ).fetchone()
 
     def git_counts(self) -> dict[str, sqlite3.Row]:
@@ -6120,27 +6124,30 @@ class DB:
                 "INSERT INTO check_tree_cache (repo_root, tree, command, ok, output, created_at) "
                 "VALUES (?,?,?,?,?,?) ON CONFLICT(repo_root, tree, command) DO UPDATE SET "
                 "ok=excluded.ok, output=excluded.output, created_at=excluded.created_at",
-                (repo_root, tree, command, int(ok), mask(output), time.time()),
+                (paths.native(repo_root), tree, command, int(ok), mask(output), time.time()),
             )
 
     def check_duration(self, repo_root: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took in ``repo_root``."""
         row = self.conn.execute(
-            "SELECT seconds FROM check_durations WHERE repo_root=? AND command=?",
-            (repo_root, command),
+            f"SELECT seconds FROM check_durations WHERE {_same_path('repo_root')} AND command=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (_path_arg(repo_root), command),
         ).fetchone()
         return row["seconds"] if row else None
 
     def branch_check_duration(self, repo_root: str, branch: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took on ``branch``."""
         row = self.conn.execute(
-            "SELECT seconds FROM branch_check_durations WHERE repo_root=? AND branch=? AND command=?",
-            (repo_root, branch, command),
+            f"SELECT seconds FROM branch_check_durations WHERE {_same_path('repo_root')} AND branch=? AND command=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (_path_arg(repo_root), branch, command),
         ).fetchone()
         return row["seconds"] if row else None
 
     def set_check_duration(self, repo_root: str, command: str, seconds: float,
                            branch: str | None = None) -> None:
+        repo_root = paths.native(repo_root)
         with self.tx() as c:
             if branch is not None:
                 c.execute(
@@ -6253,7 +6260,10 @@ class DB:
     # -- usage cache (brindle.usage) --------------------------------------------
 
     def get_usage_cache(self, path: str) -> sqlite3.Row | None:
-        return self.conn.execute("SELECT * FROM usage_cache WHERE path=?", (path,)).fetchone()
+        return self.conn.execute(
+            "SELECT * FROM usage_cache WHERE path=?",
+            (path,),  # spelling-ok: a transcript's cache, read and written with one str(path); a miss re-reads it
+        ).fetchone()
 
     def set_usage_cache(self, path: str, size: int, input_tokens: int, output_tokens: int,
                         cache_read_tokens: int, cache_creation_tokens: int,
@@ -6322,35 +6332,42 @@ class DB:
     def learned_rules(self, repo_root: str, status: str | None = None) -> list[LearnedRule]:
         if status:
             rows = self.conn.execute(
-                "SELECT * FROM learned_rules WHERE repo_root=? AND status=? ORDER BY created_at, key",
-                (repo_root, status))
+                f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} AND status=? ORDER BY created_at, key",
+                (_path_arg(repo_root), status))
         else:
             rows = self.conn.execute(
-                "SELECT * FROM learned_rules WHERE repo_root=? ORDER BY created_at, key", (repo_root,))
+                f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} ORDER BY created_at, key",
+                (_path_arg(repo_root),))
         return [_load(LearnedRule, r) for r in rows]
 
     def get_learned_rule(self, repo_root: str, key: str) -> LearnedRule | None:
         row = self.conn.execute(
-            "SELECT * FROM learned_rules WHERE repo_root=? AND key=?", (repo_root, key)).fetchone()
+            f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} AND key=?",
+            (_path_arg(repo_root), key)).fetchone()
         return _load(LearnedRule, row) if row else None
 
     def save_learned_rule(self, r: LearnedRule) -> None:
         with self.tx() as c:
+            # One row per rule: one kept in another spelling of the folder is replaced too.
+            c.execute(f"DELETE FROM learned_rules WHERE {_same_path('repo_root')} AND key=?",
+                      (_path_arg(r.repo_root), r.key))
             c.execute(
                 "INSERT OR REPLACE INTO learned_rules (repo_root, key, profile, title, rule, checks, "
                 "findings, branches, status, created_at, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (r.repo_root, r.key, r.profile, mask(r.title), mask(r.rule), r.checks, r.findings, r.branches,
-                 r.status, r.created_at, r.decided_at))
+                (paths.native(r.repo_root), r.key, r.profile, mask(r.title), mask(r.rule), r.checks, r.findings,
+                 r.branches, r.status, r.created_at, r.decided_at))
 
     def learned_rules_mark(self, repo_root: str) -> int:
         row = self.conn.execute(
-            "SELECT last_id FROM learned_rules_mark WHERE repo_root=?", (repo_root,)).fetchone()
+            f"SELECT last_id FROM learned_rules_mark WHERE {_same_path('repo_root')}",
+            (_path_arg(repo_root),)).fetchone()
         return int(row["last_id"]) if row else 0
 
     def set_learned_rules_mark(self, repo_root: str, last_id: int) -> None:
         with self.tx() as c:
+            c.execute(f"DELETE FROM learned_rules_mark WHERE {_same_path('repo_root')}", (_path_arg(repo_root),))
             c.execute("INSERT OR REPLACE INTO learned_rules_mark (repo_root, last_id) VALUES (?,?)",
-                      (repo_root, last_id))
+                      (paths.native(repo_root), last_id))
 
     def get_usage_mark(self, agent_id: str) -> sqlite3.Row | None:
         return self.conn.execute(

@@ -1,0 +1,17 @@
+src/brindle/daemon/session_review.py:repo_root  # unfixed: session_squashes by ws.repo_root, written by session_sync with ws.repo_root: misses only across two workspaces of one repo kept in different spellings (a row from before folders were kept natively)
+src/brindle/session_sync.py:repo_root  # unfixed: session_squashes by ws.repo_root (squash_sync), written with ws.repo_root: misses only across two workspaces of one repo in different spellings
+src/brindle/session_sync.py:repo_root  # unfixed: session_drift by ws.repo_root (drift changed), written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_drift by ws.repo_root (record drift), written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_sync told_sha by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # as stored: fetch_refused_notices deleted by the row's own (root_id, repo_root)
+src/brindle/session_sync.py:repo_root  # unfixed: session_squashes by ws.repo_root (covered squashes), written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_sync_resolvers by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_sync_resolvers by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_sync_resolvers update by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_sync_resolvers by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: conflict() reads session_sync by ws.repo_root (its only callers), written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: conflict() marks session_sync synced by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_pr_landings by ws.repo_root, written with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_pr_landings attempts by the key just read with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_pr_landings delete by the key just read with ws.repo_root
+src/brindle/session_sync.py:repo_root  # unfixed: session_pr_landings pending by ws.repo_root, written with ws.repo_root

@@ -92,7 +92,7 @@ def record_stage(c, day: str, repo: str, stage: str, new: list[float]) -> None:
     """
     repo = paths.native(repo)
     old = c.execute("SELECT samples FROM stage_timings WHERE day=? AND repo_root=? AND stage=?",
-                    (day, repo, stage)).fetchone()
+                    (day, repo, stage)).fetchone()  # spelling-ok: the native key of the row replaced below
     values = (json.loads(old["samples"]) if old else []) + new
     c.execute("INSERT OR REPLACE INTO stage_timings (day, repo_root, stage, n, median_s, p90_s, samples)"
               " VALUES (?, ?, ?, ?, ?, ?, ?)",
