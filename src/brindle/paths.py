@@ -59,25 +59,55 @@ def slashed(path: str) -> str:
     return path.replace("\\", "/") if windows() else path
 
 
-def match_key(path: str) -> str:
-    """``path``, or a pattern of paths, as path rules compare it. On Windows
-    one file has many spellings, and each must meet the same rule: either
-    slash, any case, a ``\\\\?\\`` or ``\\\\.\\`` prefix (``\\\\?\\UNC\\`` is a
-    UNC path's ``//``), a doubled slash, a dot or space at a name's end and
-    the file's default stream (``::$DATA``) change nothing, so the key has
-    forward slashes, folded case and none of those. A UNC path keeps its
-    leading ``//``. A stream (``x.py:s``) is its file's. Elsewhere it is the
-    text as given."""
+# Windows' prefixes that only say how to read the rest: Win32's \\?\ and \\.\, and the
+# NT object manager's \??\. Before UNC\ each stands for a UNC path's \\.
+_PREFIX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?:(unc)[\\/])?", re.IGNORECASE)
+
+
+def unprefixed(path: str) -> str:
+    """On Windows ``path`` without a ``\\\\?\\``, ``\\\\.\\`` or ``\\??\\``
+    prefix (``\\\\?\\UNC\\server`` is ``\\\\server``); elsewhere unchanged."""
     if not windows():
         return path
-    text = path.replace("\\", "/")
-    text = re.sub(r"^//[?.]/(?:(unc)/)?", lambda m: "//" if m.group(1) else "", text, flags=re.IGNORECASE)
-    drive = text[:2] if re.match(r"[A-Za-z]:", text) else ""
-    text = re.sub(r":[^/]*", "", text[len(drive):])
+    return _PREFIX.sub(lambda m: "\\\\" if m.group(1) else "", path)
+
+
+def match_key(path: str, pattern: bool = False) -> str:
+    """``path``, or a pattern of paths (``pattern``: a glob), as path rules
+    compare it. On Windows one file has many spellings, and each must meet
+    the same rule: either slash, any case, a prefix (``unprefixed``), a
+    doubled slash, a dot or space at a name's end and the file's default
+    stream (``::$DATA``) change nothing, so the key has forward slashes,
+    folded case and none of those. A UNC path keeps its leading ``//``. A
+    stream (``x.py:s``) is its file's. A glob's drive may itself be a
+    wildcard or a class (``?:\\x``, ``[cd]:\\x``), and its colons are its own:
+    a glob names no stream. Elsewhere it is the text as given."""
+    if not windows():
+        return path
+    text = unprefixed(path).replace("\\", "/")
+    found = re.match(r"(?:[A-Za-z?*]|\[[^\]/]*\]):" if pattern else r"[A-Za-z]:", text)
+    drive = found.group() if found else ""
+    text = text[len(drive):] if pattern else re.sub(r":[^/]*", "", text[len(drive):])
     lead = "//" if text.startswith("//") and not drive else ""
     text = lead + re.sub(r"/{2,}", "/", text[len(lead):])
     text = re.sub(r"(?<=[^./])[. ]+(?=/|$)", "", text)
     return (drive + text).casefold()
+
+
+def below(path: str, root: str) -> str | None:
+    """``path`` relative to the folder ``root`` (as os.path.relpath gives it)
+    when it lies inside it, else None (also when it is ``root``). Inside is
+    decided by match_key, and the relative path taken from both unprefixed:
+    to relpath ``\\\\?\\C:\\x`` and ``C:\\`` are on two drives."""
+    if not windows():    # (a root such as / holds every other path)
+        return os.path.relpath(path, root) if path.startswith(root.rstrip(os.sep) + os.sep) else None
+    key, root_key = match_key(path), match_key(root).rstrip("/")
+    if not key.startswith(root_key + "/"):
+        return None
+    try:
+        return ntpath.relpath(unprefixed(path), unprefixed(root))
+    except ValueError:    # one folder to the key, two to relpath (C:\x and \\localhost\c$\x...)
+        return key[len(root_key) + 1:]
 
 
 def drive_form(path: str) -> str | None:
@@ -88,7 +118,7 @@ def drive_form(path: str) -> str | None:
     for any other path, and anywhere but Windows."""
     if not windows():
         return None
-    path = re.sub(r"^[\\/]{2}\?[\\/]unc[\\/]", "//", path, flags=re.IGNORECASE)
+    path = unprefixed(path)
     found = (re.match(r"^[\\/]{2}(?![?.][\\/])[^\\/]+[\\/]+([A-Za-z])\$(?=[\\/]|$)", path)
              or re.match(r"^[\\/]+(?:cygdrive[\\/]+|mnt[\\/]+)?([A-Za-z])(?=[\\/]|$)", path))
     if not found:
@@ -98,13 +128,13 @@ def drive_form(path: str) -> str | None:
 
 def placeable(path: str) -> bool:
     """Whether brindle can tell which file ``path`` names. On Windows a
-    device path (``\\\\?\\GLOBALROOT\\...``, ``\\\\.\\PhysicalDrive0``) can't be
-    placed on a drive or share, so no rule about one can be checked; a
-    ``\\\\?\\`` or ``\\\\.\\`` prefix before a drive or ``UNC\\`` is only a
-    prefix. Elsewhere every path can."""
+    device path (``\\\\?\\GLOBALROOT\\...``, ``\\\\.\\PhysicalDrive0``,
+    ``\\??\\Volume{...}``) can't be placed on a drive or share, so no rule
+    about one can be checked; a prefix (``unprefixed``) before a drive or
+    ``UNC\\`` is only a prefix. Elsewhere every path can."""
     if not windows():
         return True
-    device = re.match(r"^[\\/]{2}[?.][\\/](.*)", path)
+    device = re.match(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](.*)", path)
     return device is None or bool(re.match(r"[A-Za-z]:(?:[\\/]|$)|unc[\\/]", device.group(1), re.IGNORECASE))
 
 

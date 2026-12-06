@@ -1260,15 +1260,8 @@ def _inside(path: str, root: str) -> str | None:
     """``path``'s location relative to ``root`` (both resolved), if inside."""
     if not root:
         return None
-    rr = os.path.realpath(root)
-    # On Windows by paths.match_key: C:\Repo and c:/repo are one folder.
-    key, root_key = pathkeys.match_key(path), pathkeys.match_key(rr)
-    if key.startswith(root_key + ("/" if pathkeys.windows() else os.sep)):
-        try:
-            return os.path.relpath(path, rr)
-        except ValueError:      # \\?\C:\x and C:\ are one drive to the key, two to relpath
-            return key[len(root_key) + 1:]
-    return None
+    # On Windows by paths.match_key: C:\Repo, c:/repo and \\?\C:\Repo are one folder.
+    return pathkeys.below(path, os.path.realpath(root))
 
 
 def _roots(req: Request) -> list[str]:
@@ -2765,12 +2758,13 @@ def rule_matches(rule: Rule, req: Request, checks: list[str] | None = None) -> b
         # Each spelling of one file meets the rule alike (paths.match_key); a deny or ask
         # spelled with ~ holds under every home the worker may mean by it (_homes).
         homes = _homes() if rule.decision == "allow" else _homes(every=True)
-        values = {pathkeys.match_key(_expand_home(rule.match, h)) for h in homes}
+        glob = rule.match_type == "glob"    # its drive may be a wildcard (?:\x, [cd]:\x)
+        values = {pathkeys.match_key(_expand_home(rule.match, h), pattern=glob) for h in homes}
         forms = [pathkeys.match_key(c) for c in path_candidates(req, resolved_only=rule.decision == "allow")]
         if pathkeys.windows():
             # A rule spelled /c/x (Git Bash) is C:\x. One spelled /x, with no drive, names
             # \x on whichever drive is current: a deny or ask holds on every drive.
-            values |= {pathkeys.match_key(d) for v in values if (d := pathkeys.drive_form(v))}
+            values |= {pathkeys.match_key(d, pattern=glob) for v in values if (d := pathkeys.drive_form(v))}
             if rule.decision != "allow" and any(re.match(r"/(?!/)", v) for v in values):
                 forms += [c[2:] for c in forms if re.match(r"[a-z]:/", c)]
     else:
@@ -2918,8 +2912,9 @@ _HOME_REFERENCE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 # own secrets (_brindle_secret_paths).
 _CREDENTIAL_DIRS = (".ssh", ".gnupg", ".aws", ".config")
 _CREDENTIAL_FILES = (".netrc", ".npmrc", ".git-credentials", ".docker/config.json")
-# Another account's home, whose stores are as secret as this one's.
-_OTHER_HOME = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/var/root|/root)(?=/|$)")
+# Another account's home, whose stores are as secret as this one's (in any case: Windows
+# paths are compared by paths.match_key, which folds it).
+_OTHER_HOME = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/var/root|/root)(?=/|$)", re.IGNORECASE)
 # A word that is a path under a home once its quotes are gone: ~user and path components.
 _TILDE_PATH = re.compile(r"~[A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.\-*?\[\]+@%,]+)*/?")
 # Existence tests reveal no contents; listings and metadata expose the stores
@@ -3220,27 +3215,29 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else _expand_home(written, home)
     if name.startswith("~"):    # ~user, for a user this host doesn't know: still a home
         return _credential_store(_slashed(name).partition("/")[2])
+    # On Windows compared by paths.match_key: any case or slash, and \\?\C:\x or \??\C:\x is C:\x.
+    key = pathkeys.match_key
+    name = pathkeys.unprefixed(name)
     full = os.path.normpath(os.path.join(part.cwd or "", name))
-    home = _slashed(home)
-    # On Windows a POSIX absolute path (/proc/self/environ, /root/.aws) is Git Bash's own
-    # (MSYS2 has /proc and its own root), not the current drive's: both are checked.
-    spellings = {_slashed(full), *([_slashed(name)] if pathkeys.windows() and name.startswith("/") else [])}
+    home = key(home)
+    spellings = {key(full)}
     # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).
-    spellings |= {_slashed(drive) for p in (name, full) if (drive := pathkeys.drive_form(p))}
-    # A redirection's name arrives joined to the drive (< /proc/self/environ is C:\proc\self\environ): its
-    # Git Bash reading is the path without the drive.
+    spellings |= {key(drive) for p in (name, full) if (drive := pathkeys.drive_form(p))}
+    # On Windows a POSIX absolute path (/proc/self/environ, /root/.aws) is Git Bash's own (MSYS2
+    # has /proc and its own root), not the current drive's, though it arrives joined to the drive
+    # (C:\proc\self\environ): the path without the drive is checked too.
     if pathkeys.windows():
-        spellings |= {p[2:] for p in spellings if re.match(r"[A-Za-z]:/", p)}
+        spellings |= {p[2:] for p in spellings if re.match(r"[a-z]:/", p)}
     for path in spellings:
         if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
             return True
-        if any(path == p or path.startswith(p + "/") for p in map(_slashed, _brindle_secret_paths())):
+        if any(path == p or path.startswith(p + "/") for p in map(key, _brindle_secret_paths())):
             return True
         if path.startswith(home + "/") and _credential_store(path[len(home) + 1:]):
             return True
         if (other := _OTHER_HOME.match(path)) and _credential_store(path[other.end() + 1:]):
             return True
-    return (_slashed(full).rpartition("/")[2] == ".env"
+    return (key(full).rpartition("/")[2] == ".env"
             and (part.cwd is None or not req.worktree or _inside(full, req.worktree) is None))
 
 
@@ -3777,12 +3774,22 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     if req.kind == "bash" and (windows_form := _backslash_paths_slashed(req.command)) != req.command:
         # On Windows an unquoted C:\Users\me\.ssh is two commands: bash drops each
         # backslash (C:Usersme.ssh), while a Windows tool, PowerShell or cmd reads the
-        # path. Both readings are decided and the stricter one stands.
+        # path. Both readings are decided and the stricter one stands; a deny of either is final.
         other = _decide_as_written(replace(req, command=windows_form), spend=False, **context)
-        if other.decision == "deny":
-            return other
-        found = _decide_as_written(req, spend=spend, **context)
-        return other if found.decision == "allow" and other.decision != "allow" else found
+        found = _decide_as_written(req, spend=False, **context)
+        for answer in (other, found):
+            if answer.decision == "deny":
+                return answer
+        if found.decision == "allow" and found.saved:
+            final = found    # the person approved this very command: that covers both its readings
+        elif found.decision == "allow" and other.decision != "allow":
+            final = other
+        else:
+            final = found
+        # A saved use is spent once, and only on what runs.
+        if spend and final.decision == "allow" and final.saved and not spend_saved_use(final.saved):
+            return Decision("ask", f"your saved action {final.saved} has no uses left; asking the user")
+        return final
     return _decide_as_written(req, spend=spend, **context)
 
 
@@ -3813,10 +3820,22 @@ def _backslash_paths_slashed(command: str | None) -> str | None:
 def _decide_as_written(req: Request, *, checks: list[str] | None, rules: list[Rule] | None,
                        unmatched: str | None, session: str | None, saved: list[SavedAction] | None,
                        spend: bool, groups: dict[str, dict] | None) -> Decision:
-    """decide for ``req``'s command as it is written."""
-    if req.kind in PATH_KINDS and req.path and not pathkeys.placeable(req.path):
+    """decide for ``req``'s command as it is written. A device path no rule
+    can be checked against (paths.placeable) is never allowed: what would
+    allow it asks, while a deny (the member's or the org's) still stands."""
+    unplaceable = req.kind in PATH_KINDS and bool(req.path) and not pathkeys.placeable(req.path)
+    answer = _decide_written(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
+                             spend=spend and not unplaceable, groups=groups)
+    if unplaceable and answer.decision == "allow":
         return Decision("ask", "brindle can't tell which file this device path names, so no rule about it "
                                "can be checked; use a drive path (C:\\...)")
+    return answer
+
+
+def _decide_written(req: Request, *, checks: list[str] | None, rules: list[Rule] | None,
+                    unmatched: str | None, session: str | None, saved: list[SavedAction] | None,
+                    spend: bool, groups: dict[str, dict] | None) -> Decision:
+    """_decide_as_written, before its device-path ask."""
     if prints_credentials(req):
         if not prints_credentials(req, plain=True):
             return Decision("deny", "can't tell which file this reads, and it could be a credential store; "

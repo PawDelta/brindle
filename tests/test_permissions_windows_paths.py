@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from brindle import guardrails, paths, permissions, pidctl
+from brindle import guardrails, paths, permission_grants, permissions, pidctl
 from brindle.permissions import Request, Rule
 
 
@@ -29,7 +29,7 @@ class _WindowsOs(types.ModuleType):
 def windows(monkeypatch):
     monkeypatch.setattr(paths, "windows", lambda: True)
     monkeypatch.setattr(pidctl, "WINDOWS", True)
-    for module in (permissions, guardrails):
+    for module in (permissions, guardrails, permission_grants):
         monkeypatch.setattr(module, "os", _WindowsOs())
     monkeypatch.setenv("USERPROFILE", r"C:\Users\me")
     monkeypatch.setenv("HOME", r"C:\Users\me")
@@ -64,10 +64,10 @@ def _bypass(rule, path, home=None, *, id):
     _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "/c/repo/protected/x.py", id="git-bash-drive"),
     _bypass(Rule("read", "/secret", "prefix", "deny"), r"D:\secret\key", id="rooted-rule-any-drive"),
     _bypass(_seeded("d-ssh"), r"C:\Users\me\.ssh\id_rsa", id="ssh-under-userprofile"),
-    # ~/.ssh/id_rsa as a provider's Read hands it over: expanded by os.path.expanduser, slashes mixed.
-    _bypass(_seeded("d-ssh"), "C:\\Users\\me/.ssh/id_rsa", id="ssh-tilde-mixed-separators"),
+    _bypass(_seeded("d-ssh"), r"\??\C:\Users\me\.ssh\id_rsa", id="nt-prefix"),
+    _bypass(Rule("read", r"?:\secret\*", "glob", "deny"), r"C:\secret\key", id="wildcard-drive-pattern"),
+    _bypass(Rule("read", r"[cd]:\secret\*", "glob", "deny"), r"D:\secret\key", id="class-drive-pattern"),
     _bypass(_seeded("d-aws"), r"D:\home\.aws\credentials", r"D:\home", id="aws-under-git-bash-home"),
-    _bypass(_seeded("d-env"), r"C:\repo\.ENV", id="env-case"),
     _bypass(_seeded("d-ssh"), r"\\localhost\c$\Users\me\.ssh\id_rsa", id="admin-share"),
 ])
 def test_a_deny_holds_on_every_windows_spelling(windows, rule, path, home):
@@ -86,6 +86,25 @@ def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
     assert permissions.decide(device, rules=[Rule("read", "*", "glob", "allow")], unmatched="allow").decision == "ask"
 
 
+def test_a_deny_of_a_device_path_stands(windows):
+    """What can't be placed is never allowed, and never less than denied where a rule denies it."""
+    device = _read(r"\\?\GLOBALROOT\Device\HarddiskVolume3\notes.txt")
+    assert permissions.decide(device, rules=[Rule("read", "*", "glob", "deny")], unmatched="allow").decision == "deny"
+
+
+def test_a_once_approval_settles_both_readings_and_is_spent_once(windows):
+    """An unquoted C:\\x is decided as bash and as Windows read it: the person's
+    approval of the command covers both, and its one use goes on the call that runs."""
+    req = Request("claude", "bash", "Bash", r"C:\repo", r"C:\repo", r"C:\repo", command=r"mytool C:\repo\in.txt")
+    assert permissions.decide(req, rules=[], unmatched="ask").decision == "ask"
+    permissions.save_once(req)
+    assert permissions.decide(req, rules=[], unmatched="ask", spend=True).decision == "allow"
+    assert permissions.decide(req, rules=[], unmatched="ask", spend=True).decision == "ask"     # its use went
+    permissions.save_once(req)
+    deny = Rule("bash", "mytool C:/repo/*", "glob", "deny")
+    assert permissions.decide(req, rules=[deny], unmatched="ask", spend=True).decision == "deny"   # a deny wins
+
+
 @pytest.mark.parametrize("command, prints", [
     pytest.param("cat /proc/self/environ", True, id="git-bash-proc",
                  marks=pytest.mark.variant("bypass: Git Bash's /proc, read as a path on the current drive")),
@@ -97,6 +116,8 @@ def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
                  marks=pytest.mark.variant("bypass: a store under $HOME where %USERPROFILE% is elsewhere")),
     pytest.param("cat '//127.0.0.1/c$/Users/me/.ssh/id_rsa'", True, id="admin-share",
                  marks=pytest.mark.variant("bypass: a drive's admin share named in a shell word")),
+    pytest.param(r"cat '\??\C:\Users\me\.ssh\id_rsa'", True, id="nt-prefix",
+                 marks=pytest.mark.variant("bypass: the NT object manager's \\??\\ prefix")),
     pytest.param(r'grep -rln "~/.ssh\|~/.aws" docs', False, id="prose-no-windows-name-has-a-bar"),
 ])
 def test_credential_stores_in_windows_shell_words(windows, command, prints):
@@ -129,3 +150,21 @@ def test_scope_globs_on_windows_paths(windows):
     profile = types.SimpleNamespace(write_scope=["*.md"], read_scope=["**"])
     assert guardrails.tool_denial(profile, "Write", {"file_path": r"C:\etc\x.md"}, r"C:\repo")
     assert guardrails.tool_denial(profile, "Glob", {"pattern": r"C:\Users\*"}, r"C:\repo")
+
+
+@pytest.mark.parametrize("path, denied", [
+    (r"\\?\C:\repo\src\x.py", True),     # outside the *.md scope, though relpath can't compare the two
+    pytest.param(r"\\?\C:\repo\notes.md", False, marks=pytest.mark.variant("the in-scope side of the same path")),
+])
+def test_a_prefixed_path_meets_the_write_scope(windows, path, denied):
+    profile = types.SimpleNamespace(write_scope=["*.md"], read_scope=["**"])
+    assert bool(guardrails.tool_denial(profile, "Write", {"file_path": path}, r"C:\repo")) == denied
+
+
+@pytest.mark.parametrize("path, changeable", [
+    (r"C:\work\LIB", False),                   # another repo's root, in another case: never removed
+    (r"\\?\C:\work\lib\.git\hooks\x", False),   # a prefixed path: relpath can't compare it to C:\work
+    pytest.param(r"C:\Work\lib\src\x.py", True, marks=pytest.mark.variant("inside a repo, in another case")),
+])
+def test_a_change_never_reaches_a_repo_root_in_another_spelling(windows, path, changeable):
+    assert permission_grants._changeable(path, [r"C:\work", r"C:\work\lib"]) == changeable

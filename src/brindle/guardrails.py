@@ -103,7 +103,7 @@ def in_scope(path: str, globs: list[str]) -> bool:
     path = paths.match_key(path.replace(os.sep, "/"))
     if path.startswith("./"):
         path = path[2:]
-    for g in (paths.match_key(g) for g in map(_norm, globs)):
+    for g in (paths.match_key(g, pattern=True) for g in map(_norm, globs)):
         # A relative glob is about the worktree: ``*`` crosses ``/``, so
         # ``*.md`` would otherwise match /etc/x.md. Only an absolute glob
         # matches a path outside it (see ``relative``), C:/x on Windows too.
@@ -135,7 +135,7 @@ def dir_covered(path: str, globs: list[str]) -> bool:
     if path == ".":
         path = ""
     d = path.rstrip("/") + "/" if path else ""
-    for g in (paths.match_key(g) for g in map(_norm, globs)):
+    for g in (paths.match_key(g, pattern=True) for g in map(_norm, globs)):
         # As in in_scope: relative globs for the worktree, absolute ones outside it.
         if not g or _absolute(g) != absolute:
             continue
@@ -154,12 +154,10 @@ def relative(path: str, root: str) -> str:
     else the absolute path (which only an absolute glob matches)."""
     full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
     base = os.path.realpath(root)
-    key, base_key = paths.match_key(full), paths.match_key(base)    # one folder, any case, on Windows
-    if key == base_key:
+    if paths.match_key(full) == paths.match_key(base):    # one folder, any case or prefix, on Windows
         return ""
-    if key.startswith(base_key + ("/" if paths.windows() else os.sep)):
-        return os.path.relpath(full, base).replace(os.sep, "/")
-    return full
+    inside = paths.below(full, base)
+    return full if inside is None else inside.replace(os.sep, "/")
 
 
 def _absolute(path: str) -> bool:
