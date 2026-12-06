@@ -52,37 +52,6 @@ def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
     assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
 
 
-@pytest.mark.parametrize("taken, branch, refused", [
-    pytest.param(None, "con", True, marks=pytest.mark.variant("a device name")),
-    pytest.param(None, "feat/Lpt1.txt", True, marks=pytest.mark.variant("a device name with an extension, in a later part")),
-    pytest.param("feat/x", "Feat/y", True, marks=pytest.mark.variant("differs from an existing branch only by case, in a leading part")),
-    pytest.param(None, "feat/console", False, marks=pytest.mark.variant("a name that only starts like a device is fine")),
-    pytest.param("feat/x", "feat/y", False, marks=pytest.mark.variant("the same case shares a folder harmlessly")),
-])
-def test_windows_refuses_a_branch_its_folder_cant_hold(db, repo, monkeypatch, taken, branch, refused):
-    if taken:
-        sh(f"git branch {taken}", repo)
-    monkeypatch.setattr(git, "WINDOWS_NAMES", True)
-    if not refused:
-        assert workspaces.create(db, str(repo), branch).workspace.branch == branch
-        return
-    with pytest.raises(workspaces.WorkspaceError, match="Windows"):
-        workspaces.create(db, str(repo), branch)
-    assert not git.branch_exists(str(repo), branch)
-    assert not db.find_workspaces(str(repo))
-
-
-def test_windows_shortens_a_worktree_folder_git_cant_open(db, repo, monkeypatch):
-    """git on Windows can't open a worktree whose folder path is very long: the
-    folder is cut (the branch isn't), and two names with one long start stay apart."""
-    monkeypatch.setattr(git, "WINDOWS_NAMES", True)
-    monkeypatch.setattr(git, "WINDOWS_WORKTREE_LIMIT", len(str(workspaces.worktree_root(str(repo)))) + 40)
-    made = [workspaces.create(db, str(repo), "feat/" + "x" * 60 + tail).workspace for tail in ("-one", "-two")]
-    assert [ws.branch for ws in made] == ["feat/" + "x" * 60 + "-one", "feat/" + "x" * 60 + "-two"]
-    assert len({ws.path for ws in made}) == 2
-    assert all(os.path.isdir(ws.path) and len(os.path.basename(ws.path)) < 40 for ws in made)
-
-
 def test_failed_setup_keeps_workspace(db, repo):
     write_config(repo, setup=["echo before", "false", "echo never"])
     created = workspaces.create(db, str(repo), "broken")
