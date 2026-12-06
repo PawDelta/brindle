@@ -2108,8 +2108,9 @@
     "tests/test_permissions_shell_regression.py"
    ],
    "shares_files_with": [],
-   "remaining": 39,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47601858576: none of this part's bucket failures left"
   },
   {
    "order": 6,
@@ -2305,7 +2306,7 @@
     9
    ],
    "remaining": 3,
-   "status": "open"
+   "status": "done"
   },
   {
    "order": 14,

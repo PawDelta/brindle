@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
 from brindle import permissions, spawn
+from brindle import paths as pathkeys
 from brindle.permissions import (
     LEVELS,
     PUSH_ARROW,
@@ -293,14 +294,15 @@ def scratchpads(req: Request) -> list[str]:
 
 
 def _runs_in(cwd: str, roots: list[str]) -> bool:
-    real = os.path.realpath(cwd)
+    real = permissions._realpath(cwd)
     return any(real == os.path.realpath(r) or permissions._inside(real, r) for r in roots)
 
 
 def _holds_root(path: str, roots: list[str]) -> bool:
-    """``path`` is one of ``roots`` or a folder holding one, as written or resolved."""
-    return any(f(r) == f(path) or f(r).startswith(f(path).rstrip(os.sep) + os.sep)
-               for f in (os.path.normpath, os.path.realpath) for r in roots)
+    """``path`` is one of ``roots`` or a folder holding one, as written or
+    resolved; on Windows in any of a folder's spellings (paths.match_key)."""
+    return any(pathkeys.match_key(f(r)) == pathkeys.match_key(f(path)) or pathkeys.below(f(r), f(path)) is not None
+               for f in (os.path.normpath, permissions._realpath) for r in roots)
 
 
 def _changeable(path: str, roots: list[str]) -> bool:
@@ -310,12 +312,14 @@ def _changeable(path: str, roots: list[str]) -> bool:
     if _holds_root(path, roots):
         return False
     protected = {d.casefold() for d in permissions.AGY_PROTECTED_DIRS}
-    for f in (os.path.normpath, os.path.realpath):
-        p, rs = f(path), [f(r) for r in roots]
-        inside = [r for r in rs if p.startswith(r + os.sep)]
+    for f in (os.path.normpath, permissions._realpath):
+        p = f(path)
+        inside = [rel for r in roots if (rel := pathkeys.below(p, f(r))) is not None]
         if not inside:
             return False
-        if protected & {part.casefold() for part in os.path.relpath(p, max(inside, key=len)).split(os.sep)}:
+        # The root it is in is the innermost: the one it lies fewest folders below.
+        parts = min((re.split(r"[\\/]" if pathkeys.windows() else "/", rel) for rel in inside), key=len)
+        if protected & {part.casefold() for part in parts}:
             return False
     return True
 

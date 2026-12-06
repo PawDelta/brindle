@@ -91,6 +91,7 @@ import itertools
 import json
 import math
 import os
+import posixpath
 import re
 import secrets
 import shlex
@@ -104,6 +105,7 @@ from pathlib import Path
 from typing import Iterator
 
 from brindle import pidctl, spawn
+from brindle import paths as pathkeys
 from brindle.config import CONFIG_DIR, config_root, brindle_home
 
 KINDS = ("read", "write", "edit", "bash", "fetch", "mcp", "other")
@@ -907,7 +909,7 @@ def agy_output(decision: Decision | None, req: Request | None = None,
     if decision is not None and decision.decision == "deny":
         return {"decision": "deny", "reason": f"brindle: {decision.reason}"}
     if (req is not None and req.kind in ("read", "write", "edit") and req.path
-            and any(_inside(os.path.realpath(req.path), w) for w in workspaces or [])):
+            and any(_inside(_realpath(req.path), w) for w in workspaces or [])):
         return {"decision": "allow", "reason": "brindle: a file in the workspace (agy's default)"}
     why = decision.reason if decision is not None else "no decision"
     return {"decision": "ask", "reason": f"brindle: {why}"}
@@ -1066,7 +1068,7 @@ def agy_strict_output(decision: Decision | None, req: Request | None = None,
     # file in the workspace runs on agy's default then.
     explicit = decision is not None and decision.rule is not None and decision.rule.decision == "ask"
     if req is not None and not explicit:
-        path = os.path.realpath(req.path) if req.kind in PATH_KINDS and req.path else None
+        path = _realpath(req.path) if req.kind in PATH_KINDS and req.path else None
         # Protected wherever the workspaces list says the workspace is: the
         # anchors are brindle's own worktree and repo root.
         literal = os.path.normpath(req.path) if path else None
@@ -1258,10 +1260,8 @@ def _inside(path: str, root: str) -> str | None:
     """``path``'s location relative to ``root`` (both resolved), if inside."""
     if not root:
         return None
-    rr = os.path.realpath(root)
-    if path.startswith(rr + os.sep):
-        return os.path.relpath(path, rr)
-    return None
+    # On Windows by paths.match_key: C:\Repo, c:/repo and \\?\C:\Repo are one folder.
+    return pathkeys.below(path, os.path.realpath(root))
 
 
 def _roots(req: Request) -> list[str]:
@@ -1311,6 +1311,16 @@ def session_roots(req: Request) -> list[str]:
     return list(dict.fromkeys(os.path.normpath(r) for r in roots if r))
 
 
+def _realpath(path: str) -> str:
+    """os.path.realpath, or the absolute path where it can't resolve one:
+    Windows refuses some (a device path's \\\\?\\GLOBALROOT\\Device: "the handle
+    is invalid"), and a rule check never raises (a hook that fails says nothing)."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return os.path.abspath(path)
+
+
 def path_candidates(req: Request, resolved_only: bool = False) -> list[str]:
     """The forms of ``req.path`` a rule may match. ``resolved_only`` (for
     allows) leaves out the name as given: a symlink under an allowed folder
@@ -1318,10 +1328,16 @@ def path_candidates(req: Request, resolved_only: bool = False) -> list[str]:
     match either."""
     if not req.path:
         return []
-    real = os.path.realpath(req.path)
-    given = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(req.path))),
-                         os.path.basename(req.path))
+    # On Windows /c/x (Git Bash), /cygdrive/c/x and /mnt/c/x may be C:\x or \c\x on the
+    # current drive, whichever the tool reads: a deny meets both, and no allow either.
+    drive = pathkeys.drive_form(req.path)
+    if drive is not None and resolved_only:
+        return []
+    real = _realpath(req.path)
+    given = os.path.join(_realpath(os.path.dirname(os.path.abspath(req.path))), os.path.basename(req.path))
     paths = [real] if resolved_only else [real, os.path.abspath(req.path), given]
+    if drive is not None:
+        paths += [_realpath(drive), os.path.abspath(drive)]
     out, roots = list(paths), session_roots(req)
     for p in paths:
         for root in roots:
@@ -1349,7 +1365,7 @@ def is_tracked(path: str | None, roots: list[str]) -> bool:
     not under .git, and git tracks exactly that path there."""
     if not path:
         return False
-    real = os.path.realpath(path)
+    real = _realpath(path)
     if not os.path.isfile(real):
         return False
     for root in roots:
@@ -1903,7 +1919,8 @@ def _push_targets(folder: str, pushes: list[Push], config: dict[str, list[str]])
             # and Unicode percent-decoding can replace Git's actual bytes.
             path = url[7:] if url.startswith("file:///") and not any(c in url for c in "%?#") else ""
         else:
-            path = url if ":" not in url else ""
+            # Git for Windows reads C:/x and C:\x as a local folder, not host:path.
+            path = url if ":" not in url or pathkeys.windows() and re.match(r"[A-Za-z]:[\\/]", url) else ""
         if not path or path.startswith("~"):
             break
         target = os.path.join(folder, path)
@@ -2014,15 +2031,16 @@ def pushes_in_repos(req: Request, loose: bool = False) -> list[tuple[Push, str]]
         return cache[key]
 
     def repo_of(folders: list[str]) -> str:
-        folder = os.path.join(req.cwd or req.worktree or "", *map(os.path.expanduser, folders))
+        folder = os.path.join(req.cwd or req.worktree or "", *map(_shell_expanduser, folders))
         try:
-            return git.main_repo_root(folder) if folder else req.repo_root
+            # normpath: git -C C:/x and C:\x are one repo, whose root is spelled one way (paths.native).
+            return git.main_repo_root(os.path.normpath(folder)) if folder else req.repo_root
         except Exception:  # noqa: BLE001 - not a repo, or a folder only the run knows
             return req.repo_root
 
     out = []
     for folders, push in _pushes_with_folders(req.command or "", loose):
-        folder = os.path.join(req.cwd or req.worktree or "", *map(os.path.expanduser, folders))
+        folder = os.path.join(req.cwd or req.worktree or "", *map(_shell_expanduser, folders))
         repo = repo_of(folders)
         out.extend((resolved, repo) for resolved in _resolve_push(req, push, folder))
     if cache is not None:
@@ -2159,7 +2177,8 @@ def _grep_selected(name: str, filters: tuple[tuple[str, str], ...], *,
         return not any(kind == "--exclude-dir" and "/" not in p and fnmatch.fnmatchcase(name, p)
                        for kind, p in filters)
     files = [(kind, p) for kind, p in filters if kind != "--exclude-dir"]
-    for candidate in (name, path, os.path.normpath(path)):
+    # Git Bash's grep spells the paths it walks with forward slashes, as the patterns are.
+    for candidate in dict.fromkeys(pathkeys.slashed(c) for c in (name, path, os.path.normpath(path))):
         selected = not files or files[0][0] != "--include"
         for kind, pattern in files:
             if fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(candidate, pattern):
@@ -2444,15 +2463,17 @@ def _bounded_glob(pattern: str, root: str | None) -> list[str] | None:
     glob.glob names them, ``[^`` read as ``[!``), or None once that would
     look at more than _GLOB_BUDGET directory entries."""
     budget = _GLOB_BUDGET
-    found = ["/" if os.path.isabs(pattern) else ""]
-    pieces = [p for p in pattern.replace("[^", "[!").split("/") if p]
+    # A drive (C:) or UNC share starts the walk on Windows; joining the pieces to "/" would lose it.
+    drive, rest = os.path.splitdrive(pattern)
+    found = [drive + ("/" if rest[:1] in ("/", os.sep) else "")]
+    pieces = [p for p in re.split(r"[\\/]" if pathkeys.windows() else "/", rest.replace("[^", "[!")) if p]
     for n, piece in enumerate(pieces):
         last, matched = n == len(pieces) - 1, []
         for path in found:
             if not glob.has_magic(piece):
                 budget -= 1
                 if os.path.lexists(os.path.join(root or "", path, piece)):
-                    matched.append(os.path.join(path, piece))
+                    matched.append(posixpath.join(path, piece))
                 continue
             try:
                 entries = os.scandir(os.path.join(root or "", path) or ".")
@@ -2464,7 +2485,8 @@ def _bounded_glob(pattern: str, root: str | None) -> list[str] | None:
                     if budget < 0:
                         return None
                     if fnmatch.fnmatchcase(entry.name, piece) and (last or entry.is_dir()):
-                        matched.append(os.path.join(path, entry.name))
+                        # As bash names a match: with /, so a rule about tests/x.py meets it on Windows too.
+                        matched.append(posixpath.join(path, entry.name))
         if budget < 0:
             return None
         found = matched
@@ -2594,8 +2616,8 @@ def destructive_rm(command: str) -> bool:
             return True
         recursive = any(f.startswith("--r") and "--recursive".startswith(f)
                         or not f.startswith("--") and any(c in f for c in "rR") for f in flags)
-        home = _slashed(os.path.expanduser("~"))
-        if recursive and any(DESTRUCTIVE_TARGETS.fullmatch(t) or _slashed(t).rstrip("/") == home
+        homes = {_slashed(h).rstrip("/") for h in (*_homes(every=True), _shell_home())}
+        if recursive and any(DESTRUCTIVE_TARGETS.fullmatch(t) or _slashed(t).rstrip("/") in homes
                              or pidctl.WINDOWS and _DRIVE_ROOT.fullmatch(t) for t in targets):
             return True
     return False
@@ -2682,7 +2704,7 @@ def _in_worktree(req: Request) -> bool:
     """A path (resolved) inside a checkout of the session (session_roots), not under .git."""
     if not req.path:
         return False
-    real = os.path.realpath(req.path)
+    real = _realpath(req.path)
     for root in session_roots(req):
         rel = _inside(real, root)
         if rel and ".git" not in Path(rel).parts:
@@ -2741,17 +2763,65 @@ def rule_matches(rule: Rule, req: Request, checks: list[str] | None = None) -> b
         return _builtin_matches(rule, req, checks or [])
     if req.kind == "bash" and rule.decision == "allow" and simple_argv(req.command) is None:
         return False  # never auto-allow a compound or quoted command
-    value = os.path.expanduser(rule.match) if req.kind in PATH_KINDS else rule.match
-    forms = (path_candidates(req, resolved_only=rule.decision == "allow")
-             if req.kind in PATH_KINDS else candidates(req))
+    if req.kind in PATH_KINDS:
+        # Each spelling of one file meets the rule alike (paths.match_key); a deny or ask
+        # spelled with ~ holds under every home the worker may mean by it (_homes).
+        homes = _homes() if rule.decision == "allow" else _homes(every=True)
+        glob = rule.match_type == "glob"    # its drive may be a wildcard (?:\x, [cd]:\x)
+        values = {pathkeys.match_key(_expand_home(rule.match, h), pattern=glob) for h in homes}
+        forms = [pathkeys.match_key(c) for c in path_candidates(req, resolved_only=rule.decision == "allow")]
+        if pathkeys.windows():
+            # A rule spelled /c/x (Git Bash) is C:\x. One spelled /x, with no drive, names
+            # \x on whichever drive is current: a deny or ask holds on every drive.
+            values |= {pathkeys.match_key(d, pattern=glob) for v in values if (d := pathkeys.drive_form(v))}
+            if rule.decision != "allow" and any(re.match(r"/(?!/)", v) for v in values):
+                forms += [c[2:] for c in forms if re.match(r"[a-z]:/", c)]
+    else:
+        values, forms = {rule.match}, candidates(req)
     for c in forms:
-        if rule.match_type == "exact" and c == value:
-            return True
-        if rule.match_type == "prefix" and c.startswith(value):
-            return True
-        if rule.match_type == "glob" and fnmatch.fnmatchcase(c, value):
-            return True
+        for value in values:
+            if rule.match_type == "exact" and c == value:
+                return True
+            if rule.match_type == "prefix" and c.startswith(value):
+                return True
+            if rule.match_type == "glob" and fnmatch.fnmatchcase(c, value):
+                return True
     return False
+
+
+def _homes(every: bool = False) -> list[str]:
+    """The home ``~`` stands for: Python's (``os.path.expanduser``). With
+    ``every``, on Windows also ``$HOME`` where it is set elsewhere: Python
+    reads %USERPROFILE% there, but Git Bash, and a CLI started from it, take
+    ``$HOME``; a deny must hold under either."""
+    home = os.path.expanduser("~")
+    other = os.environ.get("HOME") if every and pathkeys.windows() else None
+    if other and pathkeys.match_key(other) != pathkeys.match_key(home):
+        return [home, other]
+    return [home]
+
+
+def _shell_home() -> str:
+    """What a worker's shell reads ``~`` and ``$HOME`` as. On Windows that is
+    Git Bash's ``$HOME`` (Python's home where it isn't set), with forward
+    slashes: a backslash in a shell word is an escape, and the value is put
+    into words the checks read as the shell does."""
+    if not pathkeys.windows():
+        return os.path.expanduser("~")
+    return (os.environ.get("HOME") or os.path.expanduser("~")).replace("\\", "/")
+
+
+def _shell_expanduser(word: str) -> str:
+    """A shell word's leading ``~`` as the shell reads it (_shell_home)."""
+    return _expand_home(word, _shell_home())
+
+
+def _expand_home(path: str, home: str) -> str:
+    """``path`` with a leading ``~`` (alone or before a slash) as ``home``;
+    ``~user`` as ``os.path.expanduser`` reads it."""
+    if home != os.path.expanduser("~") and (path == "~" or path.startswith(("~/", "~\\"))):
+        return home.rstrip("\\/") + path[1:]
+    return os.path.expanduser(path)
 
 
 # -- the engine -------------------------------------------------------------------------------
@@ -2851,8 +2921,9 @@ _HOME_REFERENCE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 # own secrets (_brindle_secret_paths).
 _CREDENTIAL_DIRS = (".ssh", ".gnupg", ".aws", ".config")
 _CREDENTIAL_FILES = (".netrc", ".npmrc", ".git-credentials", ".docker/config.json")
-# Another account's home, whose stores are as secret as this one's.
-_OTHER_HOME = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/var/root|/root)(?=/|$)")
+# Another account's home, whose stores are as secret as this one's (in any case: Windows
+# paths are compared by paths.match_key, which folds it).
+_OTHER_HOME = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/var/root|/root)(?=/|$)", re.IGNORECASE)
 # A word that is a path under a home once its quotes are gone: ~user and path components.
 _TILDE_PATH = re.compile(r"~[A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.\-*?\[\]+@%,]+)*/?")
 # Existence tests reveal no contents; listings and metadata expose the stores
@@ -3090,13 +3161,14 @@ def job_read_deny_paths(
     seen: dict[str, None] = {}
     for p in raw_paths:
         full = os.path.normpath(os.path.expanduser(str(p)))
-        real = os.path.realpath(full)
+        real = _realpath(full)
         seen.setdefault(full, None)
         seen.setdefault(real, None)
     return tuple(seen), None
 
 
-_DRIVE_ROOT = re.compile(r"(?:[A-Za-z]:|/[A-Za-z])[\\/]*\*?")     # C:\ as Windows or Git Bash names it
+# C:\ as Windows or Git Bash names it, or a folder at its top (C:\Windows), as / and /usr are elsewhere.
+_DRIVE_ROOT = re.compile(r"(?:[A-Za-z]:|/[A-Za-z])[\\/]*\*?|(?:[A-Za-z]:|/[A-Za-z])[\\/]+[^\\/]+[\\/]?")
 
 
 def _slashed(path: str) -> str:
@@ -3136,27 +3208,49 @@ def _credential_file(req: Request, part: ShellPart, name: str) -> bool:
     if part.cwd is None and any(_credential_file(req, replace(part, cwd=place, places=[]), name)
                                 for place in part.places):
         return True    # cd ~; cat .aws/credentials: wherever it may run
-    home = os.path.expanduser("~")
+    if pathkeys.windows() and re.search(r"[|<>]", name.replace('"', "").replace("'", "")):
+        return False   # no Windows file has | < or > in its name: prose (grep "~/.ssh\|~/.aws")
+    return any(_credential_file_under(req, part, name, home) for home in _homes(every=True))
+
+
+def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) -> bool:
+    """_credential_file, with ``home`` as what ``~`` and ``$HOME`` stand for."""
     # The credential scan keeps a word as written: quotes in place, $HOME unexpanded.
     written = _HOME_REFERENCE.sub(lambda _: home, name.replace('"', "").replace("'", ""))
     # A quoted ~ is literal to the shell; it is read as the home anyway when the word is
     # a path ('~'/.ssh/id_rsa: fail closed), not when it is a pattern or prose
     # (grep "~/.ssh\|~/.aws" tests/).
     quoted_tilde = written.startswith("~") and written != name
-    name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else os.path.expanduser(written)
+    name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else _expand_home(written, home)
     if name.startswith("~"):    # ~user, for a user this host doesn't know: still a home
         return _credential_store(_slashed(name).partition("/")[2])
-    path, home = _slashed(os.path.normpath(os.path.join(part.cwd or "", name))), _slashed(home)
-    if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
-        return True
-    if any(path == p or path.startswith(p + "/") for p in map(_slashed, _brindle_secret_paths())):
-        return True
-    if path.startswith(home + "/") and _credential_store(path[len(home) + 1:]):
-        return True
-    if (other := _OTHER_HOME.match(path)) and _credential_store(path[other.end() + 1:]):
-        return True
-    return (os.path.basename(path) == ".env"
-            and (part.cwd is None or not req.worktree or _inside(path, req.worktree) is None))
+    # On Windows compared by paths.match_key: any case or slash, and \\?\C:\x or \??\C:\x is C:\x.
+    key = pathkeys.match_key
+    name = pathkeys.unprefixed(name)
+    full = os.path.normpath(os.path.join(part.cwd or "", name))
+    home = key(home)
+    spellings = {key(full)}
+    # \\localhost\c$\Users\me\.ssh is C:\Users\me\.ssh (paths.drive_form).
+    spellings |= {key(drive) for p in (name, full) if (drive := pathkeys.drive_form(p))}
+    # On Windows a POSIX absolute path (/proc/self/environ, /root/.aws) is Git Bash's own (MSYS2
+    # has /proc and its own root), not the current drive's, though it arrives joined to the drive
+    # (C:\proc\self\environ): the path without the drive is checked too.
+    if pathkeys.windows():
+        spellings |= {p[2:] for p in spellings if re.match(r"[a-z]:/", p)}
+        # Joined to a UNC folder (\\server\share\repo) it has no drive to strip: the word as written.
+        if re.match(r"[\\/](?![\\/])", name):
+            spellings.add(key(posixpath.normpath(name.replace("\\", "/"))))
+    for path in spellings:
+        if fnmatch.fnmatch(path, "/proc/*/environ") or part.cwd is None and name == "environ":
+            return True
+        if any(path == p or path.startswith(p + "/") for p in map(key, _brindle_secret_paths())):
+            return True
+        if path.startswith(home + "/") and _credential_store(path[len(home) + 1:]):
+            return True
+        if (other := _OTHER_HOME.match(path)) and _credential_store(path[other.end() + 1:]):
+            return True
+    return (key(full).rpartition("/")[2] == ".env"
+            and (part.cwd is None or not req.worktree or _inside(full, req.worktree) is None))
 
 
 def _argument_paths(word: str) -> list[str]:
@@ -3231,16 +3325,23 @@ def _names_store_in_text(command: str) -> bool:
     """Whether unresolvable text names a store: a home store in any spelling,
     or one of brindle's own by its path or, under the home, by ``~/``, ``$HOME/``
     or ``${HOME}/`` (as an interpreter's expanduser would read it)."""
-    home, command = _slashed(os.path.expanduser("~")), _slashed(command)
-    if _credential_path_text(home).search(command):
-        return True
-    for path in map(_slashed, _brindle_secret_paths()):
-        spellings = [re.escape(path)]
-        if path.startswith(home + "/"):
-            spellings.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(path[len(home) + 1:]))
-        if any(re.search(s + r"(?![A-Za-z0-9_.-])", command) for s in spellings):
+    command = _slashed(command)
+    for home in _every_home():
+        if _credential_path_text(home).search(command):
             return True
+        for path in map(_slashed, _brindle_secret_paths()):
+            spellings = [re.escape(path)]
+            if path.startswith(home + "/"):
+                spellings.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(path[len(home) + 1:]))
+            if any(re.search(s + r"(?![A-Za-z0-9_.-])", command) for s in spellings):
+                return True
     return False
+
+
+def _every_home() -> list[str]:
+    """Every home a credential check holds under, as _slashed spells them:
+    Python's, and on Windows also $HOME and the shell's (_homes, _shell_home)."""
+    return list(dict.fromkeys(_slashed(h) for h in (*_homes(every=True), _shell_home())))
 
 
 # Disguised credential reads: a path brindle can't resolve that could still be a
@@ -3280,15 +3381,15 @@ def _reaches_store(rel: str, dotglob: bool = False) -> bool:
 def _home_relative(text: str, cwd: str | None) -> str | None:
     """``text`` (unknowns as _UNKNOWN, quotes gone) relative to a home it may be
     under, or None: ~ and ~user, a home's path, an unknown prefix ($d/...)."""
-    home = os.path.expanduser("~")
     if text.startswith("~"):
         return text.partition("/")[2] if "/" in text else None
     if text.startswith(_UNKNOWN + "/"):
         # $d/.a$x may be a home's; $TMPDIR/$f names nothing more than any $f does.
         return None if text[2:].startswith(_UNKNOWN) else text[2:]
-    path, home = _slashed(os.path.normpath(os.path.join(cwd, text)) if cwd else text), _slashed(home)
-    if path.startswith(home + "/"):
-        return path[len(home) + 1:]
+    path = _slashed(os.path.normpath(os.path.join(cwd, text)) if cwd else text)
+    for home in _every_home():
+        if path.startswith(home + "/"):
+            return path[len(home) + 1:]
     if other := _OTHER_HOME.match(path):
         return path[other.end() + 1:]
     return None
@@ -3299,7 +3400,7 @@ def _word_shape(word: str) -> str:
     the home, any other expansion _UNKNOWN, a quoted or escaped pattern
     character _LITERAL; in single quotes ('$HOME/$f') everything is literal,
     and only an unquoted leading ~ is a home."""
-    home = os.path.expanduser("~")
+    home = _shell_home()
     out: list[str] = []
     i, quote = 0, None
     while i < len(word):
@@ -3358,7 +3459,7 @@ def _dotglob_after(part: ShellPart, dotglob: bool) -> bool:
 
 def _text_reaches_store(text: str) -> bool:
     """Whether inline code names a home path that may be a store."""
-    pattern = re.compile(_HOME_PATH_TEXT % re.escape(_slashed(os.path.expanduser("~"))))
+    pattern = re.compile(_HOME_PATH_TEXT % "|".join(map(re.escape, _every_home())))
     for found in pattern.finditer(_slashed(text)):
         rel = re.sub(r"[\"'\\]", "", _EXPANSION.sub(_UNKNOWN, found.group(1)))
         if _reaches_store(rel):
@@ -3679,9 +3780,107 @@ def decide(req: Request | None, *, checks: list[str] | None = None,
     settled only by a saved approval within the org's limits."""
     if req is None or req.kind not in KINDS:
         return Decision("ask", "brindle couldn't read the request")
+    context = dict(checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved, groups=groups)
     if req.tool == "PowerShell":
-        return _decide_powershell(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
-                                  spend=spend, groups=groups)
+        return _decide_powershell(req, spend=spend, **context)
+    if req.kind == "bash" and (windows_form := _backslash_paths_slashed(req.command)) != req.command:
+        # On Windows an unquoted C:\Users\me\.ssh is two commands: bash drops each
+        # backslash (C:Usersme.ssh), while a Windows tool, PowerShell or cmd reads the
+        # path. Both readings are decided, then combined by _both_readings.
+        other = _decide_as_written(replace(req, command=windows_form), spend=False, **context)
+        found = _decide_as_written(req, spend=False, **context)
+        final = _both_readings(found, other, _once_approval(req, saved, session))
+        # A saved use is spent once, and only on what runs.
+        if spend and final.decision == "allow" and final.saved and not spend_saved_use(final.saved):
+            return Decision("ask", f"your saved action {final.saved} has no uses left; asking the user")
+        return final
+    return _decide_as_written(req, spend=spend, **context)
+
+
+def _both_readings(found: Decision, other: Decision, once: SavedAction | None) -> Decision:
+    """The one answer for a command brindle reads two ways: ``found`` as
+    written (bash's reading), ``other`` as a Windows program reads it
+    (_backslash_paths_slashed). ``once``: the person's request-bound one-time
+    approval of the command as written, if one is unspent (_once_approval).
+
+        either reading denies               -> that deny (the Windows reading's first)
+        else either reading asks, and
+            ``once`` approves the command   -> allow, on ``once`` (decide spends its use)
+            no ``once``                     -> that ask (the Windows reading's first)
+        else (both allow)                   -> ``found``'s allow (on the saved action it used, if any)
+
+    Only ``once`` crosses from one reading to the other: a lasting saved
+    allow, a preset's or a rule's allow, and an org Ask settled within one
+    reading answer for that reading alone."""
+    for answer in (other, found):
+        if answer.decision == "deny":
+            return answer
+    asking = next((answer for answer in (other, found) if answer.decision == "ask"), None)
+    if asking is None:
+        return found
+    if once is not None:
+        return Decision("allow", "the person approved this exact request once", asking.rule, saved=once.id)
+    return asking
+
+
+def _once_approval(req: Request, saved: list[SavedAction] | None, session: str | None) -> SavedAction | None:
+    """The unspent request-bound one-time approval (save_once, Inbox's "once")
+    of exactly ``req``, from ``saved`` (the store's when None)."""
+    from brindle import permission_grants
+
+    now = time.time()
+    for action in load_store().saved if saved is None else saved:
+        if (action.decision == "allow" and "request" in action.binding and action.uses_left is not None
+                and action.uses_left > 0 and not action.expired(now)
+                and (action.life != "session" or session and action.session == session)
+                and permission_grants.covers(action, req, None)):
+            return action
+    return None
+
+
+def _backslash_paths_slashed(command: str | None) -> str | None:
+    """On Windows, ``command`` with each unquoted backslash bash would drop
+    before a character a path name may hold (``C:\\Users``, ``.\\x``) made a
+    forward slash, as a Windows program reads it; elsewhere, or with none,
+    ``command`` itself. Inside quotes bash keeps the backslash already."""
+    if not command or "\\" not in command or not pathkeys.windows():
+        return command
+    out, quote, i = [], "", 0
+    while i < len(command):
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\" and i + 1 < len(command):
+            following = command[i + 1]
+            out.append("/" + following if not quote and re.match(r"[\w.~-]", following) else c + following)
+            i += 2
+            continue
+        elif c == "'" and not quote or c == '"':
+            quote = "" if quote == c else c if not quote else quote
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _decide_as_written(req: Request, *, checks: list[str] | None, rules: list[Rule] | None,
+                       unmatched: str | None, session: str | None, saved: list[SavedAction] | None,
+                       spend: bool, groups: dict[str, dict] | None) -> Decision:
+    """decide for ``req``'s command as it is written. A device path no rule
+    can be checked against (paths.placeable) is never allowed: what would
+    allow it asks, while a deny (the member's or the org's) still stands."""
+    unplaceable = req.kind in PATH_KINDS and bool(req.path) and not pathkeys.placeable(req.path)
+    answer = _decide_written(req, checks=checks, rules=rules, unmatched=unmatched, session=session, saved=saved,
+                             spend=spend and not unplaceable, groups=groups)
+    if unplaceable and answer.decision == "allow":
+        return Decision("ask", "brindle can't tell which file this device path names, so no rule about it "
+                               "can be checked; use a drive path (C:\\...)")
+    return answer
+
+
+def _decide_written(req: Request, *, checks: list[str] | None, rules: list[Rule] | None,
+                    unmatched: str | None, session: str | None, saved: list[SavedAction] | None,
+                    spend: bool, groups: dict[str, dict] | None) -> Decision:
+    """_decide_as_written, before its device-path ask."""
     if prints_credentials(req):
         if not prints_credentials(req, plain=True):
             return Decision("deny", "can't tell which file this reads, and it could be a credential store; "
@@ -5214,11 +5413,11 @@ class _Flattener:
         if self.credential_scan:
             # The shell's $HOME is known before the run: a credential scan resolves it (and ~) to the
             # real home in every word, so "$HOME"/.aws or d="$HOME"; cat "$d/.npmrc" names the store.
-            env.setdefault("HOME", ("lit", os.path.expanduser("~")))
+            env.setdefault("HOME", ("lit", _shell_home()))
         elif top and _home_unchanged(command):
             # Otherwise only at the top of a command that can't change HOME anywhere, its
             # substitutions included, so W=$HOME/x; git -C $W status names a real path.
-            env.setdefault("HOME", ("lit", os.path.expanduser("~")))
+            env.setdefault("HOME", ("lit", _shell_home()))
         self.walk(nodes, env, True)
 
     def walk(self, nodes: list[tuple], env: dict, definite: bool, chains: bool = True, fed: bool = False) -> None:
@@ -5351,7 +5550,7 @@ class _Flattener:
         if not self.credential_scan:
             return text
         if re.match(r"~(?=/|$)", text):
-            text = os.path.expanduser("~") + text[1:]
+            text = _shell_home() + text[1:]
         if any(c in text for c in "\"'"):
             try:
                 pieces = shlex.split(text)
@@ -5619,7 +5818,9 @@ class _DenyMayCover(_Unverifiable):
 
 def _is_stdin(word: str | None) -> bool:
     """Whether a script name is the program's own input, however it's spelled (/dev/./stdin)."""
-    return word is not None and os.path.normpath(re.sub(r"/+", "/", word)) in _STDIN_NAMES
+    # The shell's own names (Git Bash has /dev/stdin too), so spelled as POSIX paths on Windows as well.
+    return word is not None and posixpath.normpath(re.sub(r"[/\\]+" if pathkeys.windows() else "/+", "/",
+                                                          word)) in _STDIN_NAMES
 
 
 def _shell_source(program: str, args: list[str]) -> tuple[bool, str | None]:
@@ -6080,7 +6281,7 @@ class _PartReader:
         if unknown or len(args) > 1 or args and args[0].startswith("-"):
             self.places = None
             return
-        target = os.path.expanduser(args[0] if args else "~")
+        target = _shell_expanduser(args[0] if args else "~")
         reached = {os.path.normpath(os.path.join(place, target)) for place in self.places}
         if not os.path.isabs(target) and not definite or not all(os.path.isdir(place) for place in reached):
             self.places = None
@@ -6113,7 +6314,7 @@ class _PartReader:
         if bare.startswith("~"):
             if not re.match(r"~(/|$)", raw):
                 return [raw], False, None    # ~user, ~+
-            value = os.path.expanduser(value)
+            value = _shell_expanduser(value)
             self.expanded = self.tilde = True
         elif re.search(r"[=:]~", bare):
             self.expanded = self.tilde = True    # bash may expand it (path=~/x) or not
@@ -6164,7 +6365,7 @@ class _PartReader:
         args = [a for a in args if a != "--"]
         if unknown or len(args) > 1 or args and args[0].startswith("-"):
             return None
-        target = os.path.expanduser(args[0] if args else "~")
+        target = _shell_expanduser(args[0] if args else "~")
         if self.cwd is None and not os.path.isabs(target):
             return None
         target = os.path.normpath(os.path.join(self.cwd or "", target))
@@ -7114,7 +7315,7 @@ def learnable_pattern(req: Request) -> tuple[str, str] | None:
     if req.kind in PATH_KINDS:
         if not req.path:
             return None
-        real = os.path.realpath(req.path)
+        real = _realpath(req.path)
         for root in session_roots(req):
             rel = _inside(real, root)
             if rel:
