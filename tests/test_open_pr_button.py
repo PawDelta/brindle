@@ -9,6 +9,7 @@ open the PR or say plainly why it didn't. Pushes go to a local bare origin and
 """
 
 import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -28,15 +29,20 @@ def ready(db, lead, tmp_path, monkeypatch):
     """``lead`` ready for its PR (milestone passed, audit approved on HEAD), its check ``true``,
     and a fake ``gh`` that only records being called."""
     sess, called = Path(lead.path), tmp_path / "gh-called"
-    fake = tmp_path / "bin" / "gh"
+    fake = tmp_path / "bin" / ("gh.cmd" if sys.platform == "win32" else "gh")
     fake.parent.mkdir()
-    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {called}\necho https://github.com/o/r/pull/7\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
-    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", "true", None)])
+    if sys.platform == "win32":     # cmd.exe runs the checks and finds ``gh`` by PATHEXT; it has no `true`
+        fake.write_text(f"@echo off\r\necho %* >> \"{called}\"\r\necho https://github.com/o/r/pull/7\r\n")
+        passing = "exit 0"
+    else:
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {called}\necho https://github.com/o/r/pull/7\n")
+        fake.chmod(0o755)
+        passing = "true"
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", passing, None)])
     db.record_check(db.milestones("lead")[0].id, True, "", "sha", passed_sha="sha")
     db.update_autopilot("lead", state="done", audit_sha=_commit(sess, "a.py", "a\n"), audit_ok=1)
-    config.set_local(lead.repo_root, "checks", ["true"])
+    config.set_local(lead.repo_root, "checks", [passing])
     return sess, called
 
 

@@ -143,10 +143,11 @@ def test_tcp_start_binds_loopback_only_and_keeps_its_files_private(monkeypatch):
         os.chmod(d, 0o755)
         socks, info = lifecycle.prepare(TOKEN, unix=True, tcp=True, sock_path=d / "daemon.sock")
         try:
-            assert socks[1].getsockname() == ("127.0.0.1", info["port"])
-            assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
-            assert stat.S_IMODE(os.stat(d / "daemon.sock").st_mode) == 0o600
-            assert stat.S_IMODE(os.stat(lifecycle.info_path()).st_mode) == 0o600
+            assert socks[-1].getsockname() == ("127.0.0.1", info["port"])
+            if sys.platform != "win32":    # where TCP alone is listened on, and file modes are no privacy
+                assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+                assert stat.S_IMODE(os.stat(d / "daemon.sock").st_mode) == 0o600
+                assert stat.S_IMODE(os.stat(lifecycle.info_path()).st_mode) == 0o600
             assert lifecycle.read_info() == info
         finally:
             for s in socks:
@@ -1608,6 +1609,8 @@ def test_doc_results_compare_briefed_tasks_with_similar_ones_only(db, briefed, e
 
 
 def test_peer_pid_names_the_unix_socket_caller():
+    if sys.platform == "win32":
+        pytest.skip("no Unix socket on Windows: the daemon listens on TCP alone (peer.TCP_ONLY)")
     a, b = socket.socketpair(socket.AF_UNIX)
     with a, b:
         assert peer.peer_pid(a) == os.getpid()
