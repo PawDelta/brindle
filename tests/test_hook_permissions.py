@@ -363,40 +363,55 @@ def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
 
 
 @pytest.mark.parametrize("route", [
-    "fast path",
+    pytest.param("fast path", marks=pytest.mark.variant(
+        "the command Claude Code runs: entry's fast path let a failed check exit 1, and the call ran")),
     pytest.param("typer", marks=pytest.mark.variant("cli.hook catches failures on its own, apart from entry's fast path")),
     pytest.param("no agent", marks=pytest.mark.variant("a hook with no agent id printed nothing, so Claude Code ran the call")),
+    pytest.param("unknown agent", marks=pytest.mark.variant(
+        "an agent missing from the DB was refused only in auto or bypassPermissions, so acceptEdits ran the edit")),
+    "opencode",
 ])
 def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
     """Claude Code runs a call its PreToolUse hook gives no answer for (or
     fails, by default) as its own mode decides: under acceptEdits, auto or
     bypassPermissions with none of brindle's guardrails. So a check that
-    raises, or a hook that doesn't know its agent, prints a deny, naming only
-    the exception's type: its message can hold a path or a secret."""
+    raises, or a hook whose agent it doesn't know, prints a deny, naming only
+    the exception's type: its message can hold a path or a secret. OpenCode's
+    own rules may run a call unasked too, in any launch."""
     import io
     import sys
 
     from typer.testing import CliRunner
 
-    from brindle import entry, guardrails
+    from brindle import entry, guardrails, opencode
     from brindle.cli import app
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise RuntimeError("/Users/someone/.ssh/id_rsa")
 
     monkeypatch.setattr(guardrails, "tool_denial", broken)
+    monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
     a = worker(db, ws)
     payload = json.dumps({"session_id": "s", "permission_mode": "acceptEdits", "tool_name": "Write",
                           "tool_input": {"file_path": f"{ws.path}/app.py", "content": "x"}})
-    if route == "fast path":
-        monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", a.id])
+    if route in ("fast path", "unknown agent"):
+        monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent",
+                                          a.id if route == "fast path" else "gone"])
         monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
         with pytest.raises(SystemExit) as done:
             entry.main()
         assert done.value.code == 0
         out = capsys.readouterr().out
+    elif route == "opencode":
+        monkeypatch.delenv(opencode.UNASKED_ENV, raising=False)   # a launch where OpenCode's own rules decide
+        monkeypatch.setattr(agents, "permission_request_decision", broken)
+        res = CliRunner().invoke(app, ["_hook", "opencode-pre-tool", "--agent", a.id],
+                                 input=json.dumps({"tool": "edit", "args": {"filePath": f"{ws.path}/app.py"}}))
+        assert res.exit_code == 0
+        answer = json.loads(res.stdout)
+        assert answer["decision"] == "deny" and ".ssh" not in answer["reason"]
+        return
     else:
-        monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
         res = CliRunner().invoke(app, ["_hook", "pre-tool", *(["--agent", a.id] if route == "typer" else [])],
                                  input=payload)
         assert res.exit_code == 0

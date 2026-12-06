@@ -6615,6 +6615,23 @@ def _unasked(payload: object) -> bool:
     return isinstance(payload, dict) and payload.get("permission_mode") in providers.CLAUDE_UNASKED_MODES
 
 
+# Claude Code's modes that put a call no rule allows to the person (default,
+# plan) or refuse it (dontAsk). In any other mode it runs without asking anyone
+# (acceptEdits runs file edits, auto leaves it to a classifier, bypassPermissions
+# runs everything), and so it does with no mode given, as far as brindle can tell.
+CLAUDE_ASKING_MODES = ("default", "plan", "dontAsk")
+
+
+def _person_asked(payload: object) -> bool:
+    """Whether Claude Code puts this call to the person (or refuses it) if the
+    PreToolUse hook gives no answer: a mode in CLAUDE_ASKING_MODES, and not a
+    read, which it runs unasked in its working directory in every mode."""
+    from brindle import guardrails
+
+    return (isinstance(payload, dict) and payload.get("permission_mode") in CLAUDE_ASKING_MODES
+            and payload.get("tool_name") not in guardrails.READ_TOOLS)
+
+
 def _pre_tool_unchecked(why: str) -> dict:
     """PreToolUse's answer when brindle couldn't check a call in such a mode."""
     return {"hookSpecificOutput": {
@@ -7618,7 +7635,9 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         return _codex_pre_tool_hook(db, agent_id, payload)
     agent = db.get_agent(agent_id)
     if agent is None:
-        return _pre_tool_unchecked("brindle doesn't know this agent") if event == "pre-tool" and _unasked(payload) else None
+        if event == "pre-tool" and not _person_asked(payload):
+            return _pre_tool_unchecked("brindle doesn't know this agent")
+        return None
     if agent.hooks_off:
         db.update_agent(agent_id, hooks_off=None)  # its hooks run after all: turned back on
     # A hook runs only once the session is going, so its launch is past any
