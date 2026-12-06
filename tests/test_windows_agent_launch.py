@@ -89,9 +89,14 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
     assert not os.path.exists(kept)
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def private_files(monkeypatch):
-    """private_file's Windows calls as plain files, on any platform."""
+    """private_file's Windows calls as plain files, on any platform. Every test here
+    acts out Windows with pidctl.WINDOWS, which sends private_file to its real Windows
+    calls, and on another host those need msvcrt and the Win32 API. On Windows the
+    real ones run."""
+    if sys.platform == "win32":
+        return
     from brindle import private_file
 
     monkeypatch.setattr(private_file, "_windows_create",
@@ -111,7 +116,7 @@ LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語
     pytest.param("the task", True, id="short", marks=pytest.mark.variant(
         "a short task that went to a file would read its pointer, not its task, on the command line")),
 ])
-def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, private_files, monkeypatch, task, inline):
+def test_a_task_of_any_length_reaches_claude_code_on_windows(db, ws, monkeypatch, task, inline):
     """Windows starts no command line over 32767 UTF-16 units, and the task was the
     last argument of Claude Code's: a long one failed to launch (WinError 206). It
     goes to Claude Code through a private file instead, byte for byte, kept when the
