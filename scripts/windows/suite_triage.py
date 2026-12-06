@@ -16,7 +16,9 @@ helpers couldn't write to. Give each kind of run a results folder of its own.
 
 `report` refreshes "files" and "totals" in suite-triage.json from the results, and sorts every
 failure into the first of its "buckets" whose "match" fits: {"file": glob, "test": regex,
-"error": regex, "where": regex}, each optional. The buckets themselves are written by hand and kept. Failures no
+"error": regex, "where": regex}, each optional; "where" is "path:line in function", and a bucket
+matches the function ("file.py:<any number> in name"), never the line, which moves with every edit above it. The buckets
+themselves are written by hand and kept. Failures no
 bucket takes are listed under "unbucketed". It also fills each task of "fix_split" with its buckets' test
 files, the tasks it shares a file with, their "remaining" failures and a "status", and names the buckets
 no task has. A task is "done" when none remain, unless it says under "open_by_reading" why it is still
@@ -69,13 +71,14 @@ def _first_error(report) -> str:
 
 
 def _where(report) -> str:
-    """The innermost frame inside src/brindle, else inside tests, else the crash site."""
-    frames = re.findall(r"^(\S*?(?:src|tests)[\\/]\S+?\.py):(\d+):", str(report.longrepr or ""), re.M)
-    product = [f"{path}:{line}" for path, line in frames if "brindle" in re.split(r"[\\/]", path)[-3:]
-               or re.search(r"src[\\/]brindle", path)]
+    """The innermost frame inside src/brindle, else inside tests, else the crash site:
+    "path:line in function". Buckets match the function, which stays put when code above it moves."""
+    frames = re.findall(r"^(\S*?(?:src|tests)[\\/]\S+?\.py):(\d+): in (\S+)", str(report.longrepr or ""), re.M)
+    product = [f"{path}:{line} in {func}" for path, line, func in frames
+               if "brindle" in re.split(r"[\\/]", path)[-3:] or re.search(r"src[\\/]brindle", path)]
     crash = getattr(getattr(report, "longrepr", None), "reprcrash", None)
     last = f"{crash.path}:{crash.lineno}" if crash else ""
-    inner = (product or [f"{path}:{line}" for path, line in frames] or [last])[-1].replace("\\", "/")
+    inner = (product or [f"{path}:{line} in {func}" for path, line, func in frames] or [last])[-1].replace("\\", "/")
     return re.sub(r"^.*?(?=(?:src/brindle|tests)/)", "", inner)
 
 

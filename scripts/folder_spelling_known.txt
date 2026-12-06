@@ -1,0 +1,2 @@
+# Bare folder compares that stay, one `path:column  # why` line each. None are left:
+# a compare that is right as it is carries '# spelling-ok: <reason>' at its own line instead.

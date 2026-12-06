@@ -458,27 +458,23 @@ class FileStore:
             return _decode(fh.read(MAX_BLOB + 1))
 
     def save(self, creds: dict) -> None:
-        old = os.umask(0o077)
+        private_file.make_dir(self.dir)
+        self._check_dir()
+        # A name of this write's own (0600, made new): one per process would have two of the
+        # daemon's threads writing, unlinking and renaming each other's file.
+        fd, tmp = private_file.create_temp(self.dir, f".{self.basename}.")
         try:
-            private_file.make_dir(self.dir)
-            self._check_dir()
-            # A name of this write's own (0600, made new): one per process would have two of the
-            # daemon's threads writing, unlinking and renaming each other's file.
-            fd, tmp = private_file.create_temp(self.dir, f".{self.basename}.")
+            with os.fdopen(fd, "w", encoding="ascii") as fh:
+                fh.write(_encode(creds))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
             try:
-                with os.fdopen(fd, "w", encoding="ascii") as fh:
-                    fh.write(_encode(creds))
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except FileNotFoundError:
-                    pass
-                raise
-        finally:
-            os.umask(old)
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
 
     def delete(self) -> bool:
         try:

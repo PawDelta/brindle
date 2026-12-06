@@ -45,6 +45,22 @@ def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
     return _windows_create(path), path
 
 
+def write_text(path: str | os.PathLike[str], text: str) -> None:
+    """Put ``text`` at ``path``, private to this user: written whole to a new file of
+    ``create_temp``'s beside it, then put in place of any old one, which stays as it was
+    until then. A link at ``path`` is replaced, never followed."""
+    folder, name = os.path.split(os.path.abspath(path))
+    fd, tmp = create_temp(folder, f".{name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) -> int:
     """``os.open(path, flags, mode)`` that never follows a link in place of ``path``'s last
     part: OSError (ELOOP) for one, as O_NOFOLLOW gives on POSIX. Windows has no O_NOFOLLOW:
@@ -78,6 +94,17 @@ def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
         os.replace(src, dst)
 
 
+def restrict_file(path: str | os.PathLike[str]) -> None:
+    """Make the file ``path`` that is there already private to this user, whoever could
+    read it before: mode 0600 on POSIX, a protected ACL naming this user alone on Windows.
+    OSError when that can't be done. The platform itself decides, not pidctl.WINDOWS,
+    which tests set to act out Windows."""
+    if sys.platform == "win32":
+        _windows_protect(os.fspath(path), folder=False)
+    else:
+        os.chmod(path, 0o600)
+
+
 def make_dir(path: str | os.PathLike[str]) -> None:
     """Make the folder ``path``, private to this user, and any missing above it. One that
     is there already is left as it is: ``check_dir`` (Windows) or its mode (POSIX) tells
@@ -90,11 +117,27 @@ def make_dir(path: str | os.PathLike[str]) -> None:
             if not os.path.isdir(path):
                 raise
         return
-    old = os.umask(0o077)
+    _make_dirs_0700(Path(path))
+
+
+def _make_dirs_0700(folder: Path) -> None:
+    """``folder`` and any missing above it, each made 0700. The process's umask is never
+    changed: it is every thread's, and two threads that each set it and put back what they
+    found can leave it narrowed for good. Each folder is made with mode 0700, which a umask
+    can only narrow, then given exactly that."""
     try:
-        Path(path).mkdir(mode=0o700, parents=True, exist_ok=True)
-    finally:
-        os.umask(old)
+        folder.mkdir(mode=0o700)
+    except FileNotFoundError:
+        if folder.parent == folder:
+            raise
+        _make_dirs_0700(folder.parent)
+        _make_dirs_0700(folder)
+        return
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+        return
+    os.chmod(folder, 0o700)
 
 
 # -- Windows ---------------------------------------------------------------------------
@@ -161,6 +204,15 @@ def check_dir(path: str | os.PathLike[str]) -> None:
             raise NotPrivate("it still inherits access from the folder above")
     if _strangers(acl):
         raise NotPrivate("other accounts have access to it")
+
+
+def is_private(path: str | os.PathLike[str]) -> bool:
+    """Windows: whether the file ``path`` is private as ``check_file`` means it, False when
+    that can't be told; what a replacement of it keeps, where POSIX would keep its mode."""
+    try:
+        return not _strangers(_read_acl(os.fspath(path)))
+    except NotPrivate:
+        return False
 
 
 def check_file(fd: int) -> None:
@@ -502,14 +554,14 @@ def _windows_acl(target: str | int) -> Acl:
         kernel32.LocalFree(descriptor)
 
 
-def _windows_protect(path: str, *, own: bool = False) -> None:
+def _windows_protect(path: str, *, own: bool = False, folder: bool = True) -> None:
     """Give the folder ``path``, and what inherits from it, to this user alone; ``own``:
-    make the user the folder's owner too."""
+    make the user the folder's owner too; ``folder`` false: ``path`` is a file."""
     import ctypes
     from ctypes import wintypes
 
     kernel32, advapi32 = _windows_libraries()
-    descriptor = _windows_descriptor(kernel32, advapi32, folder=True)
+    descriptor = _windows_descriptor(kernel32, advapi32, folder=folder)
     try:
         present, defaulted, dacl = wintypes.BOOL(), wintypes.BOOL(), ctypes.c_void_p()
         if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),

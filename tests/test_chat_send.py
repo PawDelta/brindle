@@ -122,10 +122,10 @@ def transport(live, monkeypatch):
         if authorize:
             authorize()
         writes.append(args[0])
-        if args[0] == "load-buffer":
-            buffers[args[2]] = input
+        if args[0] == "load-buffer":     # psmux puts the pane's -t first (Psmux.buffer_target)
+            buffers[args[args.index("-b") + 1]] = input
         elif args[0] == "paste-buffer":
-            composer.append(buffers[args[4]])
+            composer.append(buffers[args[args.index("-b") + 1]])
         elif args[0] == "send-keys":
             live.turns.append("".join(composer))
             composer.clear()

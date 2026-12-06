@@ -456,6 +456,19 @@ def branch_name(repo_root: str, branch: str, apply_prefix: bool = True) -> str:
     return git.sanitize_branch(branch if branch.startswith(prefix) else f"{prefix}{branch}")
 
 
+def _taken_branch_names(repo_root: str, cfg: RepoConfig) -> list[str]:
+    """Local branch names and the worktree folders (relative to the worktree
+    root) already there, for ``windows_branch_problem``."""
+    names = git.run(["for-each-ref", "--format=%(refname:short)", "refs/heads"], repo_root).stdout.split()
+    root = worktree_root(repo_root, cfg)
+    for wt in git.list_worktrees(repo_root):
+        try:
+            names.append(Path(wt["worktree"]).relative_to(root).as_posix())
+        except ValueError:
+            pass
+    return names
+
+
 def create(
     db: DB,
     repo_path: str,
@@ -483,6 +496,9 @@ def create(
     base = base or cfg.base_branch or git.default_branch(repo_root)
     if branch == base:
         raise WorkspaceError(f"branch {branch!r} is the base branch; pick a new branch name")
+    if git.WINDOWS_NAMES:     # before anything is created
+        if problem := git.windows_branch_problem(branch, _taken_branch_names(repo_root, cfg)):
+            raise WorkspaceError(f"branch {branch!r} can't get a worktree on Windows: {problem}")
     cfg = load_repo_config(repo_root, branch=base)  # setup, copy and checks as committed on the base
 
     if reuse_registered:
@@ -577,7 +593,8 @@ def create(
                 raise rebind_error
 
     if pool_workspace is None:
-        path = str(new_worktree_root(repo_root, cfg) / branch)
+        wt_root = new_worktree_root(repo_root, cfg)
+        path = str(wt_root / git.worktree_folder(wt_root, branch))
         if os.path.exists(path):
             raise WorkspaceError(f"{path} already exists; remove it or choose another branch")
         how = git.add_worktree(repo_root, path, branch, start_point)

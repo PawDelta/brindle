@@ -15,7 +15,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import git, spawn
+from brindle import git, pidctl, spawn
 from brindle.config import load_repo_config
 
 
@@ -110,9 +110,10 @@ def _environment(root: Path, scratch: Path) -> dict[str, str]:
     env["PYTHONPATH"] = os.pathsep.join(map(str, (bootstrap, scratch / "src", scratch)))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     venv = root / ".venv"
-    if (venv / "bin" / "python").exists():
+    bin_dir = venv / ("Scripts" if pidctl.WINDOWS else "bin")    # a venv's layout on Windows
+    if (bin_dir / ("python.exe" if pidctl.WINDOWS else "python")).exists():
         env["VIRTUAL_ENV"] = str(venv)
-        env["PATH"] = str(venv / "bin") + os.pathsep + env.get("PATH", "")
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
     return env
 
 

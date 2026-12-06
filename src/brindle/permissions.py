@@ -3224,8 +3224,13 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else _expand_home(written, home)
     if name.startswith("~"):    # ~user, for a user this host doesn't know: still a home
         return _credential_store(_slashed(name).partition("/")[2])
-    # On Windows compared by paths.match_key: any case or slash, and \\?\C:\x or \??\C:\x is C:\x.
-    key = pathkeys.match_key
+    # On Windows compared by paths.match_key (any case or slash, and \\?\C:\x or \??\C:\x is C:\x),
+    # then as every credential check compares a path (_slashed: Git Bash's /c/Users is /Users).
+    # Both, as each asks its own "is this Windows" (sys.platform, pidctl.WINDOWS): a store
+    # seen by either is seen.
+    def key(path: str) -> str:
+        return _slashed(pathkeys.match_key(path))
+
     name = pathkeys.unprefixed(name)
     full = os.path.normpath(os.path.join(part.cwd or "", name))
     home = key(home)
@@ -6340,6 +6345,7 @@ class _PartReader:
     def redirect(self, part: ShellPart, op: str, target: _Word) -> None:
         names, known, pattern = self.word(target)
         name = names[0] if known and len(names) == 1 and pattern is None else None
+        null_device = name == "/dev/null"     # as written: on Windows the join below makes it C:\dev\null
         if op == "<<<":
             return    # a here-string: the program's input
         part.redirect_glob |= pattern is not None    # it can select a protected file
@@ -6357,7 +6363,7 @@ class _PartReader:
             part.unresolved.append(name)
         if op == "<":
             part.reads.append(name)
-        elif name != "/dev/null":
+        elif not (null_device or name == "/dev/null"):
             part.writes.append(name)
 
     def directory(self, args: list[str], unknown: bool) -> str | None:

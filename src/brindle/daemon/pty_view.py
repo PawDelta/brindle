@@ -315,7 +315,7 @@ def _exe_of(pid: int) -> Path | None:
         return None
 
 
-def _trusted_exe(exe: Path) -> bool:
+def _trusted_exe(exe: Path) -> bool:  # posix-only: only client_for calls it
     """Whether ``exe`` is safe to run as this user: it and its folder owned
     by root or this user, and writable by no one else."""
     def safe(p: Path) -> bool:
@@ -332,7 +332,7 @@ def _trusted_exe(exe: Path) -> bool:
     return safe(exe) and safe(exe.parent)
 
 
-def client_for(binary: str, ours: str, socket_path: Path, theirs: str) -> str:
+def client_for(binary: str, ours: str, socket_path: Path, theirs: str) -> str:  # posix-only: PtyView.open calls it past its no-pty refusal
     """The tmux the view's client runs. A client attaches only to a server
     of its own version, so ``binary`` (``ours``: its -V) when the server runs
     the same (``theirs``), else the executable of the process listening on
@@ -517,7 +517,7 @@ async def forward(reads: asyncio.Queue, on_data, now, on_frame=None) -> int:
             return code
 
 
-class PtyView:
+class PtyView:  # posix-only: open() gives Windows a ControlView or refuses (no pty) before one is made
     """One open view: a tmux client on a pty of its own. Its methods block
     (tmux runs as a process): the route calls them on threads."""
 

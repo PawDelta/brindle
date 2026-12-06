@@ -19,6 +19,7 @@ import logging
 import time
 from collections import defaultdict
 
+from brindle import paths
 from brindle.db import DB
 
 log = logging.getLogger("brindle.permission_asks")
@@ -46,7 +47,7 @@ def _insert(db: DB, *, agent_id: str, repo_root: str, request_id: str | None, ki
             return c.execute(
                 "INSERT INTO permission_asks (ts, repo_root, agent_id, request_id, kind, summary, "
                 "reason, asked, resolved_by, outcome, wait_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (time.time(), repo_root, agent_id, request_id, kind, summary[:300], reason,
+                (time.time(), paths.native(repo_root), agent_id, request_id, kind, summary[:300], reason,
                  int(asked), resolved_by, outcome, wait)).lastrowid
     except Exception:  # noqa: BLE001 - measuring must never break the hook
         log.exception("brindle: couldn't record a permission ask")
@@ -130,7 +131,7 @@ def report(db: DB, days: int = DEFAULT_DAYS, repo_root: str | None = None, now: 
     since = (now if now is not None else time.time()) - days * 86400
     where, args = "ts >= ?", [since]
     if repo_root:
-        where, args = where + " AND repo_root=?", [*args, repo_root]
+        where, args = f"{where} AND {paths.sql_same('repo_root')}", [*args, paths.sql_arg(repo_root)]
     rows = db.conn.execute(f"SELECT * FROM permission_asks WHERE {where}", args).fetchall()
     asks = [r for r in rows if r["asked"]]
     by_cause: dict[str, list] = defaultdict(list)

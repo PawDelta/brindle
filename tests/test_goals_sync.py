@@ -8,20 +8,21 @@ import time
 
 import pytest
 
-from brindle import autopilot, mcp_server, workspaces
+from portable import exists
+from brindle import autopilot, mcp_server, pidctl, workspaces
 from brindle.db import Agent
 
-GOALS = """# Settings page
+GOALS = f"""# Settings page
 
 Users can change their name.
 
 ## Settings API
-check: `test -f api.txt`
+check: `{exists("api.txt")}`
 profile: reviewer
 The endpoint saves the name.
 
 ## Settings UI
-check: test -f ui.txt
+check: {exists("ui.txt")}
 
 Some *user prose* to keep.
 """
@@ -97,8 +98,11 @@ def test_an_unedited_file_resumes_to_the_same_goal(db, repo):
     ws = workspaces.adopt_root(db, str(repo))
     add_agent(db, ws, "boss")
     db.add_autopilot("boss")
+    # Edge backticks (a one-line field can't hold them) are POSIX; set_goal refuses them for cmd.exe,
+    # so there the check has edge spaces, which a one-line field can't hold either.
+    edge = "echo ticks " if pidctl.WINDOWS else "echo `date`"
     ms = [("Both", "true\nfalse", "## not a milestone\ncheck: not a check\n\\ kept"),
-          ("Ticks", "echo `date`", None)]
+          ("Ticks", edge, None)]
     autopilot.set_goal(db, "boss", "Edge cases", ms, "# not the goal")
     pass_first(db)
     autopilot.sync_goals_file(db, "boss")

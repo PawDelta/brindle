@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from conftest import rewrite_git_paths, sh
-from brindle import agents, autopilot, bus, config, gates, git, pipeline, session_sync, status_cache, tasks, workspaces
+from brindle import (agents, autopilot, bus, config, gates, git, paths, pipeline, session_sync, status_cache, tasks,
+                     workspaces)
 from brindle.daemon import session_review
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -202,14 +203,15 @@ def test_idle_sync_worker_goes_live_before_merge(db, told, monkeypatch):
         yield
 
     monkeypatch.setattr(git, "checkout_lock", starting_worker)
+    checkout = paths.native(sess.path)      # as brindle keeps it (\repo\session on Windows)
     session_sync.refresh_idle_sessions(db, {})
-    assert entered == [sess.path]
+    assert entered == [checkout]
     assert merged == []
     assert not told
     db.set_status("worker", "done")
     waking[0] = "lead"                      # its remote owner can also begin a turn after planning
     session_sync.refresh_idle_sessions(db, {})
-    assert entered == [sess.path, sess.path]
+    assert entered == [checkout, checkout]
     assert merged == [] and not told
 
 
@@ -234,7 +236,8 @@ def test_a_merge_into_the_session_tells_the_supervisor_how_far_behind_main_it_is
                          ids=["diverged", "linear", "resume"])
 def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, other, told, monkeypatch,
                                                                  trigger, diverged):
-    config.set_local(sess.repo_root, "checks", ["test -f hot.py"])
+    # hot.py is there: a line sh and cmd.exe both run (checks run in cmd.exe on Windows, which has no `test`).
+    config.set_local(sess.repo_root, "checks", ["git ls-files --error-unmatch hot.py"])
     if trigger == "resume":
         db.set_status("lead", "paused")
         # Cut, as sessions once were, from another branch: it still keeps up with main.
@@ -310,8 +313,8 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
 
 @pytest.fixture
 def sync_resolver_session(db, monkeypatch, told):
-    ws = Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0)
-    db.add_workspace(ws)
+    db.add_workspace(Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0))
+    ws = db.get_workspace("session")    # as brindle holds it: folders in paths.native's spelling (\repo on Windows)
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, 0))
     monkeypatch.setattr(session_sync, "upstream", lambda ws: "main")
     monkeypatch.setattr(session_sync, "fetch", lambda *a: True)
@@ -396,7 +399,7 @@ def test_sync_resolver_inbox_after_failure(db, sync_resolver_session, monkeypatc
     pipeline._send_back(db, ws, db.get_agent("resolver"), config.RepoConfig(), "Unresolved conflict",
                         True, subject="Review", verb="requested changes", what="review", sender_id=None)
     assert any(i.kind == "sync_conflict" and i.root_id == "lead"
-               for i in inbox.items(db, ws.repo_root, panes={}))
+               for i in inbox.items(db, "/repo", panes={}))     # any spelling of the repo (\repo on Windows)
     monkeypatch.setattr(git, "ahead_behind", lambda *a: (0, 1))
     monkeypatch.setattr(pipeline, "_start_review", lambda *a: None)
     agents.report_result(db, "resolver", "New resolution ready for review")

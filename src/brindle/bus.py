@@ -12,6 +12,8 @@ import statistics
 import time
 from typing import TYPE_CHECKING
 
+from brindle import paths
+
 if TYPE_CHECKING:   # db.py publishes too, so no runtime import back
     from brindle.db import DB, Workspace
 
@@ -33,6 +35,8 @@ def publish(db: DB, kind: str, **fields) -> int | None:
     The known id columns are stored as columns, everything else as payload."""
     try:
         cols = {k: fields.pop(k, None) for k in _COLUMNS}
+        if cols["repo_root"]:
+            cols["repo_root"] = paths.native(cols["repo_root"])   # the spelling workspaces are kept in
         cur = db.conn.execute(
             "INSERT INTO events (ts, kind, repo_root, root_id, agent_id, workspace_id, task_id,"
             " payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -67,8 +71,8 @@ def tail(db: DB, since_id: int = 0, *, kinds: tuple[str, ...] | None = None,
         sql += f" AND kind IN ({','.join('?' * len(kinds))})"
         args += list(kinds)
     if repo_root is not None:
-        sql += " AND repo_root = ?"
-        args.append(repo_root)
+        sql += f" AND {paths.sql_same('repo_root')}"   # an older row may spell the folder otherwise
+        args.append(paths.sql_arg(repo_root))
     if root_id is not None:
         sql += " AND root_id = ?"
         args.append(root_id)
@@ -86,8 +90,9 @@ def record_stage(c, day: str, repo: str, stage: str, new: list[float]) -> None:
     Build stages use ``build:<profile>`` so estimates retain profile history
     after worker cleanup, without changing the shared timing table's key.
     """
+    repo = paths.native(repo)
     old = c.execute("SELECT samples FROM stage_timings WHERE day=? AND repo_root=? AND stage=?",
-                    (day, repo, stage)).fetchone()
+                    (day, repo, stage)).fetchone()  # spelling-ok: the native key of the row replaced below
     values = (json.loads(old["samples"]) if old else []) + new
     c.execute("INSERT OR REPLACE INTO stage_timings (day, repo_root, stage, n, median_s, p90_s, samples)"
               " VALUES (?, ?, ?, ?, ?, ?, ?)",

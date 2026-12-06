@@ -207,7 +207,7 @@ def test_a_powershell_prompt_is_an_idle_session(psmux):
 ])
 def test_a_command_goes_to_the_session_its_target_is_in(psmux, act, command):
     act()
-    assert command in " ".join(psmux.calls[-1])
+    assert any(command in " ".join(call) for call in psmux.calls)   # a later call may confirm it took effect
 
 
 @workaround

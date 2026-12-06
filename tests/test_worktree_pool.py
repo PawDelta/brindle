@@ -16,6 +16,10 @@ from conftest import sh
 from git_snapshots import fast_host_tools, repo  # noqa: F401  (fixtures)
 
 
+# A repo's setup/teardown line runs in the platform shell, and cmd.exe has no `true` or `false`.
+SUCCEED, FAIL = ("exit /b 0", "exit /b 1") if sys.platform == "win32" else ("true", "false")
+
+
 def write_config(repo, **cfg):
     (repo / ".brindle").mkdir(exist_ok=True)
     (repo / ".brindle" / "config.json").write_text(json.dumps(cfg))
@@ -78,7 +82,7 @@ def test_pool_cleanup_continues_after_a_failed_removal(db, tmp_path, monkeypatch
 
 @pytest.mark.variant("failed teardown result still allows reserved pool cleanup to remove its worktree")
 def test_cleanup_reservation_removes_worktree_when_teardown_returns_failure(db, repo):
-    write_config(repo, setup=["true"], teardown=["false"])
+    write_config(repo, setup=[SUCCEED], teardown=[FAIL])
     pool.fill(db, str(repo))
     [entry] = db.pool_entries(str(repo), "main")
 
@@ -152,7 +156,7 @@ def test_session_worktree_from_origins_tip_claims_the_pool_entry(db, repo, tmp_p
 
 
 def test_failed_claim_falls_back(db, repo, tmp_path, monkeypatch):
-    write_config(repo, setup=["false"])
+    write_config(repo, setup=[FAIL])
     attempted = []
     clock = [1000.0]
 
@@ -196,7 +200,7 @@ def test_claim_skipped_when_the_branch_exists(db, repo, tmp_path, where):
     """A pool claim must never `checkout -B` an existing branch (that would
     reset it onto the pool's base sha and discard its commits), nor replace a
     branch only on origin with an entry at the local base commit."""
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     other = tmp_path / "other-checkout"
     sh(f"git worktree add -q -b feature {other} main", repo)
@@ -221,7 +225,7 @@ def test_claim_skipped_when_the_branch_exists(db, repo, tmp_path, where):
 def test_two_concurrent_claims_only_one_wins(db, repo):
     """take_pool_entry uses BEGIN IMMEDIATE, so two connections racing to
     claim the same entry must never both succeed."""
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     assert db.count_pool_entries(str(repo), "main") == 1
 
@@ -249,7 +253,7 @@ def test_sweep_never_deletes_a_worktree_claimed_by_a_workspace(db, repo):
     is gone but its directory stays right where it was, inside the pool dir.
     sweep must recognize it as a live workspace (by path, and by its branch
     no longer being a brindle-pool/* placeholder) and leave it alone."""
-    write_config(repo, setup=["true"], copy=[".env"])
+    write_config(repo, setup=[SUCCEED], copy=[".env"])
     pool.fill(db, str(repo))
     assert db.count_pool_entries(str(repo), "main") == 1
     [entry] = db.pool_entries(str(repo), "main")
@@ -273,11 +277,11 @@ def test_trim_skips_discard_when_a_claim_wins_the_race(db, repo, monkeypatch):
     """If a claim (take_pool_entry) removes an entry's row between trim
     listing it and trim deleting it, trim must not discard the now-claimed
     worktree: delete_pool_entry's rowcount is the only reliable signal."""
-    write_config(repo, setup=["true"], pool_size=2)
+    write_config(repo, setup=[SUCCEED], pool_size=2)
     pool.fill(db, str(repo))
     assert db.count_pool_entries(str(repo), "main") == 2
 
-    write_config(repo, setup=["true"], pool_size=0)
+    write_config(repo, setup=[SUCCEED], pool_size=0)
     victim = db.pool_entries(str(repo), "main")[0]
 
     real_delete = DB.delete_pool_entry
@@ -300,7 +304,7 @@ def test_trim_skips_discard_when_a_claim_wins_the_race(db, repo, monkeypatch):
 
 @pytest.mark.variant("claim-versus-sweep race preserves workspace registration")
 def test_sweep_waits_for_claim_lock_and_preserves_registered_workspace(db, repo, monkeypatch):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     entry = db.pool_entries(str(repo), "main")[0]
 
@@ -403,7 +407,7 @@ def test_sweep_waits_for_claim_lock_and_preserves_registered_workspace(db, repo,
 
 
 def test_rebind_and_cleanup_git_errors_do_not_fall_back(db, repo, monkeypatch):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     entry = PoolEntry(
         str(repo / ".brindle" / "worktrees" / "race" / "_w" / "race"),
         str(repo),
@@ -448,7 +452,7 @@ def test_rebind_and_cleanup_git_errors_do_not_fall_back(db, repo, monkeypatch):
 
 @pytest.mark.variant("abandoned active claim is recovered after its owner releases the lock")
 def test_abandoned_claim_is_recovered_after_claim_lock_is_released(db, repo, monkeypatch):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     [entry] = db.pool_entries(str(repo), "main")
     claimed = db.take_pool_entry(str(repo), "main")
@@ -469,7 +473,7 @@ def test_abandoned_claim_is_recovered_after_claim_lock_is_released(db, repo, mon
 
 
 def test_sweep_recovers_claim_after_rebind_before_workspace_registration(db, repo):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     [entry] = db.pool_entries(str(repo), "main")
     target_branch = "feature"
@@ -514,6 +518,7 @@ def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db,
     assert stranger.is_dir()
 
 
+@pytest.mark.variant("its bug is Windows': there a row kept in git's spelling was not found; elsewhere the same lines run")
 def test_rows_kept_in_gits_spelling_still_match_on_windows(db, monkeypatch):
     """Rows written before folders were kept in one spelling (git's c:/...)
     are still found, by repo and by folder, in brindle's own spelling."""
@@ -530,7 +535,7 @@ def test_rows_kept_in_gits_spelling_still_match_on_windows(db, monkeypatch):
 
 @pytest.mark.variant("abandoned-claim cleanup preserves an unrelated branch at the same path")
 def test_sweep_does_not_delete_unrelated_branch_at_abandoned_claim_path(db, repo):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     [entry] = db.pool_entries(str(repo), "main")
     target_branch = "feature"
@@ -553,7 +558,7 @@ def test_sweep_does_not_delete_unrelated_branch_at_abandoned_claim_path(db, repo
 
 
 def test_workspace_registration_failure_preserves_claim(db, repo, monkeypatch):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     [entry] = db.pool_entries(str(repo), "main")
 
@@ -571,7 +576,7 @@ def test_workspace_registration_failure_preserves_claim(db, repo, monkeypatch):
 
 @pytest.mark.variant("successful cleanup after rebind failure allows new-worktree fallback")
 def test_rebind_failure_with_successful_discard_falls_back(db, repo, monkeypatch):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
 
     failed_claims = []
@@ -606,7 +611,7 @@ def test_rebind_failure_with_successful_discard_falls_back(db, repo, monkeypatch
 def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
     db, repo, monkeypatch
 ):
-    write_config(repo, setup=["true"], pool_size=1)
+    write_config(repo, setup=[SUCCEED], pool_size=1)
     pool.fill(db, str(repo))
 
     setup_started = threading.Event()
@@ -615,10 +620,14 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
     fill_failures = []
     real_run_setup_commands = workspaces.run_setup_commands
 
+    # The fill is held in setup until the main thread has finished its whole
+    # create, however long that takes (seconds of git and cmd.exe on a busy
+    # Windows runner): the `finally` below always releases it, so neither
+    # thread waits on wall time.
     def pause_fill_setup(workspace, cfg, **kwargs):
         if threading.current_thread().name == "fill-one":
             setup_started.set()
-            assert release_setup.wait(timeout=5)
+            release_setup.wait()
             return workspaces.SetupResult(True, "")
         return real_run_setup_commands(workspace, cfg, **kwargs)
 
@@ -637,11 +646,13 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
             fill_failures.append(error)
         finally:
             connection.conn.close()
+            setup_started.set()  # a fill that ends before setup must not leave the test waiting
 
     fill_thread = threading.Thread(target=fill_entry, name="fill-one")
     fill_thread.start()
     try:
-        assert setup_started.wait(timeout=5)
+        setup_started.wait()
+        assert not fill_failures
         [filling_entry] = [
             entry
             for entry in db.pool_entries(str(repo), ready_only=False)
@@ -663,9 +674,8 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
         assert git.branch_exists(str(repo), filling_entry.branch)
     finally:
         release_setup.set()
-        fill_thread.join(timeout=10)
+        fill_thread.join()
 
-    assert not fill_thread.is_alive()
     assert not fill_failures
     assert len(fill_results) == 1
     assert fill_results[0] is not None
@@ -679,7 +689,7 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
 
 
 def test_failed_rebind_does_not_delete_concurrent_target_branch(db, repo, monkeypatch, tmp_path):
-    write_config(repo, setup=["true"])
+    write_config(repo, setup=[SUCCEED])
     pool.fill(db, str(repo))
     [claimed_entry] = db.pool_entries(str(repo), "main")
     target_branch = "feature"
