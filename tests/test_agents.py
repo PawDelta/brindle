@@ -685,9 +685,13 @@ def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws):
         print("DIAG panes", tmux._tmux("list-panes", "-s", "-t", f"={ws.tmux_session}", "-F",
                                        "#{pane_id} #{pane_dead} #{pane_current_command} #{window_name}",
                                        check=False).stdout)
-        print("DIAG capture", tmux.capture(a.tmux_window))
+        print("DIAG agent panes", tmux.agent_panes())
+        print("DIAG in use", agents._sessions_in_use(agents.Closing(a.id, [db.get_agent(a.id)], [], {ws.tmux_session},
+                                                                    ws.tmux_session, ws.repo_root)))
         log = brindle_home() / "hooks.log"
         print("DIAG hooks.log", log.read_text(errors="replace")[-3000:] if log.exists() else "(none)")
+        k = tmux._tmux("kill-session", "-t", f"={ws.tmux_session}", check=False)
+        print("DIAG kill", k.returncode, k.stdout, k.stderr, tmux.has_session(ws.tmux_session))
     assert not tmux.has_session(ws.tmux_session)
     assert db.get_agent(a.id).status == "paused"
 
