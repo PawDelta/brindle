@@ -431,11 +431,18 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
             _let_go(int(args[0]))
 
 
-def test_a_daemon_on_tcp_alone_is_found_listening(monkeypatch):
+@pytest.mark.parametrize("af_unix", [
+    pytest.param(True, id="unix-socket-unanswered"),
+    pytest.param(False, id="no-af-unix", marks=pytest.mark.variant(
+        "Windows' Python has no socket.AF_UNIX: the probe raised AttributeError before trying the port")),
+])
+def test_a_daemon_on_tcp_alone_is_found_listening(monkeypatch, af_unix):
     """A daemon with no Unix socket (Windows') is found by its loopback port,
     a connect still in progress included (Winsock's WSAEWOULDBLOCK)."""
     import socket
 
+    if not af_unix:
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         server.listen()
@@ -479,68 +486,96 @@ def test_a_commands_helper_holds_the_reservation_it_was_handed(monkeypatch):
             told.sendall(b".")
 
 
-@pytest.mark.parametrize("app_pane", [
-    pytest.param("%1", id="shared-pane", marks=pytest.mark.variant(
+def _psmux_with_clients(monkeypatch, sessions, clients):
+    """psmux as brindle's runner sees it, with ``clients`` attached: list-clients
+    renders each client's fields (a control client's, as psmux 3.4.0 lists the app's
+    view: client_control_mode 1, its session's name, no session id), display-message
+    the first pane of the session (``sessions``: name to id) that its target names."""
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "_PANE_CACHES", {})
+    monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
+
+    def psmux(base, args, input=None, **kwargs):
+        if args[0] == "list-clients":
+            rows = clients
+        elif args[0] == "display-message":
+            target = args[args.index("-t") + 1]       # $3:.%1 or =brindle_ws:
+            name = next(n for n, s in sessions.items() if target.startswith((f"{s}:", f"={n}:")))
+            rows = [{"session_name": name, "session_id": sessions[name], "pane_id": "%1"}]
+        else:
+            return subprocess.CompletedProcess(args, 1, "", "no server running")
+        out = "".join(re.sub(r"#\{(\w+)\}", lambda m: row.get(m[1], ""), args[-1]) + "\n" for row in rows)
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(tmux, "_start", psmux)
+
+
+@pytest.mark.parametrize("mux, app_view", [
+    pytest.param("tmux", "%1", id="shared-pane", marks=pytest.mark.variant(
         "a supervisor pane the app has attached must not also count as CLI use")),
-    pytest.param("%2", id="cli-only-pane", marks=pytest.mark.variant(
+    pytest.param("tmux", "%2", id="cli-only-pane", marks=pytest.mark.variant(
         "an app view of a different pane must leave this supervisor's CLI activity eligible")),
+    pytest.param("psmux", "brindle_ws", id="psmux-shared-session", marks=pytest.mark.variant(
+        "psmux: the app's view is a control client on the supervisor's own session, with no view session")),
+    pytest.param("psmux", "brindle_other", id="psmux-cli-only-session", marks=pytest.mark.variant(
+        "psmux: a control client on another session must leave this supervisor's CLI activity eligible")),
 ])
-def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, app_pane):
+def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, mux, app_view):
     path = str(tmp_path)
+    # psmux's TMUX_PANE is %1 in every session: the supervisor's is the one in PSMUX_SESSION ($3).
+    pane = "%300001" if mux == "psmux" else "%1"
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
-    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0))
+    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", pane, None, 0))
     _set_state(notice_seen=active_ping.POLICY_VERSION)
     monkeypatch.setenv("TMUX_PANE", "%1")
     monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
-    run_tmux = tmux._tmux
+    if mux == "psmux":
+        monkeypatch.setenv("PSMUX_SESSION", "brindle_ws")
+        # A person's terminal on the supervisor's session is no app view.
+        _psmux_with_clients(monkeypatch, {"brindle_ws": "$3", "brindle_other": "$0"}, [
+            {"pane_id": "%1", "session_name": app_view, "client_control_mode": "1"},
+            {"pane_id": "%1", "session_name": "brindle_ws", "client_control_mode": "0"},
+        ])
+    else:
+        run_tmux = tmux._tmux
 
-    def tmux_with_view(*args, **kwargs):
-        if args[0] == "list-clients":
-            clients = [(app_pane, "brindle-view-session", "99"), ("%1", "cli", "100")]
-            columns = 3 if "#{client_activity}" in args[-1] else 2
-            return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
-        return run_tmux(*args, **kwargs)
+        def tmux_with_view(*args, **kwargs):
+            if args[0] == "list-clients":
+                clients = [(app_view, "brindle-view-session", "99"), ("%1", "cli", "100")]
+                columns = 3 if "#{client_activity}" in args[-1] else 2
+                return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
+            return run_tmux(*args, **kwargs)
 
-    monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
+        monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
     agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
-    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_pane != "%1")
+    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_view not in ("%1", "brindle_ws"))
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="PROBE: real psmux only")
-def test_probe_psmux_control_client_listing(tmp_path, monkeypatch):
+@pytest.mark.skipif(sys.platform != "win32", reason="the app's view on psmux, a control client, needs real psmux")
+@pytest.mark.variant("real psmux lists the app's control client as the psmux stand-in rows above assume")
+def test_psmux_lists_the_apps_control_client_as_its_view(tmp_path, monkeypatch):
+    import queue
+
     from brindle.daemon import pty_view
 
     monkeypatch.delenv("TMUX_PANE", raising=False)
-    session = "brindle_probe"
-    tmux.ensure_session(session, str(tmp_path), {})
-    pane = tmux._tmux("display-message", "-p", "-t", f"={session}:", "#{pane_id}").stdout.strip()
-    fields = "\t".join(["#{pane_id}", "#{session_name}", "#{client_name}", "#{client_pid}", "#{client_tty}",
-                        "#{client_control_mode}", "#{client_flags}", "#{client_termname}", "#{client_session}",
-                        "#{client_activity}", "#{client_width}", "#{client_height}", "#{client_readonly}"])
-    out = [f"pane={pane} server={tmux.current_server()}"]
-    out.append("before: " + repr(tmux._tmux("list-clients", "-F", fields, check=False)))
     monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
-    view = pty_view.PtyView.open(tmux.current_server(), pane, 90, 25)
+    session = "brindle_app_view"
+    tmux.ensure_session(session, str(tmp_path), {})
     try:
-        out.append(f"view type={type(view).__name__} view={view.view}")
-        listed = None
-        for _ in range(100):
-            listed = tmux._tmux("list-clients", "-F", fields, check=False)
-            if listed.stdout.strip():
-                break
-            threading.Event().wait(0.1)
-        out.append("all: " + repr(listed))
-        out.append("plain: " + repr(tmux._tmux("list-clients", check=False)))
-        out.append("t-pane: " + repr(tmux._tmux("list-clients", "-t", pane, "-F", fields, check=False)))
-        out.append("t-session: " + repr(tmux._tmux("list-clients", "-t", f"={session}", "-F", fields, check=False)))
-        out.append("attached: " + repr(tmux._tmux("display-message", "-p", "-t", pane,
-                                                  "#{session_attached}\t#{pane_active}", check=False)))
-        out.append("app_view_attached: " + repr(active_ping._app_view_attached(SimpleNamespace(
-            tmux_window=pane, tmux_server=tmux.current_server()))))
+        pane = tmux._tmux("display-message", "-p", "-t", f"={session}:", "#{pane_id}").stdout.strip()
+        supervisor = SimpleNamespace(tmux_window=pane, tmux_server=tmux.current_server())
+        assert not active_ping._app_view_attached(supervisor)
+        view = pty_view.PtyView.open(tmux.current_server(), pane, 90, 25)
+        try:
+            posted = queue.Queue()
+            view.start_reading(posted.put)
+            posted.get(True, WAIT)      # its first screen: psmux has answered the client, so it is attached
+            assert active_ping._app_view_attached(supervisor)
+        finally:
+            view.close()
     finally:
-        view.close()
         tmux.kill_session(session)
-    assert False, "\n".join(out)
 
 
 @pytest.fixture
