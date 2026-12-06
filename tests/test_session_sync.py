@@ -313,8 +313,8 @@ def test_drift_flag_sync_resolver_once_only(db, repo, sess, other, told, monkeyp
 
 @pytest.fixture
 def sync_resolver_session(db, monkeypatch, told):
-    ws = Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0)
-    db.add_workspace(ws)
+    db.add_workspace(Workspace("session", "/repo", "session", "worktree", "sess", "main", "/repo/session", None, "", 0))
+    ws = db.get_workspace("session")    # as brindle holds it: folders in paths.native's spelling (\repo on Windows)
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, 0))
     monkeypatch.setattr(session_sync, "upstream", lambda ws: "main")
     monkeypatch.setattr(session_sync, "fetch", lambda *a: True)
@@ -399,7 +399,7 @@ def test_sync_resolver_inbox_after_failure(db, sync_resolver_session, monkeypatc
     pipeline._send_back(db, ws, db.get_agent("resolver"), config.RepoConfig(), "Unresolved conflict",
                         True, subject="Review", verb="requested changes", what="review", sender_id=None)
     assert any(i.kind == "sync_conflict" and i.root_id == "lead"
-               for i in inbox.items(db, ws.repo_root, panes={}))
+               for i in inbox.items(db, "/repo", panes={}))     # any spelling of the repo (\repo on Windows)
     monkeypatch.setattr(git, "ahead_behind", lambda *a: (0, 1))
     monkeypatch.setattr(pipeline, "_start_review", lambda *a: None)
     agents.report_result(db, "resolver", "New resolution ready for review")

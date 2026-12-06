@@ -132,7 +132,7 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
         if bare_ssh:
             monkeypatch.setenv("GIT_SSH", bare_ssh)
         ssh_log.write_text("")
-        assert session_sync.fetch(str(repo), "main"), (origin, git.background(["fetch", "origin", "main"], repo))
+        assert session_sync.fetch(str(repo), "main")
         assert sh("git rev-parse origin/main", repo) == new
         assert not git.fetch_refused(repo)
         if expected:
