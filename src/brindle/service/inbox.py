@@ -193,14 +193,15 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
     return InboxActionDTO(method="POST", path=f"/v1/providers/{provider}/login") if provider in CLI_NAMES else None
 
 
-def _opened_pr(db: DB, root_id: str, branch: str, path: str) -> tuple[str, dict | None]:
+def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = None) -> tuple[str, dict | None]:
     """HEAD and the open PR holding it (``{number, title, url}``): GitHub's last
     answer, else the open PR brindle recorded for this branch."""
     from brindle.daemon import session_review
 
     try:
         head = git.head(path)       # from the git files: every Inbox read asks, for every session
-        opened = session_review.open_pr_for_head(head, path, root_id)
+        opened = (session_review.open_pr_for_head(head, path, root_id)
+                  if session_review.head_has_session_work(path, base, head) else None)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
     if not (opened and opened.get("url")):
@@ -298,7 +299,7 @@ def _pr_items(db: DB, root_id: str, branch: str, home: Workspace, link: dict) ->
     Nothing while its PR has merged, until the branch has commits for its next."""
     from brindle.daemon import session_review
 
-    head, opened = _opened_pr(db, root_id, branch, home.path)
+    head, opened = _opened_pr(db, root_id, branch, home.path, home.base_branch)
     declined = db.conn.execute("SELECT sha FROM session_pr_declined WHERE root_id = ? AND branch = ?",
                                (root_id, branch)).fetchone()
     problem = _pr_problem(db, root_id, branch, opened)
