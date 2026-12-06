@@ -619,10 +619,14 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
     fill_failures = []
     real_run_setup_commands = workspaces.run_setup_commands
 
+    # The fill is held in setup until the main thread has finished its whole
+    # create, however long that takes (seconds of git and cmd.exe on a busy
+    # Windows runner): the `finally` below always releases it, so neither
+    # thread waits on wall time.
     def pause_fill_setup(workspace, cfg, **kwargs):
         if threading.current_thread().name == "fill-one":
             setup_started.set()
-            assert release_setup.wait(timeout=5)
+            release_setup.wait()
             return workspaces.SetupResult(True, "")
         return real_run_setup_commands(workspace, cfg, **kwargs)
 
@@ -641,11 +645,13 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
             fill_failures.append(error)
         finally:
             connection.conn.close()
+            setup_started.set()  # a fill that ends before setup must not leave the test waiting
 
     fill_thread = threading.Thread(target=fill_entry, name="fill-one")
     fill_thread.start()
     try:
-        assert setup_started.wait(timeout=5)
+        setup_started.wait()
+        assert not fill_failures
         [filling_entry] = [
             entry
             for entry in db.pool_entries(str(repo), ready_only=False)
@@ -667,9 +673,8 @@ def test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry(
         assert git.branch_exists(str(repo), filling_entry.branch)
     finally:
         release_setup.set()
-        fill_thread.join(timeout=10)
+        fill_thread.join()
 
-    assert not fill_thread.is_alive()
     assert not fill_failures
     assert len(fill_results) == 1
     assert fill_results[0] is not None
