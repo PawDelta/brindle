@@ -99,14 +99,13 @@ def run() -> None:
         raise SystemExit(pane_run.main(sys.argv[2], sys.argv[4:]))
 
     if len(sys.argv) == 5 and sys.argv[1:3] == ["_hook", "pre-tool"] and sys.argv[3] == "--agent":
-        from brindle import agents, tmux
+        from brindle import agents
         from brindle.db import DB
 
         try:
             out = agents.hook_main(DB(), sys.argv[4], "pre-tool", sys.stdin.read())
-        except tmux.TmuxTimeout as e:  # as cli._App reports it
-            print(e, file=sys.stderr)
-            raise SystemExit(1)
+        except Exception as e:  # noqa: BLE001 - Claude Code runs the call past a failed hook: refuse it
+            out = agents.pre_tool_failure("pre-tool", e)
         if out:
             print(out)
         raise SystemExit(0)

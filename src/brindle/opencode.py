@@ -409,6 +409,16 @@ def _in_unasked_launch() -> bool:
 
 
 UNCHECKED = {"decision": "deny", "reason": "brindle couldn't check this call, and nothing after that check would stop it"}
+UNKNOWN_AGENT = {"decision": "deny", "reason": "brindle couldn't check this call (it doesn't know this agent), so it "
+                                               "is refused. Tell your supervisor or the person"}
+
+
+def check_failed(error: BaseException) -> dict:
+    """The answer to a call whose check raised, in any launch: OpenCode's own
+    rules may run it unasked. Only the exception's type is named."""
+    return {"decision": "deny", "reason": f"brindle couldn't check this call (the check failed with "
+                                          f"{type(error).__name__}), so it is refused. Try again; if it keeps "
+                                          "happening, tell your supervisor or the person"}
 # An unasked launch whose repo turned the permission rules off afterwards: OpenCode still
 # asks nothing, and with the rules off brindle vouches for nothing, so every call is refused.
 POLICY_OFF = {"decision": "deny", "reason": "brindle's permission rules were turned off after this OpenCode "
@@ -528,7 +538,9 @@ def pre_tool(db, agent_id: str, payload: dict) -> str:
 
     agent = db.get_agent(agent_id)
     if agent is None:
-        return json.dumps(UNCHECKED) if _in_unasked_launch() else ""
+        # Without the agent brindle can't tell whether OpenCode asks for this call
+        # (its profile's permission block may allow it outright), so it's refused.
+        return json.dumps(UNKNOWN_AGENT)
     respelled: list[dict] = []
     answer = _checks(db, agent, payload, respelled)
     if _in_unasked_launch() and not (answer and answer.get("decision") == "deny"):
@@ -648,9 +660,10 @@ def hook_main(db, agent_id: str | None, event: str, stdin_text: str) -> str:
     if event == "opencode-pre-tool":
         try:
             return pre_tool(db, agent_id, payload)
-        except Exception as e:  # no answer means OpenCode's own rules apply, which ask nothing in an unasked launch
-            print(f"brindle hook {event}: {e}", file=sys.stderr)
-            return json.dumps(UNCHECKED) if _in_unasked_launch() else ""
+        except Exception as e:  # noqa: BLE001 - no answer leaves it to OpenCode's own rules, which may run it unasked
+            # Only the type: the message can hold a path or a secret.
+            print(f"brindle hook {event}: the check failed with {type(e).__name__}", file=sys.stderr)
+            return json.dumps(check_failed(e))
     if event == "opencode-permission-ask":
         try:
             return permission_ask(db, agent_id, payload)

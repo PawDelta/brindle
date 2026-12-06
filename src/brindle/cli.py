@@ -3638,8 +3638,8 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         except Exception:  # noqa: BLE001
             agent_id = None
     if not agent_id:
-        if event == agents.CODEX_PRE_TOOL:   # no output runs the call: brindle couldn't check it
-            typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        if event in agents.PRE_TOOL_EVENTS:   # no output runs the call: brindle couldn't check it
+            typer.echo(agents.pre_tool_failure(event))
         return
     # Codex's notify passes the JSON as an argument; Claude Code's hooks use stdin.
     text = payload if payload is not None else sys.stdin.read()
@@ -3651,12 +3651,14 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
         raise typer.Exit(wake.main(_helper_db(), agent_id))
-    if event in agents.PERMISSION_EVENTS:
-        try:  # any failure means no output: the person is asked as usual
+    if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
+        # A permission request's failure means no output: the person is asked as
+        # usual. Before a call, no output (or a failed hook) runs it: a deny.
+        try:
             out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
-        except Exception:  # noqa: BLE001
-            if event == agents.CODEX_PRE_TOOL:
-                typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        except Exception as e:  # noqa: BLE001
+            if event in agents.PRE_TOOL_EVENTS:
+                typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
         out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
