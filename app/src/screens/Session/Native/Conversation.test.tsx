@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Conversation } from "./Conversation";
 import type { NativeEvent } from "./events";
-import { BUSY, FAILED, LEAD, LONG, WAITING, WORKING, log } from "./fixtures";
+import { BUSY, FAILED, LEAD, LONG, WAITING, WORKER_BUSY, WORKING, log } from "./fixtures";
 import { setNoteStyle } from "./notes";
 import { build } from "./turns";
 
@@ -132,6 +132,28 @@ describe("native conversation", () => {
     render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Merging it" }])} agent="brindle" role="lead" />);
     expect(screen.getByText("Merging it")).toBeTruthy();
     expect(screen.queryAllByTestId("notice")).toHaveLength(0);
+  });
+
+  it("behind the scenes hidden: a worker's chat draws brindle's messages as lines and keeps its own work", () => {
+    render(<Conversation conversation={build(WORKER_BUSY)} agent="developer" role="worker" />);
+    // Its task, the review's findings and the verdict: one line each, none drawn as the person's.
+    const lines = screen.getAllByTestId("brindle-line");
+    expect(lines.map((l) => l.dataset.state)).toEqual(["task", "note", "note"]);
+    for (const id of ["message", "notice"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
+    // The line opens on the full task.
+    const task = lines[0] as HTMLDetailsElement;
+    expect(task.open).toBe(false);
+    fireEvent.click(task.querySelector("summary")!);
+    expect(task.open).toBe(true);
+    expect(task.textContent).toContain("Constraints: no new dependencies");
+    // The worker's words and steps stay; its report_result calls and its "Noted." don't.
+    expect(screen.getByText(/^Added the farewell line/)).toBeTruthy();
+    expect(screen.getByText(/^Fixed: the farewell prints once/)).toBeTruthy();
+    expect(screen.queryByText("Noted.")).toBeNull();
+    for (const fold of screen.getAllByTestId("folded-work")) fireEvent.click(fold);
+    const steps = screen.getAllByTestId("step");
+    expect(steps).toHaveLength(6);
+    expect(steps.some((s) => /report/i.test(s.textContent ?? ""))).toBe(false);
   });
 
   it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {

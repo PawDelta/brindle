@@ -27,6 +27,8 @@ export interface Notice {
   who?: string;
   branch?: string | null;
   verdict?: "approved" | "changes";
+  /* Approved, and brindle says it merged the branch. */
+  merged?: boolean;
   changes?: number | null;
   finding?: string | null;
 }
@@ -192,7 +194,10 @@ function reviewOf(head: string): Omit<Notice, "raw"> | null {
   const m = /^Review of (?:your branch|`?([^`\s:()]+)`?)(?: \([^)]*\))*(?: at [0-9a-f]+)?:?\s+(approved|changes requested|requested changes)\b[.:]?\s*([\s\S]*)$/i.exec(head);
   if (!m) return null;
   const branch = m[1] ?? null;
-  if (/^approved$/i.test(m[2])) return { kind: "notice", text: "review approved", about: "review", branch, verdict: "approved" };
+  if (/^approved$/i.test(m[2])) {
+    const merged = /\bMerged\b/.test(m[3]);
+    return { kind: "notice", text: merged ? "review approved, merged" : "review approved", about: "review", branch, verdict: "approved", merged };
+  }
   const body = m[3].split(/\n\s*\n\s*Fix what's valid/)[0].trim();
   let changes: number | null = null;
   let finding: string | null = null;
@@ -389,6 +394,8 @@ export interface PersonView {
   turns: Turn[];
   /* The lead's words that answer a worker's report, with that worker. */
   credits: Map<Said, Credit>;
+  /* A worker's chat: the message that gave it its task (the first, from brindle). */
+  task?: Message | null;
 }
 
 /* A bare acknowledgement of brindle's note: nothing for the person. */
@@ -405,10 +412,14 @@ const waiting = (s: Step) => s.asked && !s.result;
    person's turns, the hand-off (assign, handoff) isn't drawn, nor is mail arriving mid-turn. The
    lead's first words after a worker's report are credited to that worker.
 
-   A worker: brindle's notes stay, condensed (workerTurn). With no role, everything is drawn. */
+   A worker: brindle's messages stay, each one quiet line, its task the first (workerTurn).
+   With no role, everything is drawn. */
 export function forPerson(turns: Turn[], role?: Role): PersonView {
   const credits = new Map<Said, Credit>();
-  if (role === "worker") return { turns: turns.map(workerTurn), credits };
+  if (role === "worker") {
+    const first = turns[0]?.prompt;
+    return { turns: turns.map(workerTurn), credits, task: first && first.from !== null ? first : null };
+  }
   if (role !== "lead") return { turns, credits };
   const started = new Map<string, number>();
   const key = (who: string, branch: string | null | undefined) => branch || who;
@@ -460,9 +471,26 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
   return { turns: out, credits };
 }
 
-/* A turn in a worker's chat as the person sees it. brindle's notes in it stay, condensed: how they
-   are drawn is still being chosen (Conversation's WorkerNote), so nothing is left out yet. */
-export const workerTurn = (turn: Turn): Turn => turn;
+const REPORTS = /^(?:mcp__brindle__)?report_result$/;
+
+/* A turn in a worker's chat as the person sees it: brindle's messages stay, each one quiet line
+   (Conversation's WorkerNote), and the worker's own steps and words stay as they are. Its
+   report_result calls (brindle's own plumbing) aren't drawn, nor a bare "Noted." to a message. */
+export function workerTurn(turn: Turn): Turn {
+  const behind = !!turn.prompt && turn.prompt.from !== null;
+  const items: Item[] = [];
+  for (const item of turn.items) {
+    if (item.kind === "steps") {
+      const steps = item.steps.filter((s) => waiting(s) || !REPORTS.test(s.name));
+      if (!steps.length) continue;
+      const prev = items[items.length - 1];
+      const kept: Steps = steps.length === item.steps.length ? item : { kind: "steps", steps };
+      if (prev?.kind === "steps") items[items.length - 1] = { kind: "steps", steps: [...prev.steps, ...kept.steps] };
+      else items.push(kept);
+    } else if (!(behind && item.kind === "said" && !item.stopped && ACK.test(item.text.trim()))) items.push(item);
+  }
+  return items.length === turn.items.length && items.every((i, n) => i === turn.items[n]) ? turn : { ...turn, items };
+}
 
 /* A finished turn as it folds:its question, its work on one line, and its answer (the last thing it said). */
 export function foldOf(turn: Turn): { answer: Said | null; work: Item[]; steps: Step[] } {

@@ -93,7 +93,7 @@ export function Conversation({ conversation, agent, where, now = null, permissio
   };
 
   const notes = useMemo(() => planNotes(conversation.turns), [conversation.turns]);
-  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits };
+  const ctx: Ctx = { agent, where, now, asked, permission, failure, lastCompleted, onContinue, continuing, notes, role, credits: view.credits, task: view.task ?? null };
   const last = shown[shown.length - 1];
   return (
     <div className="native-view relative flex min-h-0 flex-1 flex-col" data-testid="native-conversation">
@@ -132,6 +132,8 @@ interface Ctx {
   role?: Role;
   /* The lead's words that answer a worker's report (turns.forPerson). */
   credits: Map<Said, Credit>;
+  /* A worker's chat: the message that gave it its task. */
+  task: Message | null;
 }
 
 /* ---------- earlier turns and the summary rule ---------- */
@@ -243,16 +245,42 @@ function CreditLine({ credit }: { credit: Credit }) {
   );
 }
 
-/* A message in the flow: in a worker's chat, a note from brindle or another agent goes through WorkerNote. */
+/* A message in the flow: in a worker's chat, every message brindle sends it is one quiet line (WorkerNote). */
 function MessageOf({ message, acknowledgement, ctx }: { message: Message; acknowledgement?: string; ctx: Ctx }) {
-  if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} acknowledgement={acknowledgement} />;
+  if (ctx.role === "worker" && message.from !== null) return <WorkerNote message={message} task={message === ctx.task} />;
   return <MessageView message={message} acknowledgement={acknowledgement} />;
 }
 
-/* brindle's note in a worker's chat (its task, a review's findings, the verdict), kept condensed. How
-   it is drawn is still being chosen: for now as everywhere else, one line that opens on the raw note. */
-function WorkerNote({ message, acknowledgement }: { message: Message; acknowledgement?: string }) {
-  return <MessageView message={message} acknowledgement={acknowledgement} />;
+/* What a message from brindle says, in a few words: its task's first sentence (and how long the
+   task is), a review's verdict, else brindle's one-line summary of it. */
+function workerSummary(message: Message, task: boolean): { text: string; lines: number | null } {
+  const a = message.activity;
+  if (a?.kind === "notice" && a.about === "review") {
+    if (a.verdict === "approved") return { text: a.merged ? "Approved and merged" : "Approved", lines: null };
+    const n = a.changes;
+    return { text: n == null ? "Review asked for changes" : `Review asked for ${n} ${n === 1 ? "change" : "changes"}`, lines: null };
+  }
+  const lines = message.text.split("\n").filter((l) => l.trim());
+  const first = lines[0]?.trim() ?? "";
+  if (task) return { text: `Task: ${/^(.+?)[.!?](?:\s|$)/.exec(first)?.[1] ?? first}`, lines: lines.length > 1 ? lines.length : null };
+  return { text: a?.kind === "notice" ? a.text : first, lines: null };
+}
+
+/* A message brindle sent a worker (its task, a review's findings, the verdict): a dot, "brindle",
+   and what it says in a few words. The line opens on the full text. */
+function WorkerNote({ message, task }: { message: Message; task: boolean }) {
+  const { text, lines } = workerSummary(message, task);
+  return (
+    <details className="group px-1 text-[12.5px] leading-[20px] text-ink-2" data-testid="brindle-line" data-state={task ? "task" : "note"}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-ctl [&::-webkit-details-marker]:hidden">
+        <span className="size-1.5 shrink-0 rounded-full bg-ink-3" aria-hidden />
+        <span className="shrink-0 text-ink">brindle</span>
+        <span className="min-w-0 truncate">{text}</span>
+        {lines !== null && <span className="shrink-0 text-ink-3">· {lines} lines</span>}
+      </summary>
+      <p className={`mt-1.5 whitespace-pre-wrap break-words rounded-ctl ${soft} px-3 py-2 text-[13px] text-ink-2`}>{message.text}</p>
+    </details>
+  );
 }
 
 function ReplyText({ reply }: { reply: Said }) {

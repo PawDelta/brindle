@@ -209,10 +209,18 @@ export const BUSY = log([
   { type: "turn_end", reason: "done", steps: 1, at: 202 },
 ]);
 
+const WORKER_TASK = `Add a farewell line to app.py, printed when the app exits.
+Context: app.py's main() runs the CLI; exits go through sys.exit in three places (normal end, --help, and the error handler at line 41).
+Register the farewell once with atexit so every exit path prints it exactly once, including error exits.
+Keep the wording 'Goodbye from app.py' and print to stderr so piped output stays clean.
+Files: app.py, tests/test_app.py. Add one test that runs main() with an error and asserts the farewell appears once.
+Constraints: no new dependencies; don't touch cli/parser.py; keep Python 3.10 compatible.
+Done when uv run pytest tests/test_app.py -q passes.`;
+
 /* A worker's session: its task from brindle, its work, the review's findings (a fix round, as
    pipeline._send_back words it), the fix, and the verdict. */
 export const WORKER_BUSY = log([
-  { type: "turn_start", content: "Add a farewell line to app.py, printed on exit. Done when uv run pytest tests/test_app.py -q passes.", sender: "brindle", at: 0 },
+  { type: "turn_start", content: WORKER_TASK, sender: "brindle", at: 0 },
   call("w1", "Read", { path: "app.py" }, 1), result("w1", "Read", "1\timport sys", false, 2),
   call("w2", "Edit", { path: "app.py", old_string: "def main():", new_string: "def main():\n    atexit.register(farewell)" }, 3), result("w2", "Edit", "ok", false, 4),
   call("w3", "Bash", { command: "uv run pytest tests/test_app.py -q" }, 5), result("w3", "Bash", "12 passed in 0.31s", false, 8),
