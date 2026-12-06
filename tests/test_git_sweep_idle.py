@@ -197,7 +197,7 @@ def test_malformed_checkout_does_not_interrupt_healthy_workspace(db, tmp_path):
         return git.Status(name, base, 0, 0, [], None)
 
     for order, (name, head) in enumerate((
-        ("nul", "ref: refs/heads/a\0b\n"),
+        ("nulbyte", "ref: refs/heads/a\0b\n"),     # not "nul": a reserved device name on Windows
         ("invalid", "ref: refs/heads/a..b\n"),
         ("loop", "b" * 40),
         ("healthy", "a" * 40),
@@ -212,7 +212,7 @@ def test_malformed_checkout_does_not_interrupt_healthy_workspace(db, tmp_path):
 
     feed = Feed(db, panes=dict, git_status=status)
     messages = feed.tick(0)
-    assert [msg["workspace_id"] for msg in messages if msg["type"] == "git"] == ["nul", "invalid", "loop", "healthy"]
+    assert [msg["workspace_id"] for msg in messages if msg["type"] == "git"] == ["nulbyte", "invalid", "loop", "healthy"]
     calls.clear()
     feed.tick(5)
-    assert calls == ["nul", "invalid", "loop"]
+    assert calls == ["nulbyte", "invalid", "loop"]

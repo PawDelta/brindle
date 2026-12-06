@@ -1,12 +1,17 @@
 import pytest
 
+from brindle import paths
 from brindle.db import PoolEntry, Workspace
+
+# The database keeps folders in one spelling (paths.native), so the rows these
+# tests compare against are built in that spelling too.
+REPO = paths.native("/repo")
 
 
 def _entry(path: str, *, created_at: float = 1.0) -> PoolEntry:
     return PoolEntry(
-        path=path,
-        repo_root="/repo",
+        path=paths.native(path),
+        repo_root=REPO,
         base_branch="main",
         base_sha="sha",
         branch="brindle-pool/test",
@@ -52,7 +57,7 @@ def test_reserve_pool_entry_cleanup_refuses_existing_owners(db):
     db.add_workspace(
         Workspace(
             id="repo/workspace",
-            repo_root="/repo",
+            repo_root=REPO,
             name="workspace",
             kind="worktree",
             branch="feature",
@@ -100,7 +105,7 @@ def test_abandoned_claim_cleanup_refuses_registered_workspace(db):
     assert claim is not None
     workspace = Workspace(
         id="repo/registered",
-        repo_root="/repo",
+        repo_root=REPO,
         name="registered",
         kind="worktree",
         branch="feature",
