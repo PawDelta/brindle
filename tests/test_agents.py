@@ -679,7 +679,7 @@ def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws, attempt):
     marks = {"spawned": time.time() - t0}
     tmux.send_keys(a.tmux_window, "exit", "Enter")
     marks["sent"] = time.time() - t0
-    deadline = time.time() + 120
+    deadline = time.time() + 40
     while time.time() < deadline and tmux.has_session(ws.tmux_session):
         if "paused" not in marks and db.get_agent(a.id).status == "paused":
             marks["paused"] = time.time() - t0
@@ -690,7 +690,20 @@ def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws, attempt):
     marks["session gone" if not tmux.has_session(ws.tmux_session) else "session stays"] = time.time() - t0
     from brindle.config import brindle_home
     log = brindle_home() / "hooks.log"
-    assert False, f"DIAG {marks} hooks.log: {log.read_text(errors='replace')[-2000:] if log.exists() else '(none)'}"
+    extra = ""
+    if tmux.has_session(ws.tmux_session):
+        listing = tmux._tmux("list-panes", "-a", "-F", "#{pane_id}|#{pane_dead}|#{window_name}|#{session_name}|"
+                             f"#{{{tmux.AGENT_TAG}}}|#{{pane_start_command}}", check=False).stdout
+        try:
+            in_use = agents._sessions_in_use(agents.Closing(a.id, [db.get_agent(a.id)], [], {ws.tmux_session},
+                                                             ws.tmux_session, ws.repo_root))
+        except Exception as e:  # noqa: BLE001
+            in_use = repr(e)
+        k = tmux._tmux("kill-session", "-t", f"={ws.tmux_session}", check=False)
+        extra = (f" status={db.get_agent(a.id).status} panes={listing!r} agent_panes={tmux.agent_panes()!r}"
+                 f" in_use={in_use!r} kill={k.returncode} {k.stderr!r} after={tmux.has_session(ws.tmux_session)}")
+    assert False, (f"DIAG {marks}{extra} hooks.log: "
+                   f"{log.read_text(errors='replace')[-2500:] if log.exists() else '(none)'}")
     assert not tmux.has_session(ws.tmux_session)
     assert db.get_agent(a.id).status == "paused"
 
