@@ -1117,8 +1117,6 @@ def test_review_round_scope_rereview_after_an_amend_and_a_base_merge_reads_only_
                  False, marks=pytest.mark.variant("the product citation follows a same-named test citation")),
     pytest.param(2, True, ["tests/work.py"], "Blocker: [tests/work.py]({ws}/tests/work.py:1) asserts nothing.",
                  True, marks=pytest.mark.variant("an absolute link to the same-named test file")),
-    pytest.param(2, True, ["tests/work.py"], "Blocker: {ws}{sep}tests{sep}work.py:1 asserts nothing.",
-                 True, marks=pytest.mark.variant("the test file's native absolute path: backslashes on Windows")),
     pytest.param(2, True, ["tests/work.py"], "Blocker: see {ws}/work.py:1.",
                  False, marks=pytest.mark.variant("an absolute link to the product file")),
     pytest.param(2, True, ["tests/work.py"], "Blocker: see {ws}/tests/../work.py:1.",
@@ -1154,7 +1152,7 @@ def test_review_round_scope_tests_only_findings_past_the_cap(db, repo, monkeypat
     monkeypatch.setattr(agents, "_stop", lambda db_, a: None)
     monkeypatch.setattr(agents, "close_later", lambda agent_id, delay=5.0: None)
 
-    summary = summary.replace("{ws}", ws.path).replace("{sep}", os.sep)
+    summary = summary.replace("{ws}", ws.path)
     agents.submit_review(db, "rev1", False, summary, tests_only=tests_only, finding_paths=paths)
 
     assert (repo / "work.py").exists() is merges
@@ -1165,3 +1163,10 @@ def test_review_round_scope_tests_only_findings_past_the_cap(db, repo, monkeypat
         assert sum(summary in b for b in told if "Merged feat" not in b) == 1, told
     else:
         assert len(reopened) == 1 and db.get_agent("w1").pipeline == "fixing"
+
+
+@pytest.mark.variant("Windows: a review citing a file by its native path, with backslashes")
+def test_a_native_absolute_citation_names_the_file_it_points_at(tmp_path):
+    root = str(tmp_path)
+    assert not pipeline._cites(f"Blocker: {os.path.join(root, 'tests', 'work.py')}:1 asserts nothing.", "work.py", root)
+    assert pipeline._cites(f"Blocker: see {os.path.join(root, 'work.py')}:1.", "work.py", root)

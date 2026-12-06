@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import sh
 
-from brindle import agents, bus, tmux, workspaces
+from brindle import agents, bus, pidctl, tmux, workspaces
 from brindle.db import DB, Agent
 from brindle.providers import ClaudeCode, LaunchContext
 from brindle.profiles import load_profile
@@ -639,7 +639,7 @@ def test_handoff_wait_is_bounded_and_detaches(db, ws, monkeypatch):
 
 def test_shell_provider_starts_powershell_on_windows(monkeypatch):
     # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
-    from brindle import pidctl, providers
+    from brindle import providers
 
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("SHELL", "/usr/bin/bash")
@@ -653,11 +653,14 @@ def test_watch_pane_shares_the_window_and_messages_reach_the_agent(db, ws):
     try:
         assert a.tmux_window.startswith("%")  # a pane, not a window
         panes = tmux._tmux("list-panes", "-t", a.tmux_window, "-F", "#{pane_id}").stdout.split()
-        assert len(panes) == 2 and a.tmux_window in panes
+        # psmux has no sidebar (tmux.Psmux.sidebar): the agent's pane is the window's only one.
+        assert len(panes) == (2 if tmux.DIALECT.sidebar else 1) and a.tmux_window in panes
         # Even with the dashboard pane focused, messages go to the agent's pane.
-        other = next(p for p in panes if p != a.tmux_window)
-        tmux._tmux("select-pane", "-t", other)
-        agents.send_message(db, a.id, "echo reached-$BRINDLE_AGENT_ID")
+        other = next((p for p in panes if p != a.tmux_window), None)
+        if other:
+            tmux._tmux("select-pane", "-t", other)
+        # The shell provider's shell is PowerShell on Windows, which reads the environment as $env:NAME.
+        agents.send_message(db, a.id, f"echo reached-${'env:' if pidctl.WINDOWS else ''}BRINDLE_AGENT_ID")
         deadline = time.time() + 5
         while time.time() < deadline and f"reached-{a.id}" not in tmux.capture(a.tmux_window):
             time.sleep(0.2)
@@ -675,6 +678,16 @@ def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws):
     deadline = time.time() + 30
     while time.time() < deadline and tmux.has_session(ws.tmux_session):
         time.sleep(0.2)
+    if tmux.has_session(ws.tmux_session):  # DIAGNOSTIC, temporary
+        from brindle.config import brindle_home
+        print("DIAG status", db.get_agent(a.id).status, "window", a.tmux_window)
+        print("DIAG windows", tmux.windows(ws.tmux_session))
+        print("DIAG panes", tmux._tmux("list-panes", "-s", "-t", f"={ws.tmux_session}", "-F",
+                                       "#{pane_id} #{pane_dead} #{pane_current_command} #{window_name}",
+                                       check=False).stdout)
+        print("DIAG capture", tmux.capture(a.tmux_window))
+        log = brindle_home() / "hooks.log"
+        print("DIAG hooks.log", log.read_text(errors="replace")[-3000:] if log.exists() else "(none)")
     assert not tmux.has_session(ws.tmux_session)
     assert db.get_agent(a.id).status == "paused"
 
