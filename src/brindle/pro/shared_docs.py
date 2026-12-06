@@ -100,6 +100,13 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 # waits for its answer, and never looks for the doc it is still making.
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
+# One opening of a plan's Library draft at a time in this process (open_draft): a second
+# start waits for the first and then finds the draft open.
+_opening: dict[str, threading.Lock] = {}
+_opening_lock = threading.Lock()
+NOT_A_VERSION = "not_a_version"     # the Library's 409 for a sign-off on a revision that isn't its latest version
+VERSION_KEYS = ("versions", "latest_version")   # a newer Library's design view: [{version, rev, frozen_at, by, state}]
+WITHDRAWN = "withdrawn"             # a Library version's state once a reopen withdrew it and its sign-offs
 FIRST_REVISION = 1           # what the Library numbers a new document's head
 REVIEW = ("rev", "reviewers", "sign_offs", "pending_reviewers", "ready", "policy_reviewers", "pending_policies",
           "features")      # features: whether the Library offers live_restore (plan_docs.live_restore)
@@ -342,6 +349,8 @@ def send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> b
 
 _no_decision_section: set[str] = set()   # Library base URLs that refused Decision.section (422) this session
 license._clear_hooks.append(_no_decision_section.clear)
+_no_draft_route: set[str] = set()   # Library base URLs without POST /design/draft (an older server) this session
+license._clear_hooks.append(_no_draft_route.clear)
 
 
 def _server_key(client) -> str:
@@ -436,6 +445,9 @@ def active_change_requests(view: dict, signed: dict[str, float]) -> list[int]:
 def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
     """Keep the review state the Library answered with. True if it changed."""
     kept = {k: view.get(k) for k in REVIEW}
+    # A newer Library lists the design's versions (kept for good) and its latest; an older one sends
+    # neither, and then nothing is kept of them, so nothing here reads them.
+    kept.update({k: view[k] for k in VERSION_KEYS if k in view})
     kept["change_request_threads"] = active_change_requests(view, plans._signed(view))
     whole = plans._review_rows(kept) is not None        # only a whole answer takes back an access refusal
     with (db.tx() if connection is None else nullcontext(connection)) as c:
@@ -448,7 +460,8 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
             draft = view.get("draft")
             if isinstance(draft, dict) and "frozen" in draft:
                 kept["draft"] = {"frozen": draft["frozen"]}
-                _observe_frozen(c, plan_id, share_, draft["frozen"], view.get("author"), time.time())
+                _observe_frozen(c, plan_id, share_, draft["frozen"], view.get("author"), time.time(),
+                                view.get("versions"))
             elif "draft" in view and draft is None:
                 kept["draft"] = None
             elif "draft" in old:
@@ -461,12 +474,26 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
                          (review, plan_id, review)).rowcount == 1
 
 
-def _observe_frozen(c, plan_id: str, share_, frozen: Any, author: Any, at: float) -> None:
+def library_version(versions: Any, rev: Any) -> dict | None:
+    """The row of a newer Library's ``versions`` list that is Library revision ``rev``, or
+    None (no such row, an unreadable one, or an older Library that sends no list)."""
+    if not isinstance(versions, list) or type(rev) is not int:
+        return None
+    return next((v for v in versions if isinstance(v, dict) and v.get("rev") == rev), None)
+
+
+def _observe_frozen(c, plan_id: str, share_, frozen: Any, author: Any, at: float, versions: Any = None) -> None:
     old = json.loads(share_["review"] or "{}").get("draft")
     was = old.get("frozen") if isinstance(old, dict) else None
     if type(frozen) is int or (type(was) is int and frozen is None):
         version = frozen if type(frozen) is int else was
         kind = "freeze" if type(frozen) is int else "reopen"
+        if kind == "reopen" and isinstance(versions, list):
+            # A newer Library says what became of it: a new draft started on it (POST /design/draft)
+            # leaves it a version with its sign-offs, which is no reopen; only one it lists withdrawn is.
+            row = library_version(versions, was)
+            if row is None or row.get("state") != WITHDRAWN:
+                return
         author = author if isinstance(author, str) and author else share_["owner"]
         actor = plan_docs.PERSON if author == share_["owner"] else plan_docs.TEAMMATE + author
         plan_docs.record_event(c, plan_id, f"{kind}:{version}", kind, actor, at,
@@ -536,6 +563,67 @@ def record_freeze(db: DB, doc_id: str, version: int, reopen: bool, at: float) ->
             review = json.loads(row["review"] or "{}")
             review["draft"] = {"frozen": None if reopen else version}
             c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), row["plan_id"]))
+
+
+def _older_server(status: int, resp: dict) -> bool:
+    """Whether a refusal of POST /design/draft says the route isn't there (a Library from before
+    plan versions): a 405, or a 404 that names no error of the Library's own (a missing document
+    is ``not_found``). Anything else is the Library's answer about this plan."""
+    return status == 405 or (status == 404 and not resp.get("error"))
+
+
+def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None) -> str | None:
+    """A new draft started on a shared plan whose latest version is out for sign-off at the
+    Library (plans.start_draft): its live draft opens for editing again. ``"draft"``: the
+    Library started a new draft on the version (POST /design/draft), which keeps the version
+    and its sign-offs. ``"reopened"``: a Library without that route reopened the version
+    instead (POST /design/reopen, which withdraws its sign-offs), and is remembered as such for
+    the process. None when nothing at the Library needed opening (not shared, no live draft
+    there, or its draft is open already). A failed call raises (the Library's refusal, or the
+    network's): nothing is known opened, so the caller starts nothing. One opening per plan at
+    a time: a second waits for the first, then finds the draft open."""
+    p = plan_docs._plan(db, plan_id)
+    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
+    if row is None or lapse_stands(row, p) or not isinstance(json.loads(row["review"] or "{}").get("draft"), dict):
+        return None
+    with _opening_lock:
+        gate = _opening.setdefault(p["id"], threading.Lock())
+    with gate:
+        client, store = ad._session(client, store)
+        doc_id = row["doc_id"]
+        draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
+        frozen = draft.get("frozen")
+        if type(frozen) is not int:
+            return None         # open already: another window or machine started this draft
+        latest = db.latest_plan_version(p["id"])
+        if latest is None or latest["library_rev"] != frozen:
+            # A version frozen there that hasn't come in here: a draft opened on it would start from words
+            # nobody here has read.
+            raise ServiceError("stale", "The Library has a newer version of this plan. Read the plan again.", 409,
+                               rev=p["rev"])
+        at = time.time() if now is None else now
+        if _server_key(client) not in _no_draft_route:
+            body = {"rev": draft.get("rev") if type(draft.get("rev")) is int else frozen}
+            status, got = ad._call("POST", _path(doc_id, "/draft"), body, client=client, store=store)
+            if not _older_server(status, got):
+                view = review_policies.checked(db, p, (status, got), body, document=False)
+                with db.tx() as c:
+                    # The version is still a version, sign-offs and all: no reopen is recorded for it.
+                    share_ = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+                    review = json.loads(share_["review"] or "{}")
+                    review["draft"] = {"frozen": None}
+                    c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?",
+                              (json.dumps(review, sort_keys=True), p["id"]))
+                    if isinstance(view, dict) and type(view.get("rev")) is int:
+                        _remember(db, p["id"], view, connection=c)
+                return "draft"
+            _no_draft_route.add(_server_key(client))
+            log.info("brindle: the Library has no POST /design/draft; reopening plan %s's version instead", p["id"])
+        # An older Library: its reopen, as before plan versions, withdraws the version's sign-offs.
+        review_policies.ask(db, p, "POST", _path(doc_id, "/reopen"), {"rev": frozen}, document=False,
+                            client=client, store=store)
+        record_freeze(db, doc_id, frozen, True, at)
+        return "reopened"
 
 
 def _grant(db: DB, p: dict, doc_id: str, reviewers: list[dict], permissions: dict | None, client, store) -> None:
@@ -2062,6 +2150,9 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
         return 0
+    if db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+                       (p["id"], share_["local_rev"])).fetchone() is None:
+        return 0        # a new draft nobody has written in yet (plans.start_draft): its version's own text
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)
     authors = {r["author"] for r in db.conn.execute(
@@ -2254,12 +2345,30 @@ def sign_off(db: DB, plan_id: str, rev: Any, *, version: Any = None, client=None
     if version is not None:     # the frozen version is signed as its own text: the revision it came in as here
         doc_templates.require(db, p["id"], doc_templates.SIGN_OFF,
                               plan_docs.revision(db, p["id"], share_["local_rev"])["sections"])
-    if _remember(db, p["id"], review_policies.ask(db, p, "POST", _path(share_["doc_id"], "/sign-offs"),
-                                                  {"rev": share_["remote_rev"]}, document=False, client=client,
-                                                  store=store)):
+    try:
+        answer = review_policies.ask(db, p, "POST", _path(share_["doc_id"], "/sign-offs"),
+                                     {"rev": share_["remote_rev"]}, document=False, client=client, store=store)
+    except ad.Refused as e:
+        if e.status == 409 and e.code == NOT_A_VERSION:
+            _newer_version(db, p, client, store)
+        raise
+    if _remember(db, p["id"], answer):
         plan_docs._changed(db, p, p["rev"])
     plans.settle_held_approval(db, p["id"], signoffs_only=True)
     return link(db, p["id"])
+
+
+def _newer_version(db: DB, p: dict, client, store) -> None:
+    """The Library refused a sign-off as ``not_a_version``: what was signed isn't its latest
+    version, so a newer one is out for sign-off. Bring it in (a sync that fails leaves that to
+    the next one: the refusal says nothing more), then refuse as stale, naming the revision
+    to read now."""
+    try:
+        sync(db, p["id"], client=client, store=store)
+    except Exception:  # noqa: BLE001 - unknown: the stale answer still stands, and a later sync brings it in
+        log.info("brindle: couldn't sync plan %s after the Library named a newer version", p["id"], exc_info=True)
+    raise ServiceError("stale", "A newer version of this plan is out for sign-off; read it again.", 409,
+                       rev=plan_docs._plan(db, p["id"])["rev"])
 
 
 # -- when the Library can't confirm a review ------------------------------------------------

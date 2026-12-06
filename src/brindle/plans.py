@@ -2173,8 +2173,7 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             # before the live draft opened holds the Library's head, which no reopen takes back.
             if (latest is None or latest["state"] != V_ASKING or latest["approved_at"] is not None
                     or latest["library_rev"] is None or latest["rev"] != p["rev"]
-                    or c.execute("SELECT 1 FROM plan_history_events WHERE plan_id=? AND event_key=?",
-                                 (plan_id, f"reopen:{latest['library_rev']}")).fetchone() is None):
+                    or not _withdrawn_there(c, plan_id, share, latest["library_rev"])):
                 return None
             c.execute("DELETE FROM plan_versions WHERE plan_id=? AND version=? AND state=? AND approved_at IS NULL",
                       (plan_id, latest["version"], V_ASKING))
@@ -2198,6 +2197,21 @@ def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | N
             outcome = "asked"
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=plan_id, rev=p["rev"])
     return outcome
+
+
+def _withdrawn_there(c, plan_id: str, share, library_rev: int) -> bool:
+    """Whether the Library withdrew its version at ``library_rev``. A newer Library lists its
+    versions, and only a row it marks withdrawn says so: a new draft started on a version
+    (POST /design/draft) leaves it asking, sign-offs and all. An older one lists none, and then
+    the reopen recorded for that freeze is the evidence."""
+    from brindle.pro import shared_docs
+
+    versions = json.loads(share["review"] or "{}").get("versions")
+    if isinstance(versions, list):
+        row = shared_docs.library_version(versions, library_rev)
+        return row is not None and row.get("state") == shared_docs.WITHDRAWN
+    return c.execute("SELECT 1 FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                     (plan_id, f"reopen:{library_rev}")).fetchone() is not None
 
 
 def _check_draft(db: DB, p: dict, rev: Any) -> dict | None:
@@ -2413,6 +2427,8 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
     p = _row(db, plan_id)
     visuals._unlocked(p["root_id"])
     at = time.time() if now is None else now
+    if not _draft_open(p, db.latest_plan_version(p["id"])) and p["state"] in ("open", "redirected", "approved"):
+        _library_draft(db, p, at)       # before anything here: refused or unreachable, no draft is started
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a draft started meanwhile is the one to keep.
         p = _row(db, p["id"])
@@ -2446,6 +2462,22 @@ def start_draft(db: DB, plan_id: str, *, author: str, now: float | None = None) 
                               draft_rev=notice["draft_rev"], ways_out=notice["ways_out"], text=paused_text(notice))
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
     return {"draft_rev": rev, "paused": paused, "started": True}
+
+
+def _library_draft(db: DB, p: dict, at: float) -> None:
+    """A shared plan's side of a new draft: the Library's live draft, frozen while its latest
+    version is out for sign-off, opens for editing again (shared_docs.open_draft: a newer Library
+    keeps the version and its sign-offs; an older one reopens it, as before). A failed call is
+    unknown, so nothing is started."""
+    from brindle.pro import shared_docs
+
+    try:
+        shared_docs.open_draft(db, p["id"], now=at)
+    except ServiceError:
+        raise
+    except Exception as e:  # noqa: BLE001 - refused or unreachable: nothing was opened
+        raise ServiceError("library_refused", f"The Library couldn't open a new draft of this plan: "
+                                              f"{redact.mask(str(e))}", 503) from e
 
 
 # The ways out of "Building paused": build the next version, or discard the draft.
