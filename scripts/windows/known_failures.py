@@ -54,7 +54,7 @@ def outcomes(results: Path) -> tuple[dict[str, str | None], set[str]]:
     """Each test of a run with its outcome (None: passed or skipped), and the test files run."""
     found: dict[str, str | None] = {}
     files: set[str] = set()
-    for path in sorted(Path(results).glob("*.json")):
+    for path in sorted(Path(results).rglob("*.json")):     # rglob: as `gh run download` lays artifacts out
         run = json.loads(path.read_text(encoding="utf-8"))
         files.add(run["file"])
         for test, result in run["tests"].items():
