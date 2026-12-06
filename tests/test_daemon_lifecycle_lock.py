@@ -12,6 +12,7 @@ from brindle import pidctl, private_file, spawn
 from brindle.daemon import lifecycle
 
 ICACLS_LIMIT = 30.0
+RESULT_WAIT = 5
 # AF_UNIX paths are short; Windows has no Unix socket here (the daemon listens on TCP), so any folder will do.
 SOCKET_FOLDER = None if pidctl.WINDOWS else "/tmp"
 
@@ -91,7 +92,7 @@ def test_second_daemon_cannot_replace_socket_during_startup(brindle_home):
         release.set()
         assert first_done.wait(15)
         assert second_done.wait(15)
-        started = first_result.get(timeout=5)
+        started = first_result.get(timeout=RESULT_WAIT)
         assert started[0] == "started"
         status, message = second_result.get(timeout=5)
         assert status == "refused" and "already running" in message

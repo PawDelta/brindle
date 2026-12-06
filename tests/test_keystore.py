@@ -10,6 +10,7 @@ from brindle import keys_cmds, keystore, spawn
 from brindle.keystore import CredentialError
 
 FAKE = "sk-ant-test-0123456789abcd"
+ICACLS_LIMIT = 30.0
 
 
 @pytest.mark.parametrize("record,external", [
@@ -196,7 +197,7 @@ def test_file_backend_refuses_loose_permissions(brindle_home):
     store = keystore.default_store("brindle-keys", "OPENAI_API_KEY")
     store.save({"value": "sk-test-1"})
     if sys.platform == "win32":     # no modes there: Everyone may read it, which its ACL says
-        done = spawn.action(["icacls", str(store.path), "/grant", "*S-1-1-0:R"], timeout=30.0)
+        done = spawn.action(["icacls", str(store.path), "/grant", "*S-1-1-0:R"], timeout=ICACLS_LIMIT)
         assert done.returncode == 0, done.stdout + done.stderr
         loose = "other accounts have access"
     else:

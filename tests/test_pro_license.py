@@ -179,6 +179,9 @@ def logged_in(backend, entitlement, *, access_valid=True):
     return store
 
 
+ICACLS_LIMIT = 30.0
+
+
 def assert_private(path):
     """0600; on Windows, where modes say nothing, an ACL that names this user alone."""
     if sys.platform == "win32":
@@ -194,7 +197,7 @@ def assert_private(path):
 def make_readable_by_others(path):
     """0644; on Windows, Everyone may read it."""
     if sys.platform == "win32":
-        done = spawn.action(["icacls", str(path), "/grant", "*S-1-1-0:R"], timeout=30.0)
+        done = spawn.action(["icacls", str(path), "/grant", "*S-1-1-0:R"], timeout=ICACLS_LIMIT)
         assert done.returncode == 0, done.stdout + done.stderr
     else:
         os.chmod(path, 0o644)
