@@ -19,6 +19,7 @@ from brindle.cli import app
 from brindle.config import brindle_home, set_local
 from brindle.db import Agent
 from brindle.permissions import Rule, decide_all, from_codex
+from platform_marks import no_macos_app
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
 
 
@@ -1153,6 +1154,7 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     assert run_hook() == "app"
 
 
+@no_macos_app
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.variant("nightly 42656843590: shell execution and its outside-engine bypass are invisible to Python coverage")
 def test_bundle_smoke_runs_codex_launcher(tmp_path, monkeypatch, bundled):
