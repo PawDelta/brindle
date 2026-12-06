@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import os
 import stat
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -56,7 +57,12 @@ def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) ->
 
 def open_shared(path: str | os.PathLike[str]) -> TextIO:
     """``path`` opened to read as text, for a file another process replaces while it may
-    be open here (the daemon's ``daemon.json``)."""
+    be open here (the daemon's ``daemon.json``). Windows refuses to replace or remove a
+    file that someone opened without sharing delete, as ``open`` does; this shares read,
+    write and delete, so the replace goes ahead and this keeps reading what it opened.
+    The platform itself decides, not pidctl.WINDOWS, which tests set to act out Windows."""
+    if sys.platform == "win32":
+        return os.fdopen(_windows_open_shared(os.fspath(path)), encoding="utf-8")
     return open(path, encoding="utf-8")
 
 
@@ -347,6 +353,22 @@ def _windows_open(kernel32, path: str, access: int) -> int:
     if handle == ctypes.c_void_p(-1).value:
         raise _error()
     return handle
+
+
+def _windows_open_shared(path: str) -> int:
+    """A descriptor to read ``path``, opened sharing read, write and delete."""
+    import ctypes
+    import msvcrt
+
+    kernel32, _ = _windows_libraries()
+    handle = kernel32.CreateFileW(path, _GENERIC_READ, _SHARE_ALL, None, _OPEN_EXISTING, _NORMAL, None)
+    if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _error()
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY)  # type: ignore[attr-defined]
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
 
 
 def _windows_open_no_link(path: str, flags: int) -> int:
