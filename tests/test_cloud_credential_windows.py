@@ -21,19 +21,19 @@ FULL, MODIFY, READ_EXECUTE = 0x1F01FF, 0x1301BF, 0x1200A9
 
 
 @pytest.mark.parametrize("how", ["others_read_and_run", "stranger_writes_file", "stranger_writes_folder",
-                                 "stranger_owns_file", "acl_unreadable"])
+                                 "stranger_owns_file", "acl_unreadable", "not_a_program"])
 def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_may_change_it(
         how, tmp_path, monkeypatch):
     folder = tmp_path / "bin"
     folder.mkdir()
-    exe = folder / "python"
+    exe = folder / ("python.txt" if how == "not_a_program" else "python.exe")
     exe.write_text("")
     exe.chmod(0o755)
 
     def read_acl(target):
         if how == "acl_unreadable":
             raise OSError(5, "Access is denied")
-        file = os.path.basename(target) == "python"
+        file = os.path.basename(target) == exe.name
         writes = how == ("stranger_writes_file" if file else "stranger_writes_folder")
         owner = STRANGER if how == "stranger_owns_file" and file else ME     # it may grant itself anything
         return private_file.Acl(owner, ME, False, (
@@ -43,10 +43,10 @@ def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_ma
 
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setattr(private_file, "_windows_acl", read_acl)
-    if how == "others_read_and_run":
+    if how == "others_read_and_run":     # named as Windows names it: no extension, backslashes
         command = cc.hook_command("aws", ORG, python=f"{folder}\\python")
-        assert command.startswith(f'"{folder.as_posix()}/python" -P -m brindle cloud-credential aws')
-    else:     # a path refused for nothing but its ACL
+        assert command.startswith(f'"{folder.as_posix()}/python.exe" -P -m brindle cloud-credential aws')
+    else:     # a path refused for nothing but its ACL, or for being no program
         with pytest.raises(cc.CredentialError):
             cc.hook_command("aws", ORG, python=str(exe))
 
@@ -57,11 +57,14 @@ def test_a_hook_executable_of_the_users_own_is_accepted_and_its_slashed_path_run
     writing a path runs as the SDKs run it: AWS's credential_process through the shell
     (Node's exec: cmd.exe /d /s /c on Windows), Google's executable split on spaces
     outside quotes and started without one."""
-    exe = tmp_path / "python"
+    exe = tmp_path / "python.exe"
     exe.write_text("")
     exe.chmod(0o755)
     assert cc.hook_command("aws", ORG, python=str(exe)).startswith(f'"{exe.as_posix()}" ')
     program = sys.executable.replace("\\", "/")
+    if sys.platform == "win32":     # the real brindle command, named as its console script is
+        named = os.path.join(os.path.dirname(program), "brindle")
+        assert cc._windows_program(named, "brindle").lower() == f"{named}.exe".lower()
     probe = f'"{program}" -c "print(42)"'
     if sys.platform == "win32":
         # The line as cmd.exe reads it: a batch line goes through the parser /s /c

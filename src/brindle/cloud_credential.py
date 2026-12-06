@@ -194,23 +194,44 @@ def _read_json(path: Path) -> dict | None:
 _SAFE_PATH = re.compile(r"[\w ./@+=:,-]+")
 
 
+_RUNNABLE = (".COM", ".EXE", ".BAT", ".CMD")     # Windows' own, when PATHEXT is unset
+
+
+def _windows_program(path: str, what: str) -> str:
+    """The file Windows runs for ``path``: ``path`` itself, else ``path`` with each
+    PATHEXT extension (how ``...\\Scripts\\brindle`` is ``brindle.exe``), and only a
+    regular file whose extension is a runnable one: Windows' execute bit."""
+    runnable = [e.upper() for e in os.environ.get("PATHEXT", "").split(";") if e.startswith(".")] or _RUNNABLE
+    for p in (path, *(path + e.lower() for e in runnable)):
+        if os.path.isfile(p) and os.path.splitext(p)[1].upper() in runnable:
+            return p
+    if os.path.exists(path):
+        raise CredentialError(f"{what} isn't a program Windows runs (none of {';'.join(runnable)}): {path}")
+    raise CredentialError(f"{what} doesn't exist: {path}")
+
+
 def _vet(path: str, what: str) -> str:
     """``path`` as the hook's command line has it, once it is absolute, plain
     text the cloud SDKs can't misread (they run the hook through a shell or a
     command splitter), an existing executable file, and in no place others
     may change (world-writable; on Windows, by its ACL). Windows takes
     ``C:/...``: there it is written with forward slashes, so no backslash
-    need be let onto the line."""
+    need be let onto the line, and as the program file it names, extension
+    and all (see _windows_program)."""
     if pidctl.WINDOWS:
         path = path.replace("\\", "/")
     if not os.path.isabs(path):
         raise CredentialError(f"{what} isn't an absolute path: {path!r}")
     if not _SAFE_PATH.fullmatch(path):
         raise CredentialError(f"{what} has characters that can't be put on a credential command line")
+    if pidctl.WINDOWS:
+        path = _windows_program(path, what)
+        if not _SAFE_PATH.fullmatch(path):     # an odd PATHEXT entry
+            raise CredentialError(f"{what} has characters that can't be put on a credential command line")
     real = os.path.realpath(path)
     if not os.path.exists(real):
         raise CredentialError(f"{what} doesn't exist: {path}")
-    if not os.path.isfile(real) or not os.access(real, os.X_OK):
+    if not os.path.isfile(real) or not (pidctl.WINDOWS or os.access(real, os.X_OK)):
         raise CredentialError(f"{what} isn't an executable file: {path}")
     for p in {path, real, os.path.dirname(path), os.path.dirname(real)}:
         if pidctl.WINDOWS:     # its modes say nothing there (0o777): its ACL does

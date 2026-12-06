@@ -409,10 +409,10 @@ def hook(tmp_path, monkeypatch):
     """A brindle script to name in the hooks, and the exchange login proves them with."""
     d = tmp_path / "bin"
     d.mkdir()
-    exe = d / "brindle"
+    exe = d / ("brindle.exe" if sys.platform == "win32" else "brindle")     # a program by its extension there
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
-    monkeypatch.setattr(sys, "argv", [str(exe)])
+    monkeypatch.setattr(sys, "argv", [str(d / "brindle")])     # as a console script is named
     checked = []
     monkeypatch.setattr(cloud_credential, "check", lambda cloud, org, **kw: checked.append(cloud))
     return exe, checked
@@ -446,7 +446,7 @@ def test_federated_routes_set_their_hook_and_run_no_cloud_cli(route, expected, a
         # From the signed app (#605): its launcher, never the bundle's script or python,
         # which a quarantined or half-replaced copy turns into a Gatekeeper prompt.
         from brindle import app_install
-        launcher = exe.with_name("app-launcher")
+        launcher = exe.with_name("app-launcher" + exe.suffix)
         launcher.write_text("#!/bin/sh\n")
         launcher.chmod(0o755)
         monkeypatch.setattr(app_install, "launcher", lambda: str(launcher))

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import cloud_credential as cc
+from brindle import spawn
 from brindle.pro import auth, credentials, team_policy
 from brindle.pro.auth import TransportError
 from brindle.pro.team_policy import AgentSetup, AwsFederation, AwsSetup, ClaudeSetup
@@ -302,10 +303,24 @@ def script(tmp_path, name="brindle", mode=0o755, directory="bin"):
     d = tmp_path / directory
     d.mkdir(exist_ok=True)
     os.chmod(d, 0o755)
+    if sys.platform == "win32" and "." not in name:     # a program there by its extension
+        name += ".exe"
     p = d / name
     p.write_text("#!/bin/sh\n")
     os.chmod(p, mode)
     return str(p)
+
+
+ICACLS_LIMIT = 30.0
+
+
+def others_may_change(path):
+    """World-writable; on Windows, where modes say nothing, Everyone may modify it."""
+    if sys.platform == "win32":
+        done = spawn.action(["icacls", path, "/grant", "*S-1-1-0:(M)"], timeout=ICACLS_LIMIT)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        os.chmod(path, 0o777)
 
 
 @pytest.mark.parametrize("how", [
@@ -318,13 +333,15 @@ def test_a_hook_path_that_could_be_swapped_or_misread_is_refused(how, tmp_path):
     if how == "relative":
         exe = "bin/brindle"
     elif how == "world_writable_file":
-        os.chmod(exe, 0o777)
+        others_may_change(exe)
     elif how == "world_writable_dir":
-        os.chmod(os.path.dirname(exe), 0o777)
+        others_may_change(os.path.dirname(exe))
     elif how == "quote":
         exe = script(tmp_path, directory='b"in')
     elif how == "missing":
         exe = str(tmp_path / "gone" / "brindle")
+    elif sys.platform == "win32":     # no execute bit there: an extension no program has
+        exe = script(tmp_path, name="brindle.txt")
     else:
         os.chmod(exe, 0o644)
     with pytest.raises(cc.CredentialError):
