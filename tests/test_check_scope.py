@@ -231,7 +231,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         sh("git add README.md && git commit -qm recorded", Path(recorded.path))
         assert gates.run_checked(db, recorded, PYTEST, {}, 30)[0]
         sh("git merge --squash recorded", repo)
-        sh("git commit -qm 'squash recorded'", repo)
+        sh('git commit -qm "squash recorded"', repo)
         assert not git.is_ancestor(repo, git.head(recorded.path), "HEAD")
     else:
         assert gates.run_checked(db, root, PYTEST, {}, 30)[0]   # the full run records the map
@@ -244,7 +244,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     if where == "worker-other-session":
         other = workspaces.create(db, str(repo), "other-session").workspace
         (Path(other.path) / "tests/conftest.py").write_text("collect_ignore = ['test_c.py']\n")
-        sh("git add tests/conftest.py && git commit -qm 'change collection'", Path(other.path))
+        sh('git add tests/conftest.py && git commit -qm "change collection"', Path(other.path))
         assert gates.run_checked(db, other, PYTEST, {}, 30)[0]
         assert "--cov-context=test" in commands[-1]
 
@@ -262,7 +262,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
             pass
     else:   # main brought in a change to b(); the session checkout's check covers just that
         (repo / "src/pkg/hub.py").write_text(HUB.replace(old, new))
-        sh("git commit -qam 'merge origin/main'", repo)
+        sh('git commit -qam "merge origin/main"', repo)
         monkeypatch.setattr(session_sync, "_tell", lambda *a: None)
         session_sync.run_checks(db, root.id, before)
 
@@ -492,7 +492,7 @@ def test_a_script_changed_since_the_map_runs_the_tests_that_run_it(repo, monkeyp
     data = {"commit": sh("git rev-parse HEAD", repo), "tests": ["tests/test_driver.py"], "files": known}
     monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     (repo / "scripts/build.py").write_text("X = 2\n")
-    sh("git commit -qam 'main changed the script'", repo)
+    sh('git commit -qam "main changed the script"', repo)
     base = sh("git rev-parse HEAD", repo)
     (repo / "pkg/mod.py").write_text("def f():\n    return 2\n")
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
