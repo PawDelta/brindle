@@ -1696,7 +1696,9 @@ def capture(target: str, lines: int = 200, escapes: bool = False,
                  server=server).stdout
     if join and isinstance(DIALECT, Psmux):
         width = _tmux("display-message", "-p", "-t", target, "#{pane_width}", server=server).stdout.strip()
-        return DIALECT.join(text, int(width))
+        # psmux answers an empty field for a pane it doesn't have (tmux errors): with no
+        # width there is no wrapping to undo, so the rows stay as captured.
+        return DIALECT.join(text, int(width)) if width.isdigit() else text
     return text
 
 

@@ -3,6 +3,7 @@ commands in a throwaway git repo. No agent runs (``--no-agent``), no network."""
 
 import json
 import os
+import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -203,9 +204,14 @@ def test_prune_removes_a_finished_merged_worktree(proj, ws_path):
         out = run("prune").output
         assert "dropped" in out
         assert tmux.server_homes(other) == [None]
+        if sys.platform == "win32":
+            # psmux keeps no socket file: a stopped server leaves nothing listed, so "not
+            # its socket to remove" is only to be seen while the server runs.
+            assert other in tmux.other_servers()
         tmux._on(other, "kill-server")
         assert not any(other in done for done in cull.orphan_servers())
-        assert other in tmux.other_servers()
+        if sys.platform != "win32":
+            assert other in tmux.other_servers()
     finally:
         tmux._on(other, "kill-server")
         tmux.remove_socket(other)

@@ -143,6 +143,8 @@ def _until(ws, done) -> bytes:
     return seen
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the tmux client is found by a Unix socket's peer; Windows has "
+                    "no AF_UNIX socket here and psmux's view (ControlView) needs no client binary")
 @pytest.mark.parametrize("matches", [True, False])
 def test_an_older_servers_client_is_the_executable_listening_on_its_socket(tmp_path, monkeypatch, matches):
     # The "server" is this test's own socket, so the kernel names this Python as its
@@ -166,6 +168,8 @@ def test_an_older_servers_client_is_the_executable_listening_on_its_socket(tmp_p
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="psmux's view is a control client on the agent's own session "
+                    "(ControlView): no view session is made to be left behind")
 def test_a_view_that_fails_once_its_session_is_made_leaves_no_session(db, monkeypatch):
     tmux._tmux("new-session", "-d", "-s", "agent", "cat")
     real = pv._tmux

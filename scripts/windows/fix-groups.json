@@ -5,7 +5,16 @@
   "g22": 47612042664,
   "g18-helper": 47611610923,
   "g24a": 47615234029,
-  "g19a": 47616626642
+  "g19a": 47616626642,
+  "g30a": 47616901371,
+  "g30b": 47617055520,
+  "g30d": 47616221577,
+  "g18a": 47616834939,
+  "g19b": 47617572301,
+  "g19c": 47618490046,
+  "g24b": 47618709637,
+  "g18c": 47619271295,
+  "g30c": 47618926754
  },
  "groups": {
   "g16": [
@@ -110,6 +119,7 @@
   "g8": [
    "tests/e2e/test_orchestration.py",
    "tests/test_autopilot.py",
+   "tests/test_check_queue.py",
    "tests/test_cli.py",
    "tests/test_escapes.py",
    "tests/test_history.py",
@@ -130,16 +140,13 @@
   ],
   "g30c": [
    "tests/test_disk_cleanup.py",
-   "tests/test_idle_spawns_sidebar.py",
    "tests/test_sessions.py"
   ],
   "g30d": [
    "tests/test_app_replace_scenarios.py",
    "tests/test_attachments.py",
    "tests/test_busy_spawns_daemon.py",
-   "tests/test_check_queue.py",
    "tests/test_daemon_api.py",
-   "tests/test_daemon_idle_cpu.py",
    "tests/test_daemon_pty_view.py",
    "tests/test_doctor_context.py",
    "tests/test_jobs_kill.py",
@@ -151,6 +158,10 @@
   "g19c": [
    "tests/e2e/test_profiles_guardrails.py",
    "tests/test_agents.py"
+  ],
+  "gwait-person": [
+   "tests/test_daemon_idle_cpu.py",
+   "tests/test_idle_spawns_sidebar.py"
   ]
  }
 }
