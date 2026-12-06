@@ -39,8 +39,11 @@ jobs:
   # Every test file in a pytest process of its own (scripts/windows/suite_triage.py); the per-file
   # results and pytest logs are the artifacts (`gh run download <run>`), the results for
   # `suite_triage.py report`. The job is green whatever the tests did. The other jobs are skipped.
+  # Never on main: the release gate (app/scripts/release_publish.mjs) takes the newest ci.yml run of a
+  # commit on main, and a green measurement would stand in for CI. To measure main, push a branch at
+  # the same commit; a dispatch on main runs the ordinary jobs instead.
   windows-suite:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows_suite == true
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_suite == true && github.ref != 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +113,7 @@ jobs:
           if-no-files-found: error
 
   changes:
-    if: inputs.windows_suite != true
+    if: inputs.windows_suite != true || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -139,7 +142,7 @@ jobs:
   # The desktop app bundles its engine, so app/package.json and pyproject.toml
   # carry one version (scripts/bump_version.py sets both).
   version-match:
-    if: inputs.windows_suite != true
+    if: inputs.windows_suite != true || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
