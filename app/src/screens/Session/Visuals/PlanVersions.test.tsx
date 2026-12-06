@@ -74,6 +74,20 @@ it("Building paused offers both ways out: asking for the next version, or discar
   expect(calls).toEqual(["ask 4", "discard"]);
   expect(screen.queryByTestId("plan-paused")).toBeNull();
   expect(shown().state).toBe("building");
+  expect(screen.queryByTestId("plan-draft-kept-there")).toBeNull();
+});
+
+it("says so when a discarded draft could not be discarded at the Library", async () => {
+  const resumed = (plan: Plan): Plan => ({ ...atPhase({ ...plan, paused: null }, "building", 2), state: "approved" });
+  let plan = atPhase(base(4), "paused", 2);
+  const { client } = reader(plan, undefined, {
+    plan: async () => plan,
+    discardPlanDraft: async () => { plan = resumed(plan); return { ...versionReply(plan), library_draft_kept: true }; },
+  });
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  const banner = await screen.findByTestId("plan-paused");
+  await act(async () => fireEvent.click(within(banner).getByTestId("plan-discard-draft")));
+  expect(screen.getByTestId("plan-draft-kept-there")).toBeTruthy();
 });
 
 it("an earlier version opens Archived and read-only, from the picker or when the reader opens on it, with no step to take", async () => {

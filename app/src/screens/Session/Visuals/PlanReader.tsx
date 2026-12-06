@@ -637,6 +637,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const sharedFiles = useMemo(() => overlaps(plan), [plan]);
   const [picks, setPicks] = useState<Record<string, string>>({});
   const [sending, setSending] = useState<"approve" | "changes" | "cancel" | Step | null>(null);
+  /* The plan whose discarded draft the Library (an older one) still holds open, until a new draft is started. */
+  const [draftKeptThere, setDraftKeptThere] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /* A write the network stopped: a calm note. Whether it landed can't be known (the request may
@@ -1161,8 +1163,13 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const askForApproval = client?.askPlanApproval && (() => runStep("ask", () => client.askPlanApproval!(receivedPlan.id, receivedPlan.rev)));
   const approveVersion = client?.approvePlanVersion && latestVersion != null && (() => runStep("approve", () => client.approvePlanVersion!(receivedPlan.id, latestVersion)));
   const buildVersion = client?.buildPlanVersion && latestVersion != null && (() => runStep("build", () => client.buildPlanVersion!(receivedPlan.id, latestVersion)));
-  const startDraft = client?.startPlanDraft && (() => runStep("draft", () => client.startPlanDraft!(receivedPlan.id)));
-  const discardDraft = client?.discardPlanDraft && (() => runStep("discard", () => client.discardPlanDraft!(receivedPlan.id)));
+  const startDraft = client?.startPlanDraft && (() => { setDraftKeptThere(null); return runStep("draft", () => client.startPlanDraft!(receivedPlan.id)); });
+  const discardDraft = client?.discardPlanDraft && (() => runStep("discard", async () => {
+    const reply = await client.discardPlanDraft!(receivedPlan.id);
+    // An older Library can't take its live draft back: say the discard was made here only.
+    if (alive.current) setDraftKeptThere(reply.library_draft_kept ? reply.plan_id : null);
+    return reply;
+  }));
   /* Close the plan without approving it: nothing is built or sent to the Library, and the tasks it held wait for the supervisor. */
   const cancelPlanning = async () => {
     if (historical || readOnly || !client || !client.cancelPlan) return;
@@ -1587,6 +1594,11 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   // What the Library has yet to confirm about a shared plan, under its status line.
   const gateNotes = (
     <>
+      {draftKeptThere === plan.id && (
+        <span className="font-sans text-[12.5px] text-ink-2" role="status" data-testid="plan-draft-kept-there">
+          The draft was discarded here only. This Library can't discard it yet, so teammates may still see the draft there.
+        </span>
+      )}
       {open && gate?.unconfirmed && (
         <div className="grid gap-1 font-sans text-[12.5px] text-ink-2" data-testid="plan-unconfirmed" data-reason={gate.unconfirmed.reason} data-held={gate.unconfirmed.approval_held || undefined}>
           <span>{gate.unconfirmed.message}</span>
