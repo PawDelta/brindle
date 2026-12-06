@@ -130,6 +130,19 @@ def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, 
     lifecycle.cleanup(info)
 
 
+@pytest.mark.variant("on Windows the replace is refused while a reader that doesn't share delete has the file open")
+def test_the_daemon_rewrites_its_file_while_a_client_reads_it(brindle_home):
+    # A client reads daemon.json just as the daemon writes it anew (its port, a restart's token).
+    brindle_home.mkdir(parents=True, exist_ok=True)
+    path = lifecycle.info_path()
+    old, new = {"pid": 1, "token": "old"}, {"pid": 2, "token": "new"}
+    lifecycle._write_private(path, json.dumps(old))
+    with private_file.open_shared(path) as reader:
+        lifecycle._write_private(path, json.dumps(new))
+        assert json.loads(reader.read()) == old      # what it opened
+    assert lifecycle.read_info() == new
+
+
 class _Kernel32:
     """One running Windows process, whose handle is its pid: when it began, and what was ended."""
 

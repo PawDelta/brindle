@@ -116,7 +116,8 @@ def socket_path() -> Path:
 
 def read_info() -> dict | None:
     try:
-        info = json.loads(info_path().read_text())
+        with private_file.open_shared(info_path()) as f:     # the daemon may replace it meanwhile
+            info = json.loads(f.read())
     except (OSError, ValueError):
         return None
     return info if isinstance(info, dict) and isinstance(info.get("pid"), int) else None

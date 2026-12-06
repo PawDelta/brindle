@@ -16,7 +16,7 @@ import stat
 import tempfile
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TextIO
 
 from brindle import pidctl
 
@@ -52,6 +52,12 @@ def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) ->
     if pidctl.WINDOWS:
         return _windows_open_no_link(os.fspath(path), flags)
     return os.open(path, flags | os.O_NOFOLLOW, mode)
+
+
+def open_shared(path: str | os.PathLike[str]) -> TextIO:
+    """``path`` opened to read as text, for a file another process replaces while it may
+    be open here (the daemon's ``daemon.json``)."""
+    return open(path, encoding="utf-8")
 
 
 def make_dir(path: str | os.PathLike[str]) -> None:
