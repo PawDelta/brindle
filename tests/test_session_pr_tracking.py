@@ -215,6 +215,7 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     assert goal()["pr_state"]["number"] == 457
 
 
+@pytest.mark.variant("regression: a fresh session whose HEAD is main's tip adopted an unrelated PR built on main (#624)")
 def test_session_without_commits_adopts_no_pr_built_on_its_base(db, tracking, monkeypatch):
     ws, goal = tracking
     git.run(["init", "-b", "main"], ws.path)
