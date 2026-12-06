@@ -733,7 +733,8 @@ def _app_install(at, build):
     shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle", ignore=shutil.ignore_patterns("__pycache__"))
     with open(site / "brindle" / "mcp_server.py", "a") as f:
         f.write(_WHICH_BUILD.format(build=build))
-    (site / "deps.pth").write_text(sysconfig.get_path("purelib") + "\n")
+    # A site dir, not a bare path: its own .pth files run too (Windows' pywin32 finds its modules through one).
+    (site / "deps.pth").write_text(f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n")
 
 
 def _app_python(app):
