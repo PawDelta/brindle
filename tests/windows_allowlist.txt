@@ -95,6 +95,7 @@ tests/test_new_tests.py
 tests/test_no_commit_report.py
 tests/test_notices.py
 tests/test_open_session_resume_speed.py
+tests/test_opencode_provider.py
 tests/test_org_status.py
 tests/test_org_task_budget.py
 tests/test_packaging.py
