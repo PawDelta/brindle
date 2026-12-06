@@ -55,19 +55,19 @@ def test_supervisor_resend(db, parts, backend, monkeypatch):
     posts = lambda: len(sent(backend, f"POST {DESIGN}/revisions"))      # noqa: E731
 
     stuck = state(pid)
-    assert stuck["gate"]["state"] == "refused" and posts() == 1
+    assert stuck["gate"] is None and posts() == 1      # a draft: no gate, but its Library copy is behind
     assert stuck["library"]["behind"] and stuck["library"]["text_refused"]["status"] == 403
 
     # Another send is in flight: resending respects it and posts nothing more.
     db.conn.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=?", (time.time(), pid))
     mcp_server.resend_plan_sync(pid)
-    assert state(pid)["gate"]["state"] == "refused" and posts() == 1
+    assert state(pid)["library"]["behind"] and posts() == 1
 
     db.conn.execute("UPDATE plan_shares SET claimed_at=NULL WHERE plan_id=?", (pid,))
     backend.routes[f"POST {DESIGN}/revisions"] = revise
     mcp_server.resend_plan_sync(pid)
     landed = state(pid)
-    assert (landed["gate"]["state"], posts()) == ("waiting", 2)
+    assert posts() == 2
     assert not landed["library"]["behind"] and landed["library"]["text_refused"] is None
 
 
