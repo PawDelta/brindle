@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -168,9 +169,13 @@ def test_a_personal_entitlement_mints_through_me_and_an_older_server_gets_a_read
     assert rc == 1 and "doesn't offer federated credentials yet" in err
 
 
-def test_apply_current_personal_federation(fed, backend, store, signing_key, monkeypatch):
+def test_apply_current_personal_federation(fed, backend, store, signing_key, monkeypatch, tmp_path):
     from brindle import company_login
     from brindle.pro.team_policy import CodexSetup, GcpFederation, GcpSetup, OrgPolicy
+
+    # The hook names a brindle of the user's own, not the test runner's interpreter, which
+    # sits where others may change it on some machines (a CI runner's D: drive).
+    monkeypatch.setattr(sys, "argv", [script(tmp_path)])
 
     cur = store.load()
     cur.pop("org_id")

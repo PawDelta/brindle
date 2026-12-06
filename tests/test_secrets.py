@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, doctor, secrets, tmux
+from brindle import agents, doctor, pidctl, secrets, tmux
 
 PERSONS = {"SLACK_BOT_TOKEN": "xoxb-secret", "JIRA_API_TOKEN": "jira-secret",
            "HTTPS_PROXY": "http://proxy.corp:3128", "SSH_AUTH_SOCK": "/tmp/ssh-agent.sock",
@@ -38,6 +38,15 @@ def run_pane(session, cwd, out, **kw):
         conn, _ = server.accept()
         with conn:
             return json.loads(b"".join(iter(lambda: conn.recv(65536), b"")))
+
+
+def test_enforce_keeps_what_a_windows_process_needs_whatever_its_case(monkeypatch):
+    """Without SYSTEMROOT an enforced pane's process couldn't even open a socket
+    (WinError 10106); Windows spells its names as it likes (SystemRoot, Path)."""
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    needed = {"SystemRoot", "Path", "ComSpec", "PATHEXT", "TEMP", "USERPROFILE", "LOCALAPPDATA"}
+    unset = secrets.pane_unset(needed | {"STRAY_SETTING"}, enforce=True)
+    assert not needed & set(unset) and "STRAY_SETTING" in unset
 
 
 @pytest.mark.parametrize("mode", ["report", "enforce"])

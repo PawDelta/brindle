@@ -16,11 +16,12 @@ from brindle import pidctl, private_file, spawn
 
 ORG = "acme"
 ME, SYSTEM, USERS, OWNER_RIGHTS = "S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-545", "S-1-3-4"
+STRANGER = "S-1-5-21-1-2-3-1002"
 FULL, MODIFY, READ_EXECUTE = 0x1F01FF, 0x1301BF, 0x1200A9
 
 
 @pytest.mark.parametrize("how", ["others_read_and_run", "stranger_writes_file", "stranger_writes_folder",
-                                 "acl_unreadable"])
+                                 "stranger_owns_file", "acl_unreadable"])
 def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_may_change_it(
         how, tmp_path, monkeypatch):
     folder = tmp_path / "bin"
@@ -32,8 +33,10 @@ def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_ma
     def read_acl(target):
         if how == "acl_unreadable":
             raise OSError(5, "Access is denied")
-        writes = how == ("stranger_writes_file" if os.path.basename(target) == "python" else "stranger_writes_folder")
-        return private_file.Acl(ME, ME, False, (
+        file = os.path.basename(target) == "python"
+        writes = how == ("stranger_writes_file" if file else "stranger_writes_folder")
+        owner = STRANGER if how == "stranger_owns_file" and file else ME     # it may grant itself anything
+        return private_file.Acl(owner, ME, False, (
             private_file.Entry(ME, True, FULL), private_file.Entry(SYSTEM, True, FULL),
             private_file.Entry(OWNER_RIGHTS, True, FULL),     # as %TEMP% grants it
             private_file.Entry(USERS, True, MODIFY if writes else READ_EXECUTE)))
@@ -60,6 +63,13 @@ def test_a_hook_executable_of_the_users_own_is_accepted_and_its_slashed_path_run
     assert cc.hook_command("aws", ORG, python=str(exe)).startswith(f'"{exe.as_posix()}" ')
     program = sys.executable.replace("\\", "/")
     probe = f'"{program}" -c "print(42)"'
-    shell = ["cmd.exe", "/d", "/s", "/c", f'"{probe}"'] if sys.platform == "win32" else ["/bin/sh", "-c", probe]
+    if sys.platform == "win32":
+        # The line as cmd.exe reads it: a batch line goes through the parser /s /c
+        # does (an argv here would reach cmd with its quotes escaped, as Node's don't).
+        line = tmp_path / "probe.cmd"
+        line.write_text(f"@{probe}\n")
+        shell = ["cmd.exe", "/d", "/c", str(line)]
+    else:
+        shell = ["/bin/sh", "-c", probe]
     assert spawn.read(shell).stdout.strip() == "42"
     assert spawn.read([program, "-c", "print(42)"]).stdout.strip() == "42"

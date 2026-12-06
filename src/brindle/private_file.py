@@ -141,22 +141,37 @@ def check_file(fd: int) -> None:
 _CHANGES = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
 _TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
 _OWNER_RIGHTS = "S-1-3-4"     # whoever owns it now: the owner by another name (%TEMP% grants it)
+# Names for the accounts a default ACL grants, to say who else may change a file.
+_WELL_KNOWN = {"S-1-1-0": "Everyone", "S-1-5-11": "Authenticated Users", "S-1-5-32-545": "Users",
+               "S-1-5-32-546": "Guests", "S-1-5-4": "INTERACTIVE", "S-1-3-4": "OWNER RIGHTS",
+               "S-1-3-0": "CREATOR OWNER"}
+
+
+def account(sid: str) -> str:
+    """How to name the account ``sid`` to a person."""
+    return f"{_WELL_KNOWN[sid]} ({sid})" if sid in _WELL_KNOWN else sid
 
 
 def other_writers(path: str | os.PathLike[str]) -> list[str]:
-    """Windows: who besides its owner, this user, SYSTEM, Administrators and
-    TrustedInstaller may change the file or folder ``path`` (by its ACL's allow entries:
-    a deny entry makes none of them safe). NotPrivate when that can't be told: an ACL
-    that can't be read, or none at all (everyone may)."""
+    """Windows: the SIDs of whoever besides this user, SYSTEM, Administrators and
+    TrustedInstaller may change the file or folder ``path``: by its ACL's allow entries
+    (a deny entry makes none of them safe), and its owner when it is anyone else, who may
+    rewrite that ACL at will. NotPrivate when that can't be told: an ACL that can't be
+    read, or none at all (everyone may)."""
     try:
         acl = _windows_acl(os.fspath(path))
     except NotPrivate:
         raise
     except Exception as e:  # noqa: BLE001 - whatever went wrong, who may change it is unknown: refuse
         raise NotPrivate(f"its access list can't be read ({type(e).__name__})") from None
-    trusted = {acl.owner, acl.user, _OWNER_RIGHTS, _SYSTEM, _ADMINISTRATORS, _TRUSTED_INSTALLER}
-    return sorted({e.sid for e in acl.entries
-                   if not e.inherit_only and e.mask & _CHANGES and e.sid not in trusted})
+    trusted = {acl.user, _SYSTEM, _ADMINISTRATORS, _TRUSTED_INSTALLER}
+    if acl.owner in trusted:
+        writers: set[str] = set()
+        trusted.add(_OWNER_RIGHTS)
+    else:
+        writers = {acl.owner}
+    return sorted(writers | {e.sid for e in acl.entries
+                             if not e.inherit_only and e.mask & _CHANGES and e.sid not in trusted})
 
 
 def _is_link(st: os.stat_result) -> bool:

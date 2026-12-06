@@ -219,9 +219,11 @@ def _vet(path: str, what: str) -> str:
             except private_file.NotPrivate as e:
                 raise CredentialError(f"{what}: who may change {p} can't be told ({e}); "
                                       "refusing to put it in a credential hook") from None
-        else:
-            others = os.stat(p).st_mode & 0o002
-        if others:
+            if others:
+                raise CredentialError(f"{what} is in or is a place others may change: {p} may be changed "
+                                      f"by {', '.join(map(private_file.account, others))}; refusing to put "
+                                      "it in a credential hook")
+        elif os.stat(p).st_mode & 0o002:
             raise CredentialError(f"{what} is in or is a place others may change ({p}); "
                                   "refusing to put it in a credential hook")
     return path
