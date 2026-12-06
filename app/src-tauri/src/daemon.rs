@@ -124,8 +124,8 @@ pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
     Ok(info)
 }
 
-/// The text of daemon.json at `path`. The daemon replaces that file while
-/// clients read it, and Windows refuses the replace while anyone has it open
+/// The text of daemon.json (or PAUSING_FILE) at `path`. The daemon replaces those
+/// files while clients read them, and Windows refuses the replace while anyone has one open
 /// without sharing delete (as `fs::read_to_string` opens it): there it is
 /// opened sharing read, write and delete (private_file.open_shared).
 pub fn read_info_text(path: &Path) -> io::Result<String> {
@@ -295,7 +295,7 @@ fn stop_daemon_while(
 /// Whether the daemon `pid` says it is pausing the sessions it runs on its
 /// way out: PAUSING_FILE in brindle's home `home` names it.
 pub(crate) fn pausing(home: &Path, pid: u32) -> bool {
-    std::fs::read_to_string(home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
+    read_info_text(&home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
 }
 
 /// Whether a daemon answers an authenticated `GET /v1/meta` on 127.0.0.1:`port`

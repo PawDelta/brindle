@@ -340,6 +340,13 @@ def _pausing_path() -> Path:
     return brindle_home() / PAUSING_FILE
 
 
+def _read_pausing() -> str:
+    """The pausing file's text, read as the app reads it: sharing delete on Windows, so
+    say_pausing's replace goes ahead while it is open here."""
+    with private_file.open_shared(_pausing_path()) as f:
+        return f.read()
+
+
 def say_pausing() -> None:
     """Tell whoever stops this daemon (the app, daemon.rs stop_daemon;
     ``brindle daemon stop``, stop) to give it time: it is on its way to
@@ -354,7 +361,7 @@ def say_pausing() -> None:
 def done_pausing() -> None:
     """The pause is over: the app's short wait applies again."""
     try:
-        if _pausing_path().read_text().strip() == str(os.getpid()):
+        if _read_pausing().strip() == str(os.getpid()):
             _pausing_path().unlink()
     except OSError:
         pass
@@ -1833,7 +1840,7 @@ PAUSE_GRACE = 20.0     # seconds in all `daemon stop` waits while the daemon say
 def _says_pausing(pid: int) -> bool:
     """Whether the daemon ``pid`` says it is pausing on its way out (say_pausing)."""
     try:
-        return _pausing_path().read_text().strip() == str(pid)
+        return _read_pausing().strip() == str(pid)
     except OSError:
         return False
 
