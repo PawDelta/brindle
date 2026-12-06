@@ -462,6 +462,132 @@ def reply_plan_thread(plan_id: str, thread_id: int, text: str) -> str:
     return f"Replied in thread #{thread_id} of plan {plan_id} (reply #{rid})."
 
 
+# The plan tools below act on the supervisor's own plan and reuse the app's plan code (brindle.plans,
+# brindle.pro.shared_docs). Approving, building and who must review stay the person's, in the app.
+
+
+def _own_plan(db: DB, plan_id: str) -> dict:
+    """The session's own plan ``plan_id``; the supervisor reads and acts on no other."""
+    from brindle import plans, visuals
+
+    caller, _ = _caller(db)
+    visuals.require_enabled()
+    root, _ws = visuals._session(db, caller)
+    p = plans.get(db, plan_id)
+    if caller.id != root.id or p["root_id"] != root.id:
+        from brindle.service.errors import ServiceError
+
+        raise ServiceError("not_found", "no such plan in this session", 404)
+    return p
+
+
+def _plan_state(db: DB, p: dict) -> dict:
+    """``p``'s state in the reader's words: draft or Version N, its phase and gate, whether it is
+    paused, and how its Library copy stands (refused text or access, behind this plan's text)."""
+    from brindle import plans
+    from brindle.pro import shared_docs
+
+    versions = db.plan_versions(p["id"])
+    latest = versions[-1] if versions else None
+    gate = plans.gate(db, p)
+    notice = plans.pause_notice(db, p["root_id"])
+    share = shared_docs.link(db, p["id"])
+    library = None
+    if share is not None:
+        refused = share["text_refused"] is not None
+        library = {"doc_id": share["doc_id"], "local_rev": share["local_rev"], "remote_rev": share["remote_rev"],
+                   "behind": share["local_rev"] < p["rev"],
+                   "text_refused": {"status": share["text_refused"], "code": share["text_refused_code"],
+                                    "rev": share["text_refused_rev"]} if refused else None,
+                   "access_refused": share["access_refused"],
+                   "unconfirmed": share["unconfirmed"],
+                   "refused_sends": sum(i["state"] == "refused" for i in shared_docs.author_delivery(db, p["id"]))}
+    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase(db, p["id"]),
+            "label": "Draft" if plans.is_quiet(db, p["id"]) else f"Version {latest['version']}",
+            "versions": [{"version": v["version"], "rev": v["rev"], "state": v["state"]} for v in versions],
+            "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
+                                                                         "waiting_on")},
+            "paused": notice if notice and notice["plan_id"] == p["id"] else None,
+            "library": library}
+
+
+@mcp.tool()
+def read_plan_state(plan_id: str) -> str:
+    """Supervisors: where your plan stands, as JSON: `label` (Draft, or Version N once
+    the person was asked), its `phase` (draft, asking, approved, building or paused),
+    every version and its state, the build `gate` (waiting, refused, ready ...), `paused`
+    (Building paused: a new draft holds version N's queued work) and `library` (its
+    Library copy, if shared: `behind` the plan's text, `text_refused`, `access_refused`).
+    read_plan gives the text itself."""
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        return json.dumps(_plan_state(db, _own_plan(db, plan_id)))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+
+
+@mcp.tool()
+def ask_plan_approval(plan_id: str) -> str:
+    """Supervisors: ask the person to approve your plan's current draft. It is frozen
+    as Version N and, for a shared plan, its reviewers are asked. Approving and
+    building it stay the person's, in the app: you can't do either."""
+    from brindle import plans
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        # Asking is not approving: it only freezes the draft, and nothing is released until the person approves.
+        got = plans.ask_for_approval(db, p["id"], p["rev"], approval=None, asked_by="supervisor")
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return (f"Asked for approval: plan {plan_id} r{got['rev']} is now Version {got['version']}. "
+            "The person approves and builds it in the app; their decision arrives as a message.")
+
+@mcp.tool()
+def resend_plan_sync(plan_id: str) -> str:
+    """Supervisors: send your shared plan to its Library again and bring back what
+    teammates wrote, as the reader's "Resend" does. Use it when read_plan_state shows
+    the Library `behind` or refusing the plan's text."""
+    from brindle.daemon import routes_visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        got = routes_visuals._library_call(lambda sd: sd.sync(db, p["id"]))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Synced plan {plan_id} with its Library: {got['pulled']} change(s) came in, sent: {bool(got['pushed'])}."
+
+
+@mcp.tool()
+def share_plan(plan_id: str, scope_id: str, scope_kind: Literal["group", "org"] = "group",
+               access: Literal["view", "comment"] = "view", reviewers: list[dict] | None = None) -> str:
+    """Supervisors: share your plan with a team (`scope_kind` group) or the org, who
+    can then only `view` it (the default) or `comment` on it, never edit it. You can't
+    make anyone a required reviewer: that, like approving and building, is the person's,
+    in the app. `reviewers` may only name optional ones, [{sub, required: false}]."""
+    from brindle.daemon import routes_visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        if access not in ("view", "comment"):
+            raise ServiceError("forbidden", "you can share a plan for viewing or commenting only; the person "
+                                            "gives anyone edit access, in the app", 403)
+        if any(not isinstance(r, dict) or r.get("required", True) for r in reviewers or []):
+            raise ServiceError("forbidden", "you can't add a required reviewer; the person does, in the app", 403)
+        routes_visuals._library_call(lambda sd: sd.share(db, p["id"], {"kind": scope_kind, "id": scope_id},
+                                                         reviewers=reviewers, access=access))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Shared plan {plan_id} with {scope_kind} {scope_id}, for {access}ing only."
+
+
 @mcp.tool()
 def list_visuals() -> str:
     """This session's visuals, newest first: id, revision, title and the person's answer, if any."""
