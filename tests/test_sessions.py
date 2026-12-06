@@ -36,6 +36,25 @@ def root(db, repo):
 
 
 @pytest.fixture(autouse=True)
+def psmux_server_ends_with_its_test(test_tmux_server):
+    """On Windows, stop the psmux server this test's panes ran on (its
+    ``brindle-test-<pid>-<n>``, from test_tmux_server) when the test ends, as
+    the shared teardown does with tmux elsewhere: psmux runs a server process
+    per session, plus a spare, and kill-server ends them and their panes. Left
+    running, a file's tests pile up servers and stand-in panes until it ends."""
+    name = os.environ.get("BRINDLE_TMUX_SOCKET", "")
+    yield
+    if not pidctl.WINDOWS or not name.startswith(f"brindle-test-{os.getpid()}-"):
+        return
+    try:
+        # Read again now: only a server this test's name still has files for (its spare's too).
+        if any(server == name for server, _, _ in tmux.DIALECT.server_files()):
+            tmux.reap_server(name)
+    except (OSError, tmux.TmuxError):
+        pass
+
+
+@pytest.fixture(autouse=True)
 def no_timing_backend(monkeypatch):
     from brindle import debuglog
 
