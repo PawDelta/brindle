@@ -176,6 +176,7 @@ def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_
     reader = DB.reader(str(path))
     # Windows: SQLite opens the file without FILE_SHARE_DELETE, so no one can swap it under an open
     # connection: the mid-open swap POSIX allows is refused there, and the old file stays to be read.
+    # Where the open made the file (not there), the swap lands after that connection is closed: allowed.
     assert bool(refused) == (there and sys.platform == "win32")
     assert _cached(reader, "t.jsonl") == (0 if refused else 1)    # the file there now, not one it replaced
     reader.done()

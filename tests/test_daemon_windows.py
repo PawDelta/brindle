@@ -13,7 +13,7 @@ from http.client import HTTPConnection
 
 import pytest
 
-from brindle import pidctl, tmux
+from brindle import pidctl, private_file, tmux
 from brindle.daemon import holds, lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.daemon.auth import new_token
@@ -119,9 +119,7 @@ def test_the_token_never_goes_into_a_file_someone_else_could_open(brindle_home, 
         socks[0].close()
         assert reader.read() == ""
     if pidctl.WINDOWS:      # no modes there: its ACL names this user alone
-        from brindle import private_file
-
-        fd = os.open(lifecycle.info_path(), os.O_RDONLY)
+        fd =os.open(lifecycle.info_path(), os.O_RDONLY)
         try:
             private_file.check_file(fd)
         finally:
