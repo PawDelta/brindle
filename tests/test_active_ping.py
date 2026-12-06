@@ -84,6 +84,38 @@ def _kept(argv, kwargs) -> int:
     return _winapi.DuplicateHandle(me, handle, me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
 
 
+def _copy(fd: int) -> int:
+    """A copy of reservation ``fd`` for a helper run in this process: its
+    descriptor, or on Windows its handle (what _taken_over is handed)."""
+    if sys.platform != "win32":
+        return os.dup(fd)
+    import _winapi
+    import msvcrt
+
+    me = _winapi.GetCurrentProcess()
+    return _winapi.DuplicateHandle(me, msvcrt.get_osfhandle(fd), me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+
+def _run_as_helper(args: list[str]) -> None:
+    """Run, in this process, the helper a command handed ``args`` (the first a
+    ``_kept``/``_copy`` of its reservation). On Windows a lock is its
+    process's own, let go once the command's process closes the file: here
+    the copy keeps the command's lock, so it is let go first, as the
+    command's exit would, and the helper takes it over."""
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        me = _winapi.GetCurrentProcess()
+        fd = msvcrt.open_osfhandle(_winapi.DuplicateHandle(me, int(args[0]), me, 0, False,
+                                                           _winapi.DUPLICATE_SAME_ACCESS), os.O_RDWR)
+        try:
+            filelock.release(fd)
+        finally:
+            os.close(fd)
+    active_ping._main(args)
+
+
 def _let_go(kept: int) -> None:
     """Close a copy ``_kept`` made that no helper took."""
     if sys.platform == "win32":
@@ -382,7 +414,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
                     finished.add(sender)
         else:
             assert len(pending) == 1
-            active_ping._main(pending.pop())
+            _run_as_helper(pending.pop())
         ping.drain()
         assert [body["surface"] for body in _bodies(ping)] == (["cli"] if counted else [])
         if counted:
@@ -491,7 +523,7 @@ def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
         monkeypatch.setattr(active_ping, "_daemon_listening", lambda: False)
         with active_ping._reserved_pending(count_activity=True) as owned:
             assert owned is not None
-            active_ping._main([str(os.dup(owned)), "--prompt-day", ping.clock.day.isoformat()])
+            _run_as_helper([str(_copy(owned)), "--prompt-day", ping.clock.day.isoformat()])
 
     return SimpleNamespace(submit=submit, run_helper=run_helper)
 
@@ -1712,7 +1744,8 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
         "from brindle import cli",
         "popen, argv = subprocess.Popen, []",
         "subprocess.Popen = lambda args, **kwargs: argv.extend(args)",
-        "cli._launch_active_ping(3)",
+        "import os",
+        "cli._launch_active_ping(os.open(os.devnull, os.O_RDWR))",     # a reservation: on Windows its handle is looked up
         "subprocess.Popen = popen",
         "probe = argv[:argv.index('-m')] + ['-c', 'import sys; print(sys.flags.isolated, sys.flags.dont_write_bytecode)']",
         "print(subprocess.run(probe, capture_output=True, text=True).stdout)",
@@ -3043,6 +3076,7 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
 
 
 @pytest.mark.variant("a due funnel send must leave the state lock free for the shell reader to persist an opt-out")
+@NO_LOGIN_SHELL
 def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs(ping, monkeypatch):
     """The daemon's start reads the login shell on a thread; one that finds
     an opt-out keeps it under the state's lock. A send that starts while
@@ -3594,7 +3628,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
 
     def run_helper():
         _, args = started.pop(0)
-        active_ping._main(args)   # what brindle.entry runs for `_active-ping`
+        _run_as_helper(args)   # what brindle.entry runs for `_active-ping`
 
     monkeypatch.setattr(cli, "_launch_active_ping", LAUNCH_ACTIVE_PING)
     monkeypatch.setattr(cli, "subprocess", SimpleNamespace(
