@@ -127,7 +127,7 @@ def test_background_fetch_never_asks_for_credentials(tmp_path, asks, monkeypatch
         if bare_ssh:
             monkeypatch.setenv("GIT_SSH", bare_ssh)
         ssh_log.write_text("")
-        assert session_sync.fetch(str(repo), "main")
+        assert session_sync.fetch(str(repo), "main"), (origin, git.background(["fetch", "origin", "main"], repo))
         assert sh("git rev-parse origin/main", repo) == new
         assert not git.fetch_refused(repo)
         if expected:
@@ -206,6 +206,9 @@ def gh_with_private_origin(tmp_path, asks, monkeypatch):
 ])
 def test_background_fetch_uses_signed_in_gh_for_github(tmp_path, asks, gh_with_private_origin, monkeypatch, hosts,
                                                      signs_in, real_sandbox, moved_before_git_starts):
+    if signs_in and sys.platform == "win32":
+        pytest.skip("a background fetch signs in through gh only inside Apple's sandbox-exec "
+                    "(git._background_gh_helper), which Windows doesn't have")
     origin = gh_with_private_origin
     repo = origin.repo
     origin.hosts.write_text(hosts)
@@ -282,8 +285,13 @@ def test_agent_panes_sign_in_to_github_through_gh_without_the_keychain_helper(db
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     signed_in = tmp_path / "signed-in"
-    _script(bin_dir / "gh", f'case "$1 $2" in\n"config get") [ -f "{signed_in}" ] && echo me ;;\n'
-                            '"auth git-credential") [ "$3" = get ] && printf "username=me\\npassword=from-gh\\n" ;;\nesac')
+    if sys.platform == "win32":     # found by its extension, and run by Python and by git's sh alike
+        (bin_dir / "gh.cmd").write_text(
+            f'@echo off\r\nif "%1 %2"=="config get" (if exist "{signed_in}" echo me)\r\n'
+            'if "%1 %2 %3"=="auth git-credential get" (echo username=me& echo password=from-gh)\r\n')
+    else:
+        _script(bin_dir / "gh", f'case "$1 $2" in\n"config get") [ -f "{signed_in}" ] && echo me ;;\n'
+                                '"auth git-credential") [ "$3" = get ] && printf "username=me\\npassword=from-gh\\n" ;;\nesac')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(agents, "_KEYCHAIN_HELPER_PLATFORM", True)
     monkeypatch.setattr(git, "gh_credential_helper", _real_gh_lookup)
@@ -335,17 +343,20 @@ def test_branch_exists_is_cached(tmp_path, monkeypatch):
     listings: list[int] = []
     snapshot_taken, mutation_done = threading.Event(), threading.Event()
 
+    git_argv = ["git", *git.long_paths_config()]     # git -c core.longpaths=true ... on Windows
+
     def fake_read(argv, **kw):
-        assert argv[:2] == ["git", "for-each-ref"]
+        assert argv[:len(git_argv) + 1] == [*git_argv, "for-each-ref"]
         listings.append(1)
         seen = sorted(names)    # the snapshot, taken before any mutation
         if len(listings) == 1:
             snapshot_taken.set()
             assert mutation_done.wait(5)
-        return subprocess.CompletedProcess(argv, 0, "".join(f"refs/heads/{n}\n" for n in seen), "")
+        listing = "".join(f"refs/heads/{n}\n" for n in seen)
+        return subprocess.CompletedProcess(argv, 0, listing if kw.get("text", True) else listing.encode(), "")
 
     def fake_action(argv, **kw):
-        assert argv == ["git", "branch", "feat"]
+        assert argv == [*git_argv, "branch", "feat"]
         names.add("feat")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -376,6 +387,9 @@ def test_git_output_keeps_its_carriage_returns_on_windows(tmp_path, monkeypatch)
     assert git.run(["cat-file", "-p", stored.stdout.decode().strip()], tmp_path).stdout == "one\r\ntwo\r\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Apple's Command Line Developer Tools are macOS's: spawn.ensure_git checks for them only "
+                           "on darwin, and the fake xcode-select is a shell script Windows can't start")
 def test_missing_developer_tools_is_explained_before_git_runs(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 

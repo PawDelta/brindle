@@ -234,7 +234,8 @@ def test_a_merge_into_the_session_tells_the_supervisor_how_far_behind_main_it_is
                          ids=["diverged", "linear", "resume"])
 def test_a_clean_sync_merges_main_in_and_checks_what_it_brought(db, repo, sess, other, told, monkeypatch,
                                                                  trigger, diverged):
-    config.set_local(sess.repo_root, "checks", ["test -f hot.py"])
+    # hot.py is there: a line sh and cmd.exe both run (checks run in cmd.exe on Windows, which has no `test`).
+    config.set_local(sess.repo_root, "checks", ["git ls-files --error-unmatch hot.py"])
     if trigger == "resume":
         db.set_status("lead", "paused")
         # Cut, as sessions once were, from another branch: it still keeps up with main.
