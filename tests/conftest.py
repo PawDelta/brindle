@@ -465,6 +465,27 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = 1
 
 
+def _reap_own_psmux_servers() -> None:
+    """On Windows, stop the psmux server the test that just ended ran its
+    panes on (its ``brindle-test-<pid>-<n>``): psmux runs a server process per
+    session, plus a ``__warm__`` spare, and kill-server ends them and their
+    panes. Left running, a file's tests pile up servers and stand-in panes
+    until it ends. Only a name this process made, and only while ~/.psmux
+    still has files for it (its spare's count), read again just before."""
+    from brindle import tmux
+
+    prefix = f"brindle-test-{os.getpid()}-"
+    while _TEST_SERVER:
+        name = _TEST_SERVER.pop()
+        if not name.startswith(prefix):
+            continue
+        try:
+            if any(server == name for server, _, _ in tmux.DIALECT.server_files()):
+                tmux.reap_server(name)
+        except (OSError, tmux.TmuxError):
+            pass
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item, nextitem):
     """Each test's sessions end with it, so none outlive the test that made
@@ -477,7 +498,7 @@ def pytest_runtest_teardown(item, nextitem):
     yield
     _START_TEST_SERVER.clear()
     if _WINDOWS:
-        _TEST_SERVER.clear()
+        _reap_own_psmux_servers()
         return
     while _TEST_SERVER:
         name = _TEST_SERVER.pop()
