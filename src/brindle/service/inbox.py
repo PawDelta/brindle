@@ -342,6 +342,10 @@ def permission_dismiss_key(agent_id: str, request_id: str) -> str:
     return json.dumps(["permission", agent_id, request_id])
 
 
+def withdrawn_plan_changes_key(owner: str, doc_id: int | str | None) -> str:
+    return json.dumps(["withdrawn_plan_changes", owner, doc_id])
+
+
 def _dismiss_key(item: InboxItemDTO) -> str:
     if item.kind == "permission" and item.agent_id and item.permission and item.permission.request_id:
         return permission_dismiss_key(item.agent_id, item.permission.request_id)
@@ -479,7 +483,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    team_items = inbox_team.items(_my_sub())
+    team_items = _team_items(db, _my_sub())
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
     review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
@@ -620,14 +624,19 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     listed = {v["id"] for v in pending}
     pending += [v for v in (visuals.get(db, pid) for pid in refused.keys() - listed)
                 if not repo_root or v["repo_root"] == repo_root]
+    held = _held_plan_approvals(db) if any(v["kind"] == "plan" for v in pending) else set()
     for v in pending:
+        if v["id"] in held and v["id"] not in refused:
+            continue
         root = db.get_agent(v["root_id"])
         if root is None or identity_lock.locked_by(root.id):
             continue
         visual_kind = "plan" if v["kind"] == "plan" else "visual"
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
+        # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
+                                request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
     return out
@@ -699,6 +708,68 @@ def _my_sub() -> str | None:
         return None
 
 
+def _held_plan_approvals(db: DB) -> set[str]:
+    return {r["plan_id"] for r in db.conn.execute(
+        "SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+        " WHERE p.state='open' AND json_extract(s.approve_wanted,'$.rev')=p.rev")}
+
+
+def _new_plan_objections(db: DB, plan_id: str, owner: str, doc_id: str, gate: dict) -> bool:
+    """An old thread can still block the build after a new proposal addresses it."""
+    from brindle.plan_docs import PERSON, TEAMMATE
+    from brindle.plans import CHANGES
+    from brindle.pro.shared_docs import SENDING
+
+    objectors = {sub for r in gate["reviewers"] if r["required"] and r["status"] == CHANGES
+                 for sub in ([r["sub"]] if r["sub"] else r["changes_by"])}
+    authors = {PERSON if sub == owner else TEAMMATE + sub for sub in objectors}
+    return any(r["author"] in authors and not inbox_team.change_was_handled(db, owner, doc_id, r["remote_id"])
+               for r in db.conn.execute(
+                   "SELECT t.author, link.remote_id FROM plan_threads t LEFT JOIN plan_share_threads link"
+                   " ON link.plan_id=t.plan_id AND link.local_id=t.id AND link.remote_id>=0 WHERE t.plan_id=?"
+                   " AND t.parent_id IS NULL AND t.status='open' AND t.question=0"
+                   " AND t.rev >= COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=? AND source='proposal'), 0)"
+                   " AND t.id NOT IN (SELECT local_id FROM plan_share_threads"
+                   " WHERE plan_id=? AND remote_id<0 AND status<>?)",
+                   (plan_id, plan_id, plan_id, SENDING)))
+
+
+def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
+    """Reconcile the cached feed with this account's handling of the exact objection."""
+    from brindle import plans
+
+    if inbox_team.change_was_handled(db, owner, item.doc, item.thread_id):
+        return True
+    row = db.conn.execute(
+        "SELECT p.root_id, p.state, a.dismissed_at, a.status AS session_status, t.rev, t.status,"
+        " (SELECT MAX(rev) FROM plan_revisions WHERE plan_id=p.id AND source='proposal') AS proposal_rev"
+        " FROM plan_shares s JOIN plans p ON p.id=s.plan_id JOIN agents a ON a.id=p.root_id"
+        " LEFT JOIN plan_share_threads link ON link.plan_id=p.id AND link.remote_id=?"
+        " LEFT JOIN plan_threads t ON t.id=link.local_id"
+        " WHERE s.doc_id=? AND s.owner=?", (item.thread_id, item.doc, owner)).fetchone()
+    if row is None:
+        # The Library can acknowledge the unshare before the feed refreshes.
+        return db.conn.execute(
+            "SELECT 1 FROM inbox_dismissed WHERE key=?"
+            " UNION ALL SELECT 1 FROM plan_unshares WHERE doc_id=? AND owner=?",
+            (withdrawn_plan_changes_key(owner, item.doc), item.doc, owner)).fetchone() is not None
+    if identity_lock.locked_by(row["root_id"]):
+        return False
+    if row["state"] not in plans.HOLDING or row["dismissed_at"] is not None or row["session_status"] == "done":
+        return True
+    # The feed can announce a new thread before the plan sync links it.
+    if row["rev"] is None:
+        return False
+    return row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
+
+
+def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+    if owner is None:
+        return []
+    return [item for item in inbox_team.items(owner)
+            if item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item)]
+
+
 def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     """Cards for shared design docs, derived from the stored review state so
     they clear on their own once acted on: "review_requested" while the
@@ -713,7 +784,7 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     out = []
     links: dict[str, dict] = {}     # a doc this machine has a live plan for: what enriches its queue card
     decision_counts: dict[str, int] = {}
-    for r in db.conn.execute("SELECT plan_id, doc_id, owner FROM plan_shares WHERE doc_id IS NOT NULL"):
+    for r in db.conn.execute("SELECT plan_id, doc_id, owner, approve_wanted FROM plan_shares WHERE doc_id IS NOT NULL"):
         try:
             p = plans._row(db, r["plan_id"])
         except Exception:  # noqa: BLE001 - a plan that went away or a bad row is skipped, not shown raw
@@ -728,14 +799,14 @@ def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
                 "workspace_id": ws.id if ws else None, "root_id": root.id if root else None}
         links[r["doc_id"]] = {**link, "title": plans._title(p["markdown"])}
         decision_counts[r["doc_id"]] = len(p["decisions"])
-        # A redirected plan's gate reports changes while the supervisor revises it.
+        # A redirected plan's gate stays closed while the supervisor revises it.
         if r["owner"] == me and p["state"] == "open":
             found = plans.gate(db, p)
             state = found and found["state"]
-            if state == plans.CHANGES:
+            if state == plans.CHANGES and _new_plan_objections(db, p["id"], me, r["doc_id"], found):
                 out.append(InboxItemDTO(kind="changes_requested", reason="Changes requested",
                                         detail=links[r["doc_id"]]["title"], **link))
-            elif state == "ready" and found["has_sign_off"]:
+            elif state == "ready" and found["has_sign_off"] and json.loads(r["approve_wanted"] or "{}").get("rev") != p["rev"]:
                 out.append(InboxItemDTO(kind="signed_off", reason="Signed off",
                                         detail=links[r["doc_id"]]["title"], **link))
     # Who is asked to review is the Library's per-person queue, for every doc

@@ -28,10 +28,7 @@
    who publishes a new revision. A write names the revision on screen: a newer one is a 409. */
 
 import { Suspense, lazy, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
-import { LoroDoc } from "loro-crdt";
-import { mask } from "../../../lib/redact";
-import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, LiveDocState, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
-import { fromBase64 } from "../../../api/base64";
+import type { AccountInfo, DocRevisionComparison, DocScope, Job, LibraryPerson, Plan, PlanAnchor, PlanChange, SharedDesign, VisualDTO } from "../../../api/client";
 import { DaemonError } from "../../../api/errors";
 import { openExternal } from "../../../api/open";
 import { liveReviewGate } from "../../../api/liveReview";
@@ -60,7 +57,7 @@ import { DraftCard, Review, ReviewStrip, SignOffSheet, Thread, isSupervisorReply
 import { SharePanel } from "./SharePanel";
 import { Policies } from "./DocPolicies";
 import type { LiveClient } from "./DocEditor";
-import { DocPresence, type LiveCapability } from "./DocPresence";
+import type { LiveCapability, LiveReviewState } from "./DocPresence";
 import { names } from "./DocFreeze";
 import { DocStatus } from "./DocStatus";
 import { DocText, changeBetween, selectedRange, toPoints, toUnits, type Mark } from "./DocText";
@@ -84,6 +81,8 @@ type Client = PlanReaderClient;
 /* The live editor brings CodeMirror and Loro's WebAssembly: loaded when a section is first edited live. */
 const DocEditor = lazy(() => import("./DocEditor").then((m) => ({ default: m.DocEditor })));
 const SuggestEditor = lazy(() => import("./DocEditor").then((m) => ({ default: m.SuggestEditor })));
+// Loro's browser entry loads and compiles WASM synchronously on import.
+const DocPresence = lazy(() => import("./DocPresence").then((m) => ({ default: m.DocPresence })));
 
 const progress = (p: Plan) => p.rev * 2 + (p.state === "open" ? 0 : 1);
 const noSubscribe = () => () => {};
@@ -500,7 +499,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const workItem = work?.state?.epic ?? (receivedWorkItem && { ...receivedWorkItem, display: receivedWorkItem.key });
   // The live review: the app's live channel, or the host's review without the text (readerClient.ts).
   const docLive: LiveClient | null = liveClient ?? (receivedPlan.gate ? reviewChannel(client) : null);
-  const [liveState, setLiveState] = useState<LiveDocState | null>(null);
+  const [liveReview, setLiveReview] = useState<LiveReviewState | null>(null);
+  const liveState = liveReview?.state ?? null;
   const [liveCapability, setLiveCapability] = useState<LiveCapability>("unknown");
   // Approvals go to frozen versions only on a plan the Library holds a live draft of (the gate says
   // so, or the relay's state just did). A local live channel alone isn't one: without a draft the
@@ -517,19 +517,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const locked = useLiveReview && liveState?.lock === "sign_off";
   const mode: Mode = locked || (noCoEditing && chosenMode === "editing") ? "viewing" : chosenMode;
   const frozen = useLiveReview && liveState?.lock === "sign_off" ? liveState.version : null;
-  // A frozen version reads as its own text (its snapshot), which may have moved on from the
-  // revision's: what is signed is what is shown, on the page and in the Markdown view. It is shown
-  // with secrets masked, as the revision's own text is (the snapshot itself stays as it is).
-  const frozenTexts = useMemo(() => {
-    if (!frozen?.snapshot) return null;
-    try {
-      const snapshot = new LoroDoc();
-      snapshot.import(fromBase64(frozen.snapshot));
-      return new Map(Object.entries(snapshot.toJSON() as Record<string, unknown>).flatMap(([k, v]) => (typeof v === "string" ? [[k, mask(v)] as [string, string]] : [])));
-    } catch {
-      return null;
-    }
-  }, [frozen?.snapshot]);
+  const frozenTexts = frozen ? liveReview?.frozenTexts : null;
   // While the text is live it reads as everyone has typed it (DocPresence keeps it), not as the
   // revision: Done editing, and a Reopen, show the live text, never the older revision's.
   const [liveTexts, setLiveTexts] = useState<Map<string, string> | null>(null);
@@ -1417,8 +1405,10 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
     {shareLink && <ShareLinkSection target={shareLink} link={link} />}
   </SharePanel>;
   const presence = docLive && (
-    <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveState} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
-      mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined} />
+    <Suspense fallback={null}>
+      <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveReview} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
+        mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined} />
+    </Suspense>
   );
   // What the Library has yet to confirm about a shared plan, under its status line.
   const gateNotes = (

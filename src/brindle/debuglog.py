@@ -432,7 +432,7 @@ class _TimingBuffer:
             if not self.closed:
                 self.records.append(record)
 
-    def finish(self):
+    def finish(self, publish):
         with self.lock:
             self.closed = True
             records, self.records = tuple(self.records), []
@@ -440,18 +440,19 @@ class _TimingBuffer:
             # Neither a backend failure nor failure to start the observer may
             # change recovery's outcome. Late, abandoned workers drop timings.
             with contextlib.suppress(Exception):
-                _publish_timings(records)
+                publish(records)
 
 
 _timing_buffer: contextvars.ContextVar[_TimingBuffer | None] = contextvars.ContextVar("recovery_timings", default=None)
 
 
 @contextlib.contextmanager
-def recovery_timings(enabled: bool = True):
+def recovery_timings(enabled: bool = True, *, publish=None):
     """Buffer until all sessions are back, then ask staff off the resume path.
 
     Nested resumes share the start's buffer; a standalone gated resume owns
     its own. No account or backend lookup happens while collecting records.
+    Shutdown can supply a publisher that persists the records before exit.
     """
     if not enabled or _timing_buffer.get() is not None:
         yield
@@ -462,7 +463,7 @@ def recovery_timings(enabled: bool = True):
         yield
     finally:
         _timing_buffer.reset(token)
-        buffer.finish()
+        buffer.finish(publish or _publish_timings)
 
 
 def recovery_timing(logger, message, *args):
@@ -481,6 +482,13 @@ def _write_timings(records):
 
 def _publish_timings(records):
     threading.Thread(target=_write_timings, args=(records,), name="brindle-recovery-timings", daemon=True).start()
+
+
+def write_exit_timings(records, *, staff_authorized: bool):
+    """Persist exit timings using the staff decision captured before shutdown."""
+    if staff_authorized and enabled():
+        for logger, message, args in records:
+            record(logger.name, "info", message % args)
 
 
 def set_enabled(on: bool) -> dict:

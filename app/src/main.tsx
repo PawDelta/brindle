@@ -20,7 +20,9 @@ import { DeepLinkInbox } from "./lib/deeplink";
 import "./styles.css";
 import { startupStep } from "./api/startup";
 
-startupStep("webview");
+const moduleEntry = performance.now();
+const inlineStart = performance.getEntriesByName("brindle-inline-start", "mark")[0];
+startupStep("webview", inlineStart && moduleEntry - inlineStart.startTime);
 
 // The theme the person picked last time, before the first paint.
 applyTheme(readTheme());

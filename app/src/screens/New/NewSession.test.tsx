@@ -21,7 +21,7 @@ function setup(daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj"
   return { daemon, onOpen, onSignIn, stop: () => sync.stop() };
 }
 
-const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && r.path !== "/active-ping/funnel");
+const posts = (daemon: FakeDaemon) => daemon.requests.filter((r) => r.method === "POST" && !r.path.startsWith("/active-ping/"));
 
 // Start stays disabled until the repo's usable CLIs are known; a click before then does nothing.
 const startButton = () => screen.findByRole("button", { name: "Send" }).then((b) => waitFor(() => expect(b).toHaveProperty("disabled", false)).then(() => b));

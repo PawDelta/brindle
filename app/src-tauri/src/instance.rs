@@ -14,8 +14,8 @@
 //! Dock tile of its own and keeps it. Instead a short-lived headless helper
 //! (this executable with `--reopen-after-exit-of <pid> <bundle>`, never
 //! reaching any app set-up) waits for this one to exit (`wait_for_exit`), runs
-//! a plain `open <bundle>`, and exits. `--after-exit-of <pid>` is still
-//! honoured for relaunches started by older apps.
+//! `open <bundle>` with the wait duration as an app argument, and exits.
+//! `--after-exit-of <pid>` is still honoured for relaunches started by older apps.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -31,6 +31,8 @@ use tauri::{AppHandle, Runtime};
 pub const AFTER_EXIT_FLAG: &str = "--after-exit-of";
 /// The headless relaunch helper's argument: `<pid> <bundle>` follow (`reopen_after_exit`).
 pub const REOPEN_FLAG: &str = "--reopen-after-exit-of";
+/// The elapsed milliseconds spent waiting in the separate relaunch helper.
+const RELAUNCH_WAIT_FLAG: &str = "--relaunch-wait-ms";
 /// The claim's lock file, in brindle's home.
 const LOCK: &str = "app.lock";
 /// How long `wait_for_exit` waits at most: an instance that doesn't exit by then is dealt with by `claim`.
@@ -121,10 +123,16 @@ pub fn relaunch_command(exe: &Path, pid: u32) -> Option<Command> {
 
 /// The command that opens `bundle` through LaunchServices as the one instance:
 /// no `-n`, so it takes the app's usual Dock tile.
-pub fn reopen_command(bundle: &Path) -> Command {
+fn reopen_command(bundle: &Path, wait_ms: u64) -> Command {
     let mut cmd = Command::new("/usr/bin/open");
-    cmd.arg(bundle);
+    cmd.arg(bundle).arg("--args").arg(RELAUNCH_WAIT_FLAG).arg(wait_ms.to_string());
     cmd
+}
+
+pub fn relaunch_wait_ms(args: &[String]) -> Option<u64> {
+    let [_, flag, millis, ..] = args else { return None };
+    if flag != RELAUNCH_WAIT_FLAG { return None; }
+    millis.parse().ok()
 }
 
 /// What the relaunch helper's arguments ask for (`reopen_after_exit`).
@@ -140,16 +148,16 @@ pub enum Reopen {
 
 /// The relaunch helper (`relaunch_command`): for `args` (the process's,
 /// program name first) of the form `<exe> REOPEN_FLAG <pid> <bundle>`,
-/// `wait(pid)` until the old instance has exited (true) and give the
-/// `open <bundle>` to run. Any other launch is `Reopen::No`.
-pub fn reopen_after_exit(args: &[String], wait: impl FnOnce(u32) -> bool) -> Reopen {
+/// `wait(pid)` returns elapsed milliseconds once the old instance has exited.
+/// Forward that duration to the reopened app. Any other launch is `Reopen::No`.
+pub fn reopen_after_exit(args: &[String], wait: impl FnOnce(u32) -> Option<u64>) -> Reopen {
     let [_, flag, pid, bundle, ..] = args else { return Reopen::No };
     if flag != REOPEN_FLAG {
         return Reopen::No;
     }
     let Ok(pid) = pid.parse() else { return Reopen::No };
-    if wait(pid) {
-        Reopen::Open(reopen_command(Path::new(bundle)))
+    if let Some(wait_ms) = wait(pid) {
+        Reopen::Open(reopen_command(Path::new(bundle), wait_ms))
     } else {
         Reopen::GaveUp
     }
@@ -162,7 +170,7 @@ pub fn reopen_after_exit(args: &[String], wait: impl FnOnce(u32) -> bool) -> Reo
 /// otherwise it starts the app and returns None.
 pub fn start(
     args: &[String],
-    wait: impl FnOnce(u32) -> bool,
+    wait: impl FnOnce(u32) -> Option<u64>,
     open: impl FnOnce(Command) -> i32,
     start_app: impl FnOnce(),
 ) -> Option<i32> {
@@ -198,6 +206,12 @@ pub fn relaunch<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(target_os = "macos")]
 pub fn wait_for_exit(pid: u32) -> bool {
     wait_for_exit_with_limit(pid, &EXIT_WAIT)
+}
+
+#[cfg(target_os = "macos")]
+pub fn wait_for_relaunch(pid: u32) -> Option<u64> {
+    let started = std::time::Instant::now();
+    wait_for_exit(pid).then(|| started.elapsed().as_millis() as u64)
 }
 
 /// Wait on an exiting process with the caller's bound. Daemon handover uses
@@ -268,8 +282,7 @@ mod tests {
         assert!(!args.iter().any(|a| a == "-n"));
         assert!(relaunch_command(Path::new("/Users/me/brindle/target/debug/brindle-desktop"), 4242).is_none());
 
-        // The helper, started with those arguments: waits for that pid, runs a plain
-        // `open <bundle>` and exits with its code, never starting the app.
+        // The helper waits for that pid and passes the elapsed time to the reopened app.
         let argv: Vec<String> = std::iter::once(exe.to_string()).chain(args).collect();
         let mut waited = None;
         let mut opened = None;
@@ -277,7 +290,7 @@ mod tests {
             &argv,
             |pid| {
                 waited = Some(pid);
-                true
+                Some(137)
             },
             |cmd| {
                 opened = Some((cmd.get_program().to_owned(), cmd.get_args().map(|a| a.to_owned()).collect::<Vec<_>>()));
@@ -288,10 +301,23 @@ mod tests {
         assert_eq!((code, waited), (Some(0), Some(4242)));
         let (program, open_args) = opened.expect("opened the bundle");
         assert_eq!(program, "/usr/bin/open");
-        assert_eq!(open_args, ["/Applications/brindle.app"]);
+        assert_eq!(open_args.first().unwrap(), "/Applications/brindle.app");
+        assert!(!open_args.iter().any(|arg| arg == "-n"));
+        let app_args = open_args.splitn(2, |arg| arg == "--args").nth(1).unwrap();
+        let relaunched_argv = std::iter::once(exe.to_string())
+            .chain(app_args.iter().map(|arg| arg.to_str().unwrap().to_string()))
+            .collect::<Vec<_>>();
+        let mut inherited_wait = None;
+        let code = start(
+            &relaunched_argv,
+            |_| panic!("waited again in the relaunched app"),
+            |_| panic!("opened another app"),
+            || { inherited_wait = relaunch_wait_ms(&relaunched_argv); },
+        );
+        assert_eq!((code, inherited_wait), (None, Some(137)));
 
         // The old instance not seen to exit (the bound ran out): open nothing, and fail.
-        let code = start(&argv, |_| false, |_| panic!("opened while the old instance lived"), || panic!("started the app"));
+        let code = start(&argv, |_| None, |_| panic!("opened while the old instance lived"), || panic!("started the app"));
         assert_eq!(code, Some(1));
 
         // Any other launch, the old flag included, starts the app, waiting for nothing.
@@ -300,6 +326,7 @@ mod tests {
             let mut started = false;
             let code = start(&argv, |_| panic!("waited outside helper mode"), |_| panic!("opened"), || started = true);
             assert!(code.is_none() && started);
+            assert!(relaunch_wait_ms(&argv).is_none());
         }
     }
 

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, expect, it } from "vitest";
 import type { DaemonClient, LiveDocState, Plan, ShareAccess, VisualDTO } from "../../../api/client";
@@ -133,6 +133,7 @@ it("freezes a version and approves it through the host's live review, with no li
   // No co-editing on this host: the text is never typed live, before the review's first state and after.
   const editing = () => (screen.getByRole("radio", { name: "Editing" }) as HTMLButtonElement).disabled;
   expect(editing()).toBe(true);
+  await waitFor(() => expect(tell).not.toBeNull());
   await act(async () => tell!.onState(review));
   expect(editing()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Share" }));

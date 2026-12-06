@@ -88,7 +88,10 @@ fn restart_reply(info: &DaemonInfo) -> io::Result<super::Reply> {
 }
 
 fn request_restart(info: &DaemonInfo) -> Result<Restart, String> {
-    match restart_reply(info) {
+    crate::startup::mark("engine_swap_restart_started");
+    let reply = restart_reply(info);
+    crate::startup::mark("engine_swap_restart_finished");
+    match reply {
         Ok(reply) if reply.status == 202 => Ok(Restart::Accepted),
         Ok(reply) if reply.status == 404 => Ok(Restart::Unsupported),
         Ok(reply) if reply.status == 401 => Ok(Restart::Pending),
@@ -194,7 +197,9 @@ fn replace_with(
         match fs::read_to_string(home.join("daemon.json")) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Cleanup removes this record after closing the old sockets and pausing sessions.
+                crate::startup::mark("engine_swap_old_record_removed");
                 crate::startup::mark("engine_swap");
+                crate::startup::mark("replacement_start_entered");
                 let new = start()?;
                 if new.token != previous.token && new.install_stamp == Some(expected) { return Ok(new); }
                 return Err("the replacement engine does not match this app's install".into());
@@ -203,11 +208,22 @@ fn replace_with(
             Ok(text) => {
                 let current = parse_info(&text)?;
                 if current.token != previous.token {
-                    if current.install_stamp == Some(expected) && !pausing(home, current.pid) && Conn::open(&current).is_ok() {
-                        crate::startup::mark("engine_swap");
-                        return Ok(current);
+                    if current.install_stamp == Some(expected) {
+                        crate::startup::mark("engine_swap_replacement_published");
+                        if !pausing(home, current.pid) && Conn::open(&current).is_ok() {
+                            crate::startup::mark("engine_swap_replacement_connected");
+                            crate::startup::mark("engine_swap");
+                            return Ok(current);
+                        }
                     }
-                } else if !asked && !pausing(home, current.pid) {
+                } else if pausing(home, current.pid) {
+                    if final_check {
+                        // The desktop's next discovery continues waiting on this record.
+                        // The old engine can still be verifying the replacement after pausing.
+                        return Err(format!("{}: the previous daemon (pid {}) is pausing",
+                            super::ENGINE_STARTING, current.pid));
+                    }
+                } else if !asked {
                     match request(&current)? {
                         Restart::Accepted => asked = true,
                         Restart::Pending => {}
@@ -389,6 +405,10 @@ mod tests {
         record["install_stamp"] = serde_json::json!(old_stamp);
         fs::write(&path, record.to_string()).unwrap();
         fs::write(home.join(super::super::PAUSING_FILE), previous.pid.to_string()).unwrap();
+        let pending = replace_with(&home, expected, previous.clone(),
+            || panic!("started before the previous engine released its record"),
+            |_| panic!("the previous engine is already shutting down"), |_| false);
+        assert!(pending.unwrap_err().starts_with(super::super::ENGINE_STARTING));
         let watch = Changes::open(&home).unwrap();
         let after_pause = replace_with(&home, expected, previous, || Ok(new.clone()),
             |_| panic!("the previous engine is already shutting down"), |deadline| {
