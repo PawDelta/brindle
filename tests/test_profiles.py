@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+
 import pytest
 
 from brindle import model_names
@@ -247,8 +250,10 @@ def test_an_unknown_user_in_add_dirs_is_reported_not_raised(tmp_path):
     (repo / ".brindle" / "config.json").write_text('{"add_dirs": ["~no-such-user-brindle/cache"]}')
 
     p = load_profile("developer", str(repo))
-    assert p.add_dirs == ["~no-such-user-brindle/cache"]
-    assert missing_add_dirs(p) == ["~no-such-user-brindle/cache"]
+    # Windows' expanduser never fails on one: ``~name`` is a sibling of the home folder there, a folder that isn't.
+    kept = str(Path("~no-such-user-brindle/cache").expanduser()) if sys.platform == "win32" else "~no-such-user-brindle/cache"
+    assert p.add_dirs == [kept]
+    assert missing_add_dirs(p) == [kept]
 
 
 def test_doctor_offers_to_rewrite_old_ids_in_config_and_writes_only_when_told(tmp_path):

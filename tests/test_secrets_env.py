@@ -3,6 +3,7 @@ otherwise inherit the tmux server's whole environment (the Pro token, GitHub's
 tokens); brindle CI scrubs the same names from the job before any agent
 starts. Each provider's own sign-in still reaches it."""
 
+import sys
 import time
 
 import pytest
@@ -119,9 +120,13 @@ def session(tmp_path):
     tmux.kill_session(name)
 
 
+# What a pane runs to write its environment to the file argv[1] names (psmux has no sh or env).
+WRITE_ENV = "import os, sys; open(sys.argv[1], 'w').write(''.join(f'{k}={v}\\n' for k, v in os.environ.items()))"
+
+
 def _pane_env(session, tmp_path, env, keep=(), name="w"):
     out = tmp_path / f"{name}.env"
-    tmux.new_window(session, name, str(tmp_path), ["/bin/sh", "-c", f'env > "{out}"'], env, keep=keep)
+    tmux.new_window(session, name, str(tmp_path), [sys.executable, "-c", WRITE_ENV, str(out)], env, keep=keep)
     deadline = time.time() + 10
     while time.time() < deadline and not out.exists():
         time.sleep(0.05)
@@ -158,7 +163,7 @@ def test_a_long_command_is_still_scrubbed(session, tmp_path):
     tmux._tmux("set-environment", "-t", f"={session}", "GH_TOKEN", "gh-secret")
     out = tmp_path / "long.env"
     tmux.new_window(session, "long", str(tmp_path),
-                    ["/bin/sh", "-c", 'env > "$1"', "sh", str(out), "x" * 20_000], {})
+                    [sys.executable, "-c", WRITE_ENV, str(out), "x" * 20_000], {})
     deadline = time.time() + 10
     while time.time() < deadline and not out.exists():
         time.sleep(0.05)
