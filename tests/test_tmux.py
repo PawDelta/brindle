@@ -49,16 +49,25 @@ def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values
     assert "secret" not in text
 
 
-def pane_folder(session, worktree):
-    """The folder a pane brindle opens in ``worktree`` runs in, as the pane's own
-    process reads it: sent back on a local socket (psmux has no sh or pwd)."""
-    tmux.ensure_session(session, str(worktree), {})
+PANE_FOLDER = """\
+import os, socket, sys
+try:
+    here = os.getcwd()
+except OSError as e:     # a folder deleted under it: say so rather than never answer
+    here = repr(e)
+socket.create_connection(("127.0.0.1", int(sys.argv[1]))).sendall(here.encode())
+"""
+
+
+def pane_folder(session, start, worktree):
+    """The folder a pane brindle opens in ``worktree`` runs in, its session started in
+    ``start``, as the pane's own process reads it: sent back on a local socket (psmux
+    has no sh or pwd)."""
+    tmux.ensure_session(session, str(start), {})
     with socket.create_server(("127.0.0.1", 0)) as server:
         server.settimeout(30)
         tmux.new_window(session, "w", str(worktree),
-                        [sys.executable, "-c", "import os, socket, sys; socket.create_connection("
-                         "('127.0.0.1', int(sys.argv[1]))).sendall(os.getcwd().encode())",
-                         str(server.getsockname()[1])], {})
+                        [sys.executable, "-c", PANE_FOLDER, str(server.getsockname()[1])], {})
         conn, _ = server.accept()
         with conn:
             return b"".join(iter(lambda: conn.recv(65536), b"")).decode()
@@ -83,7 +92,8 @@ def test_a_pane_runs_in_its_worktree_not_where_the_server_started(tmp_path, monk
     started.mkdir()
     worktree.mkdir()
     start_persons_server(started, monkeypatch)
-    assert same_folder(pane_folder("brindle_elsewhere", worktree), worktree)
+    # psmux runs a server per session: the pane's own session starts elsewhere too.
+    assert same_folder(pane_folder("brindle_elsewhere", started, worktree), worktree)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses to remove a folder a live process "
@@ -97,7 +107,7 @@ def test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted(tmp
     shutil.rmtree(doomed)
     doomed.mkdir()
 
-    assert same_folder(pane_folder("brindle_dead_cwd", worktree), worktree)
+    assert same_folder(pane_folder("brindle_dead_cwd", tmp_path, worktree), worktree)
     assert tmux.has_session("persons")
     [check] = doctor.tmux_cwd_checks()
     assert check.level == doctor.WARN
