@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -959,6 +960,31 @@ def background_reads_end_with_the_test(request, monkeypatch):
     pool.shutdown(wait=True)
     for thread in counts:
         thread.join()
+
+
+@contextmanager
+def library_uploads_end_on_leaving(patch):
+    """The Library uploaders (analysis_docs.on_merged) started inside, and the uploads
+    queued on them, finished on leaving. Each runs on a thread of its own that outlives
+    the test: an upload still under way when the test ended read the next test's
+    sign-in, warm token, Library and database as its own (a reload of a lapsed
+    entitlement already tried, a locked database)."""
+    from brindle.pro import analysis_docs
+
+    started: dict = {}
+    patch.setattr(analysis_docs, "_instances", started)
+    yield started
+    for up in list(started.values()):
+        if up._thread is not None:      # one with no thread of its own sends only when asked
+            up.queue.join()
+
+
+@pytest.fixture(autouse=True)
+def library_uploads_end_with_the_test(monkeypatch):
+    """What a test merges is uploaded to the Library before the next test starts, while
+    this test's own sign-in and home are still in place: library_uploads_end_on_leaving."""
+    with library_uploads_end_on_leaving(monkeypatch):
+        yield
 
 
 @pytest.fixture(autouse=True)
