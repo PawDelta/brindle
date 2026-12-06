@@ -1,5 +1,4 @@
 """Finished work must not leave processes or tmux sessions behind."""
-import os
 import subprocess
 import sys
 import textwrap
@@ -8,15 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, codex_hook, tmux, workspaces
+from brindle import agents, codex_hook, pidctl, tmux, workspaces
 from brindle.db import Agent, Workspace
 
 
 def gone(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if not pidctl.exists(pid):     # not os.kill(pid, 0): on Windows that ends the process
         return True
+    if pidctl.WINDOWS:     # no zombies there: a pid that exists runs
+        return False
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
     return out.strip().startswith("Z")
 
@@ -38,6 +37,10 @@ def test_an_app_server_that_never_answers_is_gone_with_its_children(tmp_path, mo
         threading.Event().wait()
     """))
     fake.chmod(0o755)
+    if sys.platform == "win32":     # Windows starts a program by its extension, never by a #! line
+        launcher = tmp_path / "codex.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{fake}" %*\n')
+        fake = launcher
     # Its wait for an answer runs out once the child's pid is published (the
     # line printed after it wakes the wait), not after the real seconds: the
     # file only ever exists complete, so the pid read below is whole. Should it

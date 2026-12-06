@@ -14,6 +14,7 @@ tests/test_analysis_brief.py
 tests/test_analysis_docs.py
 tests/test_analysis_docs_policy.py
 tests/test_api_key_approval.py
+tests/test_antigravity.py
 tests/test_approve_when_signed.py
 tests/test_ask_user_question.py
 tests/test_assembler.py
@@ -35,6 +36,7 @@ tests/test_ci_cloud_init.py
 tests/test_ci_cloud_tokens.py
 tests/test_ci_federation.py
 tests/test_ci_gitlab.py
+tests/test_cloud_credential_windows.py
 tests/test_codemap_docs.py
 tests/test_company.py
 tests/test_compliance_guards.py
@@ -47,13 +49,17 @@ tests/test_cost_visibility.py
 tests/test_coverage_map.py
 tests/test_crdt.py
 tests/test_daemon_soak.py
+tests/test_daemon_install_match.py
 tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
+tests/test_daemon_windows.py
+tests/test_db_reader.py
 tests/test_db_schema_compat.py
 tests/test_debuglog.py
 tests/test_decision_own_answers.py
 tests/test_delegation.py
+tests/test_demo.py
 tests/test_deploy_templates.py
 tests/test_doc_history.py
 tests/test_doc_requests.py
@@ -65,6 +71,7 @@ tests/test_duration_guard.py
 tests/test_efficiency_fast_path.py
 tests/test_entitlement_providers.py
 tests/test_entry.py
+tests/test_fair_share.py
 tests/test_filelock.py
 tests/test_find_redundant_tests.py
 tests/test_gates.py
@@ -90,6 +97,7 @@ tests/test_library_location.py
 tests/test_limit_report.py
 tests/test_live_docs.py
 tests/test_live_route.py
+tests/test_login_shell_env.py
 tests/test_load_speed_doctor.py
 tests/test_local_model_guard.py
 tests/test_local_setup.py
@@ -122,6 +130,7 @@ tests/test_notices.py
 tests/test_open_session_resume_speed.py
 tests/test_org_permissions.py
 tests/test_org_settings.py
+tests/test_opencode_provider.py
 tests/test_org_status.py
 tests/test_org_task_budget.py
 tests/test_packaging.py
@@ -131,6 +140,9 @@ tests/test_permission_asks.py
 tests/test_permission_groups.py
 tests/test_permission_routing.py
 tests/test_permission_substitution.py
+tests/test_permissions_check.py
+tests/test_permissions_shell_regression.py
+tests/test_permissions_windows_paths.py
 tests/test_pidctl.py
 tests/test_pipeline_merge_race.py
 tests/test_pipeline_scratch_files.py
@@ -225,6 +237,7 @@ tests/test_supervisor_visibility.py
 tests/test_tasks.py
 tests/test_team_events_by_model.py
 tests/test_teammate_names.py
+tests/test_telemetry_region.py
 tests/test_tmux_panes_shared.py
 tests/test_unreported_commits.py
 tests/test_update_resume.py
@@ -257,6 +270,7 @@ needs-psmux tests/test_cleanup_leftovers.py
 needs-psmux tests/test_codex_notify.py
 needs-psmux tests/test_cross_session_dependency_base.py
 needs-psmux tests/test_daemon_cull_sweep.py
+needs-psmux tests/test_daemon_events.py
 needs-psmux tests/test_efficiency_handoff.py
 needs-psmux tests/test_efficiency_review.py
 needs-psmux tests/test_efficiency_routing.py
@@ -269,17 +283,23 @@ needs-psmux tests/test_knowledge.py
 needs-psmux tests/test_learning_plugin.py
 needs-psmux tests/test_learning_signals.py
 needs-psmux tests/test_load_speed.py
+needs-psmux tests/test_load_speed_startup.py
 needs-psmux tests/test_model_access_errors.py
+needs-psmux tests/test_model_availability.py
 needs-psmux tests/test_model_versions.py
 needs-psmux tests/test_permission_wakes_supervisor.py
 needs-psmux tests/test_pipeline_idempotent.py
 needs-psmux tests/test_plan_session_closed.py
+needs-psmux tests/test_plans.py
 needs-psmux tests/test_plugins.py
 needs-psmux tests/test_pro_learning_surface.py
+needs-psmux tests/test_resource_leaks.py
 needs-psmux tests/test_review_efficiency.py
 needs-psmux tests/test_rewind.py
 needs-autocrlf tests/test_rule_checks.py
+needs-psmux tests/test_secrets.py
 needs-psmux tests/test_service_inbox.py
+needs-psmux tests/test_shared_plan_docs.py
 needs-psmux tests/test_signin.py
 needs-psmux tests/test_stale_supervisors.py
 needs-psmux tests/test_supervisor_restart_scale.py

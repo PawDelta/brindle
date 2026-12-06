@@ -4,6 +4,7 @@ a new connection per request, closed once no read is in flight."""
 
 import os
 import sqlite3
+import sys
 import threading
 import weakref
 
@@ -154,21 +155,30 @@ def test_a_file_replaced_while_the_reader_opens_is_read_not_the_old_one(brindle_
     other = DB(str(replacement))
     other.set_usage_cache("t.jsonl", 1, 1, 1, 0, 0, None, None)
     other.conn.close()
-    connect, file_id, opened = sqlite3.connect, db_module._file_id, []
+    connect, file_id, opened, refused = sqlite3.connect, db_module._file_id, [], []
 
     def connecting(*args, **kwargs):
         opened.append(args[0])
         return connect(*args, **kwargs)
 
     def identity(p):
-        if opened and replacement.exists():     # the file is replaced once the reader's open has begun
-            os.replace(replacement, path)
+        if opened and replacement.exists() and not refused:     # replaced once the reader's open has begun
+            try:
+                os.replace(replacement, path)
+            except PermissionError:
+                if sys.platform != "win32":
+                    raise
+                refused.append(p)
         return file_id(p)
 
     monkeypatch.setattr(sqlite3, "connect", connecting)
     monkeypatch.setattr(db_module, "_file_id", identity)
     reader = DB.reader(str(path))
-    assert _cached(reader, "t.jsonl") == 1    # the file there now, not the one it replaced
+    # Windows: SQLite opens the file without FILE_SHARE_DELETE, so no one can swap it under an open
+    # connection: the mid-open swap POSIX allows is refused there, and the old file stays to be read.
+    # Where the open made the file (not there), the swap lands after that connection is closed: allowed.
+    assert bool(refused) == (there and sys.platform == "win32")
+    assert _cached(reader, "t.jsonl") == (0 if refused else 1)    # the file there now, not one it replaced
     reader.done()
 
 

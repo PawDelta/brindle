@@ -124,6 +124,24 @@ pub fn parse_info(text: &str) -> Result<DaemonInfo, String> {
     Ok(info)
 }
 
+/// The text of daemon.json (or PAUSING_FILE) at `path`. The daemon replaces those
+/// files while clients read them, and Windows refuses the replace while anyone has one open
+/// without sharing delete (as `fs::read_to_string` opens it): there it is
+/// opened sharing read, write and delete (private_file.open_shared).
+pub fn read_info_text(path: &Path) -> io::Result<String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        options.share_mode(0x1 | 0x2 | 0x4);
+    }
+    let mut text = String::new();
+    options.open(path)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// The person's home, as the engine's Path.home() finds it.
 pub fn home_dir() -> PathBuf {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -277,7 +295,7 @@ fn stop_daemon_while(
 /// Whether the daemon `pid` says it is pausing the sessions it runs on its
 /// way out: PAUSING_FILE in brindle's home `home` names it.
 pub(crate) fn pausing(home: &Path, pid: u32) -> bool {
-    std::fs::read_to_string(home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
+    read_info_text(&home.join(PAUSING_FILE)).is_ok_and(|text| text.trim() == pid.to_string())
 }
 
 /// Whether a daemon answers an authenticated `GET /v1/meta` on 127.0.0.1:`port`
@@ -296,7 +314,7 @@ pub(crate) fn answers_meta(port: u16, token: &str) -> bool {
 /// daemon.json in brindle's home `home` of the daemon that runs now, or None.
 #[cfg(not(windows))]
 fn running_in(home: &Path) -> Option<DaemonInfo> {
-    let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
+    let text = read_info_text(&home.join("daemon.json")).ok()?;
     parse_info(&text).ok().filter(|info| is_daemon(info.pid))
 }
 

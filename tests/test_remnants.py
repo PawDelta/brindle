@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from conftest import sh
 import test_cull
-from brindle import cull, tmux, view, workspaces
+from brindle import cull, pidctl, tmux, view, workspaces
 
 # These start servers named after a dead pytest run, which every other
 # xdist worker's teardown would reap first: run them in the serial pass.
@@ -22,6 +22,7 @@ from brindle.config import brindle_home, worktree_root, worktrees_dir
 from brindle.db import Agent
 
 OLD = time.time() - 3600
+WAITS = [sys.executable, "-c", "input()"]     # a pane that runs until it is killed, on every platform
 
 
 def add_agent(db, ws, agent_id, *, status="done", result="did it", window="%999",
@@ -145,12 +146,12 @@ def test_stale_sidebar_locks_are_removed(db, repo):
 def test_orphan_brindle_sessions_are_killed(db, repo):
     ws = workspaces.create(db, str(repo), "feat-live").workspace
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    pane = tmux.new_window(ws.tmux_session, "agent", ws.path, ["sleep", "60"], {})
+    pane = tmux.new_window(ws.tmux_session, "agent", ws.path, WAITS, {})
     add_agent(db, ws, "live", status="processing", result=None, window=pane)
     tmux.ensure_session("brindle_proj_feat-orphan", str(repo), {})
     tmux.ensure_session("not-brindle", str(repo), {})
     tmux.ensure_session("brindle_proj_devserver", str(repo), {})
-    tmux.new_window("brindle_proj_devserver", "server", str(repo), ["sleep", "60"], {})
+    tmux.new_window("brindle_proj_devserver", "server", str(repo), WAITS, {})
     time.sleep(0.3)  # let the shells start
 
     lines = cull.orphan_sessions(db)
@@ -164,17 +165,29 @@ def test_orphan_brindle_sessions_are_killed(db, repo):
 def test_a_session_whose_worktree_is_gone_is_killed_with_the_cli_in_it(db, tmp_path):
     """#167: prune kept these for the agent CLI (agy) still running in them."""
     gone = tmp_path / "gone"
-    gone.mkdir()
+    if sys.platform == "win32":
+        # Windows won't remove a folder a process sits in, so the panes sit in
+        # one through a junction, which can go: the folder they name is gone.
+        import _winapi
+        (tmp_path / "held").mkdir()
+        _winapi.CreateJunction(str(tmp_path / "held"), str(gone))
+    else:
+        gone.mkdir()
     name = "brindle_proj_fix-gone"
     tmux.ensure_session(name, str(gone), {})
-    pane = tmux.new_window(name, "agy", str(gone), ["sleep", "61"], {})
+    pane = tmux.new_window(name, "agy", str(gone), WAITS, {})
     pids = tmux.window_pids(pane)
     gone.rmdir()
 
     lines = cull.orphan_sessions(db)
 
     assert any(name in line for line in lines) and not tmux.has_session(name)
-    assert not any(test_cull.alive(p) for p in pids)   # terminate() returns once they are gone
+    assert not any(running(p) for p in pids)   # terminate() returns once they are gone
+
+
+def running(pid):
+    """test_cull.alive, but never os.kill(pid, 0), which ends a process on Windows (no zombies there)."""
+    return pidctl.exists(pid) and (pidctl.WINDOWS or test_cull.alive(pid))
 
 
 @pytest.mark.variant("#199 incident input: parse the full owner PID in per-test server names; startup parsing lives in unmeasured conftest.py")

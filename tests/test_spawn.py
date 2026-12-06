@@ -20,6 +20,7 @@ from brindle import agents, git, procs, providers, spawn, status_cache, tasks, t
 from brindle.daemon import routes_actions
 from brindle.daemon.app import Deadlines
 from brindle.db import Agent, Task, Workspace
+from platform_marks import has_background_priority
 
 REAL_PROBE = providers._auth_probe      # conftest stubs it for every test
 REAL_LOAD = spawn._load                 # and this one
@@ -186,8 +187,8 @@ def _with_no_room_only_waiting_work_waits_and_a_request_read_starts_at_once(over
     # ...at normal priority: at background priority macOS starved the caller
     # check's `ps` on a busy machine and every request waited on it (0.5.9).
     assert spawn._background(["ps"]) == ["ps"]
-    with spawn.waits_for_room():
-        assert spawn._background(["ps"])[-1] == "ps" and len(spawn._background(["ps"])) > 1
+    with spawn.waits_for_room():     # Windows has no nice or taskpolicy: nothing to put in front
+        assert spawn._background(["ps"])[-1] == "ps" and (len(spawn._background(["ps"])) > 1) == has_background_priority
 
     # Work marked as waiting (the heavy lane, background sweeps) waits, and is
     # busy at its deadline.
