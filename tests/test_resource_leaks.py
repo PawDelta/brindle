@@ -1,5 +1,4 @@
 """Finished work must not leave processes or tmux sessions behind."""
-import os
 import subprocess
 import sys
 import textwrap
@@ -8,15 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, codex_hook, tmux, workspaces
+from brindle import agents, codex_hook, pidctl, tmux, workspaces
 from brindle.db import Agent, Workspace
 
 
 def gone(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if not pidctl.exists(pid):     # not os.kill(pid, 0): on Windows that ends the process
         return True
+    if pidctl.WINDOWS:     # no zombies there: a pid that exists runs
+        return False
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
     return out.strip().startswith("Z")
 
