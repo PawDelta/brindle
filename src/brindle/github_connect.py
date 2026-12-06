@@ -50,7 +50,6 @@ import shutil
 import ssl
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -200,16 +199,9 @@ def _lock():
 
 
 def _write(name: str, text: str) -> None:
-    """``text`` as the small file ``name`` beside the record, whole or not at all."""
-    fd, tmp = tempfile.mkstemp(dir=_dir(), prefix=f".{name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, _dir() / name)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    """``text`` as the small file ``name`` beside the record, whole or not at all, and
+    this user's alone (on Windows an ACL of its own, not the folder's)."""
+    private_file.write_text(_dir() / name, text)
 
 
 def _load() -> dict | None:
