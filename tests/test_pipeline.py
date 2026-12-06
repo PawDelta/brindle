@@ -15,6 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import sh
+from portable import py
 from brindle import agents, autopilot, bus, cli, cull, gates, pidctl, pipeline, procs, providers, workspaces
 from brindle.config import RepoConfig
 from test_merge_order import add
@@ -476,7 +477,7 @@ def _reported(db, repo, reviewing_since=None):
     """A piped worker that reported on `feat`, in a repo with checks."""
     (repo / ".brindle").mkdir()
     (repo / ".brindle" / "config.json").write_text(
-        json.dumps({"checks": ["true"], "review_profile": "reviewer"}))
+        json.dumps({"checks": [py("pass")], "review_profile": "reviewer"}))   # `true`, which cmd.exe lacks
     root = workspaces.adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
