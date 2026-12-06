@@ -66,6 +66,18 @@ def open_shared(path: str | os.PathLike[str]) -> TextIO:
     return open(path, encoding="utf-8")
 
 
+def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    """``os.replace(src, dst)``, which on Windows also replaces a ``dst`` that readers have
+    open through ``open_shared``. ``os.replace`` there (MoveFileExW) refuses a target that
+    anyone has open, whatever it shares; a rename with POSIX semantics replaces one whose
+    openers all share delete, and they go on reading what they opened. Where the volume
+    can't rename so (FAT, some shares), it is ``os.replace``."""
+    if sys.platform == "win32":
+        _windows_replace(os.fspath(src), os.path.abspath(dst))
+    else:
+        os.replace(src, dst)
+
+
 def make_dir(path: str | os.PathLike[str]) -> None:
     """Make the folder ``path``, private to this user, and any missing above it. One that
     is there already is left as it is: ``check_dir`` (Windows) or its mode (POSIX) tells
@@ -369,6 +381,40 @@ def _windows_open_shared(path: str) -> int:
     except BaseException:
         kernel32.CloseHandle(handle)
         raise
+
+
+_DELETE, _RENAME_INFO_EX = 0x10000, 22               # an access right; FileRenameInfoEx
+_REPLACE_IF_EXISTS, _POSIX_SEMANTICS = 0x1, 0x2      # FILE_RENAME_INFO's flags
+_NO_POSIX_RENAME = (1, 50, 87)     # ERROR_INVALID_FUNCTION, _NOT_SUPPORTED, _INVALID_PARAMETER
+
+
+def _windows_replace(src: str, dst: str) -> None:
+    """``replace`` on Windows: SetFileInformationByHandle(FileRenameInfoEx) on ``src``."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32, _ = _windows_libraries()
+    kernel32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+
+    class RenameInfo(ctypes.Structure):     # FILE_RENAME_INFO, its name ended by a NUL
+        _fields_ = [("flags", wintypes.DWORD), ("root", wintypes.HANDLE), ("length", wintypes.DWORD),
+                    ("name", ctypes.c_wchar * (len(dst) + 1))]
+
+    handle = kernel32.CreateFileW(src, _DELETE, _SHARE_ALL, None, _OPEN_EXISTING, _NORMAL | _REPARSE_ITSELF, None)
+    if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _error()
+    try:
+        info = RenameInfo(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, len(dst) * 2, dst)
+        renamed = kernel32.SetFileInformationByHandle(handle, _RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info))
+        code = ctypes.get_last_error()  # type: ignore[attr-defined]
+    finally:
+        kernel32.CloseHandle(handle)
+    if renamed:
+        return
+    if code in _NO_POSIX_RENAME:
+        os.replace(src, dst)
+        return
+    raise ctypes.WinError(code)  # type: ignore[attr-defined]
 
 
 def _windows_open_no_link(path: str, flags: int) -> int:

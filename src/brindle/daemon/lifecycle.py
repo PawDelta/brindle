@@ -197,7 +197,7 @@ def _write_private(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
-        os.replace(tmp, path)       # it keeps its mode or its ACL
+        private_file.replace(tmp, path)       # it keeps its mode or its ACL; readers open_shared
     except BaseException:
         tmp.unlink(missing_ok=True)     # it may hold the token
         raise
