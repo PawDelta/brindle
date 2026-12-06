@@ -2047,7 +2047,8 @@
     14
    ],
    "remaining": 0,
-   "status": "done"
+   "status": "done",
+   "verified": "files-only Windows run 47599343075 of its ten former test files: none of this part's bucket failures left"
   },
   {
    "order": 3,
