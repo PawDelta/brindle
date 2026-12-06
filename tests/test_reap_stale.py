@@ -30,6 +30,9 @@ def fake_tmux(monkeypatch):
     monkeypatch.setattr(procs, "handed_orphans", lambda **_: {})
     monkeypatch.setattr(procs, "descendants", lambda pids, procs=None: set(pids))
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: t.stopped.extend(pids) or len(pids))
+    # What stops processes here is procs.terminate, as on POSIX: Windows ends them by pid and
+    # birth (pidctl.windows_end), which test_pidctl.py covers.
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)
     return t
 
 

@@ -1,4 +1,5 @@
 import sqlite3
+import sys
 
 import pytest
 
@@ -58,7 +59,8 @@ def four_sessions(tmp_path_factory):
         git.run(["commit", "-qm", "init"], main)
         (base / "excludes.target").write_text("*.log\n")
         (base / "excludes").symlink_to(base / "excludes.target")
-        included = base / 'extra "q".gitconfig'       # git writes its path escaped
+        # git writes a path with a quote in it escaped; Windows file names can't hold one
+        included = base / ('extra q.gitconfig' if sys.platform == "win32" else 'extra "q".gitconfig')
         included.write_text(f"[core]\n\texcludesFile = {base / 'excludes'}\n")
         git.run(["config", "include.path", str(included)], main)
         for i in (1, 2, 3):
@@ -278,6 +280,7 @@ def test_errors_go_to_a_log_file_not_over_the_screen(brindle_home, capsys):
     assert "boom" not in capsys.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)")
 def test_idle_sidebar_ticks_do_no_work(brindle_home, monkeypatch):
     """An idle minute (30 ticks 2 s apart, a minute rollover, one outside commit) skips quiet ticks."""
     import collections
