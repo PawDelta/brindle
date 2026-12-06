@@ -298,7 +298,9 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(holds, "_UnixConnection", _JobSocketConn)
+    # Whatever transport this platform's clients use (a Unix socket, or TCP on Windows), the call goes here.
+    monkeypatch.setattr(holds, "daemon_connection",
+                        lambda seconds: _JobSocketConn(str(lifecycle.socket_path()), seconds))
 
     def tracked_after_reply(rid, settle):
         ok = real_after_reply(rid, settle)
