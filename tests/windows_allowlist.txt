@@ -13,6 +13,7 @@ tests/test_airgap.py
 tests/test_analysis_brief.py
 tests/test_analysis_docs_policy.py
 tests/test_approve_when_signed.py
+tests/test_ask_user_question.py
 tests/test_assembler.py
 tests/test_audit_chain.py
 tests/test_audit_export.py
@@ -62,6 +63,7 @@ tests/test_find_redundant_tests.py
 tests/test_gates.py
 tests/test_goals_sync.py
 tests/test_heavy_escalation.py
+tests/test_idle_spawns_daemon.py
 tests/test_import_upload.py
 tests/test_inbox_stale.py
 tests/test_jobs_executor.py
@@ -71,10 +73,12 @@ tests/test_joined_team_seat.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py
 tests/test_learning_share.py
+tests/test_legacy.py
 tests/test_library_bulk.py
 tests/test_library_delete_shared.py
 tests/test_library_error_mapping.py
 tests/test_library_folders.py
+tests/test_limit_report.py
 tests/test_live_docs.py
 tests/test_live_route.py
 tests/test_load_speed_doctor.py
@@ -154,6 +158,7 @@ tests/test_readiness_idle.py
 tests/test_recipient_access.py
 tests/test_redact.py
 tests/test_relaunch_parallel.py
+tests/test_release_workflow.py
 tests/test_remote_control.py
 tests/test_restart_speed_regression.py
 tests/test_review_after_checks.py
@@ -164,8 +169,10 @@ tests/test_reviewer_dedupe.py
 tests/test_role_policy.py
 tests/test_route_health.py
 tests/test_scoped_checks.py
+tests/test_scratch_identity.py
 tests/test_self_serve_setup.py
 tests/test_service_sessions.py
+tests/test_session_and_worktree_safety.py
 tests/test_session_move.py
 tests/test_session_pr_ready_notice.py
 tests/test_session_pr_tracking.py
@@ -200,6 +207,7 @@ tests/test_unreported_commits.py
 tests/test_updates.py
 tests/test_usage.py
 tests/test_usage_tracking.py
+tests/test_visual_export.py
 tests/test_visuals_order.py
 tests/test_watch_costs.py
 tests/test_web_chat.py
@@ -219,13 +227,16 @@ needs-psmux tests/test_budgets.py
 needs-psmux tests/test_cascade.py
 needs-psmux tests/test_cleanup_leftovers.py
 needs-psmux tests/test_codex_notify.py
+needs-psmux tests/test_cross_session_dependency_base.py
 needs-psmux tests/test_daemon_cull_sweep.py
 needs-psmux tests/test_efficiency_handoff.py
 needs-psmux tests/test_efficiency_review.py
 needs-psmux tests/test_efficiency_routing.py
 needs-psmux tests/test_efficiency_split.py
 needs-psmux tests/test_efficiency_supervisor.py
+needs-psmux tests/test_handover.py
 needs-psmux tests/test_identity_isolation.py
+needs-psmux tests/test_kb.py
 needs-psmux tests/test_knowledge.py
 needs-psmux tests/test_learning_plugin.py
 needs-psmux tests/test_learning_signals.py
@@ -238,6 +249,7 @@ needs-psmux tests/test_plan_session_closed.py
 needs-psmux tests/test_plugins.py
 needs-psmux tests/test_pro_learning_surface.py
 needs-psmux tests/test_review_efficiency.py
+needs-psmux tests/test_rewind.py
 needs-autocrlf tests/test_rule_checks.py
 needs-psmux tests/test_service_inbox.py
 needs-psmux tests/test_signin.py

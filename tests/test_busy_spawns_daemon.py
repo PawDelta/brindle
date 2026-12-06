@@ -15,7 +15,7 @@ from collections import Counter
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 from brindle import agents, autopilot, git, session_sync, status_cache, tmux
 from brindle.daemon import events, session_review
 from brindle.db import Agent
@@ -78,8 +78,7 @@ def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, rep
     monkeypatch.setattr(session_sync.time, "monotonic", lambda: clock[0])
     other = tmp_path / "other"
     shutil.copytree(_repo_template / "proj", other, symlinks=True)
-    cfg = other / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([other / ".git" / "config"], str(_repo_template), str(tmp_path))
 
     def main_moves(name: str) -> None:
         (other / name).write_text("main\n")

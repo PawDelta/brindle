@@ -88,7 +88,7 @@ Generated with Claude Code
 🤖 Generated with OpenAI
 """
     message_path = Path(ws.path, "message.txt")
-    message_path.write_text(message)
+    message_path.write_text(message, encoding="utf-8")
     sh(f"git commit -F {message_path}", ws.path)
     committed = sh("git log -1 --format=%B", ws.path)
     assert "Jane Example <jane@example.com>" in committed
