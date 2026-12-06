@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from brindle import safe_dir
+from brindle import private_file, safe_dir
 from brindle.config import brindle_home
 from brindle.db import OWNED_JOB_KEY_PREFIX, OWNED_JOB_KEY_VERSION, DB
 from brindle.jobs import Job, JobHealth, JobLifecycle
@@ -350,7 +350,7 @@ def select_parser_kind(argv: Sequence[str]) -> str:
 
 def _local_history_secret() -> bytes:
     home = brindle_home()
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(home)
     name, flags = "job-history.key", os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     # Opened without following a link swapped in for the key (see safe_dir).
     with safe_dir.open_root(home) as folder:

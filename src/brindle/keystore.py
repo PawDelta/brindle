@@ -67,7 +67,7 @@ def _refused_marker() -> Path:
 def _note_refused() -> None:
     with contextlib.suppress(OSError):
         marker = _refused_marker()
-        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_file.make_dir(marker.parent)      # brindle home
         marker.touch()
 
 
@@ -638,7 +638,7 @@ def _locked():
         fd = None
         home = brindle_home()
         try:
-            home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            private_file.make_dir(home)
             fd = os.open(home / "keys.lock", os.O_RDWR | os.O_CREAT, 0o600)
             filelock.acquire(fd)
         except OSError as e:

@@ -1,0 +1,65 @@
+name: Install on Windows
+
+# Runs scripts/install.ps1 the way the README tells a user to (a fresh windows-latest
+# machine, PowerShell, `-Source .` for the checked-out code), then opens a new shell and
+# checks that brindle and psmux answer there. Never part of ci.yml.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/install.ps1
+      - scripts/windows/check_fresh_shell.ps1
+      - .github/workflows/install-windows.yml
+
+concurrency:
+  group: install-windows-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    # winget: as the runner has it. no-winget: its folder is taken off PATH, as on a Windows
+    # Server without App Installer, so install.ps1 takes psmux from its release zip.
+    name: install (${{ matrix.winget }})
+    strategy:
+      fail-fast: false
+      matrix:
+        winget: [winget, no-winget]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check files out as committed (LF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Take winget off PATH
+        if: matrix.winget == 'no-winget'
+        shell: pwsh
+        run: |
+          $dirs = @(Get-Command winget -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { $_.Source | Split-Path })
+          if (-not $dirs) { throw "winget wasn't on PATH to begin with" }
+          function Without([string]$Path) { ($Path -split ';' | Where-Object { $_ -and ($dirs -notcontains $_.TrimEnd('\')) }) -join ';' }
+          # The saved PATH too: install.ps1 reads it back into its session after installing uv.
+          foreach ($scope in "Machine", "User") {
+            [Environment]::SetEnvironmentVariable("Path", (Without ([Environment]::GetEnvironmentVariable("Path", $scope))), $scope)
+          }
+          $env:Path = Without $env:Path
+          "PATH=$env:Path" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) { throw "winget is still on PATH" }
+      - name: What the machine has before the install
+        shell: pwsh
+        run: |
+          foreach ($name in "uv", "psmux", "brindle", "winget", "git", "claude", "python") {
+            "on PATH, ${name}: $([bool](Get-Command $name -CommandType Application -ErrorAction SilentlyContinue))"
+          }
+      # The README's command, as a user types it at a prompt.
+      - name: Run scripts\install.ps1
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .
+      # A new process whose PATH is rebuilt from what the installer saved, as a new terminal gets it.
+      - name: brindle and psmux from a fresh shell, then brindle doctor
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\check_fresh_shell.ps1 -Doctor
