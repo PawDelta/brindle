@@ -1005,9 +1005,11 @@ _usable_cache = _UsableCache()
 
 
 def _usable_answer(db: DB, repo: str) -> dict:
+    from brindle import paths
     from brindle.service import sessions as svc
 
-    known = db.conn.execute("SELECT 1 FROM workspaces WHERE repo_root=? LIMIT 1", (repo,)).fetchone()
+    known = db.conn.execute(f"SELECT 1 FROM workspaces WHERE {paths.sql_same('repo_root')} LIMIT 1",
+                            (paths.sql_arg(repo),)).fetchone()
     root = repo if known else git.main_repo_root(repo)   # a repo brindle knows needs no git to name it
     usable = svc.usable_providers(root)
     return {"usable": usable, "default": usable[0] if usable else None}
