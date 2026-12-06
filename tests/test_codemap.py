@@ -3,6 +3,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -239,12 +240,12 @@ def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
             # The lock's descriptor is handed over; on Windows the runner takes the lock itself (-1).
             runners.append((argv[-3], argv[-2] or None,
                             os.dup(kw["pass_fds"][0]) if kw["pass_fds"] else int(argv[-1])))
-            return None
+            return SimpleNamespace(stdin=None)     # spawn.start reads a started process's stdin on Windows
         if "graphify" in argv:
             seeded_cache = Path(kw["cwd"]) / "graphify-out" / "cache" / "ast" / "v1" / "entry.json"
             assert seeded_cache.read_bytes() == (cache / "entry.json").read_bytes()
             started.append(argv)
-            return None
+            return SimpleNamespace(stdin=None)
         return real_popen(argv, **kw)
 
     monkeypatch.setattr(codemap.subprocess, "Popen", fake_popen)

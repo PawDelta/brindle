@@ -166,8 +166,9 @@ def test_errors_and_interrupts_remove_scratch(tmp_path, monkeypatch):
 
     monkeypatch.setattr(git, "run", worktree)
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".venv" / "bin").mkdir(parents=True)
-    (tmp_path / ".venv" / "bin" / "python").touch()
+    windows = sys.platform == "win32"     # a venv's layout there
+    (tmp_path / ".venv" / ("Scripts" if windows else "bin")).mkdir(parents=True)
+    (tmp_path / ".venv" / ("Scripts" if windows else "bin") / ("python.exe" if windows else "python")).touch()
     monkeypatch.setenv("GIT_DIR", str(tmp_path / ".git"))
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "src"))
 
