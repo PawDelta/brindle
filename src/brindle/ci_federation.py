@@ -327,7 +327,7 @@ class CloudTokenRefresher:
     def __init__(self, cloud: str, ids: Mapping[str, str], oidc_url: str, request_token: str, *,
                  directory: str | None = None,
                  fetch: Callable[..., str] | None = None, clock: Callable[[], float] = time.time) -> None:
-        import tempfile
+        from brindle import private_file
 
         self.cloud = cloud
         self._ids = {k: ids[k] for k in CLOUD_IDS[cloud]}
@@ -335,7 +335,9 @@ class CloudTokenRefresher:
         self._fetch = fetch or self._default_fetch
         self._clock = clock
         self._own_dir = directory is None
-        self.directory = directory or tempfile.mkdtemp(prefix="brindle-ci-cloud-")
+        # The token and the credentials that name it live here: a folder of this user's alone
+        # on Windows too, not one that takes the temp folder's ACL.
+        self.directory = directory or private_file.make_temp_dir(prefix="brindle-ci-cloud-")
         self.token_file = f"{self.directory}/{cloud}-token"
         self.audience = cloud_audience(cloud, ids)
         self._failures = 0

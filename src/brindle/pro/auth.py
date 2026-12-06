@@ -1104,19 +1104,11 @@ def signin_marker() -> Path:
 def _write_marker() -> None:
     # Put in place whole (a fresh file renamed over it): a reader never sees
     # it half written, and a marker file that lost its write permission is
-    # still replaced. Only a folder that can't be written to stops it.
+    # still replaced. Only a folder that can't be written to stops it. This user's
+    # alone: whoever could change it would make every holder drop its sign-in.
     import secrets
-    import tempfile
 
-    path = signin_marker()
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".signin.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_hex(8))
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+    private_file.write_text(signin_marker(), secrets.token_hex(8))
 
 
 def signin_generation(marker: Path | None = None) -> str:
