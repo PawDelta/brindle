@@ -161,13 +161,13 @@ def test_unsafe_and_rogue_profile_names_are_never_sent_or_followed(parts, remote
     assert lr.suggest(task(), ["developer", "reviewer"]) is None
 
 
-def test_records_are_sent_by_the_background_thread(parts, remote):
+def test_records_are_sent_by_the_background_thread(parts, remote, db):
+    # `db`: the database exists before the sender thread and this one both open it (a
+    # terminal record is looked up by the sender and marked sent by this thread), so
+    # neither makes its schema while the other waits on it.
     lr = make(parts, remote, start_thread=True)
     lr.record(task(), Outcome("merged"))
-    if not lr.flush(5):     # DIAG
-        import sys, traceback
-        th = next(t for t in __import__("threading").enumerate() if t.name == "brindle-pro-learning")
-        raise AssertionError("DIAG " + "".join(traceback.format_stack(sys._current_frames()[th.ident])) + repr(remote.paths()))
+    assert lr.flush(5)
     assert len(remote.records) == 1
 
 
