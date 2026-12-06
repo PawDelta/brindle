@@ -135,6 +135,7 @@ tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
 tests/test_provider_closing.py
 tests/test_provider_health.py
+tests/test_provider_homes_mcp.py
 tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
