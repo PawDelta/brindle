@@ -549,7 +549,7 @@ def test_pipeline_cleanup_keeps_worker_messaged_after_initial_check(db, shipped,
     monkeypatch.setattr(pipeline, "_try_merge", lambda *args: "Merged shipped")
     notices = []
 
-    def tell(db, parent_id, text, sender_id):
+    def tell(db, parent_id, text, sender_id, reported_at=None):
         notices.append(text)
         if len(notices) == 1:
             assert db.pending_count(worker.id) == 0
