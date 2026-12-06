@@ -9,6 +9,7 @@ open the PR or say plainly why it didn't. Pushes go to a local bare origin and
 """
 
 import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,7 +21,7 @@ from conftest import sh
 from test_daemon_actions import _commit, _send, lead  # noqa: F401 - the ready-session fixture
 from test_daemon_api import _repo_template, repo  # noqa: F401 - a copied template repo
 
-from brindle import autopilot, bus, config, pipeline
+from brindle import autopilot, bus, config, pipeline, spawn
 from brindle.daemon import routes_actions
 
 
@@ -31,8 +32,22 @@ def ready(db, lead, tmp_path, monkeypatch):
     sess, called = Path(lead.path), tmp_path / "gh-called"
     fake = tmp_path / "bin" / ("gh.cmd" if sys.platform == "win32" else "gh")
     fake.parent.mkdir()
-    if sys.platform == "win32":     # cmd.exe runs the checks and finds ``gh`` by PATHEXT; it has no `true`
-        fake.write_text(f"@echo off\r\necho %* >> \"{called}\"\r\necho https://github.com/o/r/pull/7\r\n")
+    if sys.platform == "win32":
+        # cmd.exe runs the checks (it has no `true`). A real gh is an .exe; a .cmd stand-in would have cmd
+        # re-read the PR body's lines and symbols, so gh.cmd only puts ``gh`` on the PATH and the
+        # calls to it are answered here.
+        fake.write_text("@exit /b 1\r\n")
+
+        def gh(real):
+            def run(argv, *args, **kwargs):
+                if argv[0] != "gh":
+                    return real(argv, *args, **kwargs)
+                called.write_text(" ".join(argv[:3]) + "\n")
+                return subprocess.CompletedProcess(argv, 0, "https://github.com/o/r/pull/7\n", "")
+            return run
+
+        monkeypatch.setattr(spawn, "action", gh(spawn.action))
+        monkeypatch.setattr(spawn, "read", gh(spawn.read))
         passing = "exit 0"
     else:
         fake.write_text(f"#!/bin/sh\necho \"$@\" >> {called}\necho https://github.com/o/r/pull/7\n")

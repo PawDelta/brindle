@@ -165,6 +165,8 @@ def _read_file(path: Path, name: str) -> bytes:
             "missing", f"{name} could not be found; it may have been moved or deleted.",
         ) from None
     except PermissionError:
+        if os.path.isdir(path):     # Windows refuses to open a folder, where elsewhere fstat tells it is one
+            raise ServiceError("directory", f"{name} is a folder; zip it before attaching it.") from None
         raise ServiceError(
             "unreadable", f"{name} cannot be read because the operating system denied access.",
         ) from None

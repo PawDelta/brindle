@@ -21,7 +21,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
-from brindle import cost, doctor, git, identity_lock, keystore, knowledge, procs, tmux, workspaces
+from brindle import cost, doctor, git, identity_lock, keystore, knowledge, pidctl, procs, tmux, workspaces
 from brindle import kb as kb_mod
 from brindle.daemon import events, lifecycle, peer, session_review, terminal
 from brindle.daemon.app import build_app
@@ -181,7 +181,20 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             assert pid == 4242
             sent.append(f"{signal.Signals(sig).name[3:]}@{now[0]:.1f}")
 
+        def kill_check(pid):
+            assert pid == 4242
+
+        def note(name, now=now, sent=sent):
+            sent.append(f"{name}@{now[0]:.1f}")
+
         with monkeypatch.context() as m:
+            if lifecycle.ASKS_TO_STOP:
+                # Windows: no signal reaches the daemon. The stop is a request to it, and the end is
+                # pidctl.kill (TerminateProcess), where elsewhere SIGTERM then SIGKILL by os.kill.
+                m.setattr(pidctl, "kill", lambda pid: (kill_check(pid), note("KILL"))[1])
+                ask = lambda info: (note("TERM"), True)[1]  # noqa: E731
+            else:
+                ask = lifecycle._ask_to_stop
             m.setattr(lifecycle, "read_info", lambda info=info: info)
             m.setattr(lifecycle, "_is_daemon", lambda pid: True)
             m.setattr(lifecycle, "_says_pausing",
@@ -189,7 +202,7 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             m.setattr(procs, "alive", lambda pid, gone=gone_at, now=now, sent=sent:
                       now[0] < gone and "KILL" not in "".join(sent))
             m.setattr(os, "kill", kill)
-            assert lifecycle.stop(clock=lambda now=now: now[0], wait=wait) == info
+            assert lifecycle.stop(clock=lambda now=now: now[0], wait=wait, ask=ask) == info
         assert sent == signals, pausing_until
 
 
