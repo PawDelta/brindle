@@ -21,12 +21,12 @@ FULL, MODIFY, READ_EXECUTE = 0x1F01FF, 0x1301BF, 0x1200A9
 
 
 @pytest.mark.parametrize("how", ["others_read_and_run", "stranger_writes_file", "stranger_writes_folder",
-                                 "stranger_owns_file", "acl_unreadable", "not_a_program"])
+                                 "stranger_owns_file", "acl_unreadable", "not_a_program", "brindle_exe"])
 def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_may_change_it(
         how, tmp_path, monkeypatch):
     folder = tmp_path / "bin"
     folder.mkdir()
-    exe = folder / ("python.txt" if how == "not_a_program" else "python.exe")
+    exe = folder / {"not_a_program": "python.txt", "brindle_exe": "Brindle.EXE"}.get(how, "python.exe")
     exe.write_text("")
     exe.chmod(0o755)
 
@@ -46,6 +46,9 @@ def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_ma
     if how == "others_read_and_run":     # named as Windows names it: no extension, backslashes
         command = cc.hook_command("aws", ORG, python=f"{folder}\\python")
         assert command.startswith(f'"{folder.as_posix()}/python.exe" -P -m brindle cloud-credential aws')
+    elif how == "brindle_exe":     # the brindle command itself, as its Windows console script runs
+        command = cc.hook_command("aws", ORG, argv0=str(exe))
+        assert command.startswith(f'"{exe.as_posix()}" cloud-credential aws')
     else:     # a path refused for nothing but its ACL, or for being no program
         with pytest.raises(cc.CredentialError):
             cc.hook_command("aws", ORG, python=str(exe))

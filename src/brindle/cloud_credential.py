@@ -264,7 +264,8 @@ def hook_argv(argv0: str | None = None, python: str | None = None) -> list[str]:
     if len(own) == 1:
         return [_vet(own[0], "brindle's launcher")]
     raw = sys.argv[0] if argv0 is None else argv0
-    if raw and Path(raw).name == "brindle":
+    # Windows' console script is brindle.exe (its case as you like); _vet refuses one Windows doesn't run.
+    if raw and (Path(raw).name == "brindle" or (pidctl.WINDOWS and Path(raw).stem.lower() == "brindle")):
         return [_vet(raw, "the brindle command")]
     return [_vet(own[0], "the Python interpreter"), *own[1:]]
 
