@@ -201,10 +201,17 @@ def test_a_read_while_sessions_come_back_reads_no_screen(db, tmp_path, monkeypat
     assert threading.current_thread() not in readers
 
 
-def test_readers_waiting_behind_a_render_share_the_next_one(db, tmp_path, monkeypatch):
+@pytest.mark.parametrize("coarse_clock", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "Windows' clock ticks every 15.6 ms: a rendering begun in the tick a reader arrived in is still after it")),
+])
+def test_readers_waiting_behind_a_render_share_the_next_one(db, tmp_path, monkeypatch, coarse_clock):
     """While sessions come back, events never stop: readers piled up behind a
     slow rendering each rendered again in turn, the pane gate's read last. One
     that waited takes a rendering begun after it arrived as its own."""
+    if coarse_clock:
+        monkeypatch.setattr(routes_read, "time", SimpleNamespace(monotonic=lambda: 1000.0, time=time.time))
     view_ = routes_read.SnapshotView()
     rendering, held, renders = threading.Event(), threading.Event(), []
 

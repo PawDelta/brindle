@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import sh
+from conftest import rewrite_git_paths, sh
 
 IDENTITY = "-c user.name=t -c user.email=t@example.com"
 
@@ -62,11 +62,10 @@ def copy_tree(template: Path, dest: Path) -> Path:
         shutil.copytree(child, dest / child.name, symlinks=True)
     old, new = str(template), str(dest)
     git = dest / "proj" / ".git"
-    files = [git / "config"]
-    for gitdir in sorted((git / "worktrees").glob("*/gitdir")):
-        files += [gitdir, Path(gitdir.read_text().strip().replace(old, new))]   # and the worktree's .git
-    for f in files:
-        f.write_text(f.read_text().replace(old, new))
+    gitdirs = sorted((git / "worktrees").glob("*/gitdir"))
+    rewrite_git_paths([git / "config", *gitdirs], old, new)
+    # and each worktree's .git, which its gitdir file names
+    rewrite_git_paths([Path(gitdir.read_text(encoding="utf-8").strip()) for gitdir in gitdirs], old, new)
     return dest / "proj"
 
 

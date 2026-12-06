@@ -9,6 +9,7 @@ import pytest
 
 from brindle import config, fair_share, spawn, tasks
 from brindle.db import DB, Agent, Task, Workspace
+from platform_marks import no_load_average
 
 _ids = itertools.count()
 
@@ -104,7 +105,8 @@ def test_fair_share_counts_a_claim_as_it_becomes_its_worker(rows, monkeypatch):
 
 @pytest.mark.parametrize("competing", [None,
     pytest.param(True, marks=pytest.mark.variant("a session over its fair share cannot consume a competing session's capacity")),
-    pytest.param(False, marks=pytest.mark.variant("a lone session can use otherwise idle machine capacity")),
+    pytest.param(False, marks=[pytest.mark.variant("a lone session can use otherwise idle machine capacity"),
+                               no_load_average]),
 ], ids=["round-robin", "over-share", "lone-session"])
 def test_fair_share_queued_tasks_start_round_robin_across_sessions(rows, monkeypatch, competing):
     if competing is not None:

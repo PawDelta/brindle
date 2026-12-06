@@ -2047,7 +2047,8 @@
     14
    ],
    "remaining": 0,
-   "status": "done"
+   "status": "done",
+   "verified": "files-only Windows run 47599343075 of its ten former test files: none of this part's bucket failures left"
   },
   {
    "order": 3,
@@ -2107,8 +2108,9 @@
     "tests/test_permissions_shell_regression.py"
    ],
    "shares_files_with": [],
-   "remaining": 39,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47601858576: none of this part's bucket failures left"
   },
   {
    "order": 6,
@@ -2139,13 +2141,13 @@
     "src/brindle/upgrade.py",
     "src/brindle/wake.py"
    ],
-   "open_by_reading": "mcp-never-reloads: no test shows it, and mcp_stdio._should_reload is unchanged",
    "test_files": [],
    "shares_files_with": [
     13
    ],
    "remaining": 0,
-   "status": "open"
+   "status": "done",
+   "verified": "files-only Windows run 47588315470: the part's tests pass, the MCP proxy's move to a new install among them"
   },
   {
    "order": 8,
@@ -2304,7 +2306,7 @@
     9
    ],
    "remaining": 3,
-   "status": "open"
+   "status": "done"
   },
   {
    "order": 14,
@@ -2694,8 +2696,9 @@
     18,
     22
    ],
-   "remaining": 28,
-   "status": "open"
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47603102746: none of this part's bucket failures left"
   },
   {
    "order": 24,

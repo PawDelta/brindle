@@ -493,19 +493,39 @@ def test_sweep_recovers_claim_after_rebind_before_workspace_registration(db, rep
     assert not git.branch_exists(str(repo), target_branch)
 
 
-def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db, repo, monkeypatch):
+@pytest.mark.parametrize("spelled", [
+    lambda path: path.replace("/", "\\").upper(),
+    pytest.param(lambda path: "J:\\junction\\stranger", marks=pytest.mark.variant(
+        "a spelling paths.key can't match (a junction): the checkout's own HEAD must say whose it is")),
+])
+def test_sweep_leaves_a_stranger_worktree_alone_when_git_spells_it_otherwise(db, repo, monkeypatch, spelled):
     """On Windows the folder listing and git spell one folder two ways
-    (slashes, case): the 'not a pool worktree' guard must still see it."""
+    (slashes, case, or a junction's other path): the 'not a pool worktree'
+    guard must still see it."""
     stranger = pool.pool_dir(str(repo)) / "stranger"
     stranger.parent.mkdir(parents=True, exist_ok=True)
     sh(f"git worktree add -q -b mine {stranger}", repo)
     listed = git.list_worktrees
     monkeypatch.setattr(git, "list_worktrees", lambda root: [
-        {**wt, "worktree": wt["worktree"].replace("/", "\\").upper()} for wt in listed(root)])
+        {**wt, "worktree": spelled(wt["worktree"])} for wt in listed(root)])
     monkeypatch.setattr(disk, "live_in", lambda *a: False)
     monkeypatch.setattr(sys, "platform", "win32")
     pool.sweep(db, str(repo))
     assert stranger.is_dir()
+
+
+def test_rows_kept_in_gits_spelling_still_match_on_windows(db, monkeypatch):
+    """Rows written before folders were kept in one spelling (git's c:/...)
+    are still found, by repo and by folder, in brindle's own spelling."""
+    root, wt, entry = "c:/Users/me/proj", "c:/Users/me/wt/feat", "c:/Users/me/pool/one"
+    db.add_workspace(Workspace("proj/feat", root, "feat", "worktree", "feat", "main", wt, None, "b_feat", 1.0))
+    db.add_pool_entry(PoolEntry(entry, root, "main", "sha", "brindle-pool/one", "", None, 1, 1.0))
+    monkeypatch.setattr(sys, "platform", "win32")
+    native = "C:\\Users\\me\\proj"
+    assert [w.id for w in db.workspaces_sharing(native, path="C:\\Users\\me\\wt\\feat")] == ["proj/feat"]
+    assert db.reserve_pool_entry_cleanup(native, "C:\\Users\\me\\pool\\one") is not None
+    assert db.pool_entries(native, ready_only=False) == []
+    assert db.pool_cleanup_reservation(native, "C:\\Users\\me\\pool\\one") is not None
 
 
 @pytest.mark.variant("abandoned-claim cleanup preserves an unrelated branch at the same path")

@@ -4,8 +4,10 @@ A start binds its sockets itself (so their permissions are brindle's, not the
 server's defaults), makes a fresh token and writes ``~/.brindle/daemon.json``
 (0600, or an ACL for this user alone on Windows: socket, port, token, version,
 pid), which is how the app and ``daemon status`` / ``daemon stop`` find it. TCP
-binds 127.0.0.1 only. Windows has only TCP, and ``daemon stop`` ends the daemon
-there at once, with no pause on its way out. The daemon exits on SIGTERM, after
+binds 127.0.0.1 only. Windows has only TCP, and no signal there reaches the
+daemon's handlers: ``daemon stop`` asks it to stop instead (``POST
+/v1/engine/stop`` with the token, StopRequests), and it stops as it does on
+SIGTERM. The daemon exits on SIGTERM or that request, after
 an upgrade of brindle's install (the app starts the new one), and with
 ``--idle-exit`` once nobody has used it for IDLE_SECONDS while no agent runs.
 It removes its files on the way out.
@@ -187,10 +189,12 @@ def bind_tcp(port: int = 0) -> socket.socket:
 
 
 def _write_private(path: Path, text: str) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")
-    tmp.unlink(missing_ok=True)     # a dead process's that had this pid
+    # A name no file has: one left by a dead process may be open to someone, and on
+    # Windows a file another process has open can't be removed, so none is reused.
+    fd, name = private_file.create_temp(path.parent, f".{path.name}.")
+    tmp = Path(name)
     try:
-        with os.fdopen(private_file.create(tmp), "w") as f:
+        with os.fdopen(fd, "w") as f:
             f.write(text)
         os.replace(tmp, path)       # it keeps its mode or its ACL
     except BaseException:
@@ -1586,6 +1590,24 @@ def _exit(sig, frame) -> None:
     raise SystemExit(0)
 
 
+class StopRequests:
+    """A stop asked over the daemon's API (app.stop_engine): where no signal
+    reaches this process's handlers (Windows) it is how ``daemon stop`` stops
+    it. It takes the path SIGTERM takes: uvicorn's graceful shutdown, then the
+    pause and cleanup in serve. A second request while one is under way
+    changes nothing; unlike a second SIGTERM it never forces the exit."""
+
+    def __init__(self, server) -> None:
+        self._server = server
+
+    def pending(self) -> bool:
+        """Whether this daemon is already on its way out, whoever started it."""
+        return bool(self._server.should_exit)
+
+    def begin(self) -> None:
+        self._server.should_exit = True
+
+
 def make_server(app):
     """The uvicorn server the daemon runs ``app`` with, on sockets handed to
     its ``serve``."""
@@ -1669,6 +1691,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
             server.should_exit = True
 
         activity.state.restart_for_update = restart_for_update
+    activity.state.stop_requests = StopRequests(server)     # daemon stop, where no signal reaches us
     recovery = Recovery()
     activity.state.recovery = recovery      # /v1/meta reports its progress to the app
     if idle_exit:
@@ -1821,14 +1844,48 @@ def _signal(pid: int, end: Callable[[int], None]) -> None:
         pass
 
 
-def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
+ASKS_TO_STOP = pidctl.WINDOWS     # its terminate ends a process at once: no handler of the daemon's runs
+STOP_ASK_LIMIT = 5.0    # seconds the stop request may take to be answered
+ACCEPTED = 202          # the stop request's answer once the daemon is stopping
+
+
+def _ask_to_stop(info: dict) -> bool:
+    """Ask the daemon ``info`` describes to stop (app.stop_engine), with the
+    token from daemon.json. True once it has said it is stopping, or was
+    already; False when it couldn't be asked or didn't answer so (one already
+    shutting down has closed its listener). Straight to the daemon's port,
+    never through a proxy the environment or the system names: the token
+    is for the daemon alone."""
+    import http.client
+
+    port, token = info.get("port"), info.get("token")
+    if not port or not isinstance(token, str):
+        return False
+    conn = http.client.HTTPConnection(HOST, port, timeout=STOP_ASK_LIMIT)
+    try:
+        conn.request("POST", "/v1/engine/stop", b"", {"Authorization": f"Bearer {token}"})
+        return conn.getresponse().status == ACCEPTED
+    except (OSError, ValueError, http.client.HTTPException):    # refused, unanswered, or garbled
+        return False
+    finally:
+        conn.close()
+
+
+def stop(*, clock=time.monotonic, wait=threading.Event().wait,
+         ask: Callable[[dict], bool] = _ask_to_stop) -> dict | None:
     """Stop the running daemon. Returns its info, or None if none ran (and
-    clears a dead one's files). SIGTERM, then SIGKILL once STOP_GRACE has
+    clears a dead one's files). SIGTERM (where no signal reaches its handlers,
+    Windows: ``ask``, the stop request), then SIGKILL once STOP_GRACE has
     passed; while the daemon says it is pausing its sessions (say_pausing),
     the wait goes on, up to PAUSE_GRACE in all, and ends STOP_GRACE after it
     stops saying so, as the app's own stop does (daemon.rs stop_daemon). The
     app's daemon outlives the app, so this is how it is stopped with no app
-    about, and it pauses what it runs on its way out."""
+    about, and it pauses what it runs on its way out.
+
+    A request that isn't answered is no reason to end the daemon early: one
+    stopped by someone else first has closed its listener and says it is
+    pausing, so this waits for that stop as for its own. It is ended only once
+    the wait is over and it neither exited nor said it is pausing."""
     info = read_info()
     if info is None:
         return None
@@ -1836,7 +1893,10 @@ def stop(*, clock=time.monotonic, wait=threading.Event().wait) -> dict | None:
     if not _is_daemon(pid):
         cleanup(info)
         return None
-    _signal(pid, pidctl.terminate)     # Windows: at once, with no pause on its way out
+    if ASKS_TO_STOP:
+        ask(info)
+    else:
+        _signal(pid, pidctl.terminate)
     stopped = clock()
     deadline, said = stopped + STOP_GRACE, False
     while procs.alive(pid):

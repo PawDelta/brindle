@@ -398,7 +398,9 @@ def prune(known: set[str]) -> None:
 def main(db: DB, agent_id: str) -> int:
     """``brindle _hook await-mail``: the exit code Claude Code reads (2: wake
     the model with stderr). Mail taken but not handed over (the write fails,
-    or Claude Code stops the hook first: SIGTERM) is queued again."""
+    or Claude Code stops the hook first: SIGTERM) is queued again. On Windows
+    Claude Code's stop ends this process at once and no handler runs: what it
+    held goes back at the next reclaim, which finds its pid gone."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     got = wait(db, agent_id)
     if not got:

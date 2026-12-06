@@ -2,7 +2,6 @@ src/brindle/active_ping.py:os.O_NONBLOCK
 src/brindle/active_ping.py:os.O_NONBLOCK
 src/brindle/active_ping.py:os.O_NONBLOCK
 src/brindle/app_install.py:os.fwalk
-src/brindle/company_identity.py:os.fchmod
 src/brindle/daemon/health.py:os.getloadavg
 src/brindle/daemon/peer.py:os.getuid
 src/brindle/daemon/peer.py:os.getuid
@@ -12,16 +11,8 @@ src/brindle/daemon/pty_view.py:os.getuid
 src/brindle/daemon/pty_view.py:os.getuid
 src/brindle/daemon/pty_view.py:os.ttyname
 src/brindle/daemon/pty_view.py:signal.SIGWINCH
-src/brindle/jobs.py:os.O_NOFOLLOW
-src/brindle/jobs.py:os.O_NONBLOCK
 src/brindle/jobs_executor.py:os.O_NONBLOCK
-src/brindle/jobs_progress.py:os.O_NOFOLLOW
-src/brindle/jobs_progress.py:os.O_NONBLOCK
-src/brindle/jobs_progress.py:os.getuid
-src/brindle/native/lsp.py:signal.SIGHUP
-src/brindle/pro/audit_chain.py:os.fchmod
 src/brindle/pro/auth.py:os.getuid
-src/brindle/pro/auth.py:os.pwrite
 src/brindle/procs.py:os.getgid
 src/brindle/procs.py:os.getuid
 src/brindle/procs.py:os.sysconf

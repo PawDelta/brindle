@@ -1,0 +1,2 @@
+# A list many branches append to: keep both sides' lines instead of conflicting.
+tests/windows_allowlist.txt merge=union

@@ -688,6 +688,13 @@ def start(argv: list[str] | str, *, write: bool = True, until: float | None = No
         _release()
 
 
+def piped(argv: list[str], env: dict[str, str] | None = None) -> subprocess.Popen:
+    """:func:`start` a child this process talks to on its stdin and stdout,
+    unbuffered bytes both ways (its fds are used directly); its stderr is
+    this process's."""
+    return start(argv, write=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, env=env)
+
+
 def detach(argv: list[str], **popen: Any) -> subprocess.Popen:
     """:func:`start` a helper that outlives this process: its own session, no
     terminal (stdin and output to /dev/null unless given)."""

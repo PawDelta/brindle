@@ -115,7 +115,9 @@ def test_shell_forms(tmp_path, command, expected):
     permissions.add_rule("bash", "git commit", "allow", "prefix")
     permissions.add_rule("bash", "blocked", "deny", "prefix")
     permissions.add_rule("bash", "test secret", "deny", "prefix")
-    (tmp_path / 'BEGIN{system("id")}').write_text("")
+    import sys
+    if sys.platform != "win32":     # a file name Windows can't hold (the quotes)
+        (tmp_path / 'BEGIN{system("id")}').write_text("")
     here = str(tmp_path)
     req = permissions.Request("claude", "bash", "Bash", here, here, here, command=command)
     if "\nprintf" in command:   # the splitter reads the next line as its own command
@@ -162,7 +164,8 @@ def test_opaque_code_redirections_preserve_rewrites_and_path_denies(tmp_path, co
     uncertain = decide("protected", prefix="cd ..; ", cwd=str(origin))
     assert uncertain.decision == "deny"
     assert uncertain.reason == p.SHELL_SYNTAX_GUIDANCE
-    assert decide(str(tmp_path / "out"), prefix="cd ..; ", cwd=str(origin)).decision == "ask"
+    # Spelled as bash takes it on Windows too (C:/x): an unquoted C:\x is two paths (test_permissions_windows_paths).
+    assert decide((tmp_path / "out").as_posix(), prefix="cd ..; ", cwd=str(origin)).decision == "ask"
 
 
 @pytest.mark.parametrize("command, expected", [
@@ -264,7 +267,7 @@ def test_quoted_search(tmp_path, command, expected):
     if "{outside}" in command or "grep -R" in command or "--dereference-recursive" in command:
         outside.mkdir()
         (outside / "secret.env").touch()
-        command = command.replace("{outside}", str(outside))
+        command = command.replace("{outside}", outside.as_posix())    # C:/x on Windows, as bash takes it
         if command.endswith(" ."):
             os.symlink(outside, tmp_path / "linked")
     if "trailing slash" in command:
@@ -277,7 +280,7 @@ def test_quoted_search(tmp_path, command, expected):
     if "--exclude=secret*" in command:
         (tmp_path / "--exclude=secret-other.py").touch()
     here = str(tmp_path)
-    command = command.replace("{root}", here)
+    command = command.replace("{root}", tmp_path.as_posix())
     decision = permissions.decide(permissions.Request("claude", "bash", "Bash", here, here, here, command=command))
     if "included files" in command:
         (tmp_path / "secret.env").unlink()
