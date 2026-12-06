@@ -36,7 +36,6 @@ tests/test_cost_centers.py
 tests/test_cost_estimate.py
 tests/test_cost_visibility.py
 tests/test_crdt.py
-tests/test_cross_session_dependency_base.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
 tests/test_db_schema_compat.py
@@ -57,14 +56,12 @@ tests/test_filelock.py
 tests/test_find_redundant_tests.py
 tests/test_gates.py
 tests/test_goals_sync.py
-tests/test_handover.py
 tests/test_heavy_escalation.py
 tests/test_idle_spawns_daemon.py
 tests/test_import_upload.py
 tests/test_inbox_stale.py
 tests/test_jobs_executor.py
 tests/test_joined_team_seat.py
-tests/test_kb.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py
 tests/test_learning_share.py
@@ -157,7 +154,6 @@ tests/test_review_policies.py
 tests/test_review_provider.py
 tests/test_review_queue_delivery.py
 tests/test_reviewer_dedupe.py
-tests/test_rewind.py
 tests/test_role_policy.py
 tests/test_route_health.py
 tests/test_scratch_identity.py
@@ -218,13 +214,16 @@ needs-psmux tests/test_budgets.py
 needs-psmux tests/test_cascade.py
 needs-psmux tests/test_cleanup_leftovers.py
 needs-psmux tests/test_codex_notify.py
+needs-psmux tests/test_cross_session_dependency_base.py
 needs-psmux tests/test_daemon_cull_sweep.py
 needs-psmux tests/test_efficiency_handoff.py
 needs-psmux tests/test_efficiency_review.py
 needs-psmux tests/test_efficiency_routing.py
 needs-psmux tests/test_efficiency_split.py
 needs-psmux tests/test_efficiency_supervisor.py
+needs-psmux tests/test_handover.py
 needs-psmux tests/test_identity_isolation.py
+needs-psmux tests/test_kb.py
 needs-psmux tests/test_knowledge.py
 needs-psmux tests/test_learning_plugin.py
 needs-psmux tests/test_learning_signals.py
@@ -237,6 +236,7 @@ needs-psmux tests/test_plan_session_closed.py
 needs-psmux tests/test_plugins.py
 needs-psmux tests/test_pro_learning_surface.py
 needs-psmux tests/test_review_efficiency.py
+needs-psmux tests/test_rewind.py
 needs-autocrlf tests/test_rule_checks.py
 needs-psmux tests/test_service_inbox.py
 needs-psmux tests/test_signin.py

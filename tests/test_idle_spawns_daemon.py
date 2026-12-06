@@ -30,8 +30,7 @@ def _sessions_template(tmp_path_factory, _repo_template):
     for name in ("origin.git", "proj"):
         shutil.copytree(_repo_template / name, base / name, symlinks=True)
     proj = base / "proj"
-    cfg = proj / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(base)))
+    rewrite_git_paths([proj / ".git" / "config"], str(_repo_template), str(base))
     work = proj / ".brindle" / "worktrees"
     for branch, from_ in _BRANCHES.items():
         sh(f"git worktree add -q --no-track -b {branch} {work / branch} {from_}"
@@ -108,8 +107,7 @@ def test_an_unchanged_sweep_starts_no_process(db, tmp_path, _repo_template, _ses
     _root(db, _adopt(db, repo, "clash"), "clash-lead", "idle")
     other = tmp_path / "other"
     shutil.copytree(_repo_template / "proj", other, symlinks=True)
-    cfg = other / ".git" / "config"
-    cfg.write_text(cfg.read_text().replace(str(_repo_template), str(tmp_path)))
+    rewrite_git_paths([other / ".git" / "config"], str(_repo_template), str(tmp_path))
     (other / "app.py").write_text("main\n")
     sh("git commit -qam main && git push -q origin HEAD:main", other)
     feat = _adopt(db, repo, "feat")
