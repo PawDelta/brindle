@@ -210,6 +210,8 @@ def test_kill_server_never_targets_the_default_server(fake_tmux, monkeypatch, tm
 # -- from inside a pane, brindle switches the client rather than nesting one -----------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="tmux.switch_client moves a terminal between sessions: "
+                    "off on psmux (Windows), where it raises TmuxError")
 def test_from_inside_a_pane_brindle_switches_the_client(db, repo, monkeypatch):
     ws = workspaces.adopt_root(db, str(repo))
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
