@@ -9,14 +9,18 @@ import sys
 import threading
 import time
 from unittest import mock
+from urllib.parse import quote
 
 import pytest
 
-from brindle import (agents, company_identity, git, knowledge, login_shell_env, pipeline, procs, providers, sessions,
-                     signin_pause, spawn, tmux, workspaces)
+from brindle import (agents, company_identity, git, knowledge, login_shell_env, paths, pidctl, pipeline, procs,
+                     providers, providers_install, sessions, signin_pause, spawn, tmux, workspaces)
 from brindle.daemon import lifecycle
 from brindle.db import DB, Agent
 from git_snapshots import fast_host_tools, repo, workspaces_once  # noqa: F401  (fixtures)
+
+# What a pane runs to stay open (cat reading its terminal): Windows has no cat for a pane's launcher to start.
+STAY = [sys.executable, "-c", "import sys; sys.stdin.read()"] if pidctl.WINDOWS else ["cat"]
 
 
 def add(db, ws, aid, mode="interactive", parent=None, status="paused", since=None, result=None):
@@ -223,6 +227,14 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
     real_make = lifecycle.make_server
     monkeypatch.setattr(lifecycle, "make_server", lambda app: servers.append(real_make(app)) or servers[-1])
 
+    def stop_the_daemon():
+        """The app's stop (daemon.rs stop_daemon): SIGTERM, which reaches the daemon's handlers. On
+        Windows no signal does (it would end this very process), and the daemon is asked over its API."""
+        if pidctl.WINDOWS:
+            info = lifecycle.read_info()
+            return info is not None and lifecycle._ask_to_stop(info)
+        return os.kill(os.getpid(), signal.SIGTERM)
+
     def serve(app_gone, after=None):
         """Run the app's daemon until the app stops it (SIGTERM, as daemon.rs
         stop_daemon does; once ``after`` is set) or, the app gone, the daemon
@@ -241,7 +253,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
                 return
             noticed[0] = not app_gone       # a daemon that never noticed is stopped, and fails below
             if not done.is_set():
-                os.kill(os.getpid(), signal.SIGTERM)
+                stop_the_daemon()
 
         prev = signal.getsignal(signal.SIGTERM)
         app = threading.Thread(target=the_app)
@@ -271,7 +283,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
 
     def close_paused(db_, closings):
         if not stopped_again:
-            stopped_again.append(os.kill(os.getpid(), signal.SIGTERM))
+            stopped_again.append(stop_the_daemon())
         real_close(db_, closings)
 
     monkeypatch.setattr(agents, "close_paused", close_paused)
@@ -492,7 +504,7 @@ def test_recovery_lists_queued_sessions_as_resuming_and_failed_ones_as_paused(db
                               {"id": "exhausted", "server": None, "tries": lifecycle.RESUME_TRIES},
                               {"id": "foreign", "server": "elsewhere"}])
     recovery = lifecycle.Recovery()
-    request = Request({"type": "http", "query_string": b"repo=/proj",
+    request = Request({"type": "http", "query_string": b"repo=" + quote(paths.native("/proj")).encode(),   # as stored
                        "app": SimpleNamespace(state=SimpleNamespace(recovery=recovery))})
 
     def statuses(db_):
@@ -706,7 +718,8 @@ class Crash(BaseException):
 
 
 def _real_launches(monkeypatch):        # on the suite's tmux server, with a harmless program for the CLI
-    monkeypatch.setattr(providers.ClaudeCode, "command", lambda self, ctx: ["/bin/sh", "-c", "exec cat"])
+    monkeypatch.setattr(providers.ClaudeCode, "command",
+                        lambda self, ctx: STAY if pidctl.WINDOWS else ["/bin/sh", "-c", "exec cat"])
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
     monkeypatch.setattr(company_identity, "launch_check", lambda provider, home=None: (None, None, None))
     monkeypatch.setattr(agents, "_detach", lambda args: None)
@@ -721,7 +734,7 @@ def _live_windows(agent_id=None):
 def _open_pane(db, a, launched=True):   # what a launch leaves in tmux
     ws = db.get_workspace(a.workspace_id)
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    pane = tmux.new_window(ws.tmux_session, a.id, ws.path, ["cat"], {}, tag=(tmux.AGENT_TAG, a.id))
+    pane = tmux.new_window(ws.tmux_session, a.id, ws.path, STAY, {}, tag=(tmux.AGENT_TAG, a.id))
     if launched:
         tmux.mark_launched(pane)
     db.set_status(a.id, "starting")
@@ -733,7 +746,10 @@ def _open_pane(db, a, launched=True):   # what a launch leaves in tmux
     pytest.param("status", "w1", marks=pytest.mark.variant("worker launch dies before its status write, after its chat has launched")),
     pytest.param("session", "w1", marks=pytest.mark.variant("worker has a starting status but dies before ensuring its tmux session")),
     pytest.param("tag", "w1", marks=pytest.mark.variant("worker pane exists when the parent dies before writing its ownership tag")),
-    pytest.param("self_tag", "w1", marks=pytest.mark.variant("untagged child wakes after recovery and must not become a second worker")),
+    pytest.param("self_tag", "w1", marks=[
+        pytest.mark.variant("untagged child wakes after recovery and must not become a second worker"),
+        pytest.mark.skipif(pidctl.WINDOWS, reason="holds the /bin/sh wrapper that tags a pane (tmux._tags_itself); "
+                           "psmux's panes tag themselves in brindle's own launcher (Psmux.pane_main), which has no such wrapper")]),
     pytest.param("record", "w1", marks=pytest.mark.variant("owned worker pane exists before its window is recorded in the database")),
     pytest.param("helper", "w1", marks=pytest.mark.variant("worker window is recorded but its after-launch helper has not started")),
     pytest.param("mark", "w1", marks=pytest.mark.variant("worker helper started but the pane has no launch completion mark")),
@@ -1364,6 +1380,7 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
         db, root, monkeypatch, mode, result, stage, session, plan, queued, status, says):
     from brindle import company_identity, spawn
     monkeypatch.setattr(providers.ClaudeCode, "can_resume", staticmethod(lambda ref: True))
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")    # Windows asks the CLI: none is run
     opened = {}     # launches run for real up to their window, whose command is only recorded
     monkeypatch.setattr(agents, "_open_window",
                         lambda db_, a, ws, name, argv, *args, **kw: opened.update({a.id: " ".join(argv)}) or "%0")
@@ -1511,7 +1528,7 @@ def test_resume_rebuilds_worker_decoration_when_the_session_cant_be_resumed(db, 
 
 def _live_pane(root, tag=None):
     tmux.ensure_session(root.tmux_session, root.path, {})
-    return tmux.new_window(root.tmux_session, "chat", root.path, ["sleep", "300"], {}, tag=tag)
+    return tmux.new_window(root.tmux_session, "chat", root.path, STAY, {}, tag=tag)
 
 
 @pytest.mark.parametrize("tag, survives", [
