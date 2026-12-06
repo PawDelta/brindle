@@ -2939,7 +2939,9 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
         for pane in stale:
             tmux.kill_window(pane)
         if stale and (left := {p.pane for p in tmux.agent_panes()} & set(stale)):
-            raise StrayPane(f"pane(s) {sorted(left)} of an earlier launch won't close")
+            import time as _t  # DIAG-30C
+            _t.sleep(2)  # DIAG-30C
+            raise StrayPane(f"pane(s) {sorted(left)} of an earlier launch won't close; DIAG {[(p.pane, p.alive, p.agent) for p in tmux.agent_panes()]} {tmux._tmux('list-sessions', check=False).stdout!r} after 2s")  # DIAG-30C
     except tmux.TmuxError as e:
         raise StrayPane(f"can't tell what still runs of agents {sorted(ids)}") from e
     for a in agents:

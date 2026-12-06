@@ -140,7 +140,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
     monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")    # Windows asks the CLI: none is run
 
     def window(session):
-        return tmux._tmux("new-session", "-d", "-s", session, "-P", "-F", "#{window_id}", *STAY).stdout.strip()
+        return tmux._tmux("new-session", "-d", "-s", session, "-P", "-F", "#{window_id}", "cat").stdout.strip()
 
     def session(aid, ws, status, server=here, parent=None, win=""):
         db.add_agent(Agent(aid, ws.id, "supervisor", "claude", parent, "assign" if parent else "interactive",
@@ -149,7 +149,7 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
     session("chat", root, "idle", win=window(root.tmux_session))
     session("helper", root, "running", parent="chat")
     # Its sidebar, in whichever session it followed the person to.
-    sidebar = tmux._tmux("new-session", "-d", "-s", "side", "-P", "-F", "#{pane_id}", *STAY).stdout.strip()
+    sidebar = tmux._tmux("new-session", "-d", "-s", "side", "-P", "-F", "#{pane_id}", "cat").stdout.strip()
     tmux.set_pane_tag(sidebar, tmux.SIDEBAR_TAG, "chat")
     db.set_sidebar_pane("chat", sidebar)
     # Another server's session (a demo's, another home's daemon's): its pane id names ours
@@ -1012,7 +1012,7 @@ def test_a_worker_the_sign_in_sweep_has_brought_back_is_left_to_it(db, root, mon
 ])
 def test_pausing_a_chat_leaves_another_chat_in_its_tmux_session_running(db, root, monkeypatch, lookup_fails, status):
     def chat(aid, *make):
-        pane = tmux._tmux(*make, "-P", "-F", "#{pane_id}", *STAY).stdout.strip()
+        pane = tmux._tmux(*make, "-P", "-F", "#{pane_id}", "cat").stdout.strip()
         tmux.set_pane_tag(pane, tmux.AGENT_TAG, aid)
         add(db, root, aid, status=status)       # marked failed, its pane can still be alive
         db.update_agent(aid, tmux_window=pane, tmux_server=tmux.current_server())
@@ -1408,8 +1408,8 @@ def test_what_was_at_work_carries_on_after_a_pause_and_resume(
     here = tmux.current_server()
     add(db, root, "boss", status="idle")
     add(db, root, "w1", mode=mode, parent="boss", status="processing", result=result)
-    pane = tmux._tmux("new-session", "-d", "-s", "w1-pane", "-P", "-F", "#{pane_id}", *STAY).stdout.strip()
-    chat = tmux._tmux("new-session", "-d", "-s", root.tmux_session, "-P", "-F", "#{pane_id}", *STAY).stdout.strip()
+    pane = tmux._tmux("new-session", "-d", "-s", "w1-pane", "-P", "-F", "#{pane_id}", "cat").stdout.strip()
+    chat = tmux._tmux("new-session", "-d", "-s", root.tmux_session, "-P", "-F", "#{pane_id}", "cat").stdout.strip()
     db.update_agent("boss", tmux_window=chat, tmux_server=here)
     db.update_agent("w1", tmux_window=pane, tmux_server=here, pipeline=stage,
                     plan_state=plan if plan != "merged" else None, session_ref="sess-w1" if session else None)
