@@ -1,0 +1,61 @@
+name: Install on Windows
+
+# Runs scripts/install.ps1 the way the README tells a user to (a fresh windows-latest
+# machine, PowerShell, `-Source .` for the checked-out code), then opens a new shell and
+# checks that brindle and psmux answer there. Never part of ci.yml.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/install.ps1
+      - .github/workflows/install-windows.yml
+
+concurrency:
+  group: install-windows-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check files out as committed (LF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: What the machine has before the install
+        shell: pwsh
+        run: |
+          foreach ($name in "uv", "psmux", "brindle", "winget", "git", "claude", "python") {
+            "on PATH, ${name}: $([bool](Get-Command $name -CommandType Application -ErrorAction SilentlyContinue))"
+          }
+      # The README's command, as a user types it at a prompt.
+      - name: Run scripts\install.ps1
+        shell: cmd
+        run: powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Source .
+      # A new process: what it sees is the PATH the installer saved, not the one it set for itself.
+      - name: brindle and psmux from a fresh shell
+        shell: pwsh
+        run: |
+          $saved = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -Command {
+            $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User"))
+            "brindle: $((Get-Command brindle -CommandType Application).Source)"
+            brindle --version
+            if ($LASTEXITCODE -ne 0) { throw "brindle --version exited $LASTEXITCODE" }
+            "psmux: $((Get-Command psmux -CommandType Application).Source)"
+            psmux -V
+            if ($LASTEXITCODE -ne 0) { throw "psmux -V exited $LASTEXITCODE" }
+          } 2>&1
+          $out
+          if ($LASTEXITCODE -ne 0) { throw "the fresh shell failed (exit $LASTEXITCODE)" }
+      - name: brindle doctor
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::ExpandEnvironmentVariables([Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User"))
+          brindle doctor
+          "doctor exit: $LASTEXITCODE"
