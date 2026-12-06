@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from portable import exists
 from brindle import agents, autopilot, cull, disk, gates, mcp_server, open_items, pipeline, tasks, tmux, workspaces
 from brindle.db import Agent, Workspace
 
@@ -45,7 +46,7 @@ def boss(db, repo, monkeypatch):
     home = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("boss", home.id, "supervisor", "claude", None, "interactive", "idle", "@998", None, T0))
     db.add_autopilot("boss")
-    autopilot.set_goal(db, "boss", "Ship it", [("Done", "test -f done.txt", None)])
+    autopilot.set_goal(db, "boss", "Ship it", [("Done", exists("done.txt"), None)])
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     return db.get_agent("boss")
 
