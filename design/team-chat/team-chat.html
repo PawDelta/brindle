@@ -2148,7 +2148,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     session: () => go('session', 'migrate'), transcript: () => go('transcript', 'cache'), dm: () => go('dm', 'maya'), group: () => go('dm', 'group'),
     org: () => go('settings', 'org'), notifications: () => go('settings', 'notifications'), top: () => { chanLog.scrollTop = 0; }
   };
-  location.hash.slice(1).split(',').filter(Boolean).forEach((k) => { if (Object.prototype.hasOwnProperty.call(DEMO, k)) DEMO[k](); else if ($('[data-view="' + k + '"]')) go(k); });
+  location.hash.slice(1).split(',').filter(Boolean).forEach((k) => { const fn = Object.prototype.hasOwnProperty.call(DEMO, k) ? DEMO[k] : null; if (typeof fn === 'function') fn(); else if ($('[data-view="' + k + '"]')) go(k); });
 })();
 </script>
 </body>
