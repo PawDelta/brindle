@@ -46,16 +46,18 @@ def _talk(conn, run, client) -> None:
         thread.join()
 
 
-@pytest.mark.variant("a changed install makes a server with threaded pipes hand over, which it can't")
+@pytest.mark.variant("a changed install whose new server can't start (its check fails) leaves this one serving")
 def test_a_client_is_answered(db, monkeypatch, pipes):
-    """An initialize and a tool call, though the install changed: there is no
-    exec to hand this connection over with, so it goes on serving."""
+    """An initialize and a tool call, though the install changed: with no exec
+    in place the new install is started beside this server, and when it can't
+    be (it fails its check) this server goes on serving."""
     monkeypatch.setattr(upgrade, "preload", lambda: None)
     monkeypatch.setattr(mcp_server, "_caller", lambda db: (None, SimpleNamespace(repo_root="/repo")))
     to_server, to_client, from_client, from_server = pipes
-    replaced, answers = [], []
+    replaced, started, answers = [], [], []
     conn = mcp_stdio.Connection(to_server, to_client, wants_reload=lambda reloaded: True,
-                                replace=lambda: replaced.append(1) or False)
+                                replace=lambda: replaced.append(1) or False,
+                                start_backend=lambda: started.append(1))
 
     def client():
         with open(from_server, "rb") as replies, open(from_client, "wb", buffering=0) as requests:
@@ -71,7 +73,7 @@ def test_a_client_is_answered(db, monkeypatch, pipes):
     hello, called = map(json.loads, answers)
     assert hello["id"] == 0 and hello["result"]["serverInfo"]["name"] == "brindle"
     assert called["id"] == 1 and called["result"]["content"] and not called["result"].get("isError")
-    assert replaced == []
+    assert replaced == [] and started == [1]    # tried once; not again until the install changes again
 
 
 @pytest.mark.variant("a blocked write stalls the loop, so the cancel is read only after the response settled as sent")

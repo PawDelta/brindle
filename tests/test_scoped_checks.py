@@ -2,7 +2,6 @@
 the supervisor's checkout always runs them in full."""
 import json
 import os
-import shlex
 import sys
 import time
 from pathlib import Path
@@ -10,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
+from test_check_scope import noted, quoted
 from brindle import autopilot, check_scope, codemap, gates, git, workspaces
 from brindle.config import load_repo_config
 from brindle.db import Agent
@@ -33,7 +33,7 @@ EMPTY_NOTE = check_scope.FULL_NOTE.format(
     why="the change reaches more tests than scoped_checks_max_files and none is its own or a namesake")
 LONELY_NOTE = check_scope.FULL_NOTE.format(why="no test reaches the changed files and none is named after them")
 BOTH = {"src/pkg/mod.py": MOD.replace("return 1", "return 3").replace("return 2", "return 4")}
-DYNAMIC = f"{PYTEST} tests/test_dynamic.py"   # an unresolvable import runs its own file
+DYNAMIC = f"{PYTEST} {quoted(['tests/test_dynamic.py'])}"   # an unresolvable import runs its own file
 DYNAMIC_IMPORTS = {
     "alias-loader": "from importlib import import_module as load\nload(name)\n",
     "fromlist": "__import__('pkg', fromlist=['new'])\n",
@@ -44,9 +44,9 @@ DYNAMIC_IMPORTS = {
 
 
 @pytest.mark.parametrize("where,cmd,changes,ran", [
-    ("infer", PYTEST, {"src/pkg/mod.py": MOD.split("\n\n\n", 1)[1]}, [f"{PYTEST} tests/test_f.py"]),
+    ("infer", PYTEST, {"src/pkg/mod.py": MOD.split("\n\n\n", 1)[1]}, [f"{PYTEST} {quoted(['tests/test_f.py'])}"]),
     ("infer", PYTEST, {"tests/test_f.py": TEST_F.replace("return 1\n\n\ndef test_f", "return 2\n\n\ndef test_f")},
-     [f"{PYTEST} tests/test_f.py tests/test_g.py"]),   # graphify failed on unlooked(): importers
+     [f"{PYTEST} {quoted(['tests/test_f.py', 'tests/test_g.py'])}"]),   # graphify failed on unlooked(): importers
     ("alias-loader", PYTEST, {"src/pkg/new.py": "def h():\n    return 0\n"}, [DYNAMIC]),   # load(name) may be anything
     ("fromlist", PYTEST, {"src/pkg/new.py": "X = 1\n"}, [DYNAMIC]),
     pytest.param("dynamic-fromlist", PYTEST, {"src/pkg/new.py": "X = 1\n"}, [DYNAMIC],
@@ -55,10 +55,11 @@ DYNAMIC_IMPORTS = {
                  marks=pytest.mark.variant("review requested positional relative import arguments")),
     pytest.param("dynamic-level", PYTEST, {"src/pkg/new.py": "X = 1\n"}, [DYNAMIC],
                  marks=pytest.mark.variant("review requested a nonliteral relative import level")),
-    pytest.param("infer", PYTEST, {"src/café.py": "X = 1\n"}, [f"printf '%s\\n' {shlex.quote(LONELY_NOTE)}; {PYTEST}"],
+    pytest.param("infer", PYTEST, {"src/café.py": "X = 1\n"}, [noted(LONELY_NOTE) + PYTEST],
                  marks=pytest.mark.variant("git C-quotes a non-ASCII name without -z; it was once skipped")),
     # A script no import can name: its namesake test and the test that runs it by path, not the full suite.
-    ("script", PYTEST, {"scripts/build.py": "X = 2\n"}, [f"{PYTEST} tests/test_build.py tests/test_runs_build.py"]),
+    ("script", PYTEST, {"scripts/build.py": "X = 2\n"},
+     [f"{PYTEST} {quoted(['tests/test_build.py', 'tests/test_runs_build.py'])}"]),
     ("infer", SELECTS, OTHER, [SELECTS]),   # names tests itself: runs in full
     ("infer", PYTEST, {}, []),   # nothing changed: skipped
     ("infer", PYTEST, {"app/x.tsx": "x\n"}, []),   # no Python-relevant change: skipped
@@ -66,10 +67,10 @@ DYNAMIC_IMPORTS = {
     ("infer", PYTEST, {".brindle/rules/learned.md": "- a rule\n"}, []),   # rules and notes change no test
     ("infer", PYTEST, {".brindle/config.json": json.dumps({"checks": [PYTEST, "true"]})}, [PYTEST]),   # the checks did
     ("cap", PYTEST, {"src/pkg/mod.py": MOD.replace("return 1", "return 3"), **OTHER},
-     [f"printf '%s\\n' {shlex.quote(CAPPED_NOTE)}; {PYTEST} {' '.join(CAPPED)}"]),   # test_f dropped
-    ("cap-empty", PYTEST, BOTH, [f"printf '%s\\n' {shlex.quote(EMPTY_NOTE)}; {PYTEST}"]),   # no own or namesake test: full
+     [f"{noted(CAPPED_NOTE)}{PYTEST} {quoted(CAPPED)}"]),   # test_f dropped
+    ("cap-empty", PYTEST, BOTH, [noted(EMPTY_NOTE) + PYTEST]),   # no own or namesake test: full
     pytest.param("infer", PYTEST, {"src/pkg/lonely.py": "X = 1\n"},   # no importer
-                 [f"printf '%s\\n' {shlex.quote(LONELY_NOTE)}; {PYTEST}"], marks=pytest.mark.variant(
+                 [noted(LONELY_NOTE) + PYTEST], marks=pytest.mark.variant(
                      "A package module nothing imports must fail closed to the full suite, not run no tests")),
 ], ids=["deleted-function", "lookup-failed", "fallback-unmapped",
         "import-fromlist", "import-dynamic-fromlist", "import-relative-level", "import-dynamic-level", "quoted-name",
@@ -142,4 +143,4 @@ def test_empty_namesake_selection_fails_and_is_not_cached(db, repo, monkeypatch)
     ok, _ = gates.run_checked(db, ws, cmd, {}, 120)
     assert not ok
     tree = git.out(["rev-parse", "HEAD^{tree}"], ws.path)
-    assert db.get_tree_check(ws.repo_root, tree, f"{cmd} tests/test_lonely.py\nsrc/pkg/lonely.py") is None
+    assert db.get_tree_check(ws.repo_root, tree, f"{cmd} {quoted(['tests/test_lonely.py'])}\nsrc/pkg/lonely.py") is None

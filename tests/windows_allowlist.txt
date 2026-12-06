@@ -9,11 +9,14 @@ tests/test_account_upgrade_enterprise.py
 tests/test_agent_setup_client.py
 tests/test_agent_waiting.py
 tests/test_agy_gemini_key.py
+tests/test_airgap.py
 tests/test_analysis_brief.py
 tests/test_analysis_docs_policy.py
 tests/test_approve_when_signed.py
 tests/test_ask_user_question.py
 tests/test_assembler.py
+tests/test_audit_chain.py
+tests/test_audit_export.py
 tests/test_available_models_report.py
 tests/test_bench_recovery.py
 tests/test_bump_version.py
@@ -21,6 +24,7 @@ tests/test_bus.py
 tests/test_busy_spawns_daemon.py
 tests/test_check_docs.py
 tests/test_check_new_tests.py
+tests/test_check_scope.py
 tests/test_check_test_quality.py
 tests/test_ci_adapters.py
 tests/test_ci_cloud_init.py
@@ -35,7 +39,9 @@ tests/test_coordinator.py
 tests/test_cost_centers.py
 tests/test_cost_estimate.py
 tests/test_cost_visibility.py
+tests/test_coverage_map.py
 tests/test_crdt.py
+tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
 tests/test_db_schema_compat.py
@@ -61,6 +67,8 @@ tests/test_idle_spawns_daemon.py
 tests/test_import_upload.py
 tests/test_inbox_stale.py
 tests/test_jobs_executor.py
+tests/test_jobs_history.py
+tests/test_jobs_progress.py
 tests/test_joined_team_seat.py
 tests/test_keys_cli.py
 tests/test_keystore_windows.py
@@ -78,8 +86,10 @@ tests/test_load_speed_new_session.py
 tests/test_load_speed_pages.py
 tests/test_load_speed_review.py
 tests/test_login_pause.py
+tests/test_mcp_reload_windows.py
 tests/test_mcp_server.py
 tests/test_mcp_servers_kept.py
+tests/test_mcp_stall.py
 tests/test_mcp_stdio_pipes.py
 tests/test_merge_lock.py
 tests/test_merge_order.py
@@ -91,6 +101,7 @@ tests/test_mux_windows.py
 tests/test_mvp_demo.py
 tests/test_native_config.py
 tests/test_native_fold.py
+tests/test_native_lsp.py
 tests/test_native_stream.py
 tests/test_needs_you.py
 tests/test_new_session_speed.py
@@ -138,6 +149,7 @@ tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
 tests/test_provider_closing.py
 tests/test_provider_health.py
+tests/test_provider_homes_mcp.py
 tests/test_providers.py
 tests/test_pytest_shard.py
 tests/test_queue_dead_sessions.py
@@ -156,6 +168,7 @@ tests/test_review_queue_delivery.py
 tests/test_reviewer_dedupe.py
 tests/test_role_policy.py
 tests/test_route_health.py
+tests/test_scoped_checks.py
 tests/test_scratch_identity.py
 tests/test_self_serve_setup.py
 tests/test_service_sessions.py

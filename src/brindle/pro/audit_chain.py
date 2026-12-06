@@ -59,7 +59,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from brindle import filelock
+from brindle import filelock, pidctl, private_file
 from brindle.events import Event, EventsPlugin
 
 log = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ log = logging.getLogger(__name__)
 FEATURE = "audit"
 ZERO_HASH = "0" * 64
 KEY_FILE = "signing.key"
+KEY_LOCK = "signing.key.lock"
 EVENT_KEYS = ("kind", "agent", "branch", "profile", "provider", "model", "actor", "workspace",
               "repo_root", "at", "approved", "merged", "reason")
 RECORD_KEYS = ("seq", "ts", "event", "prev_hash", "hash", "sig")
@@ -136,6 +137,13 @@ def audit_dir(home: Path | None = None) -> Path:
 
         home = brindle_home()
     d = home / "audit"
+    if pidctl.WINDOWS:      # no modes there: an ACL of this user's alone (brindle.private_file)
+        private_file.make_dir(d)     # FileExistsError for something else in its place
+        try:
+            private_file.check_dir(d)
+        except private_file.NotPrivate as e:
+            raise AuditError(f"refusing to use {d}: {e}") from None
+        return d
     old = os.umask(0o077)
     try:
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -169,9 +177,13 @@ def _lock_path(path: Path) -> Path:
 
 
 def _open_private(path: Path, flags: int) -> int:
+    """``path`` opened with ``flags``: a regular file of this user's alone (0600; on Windows,
+    its ACL), never a link. One that isn't private, and can't be made so, is refused."""
+    if pidctl.WINDOWS:
+        return _open_private_windows(path, flags)
     old = os.umask(0o077)
     try:
-        fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        fd = private_file.open_no_link(path, flags, 0o600)
     finally:
         os.umask(old)
     try:
@@ -182,6 +194,32 @@ def _open_private(path: Path, flags: int) -> int:
             raise AuditError(f"{path.name} is not owned by the current user")
         if stat.S_IMODE(st.st_mode) != 0o600:
             os.fchmod(fd, 0o600)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_private_windows(path: Path, flags: int) -> int:
+    """``_open_private`` where modes say nothing: a new file is made with an ACL of this
+    user's alone from its first moment, and every file opened is refused unless its ACL
+    names nobody else (it is never widened or narrowed here: a stranger in it was put
+    there by someone)."""
+    if flags & os.O_CREAT:
+        try:
+            os.close(private_file.create(path))
+        except FileExistsError:
+            if flags & os.O_EXCL:
+                raise
+        flags &= ~(os.O_CREAT | os.O_EXCL)
+    fd = private_file.open_no_link(path, flags)     # OSError (ELOOP) for a link, as on POSIX
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise AuditError(f"{path.name} is not a regular file")
+        private_file.check_file(fd)
+    except private_file.NotPrivate as e:
+        os.close(fd)
+        raise AuditError(f"refusing to use {path.name}: {e}") from None
     except BaseException:
         os.close(fd)
         raise
@@ -231,30 +269,56 @@ def key_path(home: Path | None = None) -> Path:
 
 def signing_key(home: Path | None = None, create: bool = True) -> Ed25519PrivateKey | None:
     """This install's key (32 raw bytes, hex, in a 0600 file), created on
-    first use unless ``create`` is False (then None when there is none)."""
+    first use unless ``create`` is False (then None when there is none).
+    A key file that was never written (``_unwritten_key``) counts as none,
+    and is replaced when creating."""
     path = key_path(home)
-    while True:
-        try:
-            fd = _open_private(path, os.O_RDONLY)
-        except FileNotFoundError:
-            if not create:
-                return None
-            fresh = Ed25519PrivateKey.generate()
-            try:
-                fd = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
-            except FileExistsError:
-                continue                     # another process won the race; read theirs
-            with os.fdopen(fd, "w", encoding="ascii") as fh:
-                fh.write(fresh.private_bytes_raw().hex() + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            return fresh
-        with os.fdopen(fd, "r", encoding="ascii", errors="replace") as fh:
-            raw = fh.read(256).strip()
-        try:
-            return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
-        except ValueError as e:
-            raise AuditError(f"{path} does not hold an Ed25519 key") from e
+    if not create:
+        return None if _unwritten_key(path) else _read_key(path)
+    fd = _open_private(path.with_name(KEY_LOCK), os.O_RDWR | os.O_CREAT)
+    try:
+        filelock.acquire(fd)     # one creator, reader or replacer at a time
+        if _unwritten_key(path):
+            os.unlink(path)
+        key = _read_key(path)
+        if key is not None:
+            return key
+        fresh = Ed25519PrivateKey.generate()
+        key_fd = _open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        with os.fdopen(key_fd, "w", encoding="ascii") as fh:
+            fh.write(fresh.private_bytes_raw().hex() + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        return fresh
+    finally:
+        os.close(fd)     # lets the lock go
+
+
+def _unwritten_key(path: Path) -> bool:
+    """A key file of 0 bytes beside no audit record: what a brindle that died, or gave
+    up, between making the file and writing the key left (one that couldn't make it
+    private on Windows, which has no os.fchmod). Nothing was signed with it. A link, a
+    key with anything in it, or an empty one beside records is never this."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size:
+        return False
+    return not any(log.stat().st_size for log in path.parent.glob("*.jsonl"))
+
+
+def _read_key(path: Path) -> Ed25519PrivateKey | None:
+    try:
+        fd = _open_private(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "r", encoding="ascii", errors="replace") as fh:
+        raw = fh.read(256).strip()
+    try:
+        return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(raw))
+    except ValueError:
+        raise AuditError(f"{path} does not hold an Ed25519 key") from None
 
 
 def public_key(home: Path | None = None, create: bool = True) -> Ed25519PublicKey | None:

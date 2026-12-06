@@ -218,10 +218,10 @@ def _db_slug(db: DB, repo_root: str) -> str:
     # Pool worktrees from before #182 live under ~/.brindle/worktrees/<slug>/_w/<token>.
     legacy = worktrees_dir()
     for row in db.conn.execute("SELECT path, repo_root FROM pool_entries"):
-        if Path(row["path"]).parent.parent.parent == legacy:
+        if paths.same(Path(row["path"]).parent.parent.parent, legacy):
             owners.setdefault(Path(row["path"]).parent.parent.name, row["repo_root"])
     slug, n = base, 2
-    while owners.get(slug, repo_root) != repo_root:
+    while not paths.same(owners.get(slug, repo_root), repo_root):
         slug, n = f"{base}-{n}", n + 1
     return slug
 

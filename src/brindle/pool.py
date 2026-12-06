@@ -49,7 +49,7 @@ def legacy_pool_dir(repo_root: str, db: DB) -> Path:
 
 def _slug(repo_root: str, path: str) -> str:
     """The slug an entry's placeholder workspace was built with."""
-    if Path(path).parent.parent.parent == worktrees_dir():
+    if paths.same(Path(path).parent.parent.parent, worktrees_dir()):
         return Path(path).parent.parent.name   # a pre-#182 entry: the slug is in its path
     return workspaces._repo_slug(repo_root)
 
@@ -315,6 +315,20 @@ def _branch_of(wt: dict[str, str]) -> str:
     return wt.get("branch", "").removeprefix("refs/heads/")
 
 
+def _own_branch(path: str) -> str | None:
+    """For a folder git didn't list (under this spelling, at least): None
+    when it is no checkout, so a crashed fill's leftover; else the branch
+    its own HEAD names, "" when that can't be told. A folder that reaches
+    git under a spelling ``paths.key`` can't match (a junction, a subst
+    drive) is so still told apart from a leftover."""
+    if not os.path.lexists(os.path.join(path, ".git")):
+        return None
+    try:
+        return git.current_branch(path) or ""
+    except (git.GitError, OSError):
+        return ""
+
+
 def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
     """Clean up anything a crashed fill (or a config change since the last
     one) could have left behind: not-ready rows (safe to call this stale
@@ -379,7 +393,7 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
             path = str(child)
             if paths.key(path) in known_paths:
                 continue
-            branch = branch_by_path.get(paths.key(path))
+            branch = branch_by_path[paths.key(path)] if paths.key(path) in branch_by_path else _own_branch(path)
             if branch is not None and branch not in pool_branches:
                 continue  # not a pool worktree (or a detached one): leave it alone
             if cwds is False:
@@ -401,10 +415,8 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
                         current_worktrees = git.list_worktrees(repo_root)
                         # Recheck pool branches under the claim lock immediately before removal.
                         current_pool_branches = set(git.list_branches(repo_root, "brindle-pool/*"))
-                        current_branch = next(
-                            (_branch_of(wt) for wt in current_worktrees if paths.same(wt["worktree"], path)),
-                            None,
-                        )
+                        listed = [wt for wt in current_worktrees if paths.same(wt["worktree"], path)]
+                        current_branch = _branch_of(listed[0]) if listed else _own_branch(path)
                         if current_branch is not None and current_branch not in current_pool_branches:
                             continue
                         # And what is in it, read afresh: the sweep's snapshot is older.
