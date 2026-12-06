@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -101,6 +102,7 @@ def test_publish_refuses_each_bad_page(db, session, monkeypatch, caller, html, o
     assert (visuals.store_root(ws.repo_root) / ".gitignore").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Claude Code's <tmp>/claude-<uid> scratchpads: Windows has no uid, so permission_grants.scratchpads finds none")
 def test_publish_visual_from_a_file(db, session, tmp_path, monkeypatch):
     ws, boss, worker = session
     worktree = tmp_path / "worker"

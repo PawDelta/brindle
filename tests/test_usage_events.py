@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 import shutil
@@ -9,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import active_ping, config, telemetry_region, usage_events
+from brindle import active_ping, config, filelock, telemetry_region, usage_events
 from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
@@ -239,7 +238,7 @@ def test_a_count_made_while_a_timed_out_disable_writes_its_switch_is_purged_with
     worker = threading.Thread(target=lambda: usage.command("usage-stats", "off"), daemon=True)
     held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        filelock.acquire(held)
         worker.start()
         reached = paused.wait(WAIT)
     finally:
@@ -332,7 +331,7 @@ def test_a_turn_on_while_a_timed_out_disable_finishes_carries_its_purge_out_once
     disabler.append(worker)
     held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        filelock.acquire(held)
         worker.start()
         reached = paused.wait(WAIT)
     finally:
@@ -626,16 +625,13 @@ def test_a_disable_drops_the_kept_repo_roots_and_turns_usage_off(usage, tmp_path
 
 def _lock_free() -> bool:
     """Whether another holder could take the state's lock now."""
-    import fcntl
-    import os
-
     fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except BlockingIOError:
         return False
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return True
     finally:
         os.close(fd)

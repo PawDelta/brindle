@@ -36,7 +36,8 @@ def _managed(tmp_path, monkeypatch, content):
 def test_approve_writes_only_the_last_20_chars_at_0600(tmp_path):
     path = providers.approve_api_key(KEY)
     assert path == str(_config(tmp_path).resolve())
-    assert stat.S_IMODE(_config(tmp_path).stat().st_mode) == 0o600
+    if os.name == "posix":      # Windows has no mode bits to read: its file is made private by an ACL
+        assert stat.S_IMODE(_config(tmp_path).stat().st_mode) == 0o600
     data = json.loads(_config(tmp_path).read_text())
     assert data == {"customApiKeyResponses": {"approved": [KEY[-20:]], "rejected": []}}
     assert KEY not in _config(tmp_path).read_text()
@@ -110,7 +111,7 @@ def test_unreadable_managed_settings_count_as_absent(tmp_path, monkeypatch):
     path.write_text(json.dumps({"apiKeyHelper": "x"}))
     path.chmod(0)
     try:
-        if os.geteuid() != 0:   # root reads it anyway
+        if not os.access(path, os.R_OK):    # root reads it anyway, and so does Windows (no mode bits)
             assert providers.claude_org_managed() is None
     finally:
         path.chmod(0o600)

@@ -1030,11 +1030,11 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
     # launcher and is about to replace it when the app's whole update runs.
     # Unlocked, the dmg's write drops the app; locked, the app waits its turn.
     (brindle_home() / "bin" / "codex-hook").unlink()
-    import fcntl
+    from brindle import filelock
 
     dmg_has_read, app_met_the_dmg = threading.Event(), threading.Event()
     advanced = []
-    real_mkstemp, real_flock = codex_hook.tempfile.mkstemp, fcntl.flock
+    real_mkstemp, real_acquire = codex_hook.tempfile.mkstemp, filelock.acquire
 
     def mkstemp_after_read(*args, **kwargs):
         if threading.current_thread().name == "dmg":
@@ -1043,13 +1043,13 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
             advanced.append(app_met_the_dmg.wait(30))
         return real_mkstemp(*args, **kwargs)
 
-    def flock_probing_contention(fd, op):
-        if threading.current_thread().name == "app" and op == fcntl.LOCK_EX:
+    def acquire_probing_contention(file, *, shared=False, blocking=True):
+        if threading.current_thread().name == "app" and blocking and not shared:
             try:
-                return real_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return real_acquire(file, blocking=False)
             except BlockingIOError:   # the real lock is held by the dmg writer
                 app_met_the_dmg.set()
-        return real_flock(fd, op)
+        return real_acquire(file, shared=shared, blocking=blocking)
 
     def app_registers():
         dmg_has_read.wait()
@@ -1057,7 +1057,7 @@ def test_installs_at_different_paths_share_one_hook_definition(tmp_path, monkeyp
         app_met_the_dmg.set()   # without a lock it completed its whole update instead
 
     monkeypatch.setattr(codex_hook.tempfile, "mkstemp", mkstemp_after_read)
-    monkeypatch.setattr(fcntl, "flock", flock_probing_contention)
+    monkeypatch.setattr(filelock, "acquire", acquire_probing_contention)
     writers = [threading.Thread(target=codex_hook._launcher, args=([str(second_exe)],), name="dmg"),
                threading.Thread(target=app_registers, name="app")]
     for w in writers:
@@ -1899,7 +1899,7 @@ def test_a_hook_the_person_turned_off_is_asked_about_and_comes_back_only_when_th
 def test_a_hook_trust_cant_land_inside_a_project_trusts_rewrite(ws, monkeypatch):
     """trust_codex_project rewrites config.toml from text it read under this lock:
     a hook trust written in between was lost, and read as a person removing it."""
-    import fcntl
+    from brindle import filelock
 
     (brindle_home() / "locks").mkdir(parents=True, exist_ok=True)
 
@@ -1908,7 +1908,7 @@ def test_a_hook_trust_cant_land_inside_a_project_trusts_rewrite(ws, monkeypatch)
             if method == "config/batchWrite":
                 with open(brindle_home() / "locks" / "codex-trust.lock", "a+") as lock:
                     with pytest.raises(BlockingIOError):
-                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        filelock.acquire(lock, blocking=False)
             return super().call(method, params)
 
     monkeypatch.setattr(codex_hook, "_AppServer", Checking)

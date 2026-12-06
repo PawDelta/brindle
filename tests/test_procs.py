@@ -3,13 +3,20 @@ outlives it."""
 
 import json
 import os
-import signal
 import time
 
 import pytest
 
 from brindle import agents, cull, procs, sidebar_follow, tmux
 from brindle.db import Agent, Workspace
+
+
+@pytest.fixture(autouse=True)
+def posix_process_model(monkeypatch):
+    """These tests model a POSIX process table (an orphan's parent is pid 1, a stop is
+    SIGTERM then SIGKILL, a birth is a string). Windows takes its own path through
+    procs (pidctl.windows_end, by pid and numeric birth), which test_pidctl.py covers."""
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)
 
 
 class _World:
@@ -172,7 +179,7 @@ def test_what_a_close_left_behind_is_ended_and_nothing_else(monkeypatch, case):
     assert set(procs.handed_orphans()) == ended
 
 
-TERM, KILL = signal.SIGTERM, signal.SIGKILL
+TERM, KILL = "SIGTERM", "SIGKILL"
 SIGNALS = {   # (what happens as a signal reaches a pid, the signals then sent)
     # Its pid came round again before anything was sent.
     "replaced before any signal": ("before", [(5003, TERM), (5003, KILL)]),
@@ -210,6 +217,7 @@ def test_a_pid_that_came_round_again_is_never_signalled(monkeypatch, case):
 
     monkeypatch.setattr(procs, "birth_of", lambda pid: world.rows[pid].birth if pid in world.rows else None)
     monkeypatch.setattr(procs, "alive", lambda pid: pid in world.rows)
-    monkeypatch.setattr(procs.os, "kill", kill)
+    monkeypatch.setattr(procs.pidctl, "terminate", lambda pid: kill(pid, TERM))
+    monkeypatch.setattr(procs.pidctl, "kill", lambda pid: kill(pid, KILL))
     procs.terminate([5002, 5003], grace=0, owned=owned)
     assert sent == expected

@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 import subprocess
@@ -9,7 +8,7 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 
-from brindle import providers, quota, spawn, subscription_usage
+from brindle import filelock, providers, quota, spawn, subscription_usage
 
 
 def test_antigravity_usage_reaches_settings(monkeypatch):
@@ -119,14 +118,14 @@ def test_two_sidebars_looking_at_once_start_one_claude_usage_run(monkeypatch):
     monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
     monkeypatch.setattr(quota, "_claude_usage_at", 0.0)
     second_looked = threading.Event()
-    flock = fcntl.flock
+    acquire = filelock.acquire
 
-    def lock(fd, how):
+    def lock(file, **kwargs):
         if threading.current_thread().name == "second sidebar":
             second_looked.set()      # about to wait for the first one's lock
-        return flock(fd, how)
+        return acquire(file, **kwargs)
 
-    monkeypatch.setattr(fcntl, "flock", lock)
+    monkeypatch.setattr(filelock, "acquire", lock)
     second = threading.Thread(target=lambda: (quota.refresh_claude_usage(), second_looked.set()),
                               name="second sidebar")
     stat, looked = Path.stat, []

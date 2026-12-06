@@ -1,7 +1,6 @@
 """brindle.reap: what outlived its work is found and stopped by the sweep.
 tmux is faked (its session listing, kills); the DB and git are real."""
 
-import fcntl
 import os
 import time
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import sh
 
-from brindle import agents, cull, doctor, git, procs, reap, tmux, workspaces
+from brindle import agents, cull, doctor, filelock, git, procs, reap, tmux, workspaces
 from brindle.config import brindle_home
 from brindle.db import Agent, Task, Workspace
 from brindle.service import inbox
@@ -31,6 +30,9 @@ def fake_tmux(monkeypatch):
     monkeypatch.setattr(procs, "handed_orphans", lambda **_: {})
     monkeypatch.setattr(procs, "descendants", lambda pids, procs=None: set(pids))
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: t.stopped.extend(pids) or len(pids))
+    # A pane's processes are stopped through stop_panes (POSIX: terminate the pane's descendants).
+    # Windows ends them by pid and birth (pidctl.windows_end), which test_pidctl.py covers.
+    monkeypatch.setattr(procs, "stop_panes", lambda pids: t.stopped.extend(pids) or len(pids))
     return t
 
 
@@ -455,6 +457,6 @@ def test_a_sweep_already_reaping_is_left_to_it(db, tmp_path, fake_tmux):
     lock = brindle_home() / "locks" / "reap.lock"
     lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, "a") as held:
-        fcntl.flock(held.fileno(), fcntl.LOCK_EX)   # another sweep mid-reap
+        filelock.acquire(held)   # another sweep mid-reap
         assert reap.run(db) == [] and fake_tmux.killed == []
     assert reap.run(db) and fake_tmux.killed == ["brindle_proj_old"]
