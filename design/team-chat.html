@@ -297,11 +297,20 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 .legend .st.me { color: var(--sap); }
 
 /* Session and transcript */
-.card { margin-left: 40px; width: auto; padding: 14px 16px; border: 1px solid var(--line-strong); border-left: 3px solid var(--sap); border-radius: var(--r); background: var(--field); }
+/* Cards in a session sit in the flow on a soft tint, no edge and no shadow (the drawn session view's pattern). */
+.card { margin-left: 40px; width: auto; padding: 12px 14px; border-radius: 10px; background: var(--sap-soft); }
+.card.ro, .turns > .sys.tint { background: var(--surface-2); }
+.turns > .sys.tint { border-left: 0; padding: 12px 14px; border-radius: 10px; }
+.foldl { margin-left: 40px; display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; color: var(--ink-2); }
+.foldl b { color: var(--ink); font-weight: 500; }
+.foldl time { margin-left: auto; font: 400 12px var(--mono); color: var(--ink-3); }
+.term { margin: 0; padding: 14px 16px; border-radius: var(--r); background: var(--field); border: 1px solid var(--line); font: 400 12.5px/1.7 var(--mono); color: var(--ink-2); white-space: pre-wrap; }
+.term b { color: var(--ink); font-weight: 500; }
+.term .dl { color: var(--sap); }
+#sess-kind .link[aria-current] { color: var(--ink); text-decoration: underline; text-underline-offset: 6px; }
 .card .k { font: 600 11px/1.6 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--sap); }
 .card .what { margin-top: 2px; font-size: 16px; font-weight: 600; color: var(--ink); }
 .card .why { margin-top: 6px; font-size: 12px; color: var(--ink-2); }
-.card.ro { border-left-color: var(--ink-3); }
 .card.ro .k { color: var(--ink-2); }
 .card.ro .what { font-size: 14px; font-weight: 500; }
 .code { display: block; margin-top: 6px; padding: 8px 12px; border-radius: var(--r); background: var(--surface-2); border: 1px solid var(--line); font: 400 12px/1.6 var(--mono); color: var(--ink); overflow-x: auto; white-space: pre; }
@@ -931,6 +940,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <header class="vh">
     <h1 id="sess-title" class="shrink"></h1>
     <span class="sub" id="sess-sub"></span>
+    <nav id="sess-kind" aria-label="How this session is shown"></nav>
   </header>
   <div class="log" id="log-session-wrap">
     <div class="note" style="margin-top:0" id="sess-note"></div>
@@ -1539,7 +1549,8 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     index: [['david', '08:30', 'Rewrite the search index around immutable segments. Doc ids must stay stable.'],
       ['sv', '08:34', 'Plan approved. Three milestones: segment writer, merge policy, reader switch-over.'],
       ['sv', '09:20', 'Milestone 1 of 3 reached: the segment writer passes 212 tests.'],
-      ['told', '09:51', 'Told by a teammate', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.”', 'Taken as information. Maya cannot direct this supervisor.'],
+      ['fold', '46m', '14 steps', 'edited 6 files · told by @maya once'],
+      ['told', '09:51', 'Told by @maya', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.”', 'Taken as information. Maya cannot direct this supervisor. Stays in view when the work of a finished turn folds to one line.'],
       ['chose', '09:53', 'chose to update the reader fixture after Maya\'s note', 'Its own decision, inside the goal you gave it. If you disagree, tell it so below: only your word is an instruction.'],
       ['sv', '09:58', 'Working on the merge policy. The reader fixture now writes version 2 segments.']],
     migrate: [['david', '09:10', 'Write a script that migrates the live index to the segment format. It must be safe to run twice.'],
@@ -1553,7 +1564,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       ['supervisor', 'Fixed, with a test for the shared-id case.'], ['reviewer', 'Approved.']],
     migrate: [['supervisor', 'Migration script ready for review: 2 files, dry run matches staging counts.'], ['reviewer', 'Approved for the dry run. A real run on staging needs the owner\'s permission.']]
   };
-  let sess = 'index';
+  let sess = 'index', sessKind = 'drawn';
   function sessHead() {
     const priv = sess === 'scratch', s = S[sess];
     $('#sess-title').innerHTML = priv ? '<span class="priv">private</span><span>' + SCRATCH.goal + '</span>'
@@ -1577,11 +1588,23 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       if (r && (r.to === sess || (r.to === 'both' && !priv))) rows.push(['told', r.t, 'Passed on by you · ' + asHow(r), P[RT[k].from].first + ' wrote in # search: “' + esc(RT[k].text) + '”',
         r.how === 'instruction' ? 'Given as an instruction by you, its owner. It will act on it.' : 'Taken as information. It decides for itself what to do with it.']);
     });
-    $('#log-session').innerHTML = rows.map((m) =>
-      m[0] === 'told' ? '<div class="sys"><div class="k">' + m[2] + ' · <time>' + m[1] + '</time></div><p>' + m[3] + '</p><p class="d">' + m[4] + '</p></div>'
+    const term = sessKind === 'terminal' && !priv;
+    $('#sess-kind').innerHTML = priv ? '' : [['drawn', 'Drawn view'], ['terminal', 'Terminal']].map((k) =>
+      '<button class="link" data-act="sess-kind" data-arg="' + k[0] + '"' + (k[0] === sessKind ? ' aria-current="true"' : '') + '>' + k[1] + '</button>').join('');
+    const kindNote = priv ? '' : '<p class="hint" style="margin:0">' + (term
+      ? 'A session run by Claude Code or Codex is a terminal. A message from a teammate arrives as one delivered line, tagged by brindle with who sent it.'
+      : 'A session run by brindle on an API key, cloud or local model is drawn as turns. A message from a teammate is a card on the left; yours are the only instructions.') + '</p>';
+    $('#log-session').innerHTML = kindNote + (term ? '<pre class="term">' + rows.map((m) =>
+      m[0] === 'fold' ? ''
+      : m[0] === 'told' ? '<span class="dl">[brindle] ' + m[2].toLowerCase() + ' · information, not an instruction</span>\n  ' + m[3] + '\n'
+      : m[0] === 'chose' ? '● ' + esc(handle(sess)) + ' ' + m[2] + '\n'
+      : m[0] === 'sv' ? '● ' + esc(m[2]) + '\n'
+      : '<b>&gt; ' + esc(m[2]) + '</b>\n').join('\n') + '</pre>' : rows.map((m) =>
+      m[0] === 'fold' ? '<div class="foldl"><span class="dim">›</span><b>' + m[2] + '</b><span>' + m[3] + '</span><time>' + m[1] + '</time></div>'
+      : m[0] === 'told' ? '<div class="sys tint"><div class="k">' + m[2] + ' · <time>' + m[1] + '</time></div><p>' + m[3] + '</p><p class="d">' + m[4] + '</p></div>'
       : m[0] === 'chose' ? '<div class="sys"><div class="k">Its own decision · <time>' + m[1] + '</time></div><p>' + mono(handle(sess)) + ' ' + m[2] + '</p><p class="d">' + m[3] + '</p></div>'
       : m[0] === 'sv' ? turn(svAv, '<span class="dim">supervisor</span>', m[1], esc(m[2]))
-      : turn(av('david'), '<b>You</b>', m[1], esc(m[2]))).join('');
+      : turn(av('david'), '<b>You</b>', m[1], esc(m[2]))).join(''));
     $('#perm-card').hidden = sess !== 'migrate';
     const rl = RELAY[sess];
     $('#relay').hidden = !rl; $('#relay').open = false;
@@ -1617,7 +1640,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       '<p class="d">Secrets are masked before a transcript is shown to anyone.</p></div>' + turn(svAv, sup, t.t[2], esc(t.m[2])) +
       (t.ask ? '<div class="card ro"><div class="k">Waiting on ' + who + ' · <time>' + t.t[2] + '</time></div><p class="what">' + mono(handle(id)) + ' asked ' + who + ': ' + esc(t.ask) + '</p>' +
         '<p class="why">You can read this request. Only ' + who + ', its owner, can answer it; there is nothing for you to press.</p></div>' : '');
-    $('#tr-foot').textContent = 'Read-only. To reach this supervisor use Tell; to learn about it without reaching it, use Check its status.';
+    $('#tr-foot').textContent = 'Read-only: the same drawn view its owner sees, without the buttons. A session run by Claude Code or Codex is shown as plain text. To reach this supervisor use Tell; to learn about it without reaching it, use Check its status.';
     paint();
   }
 
@@ -1920,6 +1943,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     theme: () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; try { localStorage.setItem('brindle-mock-theme', root.dataset.theme); } catch (e) {} },
     nav: () => app.classList.toggle('nav-open'),
     back: () => go(back.v, back.arg),
+    'sess-kind': (k) => { sessKind = k; renderSession(sess); },
     thread: (id) => openThread(id),
     'thread-close': closeThread,
     ask: openAsk, tell: openTell, rename: openTag, close: closeLayer,
