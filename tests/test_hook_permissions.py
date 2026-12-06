@@ -15,8 +15,6 @@ from brindle.db import Agent
 from brindle.profiles import load_profile
 from brindle.providers import ClaudeCode, LaunchContext
 from workspace_template import copy_workspace, workspace_template  # noqa: F401 (a fixture)
-from _diag import _diag  # noqa: F401  TEMPORARY
-
 
 @pytest.fixture
 def ws(db, workspace_template, tmp_path):

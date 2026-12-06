@@ -25,8 +25,6 @@ from pro_fixtures import (  # noqa: F401 - fixtures
     BASE, ROOT_SHA, backend, claims, fixed_identity, pro_env, sign, signing_key,
 )
 from test_launch_health import detached, flag, launches  # noqa: F401
-from _diag import _diag  # noqa: F401  TEMPORARY
-
 ICACLS_LIMIT = 30.0
 ORG = "org_team1"
 REPO = "/work/secret-client-project"

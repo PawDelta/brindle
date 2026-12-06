@@ -2622,7 +2622,10 @@ class DB:
                 return
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
-            self.conn.executescript(SCHEMA)
+            # A new database's schema is one transaction: run statement by statement (autocommit) each of
+            # its ~190 would commit, and sync the disk, alone: seconds on Windows, at every first start.
+            # One that has its schema keeps the statements apart, so opening it never takes the write lock.
+            self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
             self._enforce_permissions()
             self._migrate()
             # Mark the upgrade only after all required migrations succeed.
