@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::daemon::{
-    daemon_process, lacks_daemon, log_tail, parse_info, pausing, set_step, too_old, DaemonInfo, StartStep, CHECK_TIMEOUT,
+    daemon_process, lacks_daemon, log_tail, parse_info, pausing, read_info_text, set_step, too_old, DaemonInfo, StartStep, CHECK_TIMEOUT,
     ENGINE_STARTING, START_LOG,
 };
 
@@ -138,7 +138,7 @@ pub fn running_in(home: &Path, began_of: BeganOf) -> Option<DaemonInfo> {
     struct Began {
         began: u64,
     }
-    let text = std::fs::read_to_string(home.join("daemon.json")).ok()?;
+    let text = read_info_text(&home.join("daemon.json")).ok()?;
     let info = parse_info(&text).ok().filter(|info| info.port.is_some())?;
     let Began { began } = serde_json::from_str(&text).ok()?;
     (began_of(info.pid)? == began).then_some(DaemonInfo { socket: None, ..info })
