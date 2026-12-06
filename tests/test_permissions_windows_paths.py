@@ -64,6 +64,8 @@ def _bypass(rule, path, home=None, *, id):
     _bypass(Rule("read", r"C:\repo\protected\x.py", "exact", "deny"), "/c/repo/protected/x.py", id="git-bash-drive"),
     _bypass(Rule("read", "/secret", "prefix", "deny"), r"D:\secret\key", id="rooted-rule-any-drive"),
     _bypass(_seeded("d-ssh"), r"C:\Users\me\.ssh\id_rsa", id="ssh-under-userprofile"),
+    # ~/.ssh/id_rsa as a provider's Read hands it over: expanded by os.path.expanduser, slashes mixed.
+    _bypass(_seeded("d-ssh"), "C:\\Users\\me/.ssh/id_rsa", id="ssh-tilde-mixed-separators"),
     _bypass(_seeded("d-aws"), r"D:\home\.aws\credentials", r"D:\home", id="aws-under-git-bash-home"),
     _bypass(_seeded("d-env"), r"C:\repo\.ENV", id="env-case"),
     _bypass(_seeded("d-ssh"), r"\\localhost\c$\Users\me\.ssh\id_rsa", id="admin-share"),
