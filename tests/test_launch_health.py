@@ -305,7 +305,9 @@ def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, sl
     assert ["_cull", "--repo", ws.repo_root] in [argv[4:] for argv in detached]
     # Each subprocess start waits on costs wall time: about 30 now, 83 before.
     assert len(calls) <= 40, calls
-    assert len([c for c in calls if "window-style" in " ".join(c)]) == 1   # one batched tmux call
+    styled = [c for c in calls if "window-style" in " ".join(c)]
+    # One batched tmux call; psmux takes a chain a command at a time and is sent no window styles.
+    assert len(styled) == (0 if isinstance(tmux.DIALECT, tmux.Psmux) else 1)
     assert not any("ls-remote" in c for c in calls)     # no network probe for the default branch
 
 
