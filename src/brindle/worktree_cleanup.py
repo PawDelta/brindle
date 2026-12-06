@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, disk, git, paths
+from brindle import config, disk, git, paths, private_file
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def save_patch(path: str, label: str, now: float | None = None) -> tuple[Path | 
     must then stay."""
     now = time.time() if now is None else now
     day = config.brindle_home() / PATCHES_DIR / time.strftime("%Y-%m-%d", time.localtime(now))
-    day.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(day)     # the patch carries untracked files too
     stem = f"{_label(label)}-{time.strftime('%H%M%S', time.localtime(now))}"
     dest = day / f"{stem}.patch"
     n = 1

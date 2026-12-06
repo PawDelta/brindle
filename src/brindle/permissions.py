@@ -96,7 +96,6 @@ import re
 import secrets
 import shlex
 import subprocess
-import tempfile
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -104,7 +103,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Iterator
 
-from brindle import pidctl, spawn
+from brindle import pidctl, private_file, spawn
 from brindle import paths as pathkeys
 from brindle.config import CONFIG_DIR, config_root, brindle_home
 
@@ -6837,14 +6836,9 @@ def seed_preset(store: Store, name: str) -> Store:
 
 def _write_store(path: Path, store: Store) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(store.to_json())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    # The store is policy (what may run without asking, the trusted Codex hook): a file only this
+    # user may change, so on Windows it is made with an ACL of this user's alone, not its folder's.
+    private_file.write_text(path, store.to_json())
 
 
 # The 0.4.7 engine's permission editor presets, by the rule each seeded per

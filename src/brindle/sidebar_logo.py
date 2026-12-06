@@ -131,6 +131,8 @@ def _pane_bg() -> tuple[int, int, int] | None:
 
 
 def _winsize_cell(fd: int) -> tuple[int, int] | None:
+    if fcntl is None:   # Windows: no ioctl to ask; the cell size the terminal answered stands
+        return None
     try:
         rows, cols, xp, yp = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
     except OSError:
