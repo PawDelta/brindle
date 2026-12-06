@@ -89,21 +89,6 @@ def test_a_session_with_a_long_system_prompt_fits_windows_command_line(db, ws):
     assert not os.path.exists(kept)
 
 
-@pytest.fixture(autouse=True)
-def private_files(monkeypatch):
-    """private_file's Windows calls as plain files, on any platform. Every test here
-    acts out Windows with pidctl.WINDOWS, which sends private_file to its real Windows
-    calls, and on another host those need msvcrt and the Win32 API. On Windows the
-    real ones run."""
-    if sys.platform == "win32":
-        return
-    from brindle import private_file
-
-    monkeypatch.setattr(private_file, "_windows_create",
-                        lambda path: os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    monkeypatch.setattr(private_file, "_windows_make_dir", lambda path: os.mkdir(path, 0o700))
-
-
 LONG_TASK = "".join(f'line {i}: "quoted" %PATH% ^caret^ & | < > naïve 日本語 ☃\n' for i in range(1800))[:100_000]
 
 
@@ -288,8 +273,11 @@ def test_an_agent_starts_and_ends_with_no_posix_shell(db, ws, monkeypatch):
 
 @pytest.fixture
 def no_posix(monkeypatch):
-    """``os`` as it is on Windows, where these are missing."""
-    for name in ("getuid", "getgid", "mkfifo", "fchmod", "O_NOFOLLOW"):
+    """``os`` as it is on Windows, where these are missing. Not fchmod: private files
+    are made by private_file, which follows the host it runs on whatever a test acts out
+    (0600 by fchmod off Windows, an ACL on it); scripts/check_posix_only.py refuses an
+    unguarded fchmod anywhere else, and on Windows these tests run without it."""
+    for name in ("getuid", "getgid", "mkfifo", "O_NOFOLLOW"):
         monkeypatch.delattr(os, name, raising=False)
     monkeypatch.setattr(pidctl, "WINDOWS", True)
 

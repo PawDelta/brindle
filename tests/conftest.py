@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,19 @@ def _fresh_google_token_cache():
     cloud_login._google_expiry_cache.clear()
     yield
     cloud_login._google_expiry_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def install_as_the_test_found_it(monkeypatch):
+    """brindle's install as it is when the test starts, not when its worker imported
+    brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
+    file made, renamed or removed there moves: a merge or an editor's save in the
+    checkout while the suite runs. With the worker's stamp, every later test would
+    take that for an upgrade: the daemon's watch stops at its first pass, MCP tools
+    and launches refuse. Tests of an upgrade set ``upgrade.install`` themselves."""
+    from brindle import upgrade
+
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
 
 
 @pytest.fixture(autouse=True)
@@ -946,6 +960,63 @@ def background_reads_end_with_the_test(request, monkeypatch):
     pool.shutdown(wait=True)
     for thread in counts:
         thread.join()
+
+
+@contextmanager
+def library_uploads_end_on_leaving(patch):
+    """The Library uploaders (analysis_docs.on_merged) started inside, and the uploads
+    queued on them, finished on leaving. Each runs on a thread of its own that outlives
+    the test: an upload still under way when the test ended read the next test's
+    sign-in, warm token, Library and database as its own (a reload of a lapsed
+    entitlement already tried, a locked database)."""
+    from brindle.pro import analysis_docs
+
+    started: dict = {}
+    patch.setattr(analysis_docs, "_instances", started)
+    yield started
+    for up in list(started.values()):
+        if up._thread is not None:      # one with no thread of its own sends only when asked
+            up.queue.join()
+
+
+@pytest.fixture(autouse=True)
+def library_uploads_end_with_the_test(monkeypatch):
+    """What a test merges is uploaded to the Library before the next test starts, while
+    this test's own sign-in and home are still in place: library_uploads_end_on_leaving."""
+    with library_uploads_end_on_leaving(monkeypatch):
+        yield
+
+
+@contextmanager
+def prompt_follow_ups_end_on_leaving(patch):
+    """The follow-ups of resumed sessions (lifecycle._after_prompt) started inside,
+    stopped and finished on leaving, as a daemon's stop ends them. Each reads its
+    session's pane for up to RESUME_PROMPT_WAIT seconds on a thread of its own: one
+    left running read every later test's faked tmux.capture as its own pane (one
+    capture more than the test counted)."""
+    from brindle.daemon import lifecycle
+
+    started: list = []
+    follow = lifecycle._after_prompt
+
+    def tracked(root_id, recovery):
+        thread = follow(root_id, recovery)
+        started.append((thread, recovery))
+        return thread
+
+    patch.setattr(lifecycle, "_after_prompt", tracked)
+    yield started
+    for thread, recovery in started:
+        recovery.stopping.set()
+        thread.join()
+
+
+@pytest.fixture(autouse=True)
+def prompt_follow_ups_end_with_the_test(monkeypatch):
+    """A resumed session's follow-up ends with the test that resumed it:
+    prompt_follow_ups_end_on_leaving."""
+    with prompt_follow_ups_end_on_leaving(monkeypatch):
+        yield
 
 
 @pytest.fixture(autouse=True)

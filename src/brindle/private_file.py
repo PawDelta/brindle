@@ -19,7 +19,11 @@ import uuid
 from pathlib import Path
 from typing import NamedTuple, TextIO
 
-from brindle import pidctl
+# Whether this is Windows, read once as the module loads: its ACL calls work only there.
+# Not pidctl.WINDOWS, nor sys.platform read later: tests set those to act out Windows on
+# other hosts, and their files are then made private as the host makes them. A test that
+# fakes the calls below to act out Windows' ACLs sets this.
+WINDOWS = sys.platform == "win32"
 
 
 class NotPrivate(Exception):
@@ -30,7 +34,7 @@ def create(path: str | os.PathLike[str]) -> int:
     """A descriptor to write the new file ``path``, private to this user.
     FileExistsError if there is one already: it keeps whoever could read it,
     or has it open. OSError if it can't be made private."""
-    if pidctl.WINDOWS:
+    if WINDOWS:
         return _windows_create(os.fspath(path))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.fchmod(fd, 0o600)     # whatever the umask
@@ -39,7 +43,7 @@ def create(path: str | os.PathLike[str]) -> int:
 
 def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
     """``tempfile.mkstemp`` in ``folder``, private to this user: a descriptor and its path."""
-    if not pidctl.WINDOWS:
+    if not WINDOWS:
         return tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
     path = os.path.join(folder, f"{prefix}{uuid.uuid4().hex}.tmp")
     return _windows_create(path), path
@@ -49,7 +53,7 @@ def make_temp_dir(folder: str | os.PathLike[str] | None = None, prefix: str = "t
     """``tempfile.mkdtemp`` in ``folder`` (the temp folder by default), private to this
     user, whatever the interpreter: its absolute path. (CPython's mkdtemp gives the folder
     an ACL of the owner's on Windows only from 3.12.4; older ones leave it the parent's.)"""
-    if not pidctl.WINDOWS:
+    if not WINDOWS:
         return os.path.abspath(tempfile.mkdtemp(dir=folder, prefix=prefix))
     parent = tempfile.gettempdir() if folder is None else os.fspath(folder)
     path = os.path.abspath(os.path.join(parent, f"{prefix}{uuid.uuid4().hex}"))
@@ -78,7 +82,7 @@ def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) ->
     part: OSError (ELOOP) for one, as O_NOFOLLOW gives on POSIX. Windows has no O_NOFOLLOW:
     there the link itself is opened, so nothing it points at is read or made, and refused.
     A file it makes there takes its folder's ACL (``create`` makes one of this user's alone)."""
-    if pidctl.WINDOWS:
+    if WINDOWS:
         return _windows_open_no_link(os.fspath(path), flags)
     return os.open(path, flags | os.O_NOFOLLOW, mode)
 
@@ -87,9 +91,8 @@ def open_shared(path: str | os.PathLike[str]) -> TextIO:
     """``path`` opened to read as text, for a file another process replaces while it may
     be open here (the daemon's ``daemon.json``). Windows refuses to replace or remove a
     file that someone opened without sharing delete, as ``open`` does; this shares read,
-    write and delete, so the replace goes ahead and this keeps reading what it opened.
-    The platform itself decides, not pidctl.WINDOWS, which tests set to act out Windows."""
-    if sys.platform == "win32":
+    write and delete, so the replace goes ahead and this keeps reading what it opened."""
+    if WINDOWS:
         return os.fdopen(_windows_open_shared(os.fspath(path)), encoding="utf-8")
     return open(path, encoding="utf-8")
 
@@ -100,7 +103,7 @@ def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
     anyone has open, whatever it shares; a rename with POSIX semantics replaces one whose
     openers all share delete, and they go on reading what they opened. Where the volume
     can't rename so (FAT, some shares), it is ``os.replace``."""
-    if sys.platform == "win32":
+    if WINDOWS:
         _windows_replace(os.fspath(src), os.path.abspath(dst))
     else:
         os.replace(src, dst)
@@ -109,9 +112,8 @@ def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
 def restrict_file(path: str | os.PathLike[str]) -> None:
     """Make the file ``path`` that is there already private to this user, whoever could
     read it before: mode 0600 on POSIX, a protected ACL naming this user alone on Windows.
-    OSError when that can't be done. The platform itself decides, not pidctl.WINDOWS,
-    which tests set to act out Windows."""
-    if sys.platform == "win32":
+    OSError when that can't be done."""
+    if WINDOWS:
         _windows_protect(os.fspath(path), folder=False)
     else:
         os.chmod(path, 0o600)
@@ -121,7 +123,7 @@ def make_dir(path: str | os.PathLike[str]) -> None:
     """Make the folder ``path``, private to this user, and any missing above it. One that
     is there already is left as it is: ``check_dir`` (Windows) or its mode (POSIX) tells
     whether it is private."""
-    if pidctl.WINDOWS:
+    if WINDOWS:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         try:
             _windows_make_dir(os.fspath(path))

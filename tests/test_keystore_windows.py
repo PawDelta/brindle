@@ -37,6 +37,7 @@ class _FakeAcls:
 
         monkeypatch.setattr(os, "mkdir", mkdir)
         monkeypatch.setattr(pidctl, "WINDOWS", True)
+        monkeypatch.setattr(private_file, "WINDOWS", True)     # its ACL calls, faked here
         for name, fake in (("_windows_create", self.create), ("_windows_make_dir", self.make_dir),
                            ("_windows_acl", self.read), ("_windows_protect", self.protect),
                            ("_windows_open_no_link", self.open_no_link)):

@@ -905,12 +905,13 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     return False
 
 
-def _after_prompt(root_id: str, recovery: Recovery) -> None:
+def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     """What of session ``root_id``'s return needs Claude's input box, off
     recovery's path: the session is back as soon as its panes run (the
     terminal shows Claude loading its conversation in place), and this waits
     for the prompt on a thread of its own, then delivers what was queued for
-    the chat meanwhile (agents.flush), unless the daemon is stopping."""
+    the chat meanwhile (agents.flush), unless the daemon is stopping. Returns
+    the thread (``recovery.stopping`` ends it)."""
     from brindle import agents
     from brindle.db import DB
 
@@ -930,7 +931,9 @@ def _after_prompt(root_id: str, recovery: Recovery) -> None:
         finally:
             db.conn.close()
 
-    threading.Thread(target=follow, name=f"brindle-resume-prompt-{root_id[:8]}", daemon=True).start()
+    thread = threading.Thread(target=follow, name=f"brindle-resume-prompt-{root_id[:8]}", daemon=True)
+    thread.start()
+    return thread
 
 
 def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
