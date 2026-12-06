@@ -37,7 +37,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 
-from brindle import agents, bus, git, spawn
+from brindle import agents, bus, git, paths, spawn
 from brindle.config import load_repo_config
 from brindle.db import DB, Agent, Task, Workspace
 
@@ -218,8 +218,8 @@ def _both(d: Drift) -> str:
 
 def _drift_key(db: DB, ws: Workspace, refs: tuple[str, str | None]) -> tuple:
     return (refs, tuple(tuple(r) for r in db.conn.execute(
-        "SELECT squash_sha, covers_sha FROM session_squashes WHERE repo_root = ? AND branch = ?"
-        " ORDER BY recorded_at", (ws.repo_root, ws.branch))))
+        f"SELECT squash_sha, covers_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?"
+        " ORDER BY recorded_at", (paths.sql_arg(ws.repo_root), ws.branch))))
 
 
 def _is_drifting(oldest: int | None, count: int) -> bool:
@@ -265,18 +265,19 @@ def sweep_pending(db: DB, fetched_at: dict[str, float], seen: Seen) -> bool:
                 return True
             oldest, count = measured[1:]
             row = db.conn.execute("SELECT oldest_at, file_count, drifting FROM session_drift"
-                                  " WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch)).fetchone()
+                                  f" WHERE {paths.sql_same('repo_root')} AND branch = ?",
+                                  (paths.sql_arg(ws.repo_root), ws.branch)).fetchone()
             if row is None or tuple(row) != (oldest, count, _is_drifting(oldest, count)):
                 return True
     if seen.drift.keys() - live or seen.settled.keys() - sync_workspaces:
         return True
-    told = {(r["root_id"], r["repo_root"]) for r in db.conn.execute(
+    told = {(r["root_id"], paths.key(r["repo_root"])) for r in db.conn.execute(
         "SELECT root_id, repo_root FROM fetch_refused_notices")}
     refused: dict[str, bool] = {}
     for root_id, repo_root in db.conn.execute(_FETCH_RECIPIENTS):
         if repo_root not in refused:
             refused[repo_root] = git.fetch_refused(repo_root)
-        if refused[repo_root] != ((root_id, repo_root) in told):
+        if refused[repo_root] != ((root_id, paths.key(repo_root)) in told):
             return True
     return False
 
@@ -389,14 +390,15 @@ def _record_drift(db: DB, ws: Workspace, default: str,
                     len(git.paths(["diff", "--name-only", "--no-renames", ref, "HEAD"], ws.path)))
     oldest, count = measured
     drifting = _is_drifting(oldest, count)
-    row = db.conn.execute("SELECT oldest_at, file_count, drifting FROM session_drift"
-                          " WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch)).fetchone()
+    same, root = f"{paths.sql_same('repo_root')} AND branch = ?", paths.sql_arg(ws.repo_root)
+    row = db.conn.execute(f"SELECT oldest_at, file_count, drifting FROM session_drift WHERE {same}",
+                          (root, ws.branch)).fetchone()
     if row is None or (row["oldest_at"], row["file_count"], bool(row["drifting"])) != (oldest, count, drifting):
+        # One row per branch: one kept in another spelling of the folder is replaced too.
+        db.conn.execute(f"DELETE FROM session_drift WHERE {same}", (root, ws.branch))
         db.conn.execute(
-            "INSERT INTO session_drift (repo_root, branch, oldest_at, file_count, drifting) VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT (repo_root, branch) DO UPDATE SET oldest_at = excluded.oldest_at,"
-            " file_count = excluded.file_count, drifting = excluded.drifting",
-            (ws.repo_root, ws.branch, oldest, count, drifting))
+            "INSERT INTO session_drift (repo_root, branch, oldest_at, file_count, drifting) VALUES (?, ?, ?, ?, ?)",
+            (paths.native(ws.repo_root), ws.branch, oldest, count, drifting))
     if bool(row and row["drifting"]) != drifting:
         for root in db.list_agents(ws.id):
             if root.parent_id is None:
@@ -410,9 +412,11 @@ def _record_drift(db: DB, ws: Workspace, default: str,
 
 def drifting(db: DB, root_id: str) -> bool:
     """The persisted drift flag for this session's current branch."""
+    # The folder by key on Windows: a row kept in another spelling of it is the same one.
+    same = "path_key(d.repo_root) = path_key(w.repo_root)" if paths.windows() else "d.repo_root = w.repo_root"
     return db.conn.execute(
         "SELECT 1 FROM agents a JOIN workspaces w ON w.id = a.workspace_id"
-        " JOIN session_drift d ON d.repo_root = w.repo_root AND d.branch = w.branch"
+        f" JOIN session_drift d ON {same} AND d.branch = w.branch"
         " WHERE a.id = ? AND d.drifting = 1", (root_id,)).fetchone() is not None
 
 
@@ -442,18 +446,19 @@ def _record(db: DB, ws: Workspace, sha: str, state: str, files: list[str] | None
             tell: str | None = None, always: bool = False) -> None:
     """Keep the branch's sync state; ``tell`` the supervisor once per origin
     commit (every time with ``always``)."""
-    row = db.conn.execute("SELECT told_sha FROM session_sync WHERE repo_root = ? AND branch = ?",
-                          (ws.repo_root, ws.branch)).fetchone()
+    same, root = f"{paths.sql_same('repo_root')} AND branch = ?", paths.sql_arg(ws.repo_root)
+    row = db.conn.execute(f"SELECT told_sha FROM session_sync WHERE {same} ORDER BY updated_at DESC LIMIT 1",
+                          (root, ws.branch)).fetchone()
     told = row["told_sha"] if row else None
     if tell and (always or told != sha):
         _tell(db, ws, tell)
         told = sha
+    # One row per branch: one kept in another spelling of the folder is replaced too.
+    db.conn.execute(f"DELETE FROM session_sync WHERE {same}", (root, ws.branch))
     db.conn.execute(
         "INSERT INTO session_sync (repo_root, branch, upstream_sha, state, files, told_sha, updated_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (repo_root, branch) DO UPDATE SET"
-        " upstream_sha = excluded.upstream_sha, state = excluded.state, files = excluded.files,"
-        " told_sha = excluded.told_sha, updated_at = excluded.updated_at",
-        (ws.repo_root, ws.branch, sha, state, json.dumps(files) if files else None, told, time.time()))
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (paths.native(ws.repo_root), ws.branch, sha, state, json.dumps(files) if files else None, told, time.time()))
 
 
 def tell_refused_fetches(db: DB) -> None:
@@ -461,13 +466,14 @@ def tell_refused_fetches(db: DB) -> None:
     longer refreshes on its own (git.fetch_refused), and again only if that
     starts over after origin answered: a poll's refusals add nothing."""
     rows = db.conn.execute(_FETCH_RECIPIENTS).fetchall()
-    told = {(r["root_id"], r["repo_root"]) for r in db.conn.execute(
+    told = {(r["root_id"], paths.key(r["repo_root"])) for r in db.conn.execute(
         "SELECT root_id, repo_root FROM fetch_refused_notices")}
     for row in rows:
-        key = (row["root_id"], row["repo_root"])
+        key = (row["root_id"], paths.key(row["repo_root"]))
         if not git.fetch_refused(row["repo_root"]):
             if key in told:
-                db.conn.execute("DELETE FROM fetch_refused_notices WHERE root_id = ? AND repo_root = ?", key)
+                db.conn.execute(f"DELETE FROM fetch_refused_notices WHERE root_id = ? AND {paths.sql_same('repo_root')}",
+                                (row["root_id"], paths.sql_arg(row["repo_root"])))
         elif key not in told:
             try:
                 agents.send_message(db, row["root_id"], (
@@ -483,7 +489,7 @@ def tell_refused_fetches(db: DB) -> None:
             except agents.AgentError:
                 continue
             db.conn.execute("INSERT INTO fetch_refused_notices (root_id, repo_root, told_at) VALUES (?, ?, ?)",
-                            (*key, time.time()))
+                            (row["root_id"], paths.native(row["repo_root"]), time.time()))
 
 
 def session_checkout(db: DB, ws: Workspace) -> Workspace | None:
@@ -584,9 +590,12 @@ def record_squash(db: DB, ws: Workspace, squash_sha: str, covers_sha: str) -> bo
     if (not git.ok(["cat-file", "-e", f"{squash_sha}^{{commit}}"], ws.path)
             or git.ok(["merge-base", "--is-ancestor", covers_sha, squash_sha], ws.path)):
         return False
-    db.conn.execute("INSERT OR REPLACE INTO session_squashes (repo_root, branch, squash_sha, covers_sha,"
+    # One row per squash: one kept in another spelling of the folder is replaced too.
+    db.conn.execute(f"DELETE FROM session_squashes WHERE {paths.sql_same('repo_root')} AND squash_sha = ?",
+                    (paths.sql_arg(ws.repo_root), squash_sha))
+    db.conn.execute("INSERT INTO session_squashes (repo_root, branch, squash_sha, covers_sha,"
                     " recorded_at) VALUES (?, ?, ?, ?, ?)",
-                    (ws.repo_root, ws.branch, squash_sha, covers_sha, time.time()))
+                    (paths.native(ws.repo_root), ws.branch, squash_sha, covers_sha, time.time()))
     return True
 
 
@@ -596,8 +605,9 @@ def verified_squashes(db: DB, ws: Workspace, ref: str, head: str = "HEAD") -> It
     A record alone isn't proof: edits on the forge may differ from the
     session's changes. Replay and drift must agree on which history landed.
     """
-    rows = db.conn.execute("SELECT squash_sha, covers_sha FROM session_squashes WHERE repo_root = ?"
-                           " AND branch = ? ORDER BY recorded_at", (ws.repo_root, ws.branch)).fetchall()
+    rows = db.conn.execute(f"SELECT squash_sha, covers_sha FROM session_squashes WHERE {paths.sql_same('repo_root')}"
+                           " AND branch = ? ORDER BY recorded_at",
+                           (paths.sql_arg(ws.repo_root), ws.branch)).fetchall()
     for row in rows:
         squash, covers = row["squash_sha"], row["covers_sha"]
         if (not git.ok(["merge-base", "--is-ancestor", squash, ref], ws.path)
@@ -634,17 +644,16 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     """
     from brindle import autopilot, tasks
 
-    key = (ws.repo_root, ws.branch, d.sha)
-    if db.conn.execute("SELECT 1 FROM session_sync_resolvers WHERE repo_root=? AND branch=?"
-                       " AND upstream_sha=?", key).fetchone():
+    key = (paths.sql_arg(ws.repo_root), ws.branch, d.sha)
+    same = f"{paths.sql_same('repo_root')} AND branch=?"
+    if db.conn.execute(f"SELECT 1 FROM session_sync_resolvers WHERE {same} AND upstream_sha=?", key).fetchone():
         return
     roots = supervisors(db, ws)
     if not roots:
         return
     owners = {a.id for a in roots}
     previous = {r["task_id"] for r in db.conn.execute(
-        "SELECT task_id FROM session_sync_resolvers WHERE repo_root=? AND branch=?",
-        (ws.repo_root, ws.branch))}
+        f"SELECT task_id FROM session_sync_resolvers WHERE {same}", key[:2])}
     existing = next((t for t in reversed(db.list_tasks(ws.repo_root))
                      if t.caller_id in owners and t.caller_ws_id == ws.id
                      and t.id not in previous
@@ -657,7 +666,7 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     task_id = existing.id if existing else None
     # Record even a refused attempt: it needs the person, not another sweep.
     db.conn.execute("INSERT INTO session_sync_resolvers (repo_root, branch, upstream_sha, task_id)"
-                    " VALUES (?, ?, ?, ?)", (*key, task_id))
+                    " VALUES (?, ?, ?, ?)", (paths.native(ws.repo_root), *key[1:], task_id))
     if existing:
         return
     brief = f"merge {d.ref} into the session branch and resolve the conflict in {', '.join(files)}"
@@ -669,8 +678,8 @@ def _queue_resolver(db: DB, ws: Workspace, d: Drift, files: list[str]) -> None:
     except (agents.AgentError, autopilot.AutopilotError) as e:
         log.warning("brindle: couldn't queue sync resolver for %s: %s", ws.branch, e)
         return
-    db.conn.execute("UPDATE session_sync_resolvers SET task_id=? WHERE repo_root=? AND branch=?"
-                    " AND upstream_sha=?", (task.id, *key))
+    db.conn.execute(f"UPDATE session_sync_resolvers SET task_id=? WHERE {same} AND upstream_sha=?",
+                    (task.id, *key))
     # Publish its quietness constraint before any sweep may dispatch it.
     tasks.answered(db, [task.id], start=set())
 
@@ -702,8 +711,8 @@ def resolver_wait(db: DB, task_id: str) -> bool:
 
 
 def _resolving(db: DB, ws: Workspace, sha: str) -> bool:
-    row = db.conn.execute("SELECT task_id FROM session_sync_resolvers WHERE repo_root=? AND branch=?"
-                          " AND upstream_sha=?", (ws.repo_root, ws.branch, sha)).fetchone()
+    row = db.conn.execute(f"SELECT task_id FROM session_sync_resolvers WHERE {paths.sql_same('repo_root')}"
+                          " AND branch=? AND upstream_sha=?", (paths.sql_arg(ws.repo_root), ws.branch, sha)).fetchone()
     task = db.get_task(row["task_id"]) if row and row["task_id"] else None
     if task is None or task.state in ("cancelled", "failed", "merged"):
         return False
@@ -720,13 +729,14 @@ def _resolving(db: DB, ws: Workspace, sha: str) -> bool:
 def conflict(db: DB, repo_root: str, branch: str) -> tuple[str, list[str]] | None:
     """(origin commit, files) while ``branch``'s last sync conflicted and it
     still lacks that commit; a branch that has since got it is synced."""
-    row = db.conn.execute("SELECT upstream_sha, files FROM session_sync WHERE repo_root = ? AND branch = ?"
-                          " AND state = 'conflict'", (repo_root, branch)).fetchone()
+    same = f"{paths.sql_same('repo_root')} AND branch = ?"
+    row = db.conn.execute(f"SELECT upstream_sha, files FROM session_sync WHERE {same} AND state = 'conflict'",
+                          (paths.sql_arg(repo_root), branch)).fetchone()
     if row is None:
         return None
     if git.ok(["merge-base", "--is-ancestor", row["upstream_sha"], f"refs/heads/{branch}"], repo_root):
-        db.writer.conn.execute("UPDATE session_sync SET state = 'synced', files = NULL WHERE repo_root = ?"
-                               " AND branch = ?", (repo_root, branch))
+        db.writer.conn.execute(f"UPDATE session_sync SET state = 'synced', files = NULL WHERE {same}",
+                               (paths.sql_arg(repo_root), branch))
         return None
     return row["upstream_sha"], json.loads(row["files"] or "[]")
 
@@ -778,9 +788,11 @@ def pr_block(ws: Workspace) -> str | None:
 def on_pr_merged(db: DB, root_id: str, ws: Workspace, url: str, pushed_sha: str | None) -> Outcome | None:
     """Session ``root_id``'s PR from ``ws`` merged on the forge: keep that
     (``session_pr_landings``) until how it landed is known, then sync."""
-    if pushed_sha:
-        db.conn.execute("INSERT OR IGNORE INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
-                        " VALUES (?, ?, ?, ?, ?)", (root_id, ws.repo_root, ws.branch, url, pushed_sha))
+    if pushed_sha and not db.conn.execute(
+            f"SELECT 1 FROM session_pr_landings WHERE {paths.sql_same('repo_root')} AND branch = ? AND url = ?",
+            (paths.sql_arg(ws.repo_root), ws.branch, url)).fetchone():
+        db.conn.execute("INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
+                        " VALUES (?, ?, ?, ?, ?)", (root_id, paths.native(ws.repo_root), ws.branch, url, pushed_sha))
     return sync(db, ws)
 
 
@@ -801,29 +813,30 @@ def _land_merged_prs(db: DB, ws: Workspace) -> bool:
     on it, after MAX_LANDING_LOOKUPS), so a squash learnt late still counts."""
     from brindle import workspaces
 
-    rows = db.conn.execute("SELECT url, covers_sha FROM session_pr_landings WHERE repo_root = ? AND branch = ?",
-                           (ws.repo_root, ws.branch)).fetchall()
+    same = f"{paths.sql_same('repo_root')} AND branch = ?"
+    rows = db.conn.execute(f"SELECT url, covers_sha FROM session_pr_landings WHERE {same}",
+                           (paths.sql_arg(ws.repo_root), ws.branch)).fetchall()
     known = False
     for row in rows:
-        key = (ws.repo_root, ws.branch, row["url"])
+        key = (paths.sql_arg(ws.repo_root), ws.branch, row["url"])
         landed = workspaces.pull_request_merge_commit(row["url"], ws.path)
         here = bool(landed) and git.ok(["cat-file", "-e", f"{landed}^{{commit}}"], ws.path)
         if landed and not here and (default := upstream(ws)):
             here = fetch(ws.repo_root, default) and git.ok(["cat-file", "-e", f"{landed}^{{commit}}"], ws.path)
         if not here:
-            db.conn.execute("UPDATE session_pr_landings SET attempts = attempts + 1 WHERE repo_root = ?"
-                            " AND branch = ? AND url = ?", key)
+            db.conn.execute(f"UPDATE session_pr_landings SET attempts = attempts + 1 WHERE {same} AND url = ?", key)
             continue
         record_squash(db, ws, landed, row["covers_sha"])
-        db.conn.execute("DELETE FROM session_pr_landings WHERE repo_root = ? AND branch = ? AND url = ?", key)
+        db.conn.execute(f"DELETE FROM session_pr_landings WHERE {same} AND url = ?", key)
         known = True
     return known
 
 
 def _awaiting_landing(db: DB, ws: Workspace) -> bool:
     """A merged PR the sync still waits to learn the landing of."""
-    return db.conn.execute("SELECT 1 FROM session_pr_landings WHERE repo_root = ? AND branch = ? AND attempts < ?",
-                           (ws.repo_root, ws.branch, MAX_LANDING_LOOKUPS)).fetchone() is not None
+    return db.conn.execute(f"SELECT 1 FROM session_pr_landings WHERE {paths.sql_same('repo_root')}"
+                           " AND branch = ? AND attempts < ?",
+                           (paths.sql_arg(ws.repo_root), ws.branch, MAX_LANDING_LOOKUPS)).fetchone() is not None
 
 
 def on_session_start(db: DB, ws: Workspace) -> str | None:
