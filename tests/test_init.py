@@ -7,7 +7,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from brindle import detect, doctor
+from brindle import detect, doctor, pidctl
 from brindle.cli import app
 
 from conftest import sh
@@ -114,7 +114,9 @@ def test_preflight_names_missing_cli(monkeypatch, tmp_path):
     assert not any("Claude Code" in p for p in doctor.preflight("shell"))
     # install.sh installs brindle (uv tool install), and says its folder is missing only
     # from the user's own PATH, not from the one install.sh extends for itself.
-    for on_path in (False, True):
+    # install.sh is the macOS/Linux installer: on Windows it says "use WSL" and exits (install.ps1
+    # is the Windows one), so no stand-in program could make it install there.
+    for on_path in () if pidctl.WINDOWS else (False, True):
         bin_dir, out = _install_sh(tmp_path / str(on_path), on_path)
         assert (bin_dir / "brindle").exists()
         assert (str(bin_dir) in out) is not on_path

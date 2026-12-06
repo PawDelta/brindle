@@ -4,7 +4,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import cli, agents, autopilot, cull, history, mcp_server, sessions, workspaces
+from brindle import cli, agents, autopilot, cull, history, mcp_server, pidctl, sessions, workspaces
 from brindle.cli import app
 from brindle.db import Agent, Workspace
 from brindle.usage import Usage
@@ -87,8 +87,9 @@ def test_history_survives_session_pruning(db, repo, tmp_path):
     assert (archived["w1"].task, archived["w1"].result) == ("build it", "all done")
     assert "boss" in archived
     path = history.archive_dir() / "proj.jsonl"
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert history.archive_dir().stat().st_mode & 0o777 == 0o700
+    if not pidctl.WINDOWS:     # a mode says nothing on Windows; the audit judged the archive not secret (masked)
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert history.archive_dir().stat().st_mode & 0o777 == 0o700
     entry = json.loads(path.read_text().splitlines()[0])
     assert entry["workspace"]["id"] == ws.id
     w1 = entry["agents"][0]
