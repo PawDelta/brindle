@@ -76,19 +76,42 @@ it.each([
       </article>`,
     background: "rgb(255, 255, 255)",
     ink: "rgb(35, 35, 35)",
+    // Written for one scheme: the browser's dark defaults would put white text on its white card.
+    scheme: "",
+  },
+  {
+    // A scheme condition that only swaps a picture is no second palette: the card stays white.
+    surface: "a light page card that swaps its picture in dark",
+    html: `
+      <style>
+        article { background: #fff; color: #232323; }
+        @media (prefers-color-scheme: dark) { .lit { display: none; } }
+      </style>
+      <article>
+        <i class="lit"></i>
+        <fieldset data-choice="first">
+          <button data-option="A">Option A</button>
+        </fieldset>
+      </article>`,
+    background: "rgb(255, 255, 255)",
+    ink: "rgb(35, 35, 35)",
+    scheme: "",
   },
   {
     surface: "an unstyled page",
     html: '<fieldset data-choice="first"><button data-option="A">Option A</button></fieldset>',
     background: "rgb(24, 24, 26)",
     ink: "rgb(244, 244, 245)",
+    scheme: "dark",
   },
-])("uses a matching ground and ink on $surface in a dark app", ({ html, background, ink }) => {
+])("uses a matching ground and ink on $surface in a dark app", ({ html, background, ink, scheme }) => {
+  document.documentElement.dataset.theme = "dark";
   const doc = openChoices({ ...visual, inline_html: html }, "--canvas: #18181a; --ink: #f4f4f5;");
   const option = doc.querySelector('[data-option="A"]')!;
   const style = doc.defaultView!.getComputedStyle(option);
   expect(style.backgroundColor).toBe(background);
   expect(style.color).toBe(ink);
+  expect(doc.documentElement.style.getPropertyValue("color-scheme")).toBe(scheme);
 });
 
 it("marks only the user's pick when the page highlights a different option", () => {
@@ -128,6 +151,13 @@ it("marks only the user's pick when the page highlights a different option", () 
   const empty = recommended.querySelector('[data-choice-mark="empty"]')!;
   expect(doc.defaultView!.getComputedStyle(filled).display).toBe("inline-block");
   expect(doc.defaultView!.getComputedStyle(empty).display).toBe("inline-block");
+  // The unpicked circle is outlined by its border: WebKit drops a box-shadow set after `all: initial`.
+  const ring = (mark: Element) => {
+    const style = doc.defaultView!.getComputedStyle(mark);
+    return [style.borderTopStyle, style.borderTopColor];
+  };
+  expect(ring(empty)[0]).toBe("solid");
+  expect(ring(empty)[1]).not.toBe(ring(filled)[1]);
 });
 
 it("clears each legend's needs-answer state as the remaining count drops", () => {

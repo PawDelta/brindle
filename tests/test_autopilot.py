@@ -1556,7 +1556,7 @@ def test_goal_phase(db, root, monkeypatch, passed, checking, ready, pr, merged, 
     monkeypatch.setattr(session_review, "open_pr_for_head",
                         lambda sha, cwd, root_id=None: {"url": "https://x/pr/1", "headRefName": "feat"} if pr == "gh" else None)
     monkeypatch.setattr(session_review, "session",
-                        lambda db, root_id: (None, SimpleNamespace(repo_root="r", path="r", branch="feat")))
+                        lambda db, root_id: (None, SimpleNamespace(repo_root="r", path="r", branch="feat", base_branch=None)))
     monkeypatch.setattr(session_review, "reasons", lambda db, root, ws: [] if ready else ["not yet"])
     monkeypatch.setattr(session_review, "has_pr_target", lambda ws: target)
     assert session_review.goal_phase(db, "boss") == (expected, "https://x/pr/1" if pr else None)

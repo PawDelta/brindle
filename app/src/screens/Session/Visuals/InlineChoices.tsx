@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { VisualDTO } from "../../../api/client";
 import { currentAppTheme } from "../../../components/useAppTheme";
-import { forceScheme, inertSource, type ColorScheme } from "./frame";
+import { forceScheme, inertSource, paintsOneScheme, type ColorScheme } from "./frame";
 
 function choiceButtons(field: Element) {
   return Array.from(field.querySelectorAll<HTMLButtonElement>("button[data-option]"))
@@ -117,16 +117,19 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
         mark.setAttribute("data-choice-mark", "empty");
         mark.setAttribute("aria-hidden", "true");
         // Inline priority keeps page rules for button children from changing the radio mark.
+        // The ring is the mark's border, coloured in refresh: WebKit expands `all` to a legacy
+        // -webkit-box-shadow longhand that outranks a box-shadow set afterwards, so a shadow ring never drew.
         mark.style.cssText = `
           all: initial !important; display: inline-block !important; position: relative !important; box-sizing: border-box !important;
           width: 15px !important; height: 15px !important; flex: none !important;
           margin-inline-end: 9px !important; vertical-align: -2.5px !important; border-radius: 50% !important;
+          border: 1.5px solid transparent !important;
         `;
         const tick = doc.createElement("span");
         tick.setAttribute("data-choice-tick", "");
         tick.style.cssText = `
           all: initial !important; display: block !important; position: absolute !important; box-sizing: content-box !important;
-          left: 5px !important; top: 2.5px !important; width: 4px !important; height: 8px !important;
+          left: 3.5px !important; top: 1px !important; width: 4px !important; height: 8px !important;
           border-style: solid !important; border-width: 0 1.75px 1.75px 0 !important;
           transform: rotate(45deg) !important;
         `;
@@ -137,7 +140,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
     for (const button of doc.querySelectorAll<HTMLButtonElement>("fieldset[data-choice] button[data-option]")) {
       resetOptionAppearance(button);
     }
-    doc.documentElement.style.setProperty("color-scheme", currentAppTheme(), "important");
+    if (!paintsOneScheme(doc)) doc.documentElement.style.setProperty("color-scheme", currentAppTheme(), "important");
     return `<!doctype html>${doc.documentElement.outerHTML}`;
   }, [visual.inline_html, visual.choices]);
   const refresh = (loaded = false) => {
@@ -205,7 +208,7 @@ export function InlineChoices({ visual, picks, onPick, zoom, snapshotRequest, on
         if (mark) {
           mark.dataset.choiceMark = checked ? "selected" : "empty";
           mark.style.setProperty("background-color", checked ? tint(18) : "transparent", "important");
-          mark.style.setProperty("box-shadow", checked ? "none" : `inset 0 0 0 1.5px ${ring}`, "important");
+          mark.style.setProperty("border-color", checked ? "transparent" : ring, "important");
           mark.querySelector<HTMLElement>(":scope > [data-choice-tick]")?.style
             .setProperty("border-color", checked ? ink : "transparent", "important");
         }

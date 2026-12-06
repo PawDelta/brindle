@@ -284,7 +284,7 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
         head = status_cache.read_head(ws.path)    # a file read: this runs on every goal read
     except (ServiceError, git.GitError, workspaces.WorkspaceError, OSError):
         return
-    if not head:
+    if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return
     found = open_pr_for_head(head, ws.path, root_id)
     with _pr_lock:
@@ -507,12 +507,28 @@ def note_head_pr(sha: str, cwd: str, pr: dict[str, Any]) -> None:
         _head_cache[(sha, cwd)] = (time.monotonic(), pr)
 
 
+def head_has_session_work(path: str, base: str | None, head: str) -> bool:
+    """Whether ``head`` carries commits beyond the session's ``base``. A HEAD
+    still on its base (a session with no commits yet) is inside every open PR
+    built on that base, so it identifies none of them as the session's."""
+    if not base:
+        return True
+    for ref in (base, f"origin/{base}"):
+        try:
+            if git.is_ancestor(path, head, ref):
+                return False
+        except (git.GitError, OSError):
+            continue
+    return True
+
+
 def open_pr_for_head(sha: str, cwd: str, root_id: str | None = None) -> dict[str, Any] | None:
     """The open PR (``{number, title, url, headRefName}``) containing ``sha``,
     whatever branch it was pushed under, as last read: never waits on ``gh``.
     A read is started in the background when the answer is missing or older
     than ``PR_STATE_TTL``; until the first lands: None. ``root_id``: the
-    session to announce a change to (``refresh_pr_states``)."""
+    session to announce a change to (``refresh_pr_states``). Callers check
+    ``head_has_session_work`` first: a HEAD still on its base has no PR."""
     key = (sha, cwd)
     with _pr_lock:
         if root_id:
@@ -555,7 +571,7 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
         head = status_cache.read_head(ws.path)
     except (ServiceError, git.GitError, workspaces.WorkspaceError, OSError):
         return False
-    if not head:
+    if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return False
     open_pr_for_head(head, ws.path, root_id)     # starts a read when none is fresh
     with _pr_lock:
