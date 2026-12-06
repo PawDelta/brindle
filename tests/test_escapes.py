@@ -8,7 +8,7 @@ import pytest
 
 from conftest import sh
 from fast_repo import build_repo, copy_tree, moved, no_screen_gap, repo_template, scratch_db  # noqa: F401
-from portable import exists
+from portable import exists, py
 from brindle import agents, autopilot, bus, config, escapes, gates, history, workspaces
 
 REAL_REQUEST_REVIEW = agents.request_review
@@ -266,7 +266,7 @@ def test_both_reviewers_start_even_with_checks(db, repo, piped, monkeypatch):
     setup, _ = piped
     ws = setup(second={"heavy": "review.gpt"})
     cfg = json.loads((repo / ".brindle" / "config.json").read_text())
-    (repo / ".brindle" / "config.json").write_text(json.dumps({**cfg, "checks": ["true"]}))
+    (repo / ".brindle" / "config.json").write_text(json.dumps({**cfg, "checks": [py("pass")]}))   # `true`, which cmd.exe lacks
     # The real request_review, not the fixture's fake. Never monkeypatch.undo():
     # it would also drop BRINDLE_HOME and run against the real ~/.brindle.
     monkeypatch.setattr(agents, "request_review", REAL_REQUEST_REVIEW)
