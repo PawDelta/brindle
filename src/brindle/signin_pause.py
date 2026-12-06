@@ -43,7 +43,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from brindle import agents, company_identity, company_login, config, filelock
+from brindle import agents, company_identity, company_login, config, filelock, private_file
 
 log = logging.getLogger(__name__)
 
@@ -127,10 +127,8 @@ def _save(state: dict) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = private_file.create(tmp)       # 0600; on Windows an ACL for this user alone, not the folder's
         with os.fdopen(fd, "w") as f:
-            if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
-                os.fchmod(f.fileno(), 0o600)
             f.write(json.dumps(state))
         os.replace(tmp, path)
     except OSError:
