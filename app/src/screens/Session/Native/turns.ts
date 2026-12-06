@@ -89,8 +89,10 @@ export type Item = Said | Steps | Message | Note | Failure;
 
 export interface Turn {
   seq: number;
-  /* What started it; null for a transcript that begins mid-turn. */
+  /* What started it; null if the transcript begins mid-turn or Continue moved the prompt. */
   prompt: Message | null;
+  /* Whether brindle or another agent started the turn, even if Continue moved its prompt. */
+  startsBehind: boolean;
   items: Item[];
   start: number;
   end: number | null;
@@ -223,7 +225,10 @@ export function acknowledgementOf(turn: Turn): Said | null {
   return /^(?:noted|acknowledged|got it|ok(?:ay)?|understood|thanks|thank you)[.!]?$/i.test(reply.text.trim()) ? reply : null;
 }
 
-const newTurn = (seq: number, at: number, prompt: Message | null): Turn => ({ seq, prompt, items: [], start: at, end: null, reason: null, summarised: null });
+const newTurn = (seq: number, at: number, prompt: Message | null): Turn => ({
+  seq, prompt, startsBehind: prompt !== null && prompt.from !== null,
+  items: [], start: at, end: null, reason: null, summarised: null,
+});
 
 /* The last turn, copied so it can change, with a new one opened first when there is none. */
 function lastTurn(turns: Turn[], e: NativeEvent): [Turn[], Turn] {
@@ -434,7 +439,7 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
   if (role !== "lead") return { turns, credits };
   const out: Turn[] = [];
   for (const turn of turns) {
-    const startsBehind = !!turn.prompt && turn.prompt.from !== null;
+    const { startsBehind } = turn;
     let behind = startsBehind;
     let pendingCredit = turn.prompt?.credit;
     const items: Item[] = [];
