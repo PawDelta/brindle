@@ -1574,6 +1574,17 @@ def _require_share_head(c, plan_id: str, share_: dict) -> None:
         raise ServiceError("stale", "A newer plan review arrived during sync.", 409)
 
 
+def _unwritten_draft(db: DB, p: dict, share_: dict) -> bool:
+    """Whether the plan's revision past the one the Library holds is only a new draft nobody has
+    written in here (plans.start_draft: the next revision number over its version's own text,
+    stored once it is first changed). Nothing changed here then, so the Library's head, where the
+    draft was written, is the draft's text."""
+    return (db.conn.execute("SELECT 1 FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                            (p["id"], f"{plan_docs.DRAFT}:{p['rev']}")).fetchone() is not None
+            and db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+                                (p["id"], share_["local_rev"])).fetchone() is None)
+
+
 def _import(db: DB, p: dict, share_: dict, view: dict) -> dict:
     """Take the Library's head as a new revision, when a teammate moved it and
     the plan hasn't changed here. Only an open plan changes: a redirected one
@@ -1582,7 +1593,9 @@ def _import(db: DB, p: dict, share_: dict, view: dict) -> dict:
     the identity and revision of the document the Library answered about."""
     if view["rev"] < share_["remote_rev"]:
         raise ServiceError("stale", "A newer plan review arrived during sync.", 409)
-    if view.get("rev") == share_["remote_rev"] or share_["local_rev"] != p["rev"] or p["state"] != "open":
+    if view.get("rev") == share_["remote_rev"] or p["state"] != "open":
+        return share_
+    if share_["local_rev"] != p["rev"] and not _unwritten_draft(db, p, share_):
         return share_
     cur = plan_docs.revision(db, p["id"])
     if _same(cur, *_comparable(view)):       # moved, but the same text: nothing to read

@@ -144,6 +144,31 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
     assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
 
 
+def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text_and_can_be_built(db, library, backend):  # noqa: F811
+    pid, lib, net = library(newer=True)
+    asking(db, pid, lib, net, [{"sub": "u_a"}])
+    lib.sign_offs.append({"rev": 2, "sub": "u_a", "at": 9.0})
+    sd.sync(db, pid, **net)
+    assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
+    sd.sync(db, pid, **net)
+
+    # A teammate types in the Library's draft; nothing is written in the draft here.
+    lib.draft.insert("summary", 0, "Typed there. ")
+    asked = plans.ask_for_approval(db, pid, plans.get(db, pid)["rev"], approval=PERSON_IN_APP)
+
+    # Version 2 is the text the Library froze, at the revision it came in as here.
+    two = db.plan_versions(pid)[-1]
+    assert (two["version"], two["library_rev"], two["rev"]) == (2, 3, asked["rev"])
+    assert "Typed there. " in plan_docs.revision(db, pid, two["rev"])["markdown"]
+    # Its reviewer signs it, and it is approved and built: version 1's sign-off counted for nothing.
+    assert plans.gate(db, plans.get(db, pid))["state"] == "waiting"
+    lib.sign_offs.append({"rev": 3, "sub": "u_a", "at": 10.0})
+    sd.sync(db, pid, **net)
+    plans.approve_version(db, pid, 2, approval=PERSON_IN_APP)
+    plans.build(db, pid, 2, approval=PERSON_IN_APP)
+    assert [(v["version"], v["state"]) for v in db.plan_versions(pid)] == [(1, "archived"), (2, "building")]
+
+
 def test_an_older_library_without_the_draft_route_reopens_the_version_as_before(db, library, backend):  # noqa: F811
     pid, lib, net = library(newer=False)
     asking(db, pid, lib, net, [])
