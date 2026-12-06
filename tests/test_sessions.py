@@ -1749,12 +1749,8 @@ def _diag_test(request, test_tmux_server):
         _diag_write(f"    files {files}")
     except Exception as e:      # noqa: BLE001
         _diag_write(f"    files raised {e!r}")
-    try:
-        tmux.reap_server(name)
-    except Exception as e:      # noqa: BLE001
-        _diag_write(f"    reap raised {e!r}")
     ps = _diag_procs()
-    _diag_write(f"    AFTER reap_server {_diag_counts(ps)} tree_of_mine={len(mine_tree(ps, name))}")
+    _diag_write(f"    (no diag reap; the fix's fixture reaps after this) {_diag_counts(ps)} tree_of_mine={len(mine_tree(ps, name))}")
     _diag_write("    still new since start:")
     _diag_dump({p: v for p, v in ps.items() if p not in before})
     try:
