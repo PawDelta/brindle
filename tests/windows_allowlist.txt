@@ -54,6 +54,7 @@ tests/test_daemon_stop_request.py
 tests/test_daemon_sweep_timing.py
 tests/test_daemon_threads.py
 tests/test_daemon_windows.py
+tests/test_dashboard_perf.py
 tests/test_db_reader.py
 tests/test_db_schema_compat.py
 tests/test_debuglog.py
@@ -176,6 +177,7 @@ tests/test_pro_repo_key.py
 tests/test_pro_settings_sync.py
 tests/test_pro_transport_keepalive.py
 tests/test_procs.py
+tests/test_prompt_answer.py
 tests/test_provider_closing.py
 tests/test_provider_health.py
 tests/test_provider_homes_mcp.py
@@ -247,6 +249,7 @@ tests/test_upgrade.py
 tests/test_usage.py
 tests/test_usage_tracking.py
 tests/test_visual_export.py
+tests/test_visual_offers.py
 tests/test_visuals_order.py
 tests/test_warm_token.py
 tests/test_watch.py

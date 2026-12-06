@@ -1162,3 +1162,10 @@ def test_review_round_scope_tests_only_findings_past_the_cap(db, repo, monkeypat
         assert sum(summary in b for b in told if "Merged feat" not in b) == 1, told
     else:
         assert len(reopened) == 1 and db.get_agent("w1").pipeline == "fixing"
+
+
+@pytest.mark.variant("Windows: a review citing a file by its native path, with backslashes")
+def test_a_native_absolute_citation_names_the_file_it_points_at(tmp_path):
+    root = str(tmp_path)
+    assert not pipeline._cites(f"Blocker: {os.path.join(root, 'tests', 'work.py')}:1 asserts nothing.", "work.py", root)
+    assert pipeline._cites(f"Blocker: see {os.path.join(root, 'work.py')}:1.", "work.py", root)
