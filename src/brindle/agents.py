@@ -3527,10 +3527,13 @@ def render_unread(db: DB, messages: list) -> str:
 
 
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
-                 person: bool = False, fold_visuals: bool = True) -> str:
+                 person: bool = False, fold_visuals: bool = True,
+                 reported_at: float | None = None) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
-    the person running brindle, which is always pushed."""
+    the person running brindle, which is always pushed. ``reported_at``: the
+    message is worker ``sender_id``'s report, or carries it, made then; a
+    drawn lead credits its answer to that worker (db.enqueue)."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
@@ -3558,11 +3561,13 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     # person's own input is always delivered whole.
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
-                         and agent.provider != "shell", person=person)
+                         and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
+                         reported_at=reported_at)
 
 
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False, person: bool = False) -> str:
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3589,12 +3594,14 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         # Its runner starts the next turn with this, or the Stop hook hands it
         # over if a turn is still running. A native runner tells the person's
         # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
-        # the text, all its model reads, is the same either way.
+        # the text, all its model reads, is the same either way. A native
+        # supervisor reads ``fold_visuals`` back when it claims the message.
         if person and agent.provider == "native":
             from brindle.native.supervisor import PERSON_SENDER
 
             sender_id = PERSON_SENDER
-        db.enqueue(agent.id, text, sender_id)
+        db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
+                   fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:
         _paste_message(db, agent, text, message_lead(db, agent, sender_id))
@@ -4615,7 +4622,7 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
             head = f"Assigned task finished{where}: {first_line(result)}"
         body = condense(head, forwarded)
         if outbox_id is None:
-            send_message(db, agent.parent_id, body, sender_id=agent.id)
+            send_message(db, agent.parent_id, body, sender_id=agent.id, reported_at=time.time())
         elif db.outbox_deliver(outbox_id, message=_report_message(db, parent, body, agent.id)):
             _notify_supervisor(db, parent)   # outside the transaction, from the stored row
         return "result recorded and sent to your supervisor"

@@ -118,8 +118,9 @@ describe("native conversation", () => {
     expect(screen.getAllByTestId("message")).toHaveLength(2);
     expect(screen.getAllByTestId("turn")).toHaveLength(3);
     for (const id of ["notice", "worker-report", "steps", "step", "folded-work"]) expect(screen.queryAllByTestId(id), id).toHaveLength(0);
-    for (const ack of ["Noted.", "Review requested."]) expect(screen.queryByText(ack)).toBeNull();
-    // The answer to the worker's report carries its credit: profile, branch, start note to report.
+    expect(screen.queryByText("Noted.")).toBeNull();
+    // The answer to the pipeline's merge note (it carries the worker's report) is credited to the
+    // worker as brindle recorded it: profile, branch, start to report.
     const [credit] = screen.getAllByTestId("credit");
     expect(credit.textContent).toMatch(/developer.*on feat\/farewell.*1m 25s/);
     expect(credit.parentElement!.textContent).toContain("reviewed, merged");
@@ -127,25 +128,29 @@ describe("native conversation", () => {
     cleanup();
 
     // A turn brindle started that is still running stays drawn: what the lead is writing shows.
-    const open = BUSY.slice(0, BUSY.findIndex((e) => e.type === "tool_call" && e.id === "b4"));
+    const open = BUSY.slice(0, BUSY.findIndex((e) => e.type === "tool_call" && e.id === "b5"));
     const { seq, ts } = open[open.length - 1];
     render(<Conversation conversation={build(open, [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text: "Merging it" }])} agent="brindle" role="lead" />);
     expect(screen.getByText("Merging it")).toBeTruthy();
     expect(screen.queryAllByTestId("notice")).toHaveLength(0);
     cleanup();
 
-    // The pipeline merged it itself: the lead hears only brindle's merge note, which carries the
-    // worker's report, and the credit comes from what brindle recorded with that delivery.
-    const merged = log([
-      { type: "turn_start", content: "Add a farewell line to app.py.", sender: "person", at: 0 },
-      { type: "turn_end", reason: "done", steps: 1, at: 4 },
-      { type: "turn_start", content: "[brindle pipeline] Merged feat/farewell into brindle/session-71 (+3 -0). Removing the worktree. Worker: the farewell line is in app.py (full text: read_messages(message_id=41))", sender: "developer agent 0ca045c4", display_content: "[brindle pipeline] Merged feat/farewell into brindle/session-71 (+3 -0). Removing the worktree. Worker: the farewell line is in app.py\n\nWorker's report:\nthe farewell line is in app.py; 12 tests pass.", worker: { who: "developer", branch: "feat/farewell", seconds: 140 }, at: 150 },
-      { type: "assistant", content: "Done: the farewell line is merged and its tests pass.", stop_reason: "end_turn", tool_calls: [], at: 152 },
-      { type: "turn_end", reason: "done", steps: 1, at: 152 },
+    // Only a report credits: not a worker's question, and not a later turn after a bare "Noted.".
+    const plain = log([
+      { type: "turn_start", content: "Should the farewell go to stderr?", sender: "developer agent 0ca045c4", at: 0 },
+      { type: "assistant", content: "The worker asked where the farewell goes: stderr.", stop_reason: "end_turn", tool_calls: [], at: 1 },
+      { type: "turn_end", reason: "done", steps: 1, at: 1 },
+      { type: "turn_start", content: "0ca045c4 reported on branch feat/farewell: done.", sender: "developer agent 0ca045c4", worker: { who: "developer", branch: "feat/farewell", seconds: 85 }, at: 90 },
+      { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 91 },
+      { type: "turn_end", reason: "done", steps: 1, at: 91 },
+      { type: "turn_start", content: "Milestone 2 failed: tests/test_app.py fails.", sender: "brindle", at: 120 },
+      { type: "assistant", content: "Milestone 2 is failing; I'm looking into it.", stop_reason: "end_turn", tool_calls: [], at: 121 },
+      { type: "turn_end", reason: "done", steps: 1, at: 121 },
     ]);
-    render(<Conversation conversation={build(merged)} agent="brindle" role="lead" />);
-    expect(screen.getByTestId("credit").textContent).toMatch(/developer.*on feat\/farewell.*2m 20s/);
-    expect(screen.getByTestId("credit").parentElement!.textContent).toContain("merged and its tests pass");
+    render(<Conversation conversation={build(plain)} agent="brindle" role="lead" />);
+    expect(screen.getByText(/stderr\.$/)).toBeTruthy();
+    expect(screen.getByText(/Milestone 2 is failing/)).toBeTruthy();
+    expect(screen.queryAllByTestId("credit")).toHaveLength(0);
   });
 
   it("behind the scenes hidden: a worker's chat draws brindle's messages as lines and keeps its own work", () => {

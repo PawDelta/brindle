@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NativeEvent } from "./events";
-import { BUSY, LONG, STOPPED, WAITING, WORKER_BUSY, WORKING } from "./fixtures";
+import { LONG, STOPPED, WAITING, WORKER_BUSY, WORKING, log } from "./fixtures";
 import { outcomeOf } from "./steps";
 import { build, layout, pendingPermission, reduce, resendingOf, stopped, withDeltas, type Steps } from "./turns";
 
@@ -42,7 +42,8 @@ describe("native turns", () => {
   });
 
   it("reads a review's verdict from brindle's note: the branch, and for changes how many and the first", () => {
-    const notices = build(BUSY).turns.concat(build(WORKER_BUSY).turns).map((t) => t.prompt?.activity).filter((a) => a?.kind === "notice" && a.about === "review");
+    const lead = log([{ type: "turn_start", content: "Review of feat/farewell (agent 0ca045c4): approved. Checks passed (4/4).", sender: "brindle" }]);
+    const notices = build(lead).turns.concat(build(WORKER_BUSY).turns).map((t) => t.prompt?.activity).filter((a) => a?.kind === "notice" && a.about === "review");
     expect(notices).toEqual([
       expect.objectContaining({ verdict: "approved", branch: "feat/farewell" }),
       expect.objectContaining({ verdict: "changes", branch: null, changes: 1, finding: expect.stringMatching(/^app\.py:41 /) }),

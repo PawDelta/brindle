@@ -418,7 +418,7 @@ const waiting = (s: Step) => s.asked && !s.result;
    words, its failures and a call waiting on the person's yes, and is gone when that leaves nothing
    and it has ended. The note itself, the lead's steps and a bare "Noted." aren't drawn. In the
    person's turns, the hand-off (assign, handoff) isn't drawn, nor is mail arriving mid-turn. The
-   lead's first words after a message from a worker (its report, or brindle's note that its branch
+   lead's first words in the turn a worker's report arrives in (or brindle's note that its branch
    merged, which carries the report when the pipeline merges it) are credited to that worker.
 
    A worker: brindle's messages stay, each one quiet line, its task the first (workerTurn).
@@ -437,7 +437,8 @@ export function forPerson(turns: Turn[], role?: Role): PersonView {
   const out: Turn[] = [];
   for (const turn of turns) {
     const behind = !!turn.prompt && turn.prompt.from !== null;
-    if (turn.prompt && !behind) credit.pending = null;    // the person spoke: what follows answers them
+    // A report credits only the lead's words in the turn it arrives in, never a later turn's.
+    credit.pending = null;
     if (turn.prompt) heard(turn.prompt);
     const items: Item[] = [];
     for (const item of turn.items) {

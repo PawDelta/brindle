@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, autopilot, chat, config, keystore, visual_offers, workspaces
+from brindle import agents, autopilot, chat, config, keystore, pipeline, visual_offers, workspaces
 from brindle.db import Agent, Workspace
 from brindle.native import events, runner, supervisor
 from brindle.native.client import Reply, ToolCall
@@ -135,7 +135,7 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     db.add_workspace(Workspace("wsw", root.repo_root, "wsw", "worktree", "feat/farewell", "main", root.repo_root,
                                None, "wsw", 1))
     db.add_agent(Agent("w1", "wsw", "developer", "native", "boss", "assign", "done", "@1", None, time.time() - 85))
-    opener = FakeOpener(*(as_json(openai_reply("ok")) for _ in range(3)))
+    opener = FakeOpener(*(as_json(openai_reply("ok")) for _ in range(4)))
     monkeypatch.setattr("brindle.native.client._opener", opener)
     supervisor.record_choice(db, "boss", replace(
         load_profile("supervisor"), provider="native", api="openai", base_url="https://model.example/v1",
@@ -144,12 +144,21 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
     kept = db.enqueue_held("boss", report, "w1")
     db.mark_delivered(kept)
     preview = agents.one_line(db, kept, report, "w1")
-    # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
-    def report_then_merge():
-        db.enqueue("boss", preview, "w1")       # a worker's report
-        db.delete_workspace("wsw")               # merged: its worktree, and the worker with it, go first
+    question = "Should the farewell go to stdout or stderr?"
+    worker = db.get_agent("w1")
 
+    def report_then_merge():
+        # The pipeline's merge note carries the report (pipeline._tell, as _finish_locked sends it;
+        # the lead's process isn't up, so it goes to its inbox), then the merge removes the
+        # worktree, and the worker with it, before the lead reads it.
+        with monkeypatch.context() as m:
+            m.setattr(agents, "is_alive", lambda *a: False)
+            pipeline._tell(db, "boss", preview, "w1", reported_at=worker.created_at + 85)
+        db.delete_workspace("wsw")
+
+    # One at a time, so each starts a turn (queued together, the rest arrive mid-turn).
     for queue in (lambda: db.enqueue("boss", "Started worker w1.", None),      # brindle's own notice
+                  lambda: db.enqueue("boss", question, "w1"),                # a worker's question
                   report_then_merge,
                   lambda: supervisor.queue_person_message(db, "boss", "How is it going?")):
         queue()
@@ -157,15 +166,40 @@ def test_lead_notice_records_sender(db, root, monkeypatch):
 
     lines = open(db.get_agent("boss").transcript_path, encoding="utf-8").read().splitlines()
     starts = [e for e in map(json.loads, lines) if e["type"] == "turn_start"]
-    # The worker's row went with its worktree, so the sender is only its id now...
-    assert [e.get("sender") for e in starts] == ["brindle", "agent w1", supervisor.PERSON_SENDER]
-    assert starts[1]["display_content"] == report
-    # ...but its report still credits it, as brindle recorded it on queueing: only the worker's message.
-    assert [e.get("worker") for e in starts] == [None, {"who": "developer", "branch": "feat/farewell", "seconds": 85}, None]
+    # The worker's row went with its worktree, so the last sender is only its id now...
+    assert [e.get("sender") for e in starts] == ["brindle", "developer agent w1", "agent w1", supervisor.PERSON_SENDER]
+    assert starts[2]["display_content"] == report
+    # ...but the report still credits it, as recorded when it was sent; its question credits no one.
+    assert [e.get("worker") for e in starts] == [
+        None, None, {"who": "developer", "branch": "feat/farewell", "seconds": 85}, None]
     # What the model reads still carries the delivery line, unchanged.
     assert [json.loads(r.data)["messages"][-1]["content"] for r in opener.requests] == [
-        f"{supervisor._lead(supervisor._sender(db, s))}\n{body}" for s, body in
-        [(None, "Started worker w1."), ("w1", preview), (supervisor.PERSON_SENDER, "How is it going?")]]
+        f"{supervisor._lead(s)}\n{body}" for s, body in
+        [("brindle", "Started worker w1."), ("developer agent w1", question), ("agent w1", preview),
+         (None, "How is it going?")]]
+
+
+def test_native_lead_claims_a_generated_follow_up_without_folding_visuals(db, root, monkeypatch):
+    """A message brindle sends a native lead for the person with fold_visuals=False (a visual's
+    answer or dismissal, visuals.answer/dismiss) closes none of their open decisions when the
+    lead's runner claims it; the person's own pick still does."""
+    from brindle import visuals
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(visual_offers, "consume", lambda c, root, kind: None)
+    monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: True)
+    monkeypatch.setattr(time, "time", lambda: 200.0)
+    v = visuals.publish(db, db.get_agent("boss"), "Release", "<p>x</p>", "Which label?",
+                        [{"id": "A", "label": "Tag first"}, {"id": "B", "label": "Gate on CI"}])
+    monkeypatch.setattr(time, "time", lambda: 300.0)
+
+    agents.send_message(db, "boss", "Tag first", person=True, fold_visuals=False)
+    assert supervisor.take_turn_input(db, "boss").person
+    assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is False
+
+    agents.send_message(db, "boss", "Tag first", person=True)
+    assert supervisor.take_turn_input(db, "boss").person
+    assert visuals.to_dto(db, visuals.get(db, v["id"]))["answered_in_chat"] is True
 
 
 def test_worker_inbox_keeps_who_sent_each_message(db, root, monkeypatch):

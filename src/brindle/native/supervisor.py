@@ -172,7 +172,8 @@ def take_turn_input(db: DB, agent_id: str, *, mid_turn: bool = False) -> TurnInp
             from brindle import autopilot, visual_offers
 
             autopilot.user_spoke(db, agent)
-            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn)
+            visual_offers.person_spoke(db, agent, msg.body, said_at=msg.created_at, mid_turn=mid_turn,
+                                       fold_visuals=db.message_folds(msg.id))
     sender = _sender(db, msg.sender_id)
     display_content = None
     # Interactive deliveries can point to a full copy already kept as read.
@@ -194,10 +195,11 @@ def view_sender(db: DB, sender_id: str | None) -> str:
 
 
 def _credit(db: DB, msg: Message) -> dict | None:
-    """A message from one of this lead's workers (its report, the pipeline's note that its
-    branch merged, which then carries the report): the worker's profile, branch and time at
-    work, as recorded when the message was queued (db.message_worker: by now a merge may have
-    removed the worktree and the worker). The drawn view credits the lead's answer with it."""
+    """A worker's report, or the pipeline's note that its branch merged, which then carries the
+    report: the worker's profile, branch and time from start to report, as its sender recorded
+    them (db.message_worker: by now a merge may have removed the worktree and the worker). Any
+    other message, a worker's question included, has none. The drawn view credits the lead's
+    answer with it."""
     worker = db.message_worker(msg.id)
     if worker is None:
         return None
