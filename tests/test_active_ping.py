@@ -506,6 +506,43 @@ def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, m
     assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_pane != "%1")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="PROBE: real psmux only")
+def test_probe_psmux_control_client_listing(tmp_path, monkeypatch):
+    from brindle.daemon import pty_view
+
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    session = "brindle_probe"
+    tmux.ensure_session(session, str(tmp_path), {})
+    pane = tmux._tmux("display-message", "-p", "-t", f"={session}:", "#{pane_id}").stdout.strip()
+    fields = "\t".join(["#{pane_id}", "#{session_name}", "#{client_name}", "#{client_pid}", "#{client_tty}",
+                        "#{client_control_mode}", "#{client_flags}", "#{client_termname}", "#{client_session}",
+                        "#{client_activity}", "#{client_width}", "#{client_height}", "#{client_readonly}"])
+    out = [f"pane={pane} server={tmux.current_server()}"]
+    out.append("before: " + repr(tmux._tmux("list-clients", "-F", fields, check=False)))
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
+    view = pty_view.PtyView.open(tmux.current_server(), pane, 90, 25)
+    try:
+        out.append(f"view type={type(view).__name__} view={view.view}")
+        listed = None
+        for _ in range(100):
+            listed = tmux._tmux("list-clients", "-F", fields, check=False)
+            if listed.stdout.strip():
+                break
+            threading.Event().wait(0.1)
+        out.append("all: " + repr(listed))
+        out.append("plain: " + repr(tmux._tmux("list-clients", check=False)))
+        out.append("t-pane: " + repr(tmux._tmux("list-clients", "-t", pane, "-F", fields, check=False)))
+        out.append("t-session: " + repr(tmux._tmux("list-clients", "-t", f"={session}", "-F", fields, check=False)))
+        out.append("attached: " + repr(tmux._tmux("display-message", "-p", "-t", pane,
+                                                  "#{session_attached}\t#{pane_active}", check=False)))
+        out.append("app_view_attached: " + repr(active_ping._app_view_attached(SimpleNamespace(
+            tmux_window=pane, tmux_server=tmux.current_server()))))
+    finally:
+        view.close()
+        tmux.kill_session(session)
+    assert False, "\n".join(out)
+
+
 @pytest.fixture
 def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
     path = str(tmp_path)
