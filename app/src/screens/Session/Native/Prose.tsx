@@ -8,13 +8,14 @@ import { BULLET, FENCE, HEADING, NUMBERED, RULE, inline } from "../../Knowledge/
 /* Inline code sits with 15px prose at 13px, on a 4px radius. */
 export const code = "rounded-[4px] bg-[color-mix(in_srgb,var(--surface-2)_80%,transparent)] px-1 py-px font-mono text-[13px] text-ink";
 
-const span = (text: string, key: string) => inline(text, key, code);
-
 export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end--;
   const blocks: ReactNode[] = [];
   let i = 0;
   const key = () => `b${blocks.length}`;
+  const span = (text: string, key: string, atEnd: boolean) => inline(text, key, code, !!tail && atEnd);
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
@@ -35,8 +36,8 @@ export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
     }
     const heading = HEADING.exec(line);
     if (heading) {
-      blocks.push(<p key={key()} className="font-semibold">{span(heading[2], key())}</p>);
       i++;
+      blocks.push(<p key={key()} className="font-semibold">{span(heading[2], key(), i === end)}</p>);
       continue;
     }
     if (RULE.test(line)) {
@@ -49,7 +50,7 @@ export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
       const items: string[] = [];
       for (; i < lines.length && list.test(lines[i]); i++) items.push(list.exec(lines[i])![1]);
       const k = key();
-      const kids = items.map((it, j) => <li key={j}>{span(it, `${k}.${j}`)}</li>);
+      const kids = items.map((it, j) => <li key={j}>{span(it, `${k}.${j}`, i === end && j === items.length - 1)}</li>);
       blocks.push(
         list === BULLET ? (
           <ul key={k} className="ml-5 list-disc space-y-1 marker:text-ink-3">{kids}</ul>
@@ -62,15 +63,15 @@ export function Prose({ text, tail }: { text: string; tail?: ReactNode }) {
     if (line.trimStart().startsWith(">")) {
       const quoted: string[] = [];
       for (; i < lines.length && lines[i].trimStart().startsWith(">"); i++) quoted.push(lines[i].trimStart().replace(/^>\s?/, ""));
-      blocks.push(<blockquote key={key()} className="border-l-2 border-line-strong pl-3 text-ink-2">{span(quoted.join(" "), key())}</blockquote>);
+      blocks.push(<blockquote key={key()} className="border-l-2 border-line-strong pl-3 text-ink-2">{span(quoted.join(" "), key(), i === end)}</blockquote>);
       continue;
     }
     const para: string[] = [];
     for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !HEADING.test(lines[i]) && !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]) && !lines[i].trimStart().startsWith(">"); i++) para.push(lines[i].trim());
     if (para.length === 0) para.push(lines[i++].trim());
     // The caret of a reply still arriving sits at the end of its last paragraph.
-    const last = !lines.slice(i).some((l) => l.trim());
-    blocks.push(<p key={key()}>{span(para.join(" "), key())}{last && tail}</p>);
+    const last = i === end;
+    blocks.push(<p key={key()}>{span(para.join(" "), key(), last)}{last && tail}</p>);
     if (last) tail = undefined;
   }
   if (tail) blocks.push(<p key="tail">{tail}</p>);
