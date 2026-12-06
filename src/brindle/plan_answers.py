@@ -100,7 +100,7 @@ def _text(raw: Any) -> str:
 def _open(db: DB, plan_id: str, rev: Any) -> dict:
     p = plan_docs._plan(db, plan_id)
     if p["state"] != "open":
-        plan_docs._editable(p)
+        plan_docs.require_draft(db, p)
     plan_docs._on_screen(p, rev)
     return p
 

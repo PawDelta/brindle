@@ -7,8 +7,8 @@
 
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
-import { BOARD_STAGES, changedAgo, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
-import { Face, SignOffs, WorkItem } from "./parts";
+import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
+import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -86,6 +86,7 @@ function Card({ doc, record, queue, folder, onOpen }: { doc: AnalysisDoc; record
         <span className="shrink-0 whitespace-nowrap">{changedAgo(doc.updated_at ?? doc.created_at)}</span>
       </span>
       <span className="text-[13.5px] font-semibold leading-[1.3] text-ink">{doc.title || doc.id}</span>
+      {isPlanDoc(doc, record) && <VersionTag line={versionLine(doc, record)} />}
       {doc.summary && <span className="line-clamp-2 text-xs leading-[1.4] text-ink-3">{doc.summary}</span>}
       <Meta doc={doc} stage={stage} record={record} />
       {(work || (stage === "shipped" && briefs > 0)) && (
@@ -96,7 +97,7 @@ function Card({ doc, record, queue, folder, onOpen }: { doc: AnalysisDoc; record
       )}
       {need && (
         <span className="-mx-3 -mb-2.5 mt-0.5 rounded-b-[5px] border-t border-[color-mix(in_srgb,var(--sap)_35%,transparent)] bg-sap-soft px-3 py-1.5 text-xs text-ink">
-          <b className="font-medium text-sap">{need === "review" ? "Needs your approval" : "Changes asked"}</b>
+          <b className="font-medium text-sap">{need === "review" ? "Needs your approval" : "Changes requested"}</b>
           {need === "review" && decide > 0 && ` · ${plural(decide, "decision")} to take`}
         </span>
       )}
@@ -105,7 +106,7 @@ function Card({ doc, record, queue, folder, onOpen }: { doc: AnalysisDoc; record
 }
 
 export function LibraryBoard({ docs, queue, records, folderOf, onOpen }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void }) {
-  const sorted = newestFirst(docs);
+  const sorted = newestFirst(latestRows(docs, records));
   return (
     <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
       {BOARD_STAGES.map((column) => {

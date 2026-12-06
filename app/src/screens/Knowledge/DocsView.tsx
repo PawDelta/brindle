@@ -72,8 +72,10 @@ export interface DocsViewProps {
   /* Back to the session the person came from; the filter's chip clears only the filter. */
   onBack?(): void;
   /* A design opens in the design reader (Session/Visuals/SharedDesignReader), here in the Library:
-     Back comes back to this list as it was. `design`: `doc` is one, before the list says so. */
-  designReader?(id: string, title: string | undefined, onBack: () => void, repo: string | undefined, options?: { draft: LocalPlanDraft; initialShare: boolean }): ReactNode;
+     Back comes back to this list as it was. `design`: `doc` is one, before the list says so.
+     `version`: an archived version picked in the list, which the reader opens read-only. */
+  designReader?(id: string, title: string | undefined, onBack: () => void, repo: string | undefined,
+    options?: { draft?: LocalPlanDraft; initialShare?: boolean; version?: ArchivedVersion }): ReactNode;
   design?: boolean;
 }
 
@@ -81,6 +83,8 @@ const message = (e: unknown) => plain(e instanceof Error ? e.message : String(e)
 
 const VIEW_KEY = "brindle.library.view";
 type Layout = "list" | "board";
+/* An archived version, as the Library's list opens it (LibraryList's onOpen): by its number, read-only. */
+type ArchivedVersion = { version: number; readOnly: true };
 /* List or Board, as the person last left it on this device. */
 function readLayout(): Layout {
   try {
@@ -487,7 +491,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const [listing, setListing] = useState<Listing>({ state: "loading" });
   const [results, setResults] = useState<DocResults | null>(null);
   const [resultsError, setResultsError] = useState<string | null>(null);
-  const [opened, setOpened] = useState<{ id: string; draft?: LocalPlanDraft; initialShare?: boolean } | null>(doc ? { id: doc } : null);
+  const [opened, setOpened] = useState<{ id: string; draft?: LocalPlanDraft; initialShare?: boolean; version?: ArchivedVersion } | null>(doc ? { id: doc } : null);
   const open = opened?.id ?? null;
   const setOpen = useCallback((id: string | null) => setOpened(id ? { id } : null), []);
   // A row picked in the sidebar (a stage, a repo, a folder, All designs, even the one already picked)
@@ -626,7 +630,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
   const heading = picked ? picked.name : inRepo ? repoName(inRepo, repos) : stage ? LIBRARY_STAGES.find((s) => s.id === stage)!.label : "All plans";
   const repoCount = new Set(shown.flatMap((d) => docRepo(d) ?? [])).size;
   const counted = `${shown.length}${repoCount > 1 ? ` in ${repoCount} repos` : ""}`;
-  const openListed = (id: string, initialShare = false) => setOpened({ id, draft: drafts.get(id), initialShare });
+  const openListed = (id: string, initialShare = false, version?: ArchivedVersion) => setOpened({ id, draft: drafts.get(id), initialShare, version });
 
   // ⌘K (Ctrl+K) finds: it goes to the search box.
   const box = useRef<HTMLInputElement>(null);
@@ -653,8 +657,10 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       setOpen(null);
       if (draft) libraryChanged();
     };
+    const version = opened?.version;
     return profileReader(open, "design-render", designReader(open, listed?.title, back,
-      draft?.repo ?? inRepo ?? placements.get(open)?.repo ?? undefined, draft && { draft, initialShare: !!opened?.initialShare }));
+      draft?.repo ?? inRepo ?? placements.get(open)?.repo ?? undefined,
+      draft || version ? { ...(draft ? { draft, initialShare: !!opened?.initialShare } : {}), ...(version ? { version } : {}) } : undefined));
   }
   if (open) {
     return scroll(

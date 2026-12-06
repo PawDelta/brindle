@@ -25,7 +25,7 @@ def test_plan_work_stays_queued_while_the_app_is_absent(db, session, monkeypatch
     tasks.on_resumed(db, boss.id)                              # nor does continuing the session
     assert started == [] and plans.holding(db, boss.id)["id"] == pid
 
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)                # the person's approval releases it
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)  # the person's approval and build release it
     assert started == ["build the preset schema"]
 
 

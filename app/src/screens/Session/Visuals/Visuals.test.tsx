@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Profiler, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import App from "../../../App";
-import { DaemonClient, type Plan, type PlanVerdict, type VisualDTO } from "../../../api/client";
+import { DaemonClient, DaemonError, type Plan, type PlanVerdict, type VisualDTO } from "../../../api/client";
 import { ONBOARDED_KEY } from "../../../api/providers";
 import type { InboxItemDTO, SessionDTO } from "../../../api/schema";
 import { createAppStore } from "../../../store/store";
@@ -13,6 +13,7 @@ import { REPO, question, root, waiting } from "../../../test/fixtures";
 import dockChoicesHtml from "../../../test/fixtures/choices-test.html?raw";
 import publishedChoicesHtml from "../../../test/fixtures/v_bfc81230923b.html?raw";
 import type { PlanDocClient, PlansClient, VisualsClient } from "./client";
+import { atPhase, versionReply } from "../../../test/planSteps";
 import { VisualFrame, inertSource, inlineStyles, type VisualFrameProps, type VisualSource } from "./frame";
 import { PARKED, closeParkedVisuals, themeMessage } from "./NativeFrame";
 // The page's side of the app theme, the very file the prelude embeds (visual_scheme.rs).
@@ -1474,6 +1475,18 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
+  it("a teammate's archived version never opens as the live latest with its sign-off: it says so, and opens the latest only when asked", async () => {
+    const client = new FakeDaemon().client();
+    vi.spyOn(client, "libraryDesignPlan").mockRejectedValue(new DaemonError("not_found", "Not this machine's plan", 404));
+    const shared = vi.spyOn(client, "sharedDesign").mockReturnValue(new Promise(() => {}));
+    render(<LibraryDesign client={client} docId="doc_t" version={{ version: 1, readOnly: true }} onBack={() => {}} />);
+    const unavailable = await screen.findByRole("alert");
+    expect(unavailable.dataset.state).toBe("version-unavailable");
+    expect(shared).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByTestId("plan-version-current")));
+    expect(shared).toHaveBeenCalled();
+  });
+
   it.each([
     // Shared under the team, now on the personal org (sign-in lands there).
     ["org_team", "org_personal"],
@@ -1528,12 +1541,12 @@ describe("visuals", () => {
   });
 
   it("counts unsent picks, sends them back, and drops a read older than the verdict", async () => {
-    const plan: Plan = {
+    const plan: Plan = atPhase({
       id: "v_p1", session: "sup1", title: "Org presets", rev: 1, state: "open", markdown: "…", created_at: now, queued: 2,
       lede: "One page. <img src=x onerror=alert(1)>", split: [{ id: "w1", title: "Schema", after: [] }],
       sections: [{ id: "s1", title: "Goal", markdown: "Presets per org." }, { id: "s2", title: "Risks", markdown: "A migration." }],
       decisions: [{ id: "d1", title: "Where presets live", mine: "org", options: [{ id: "org", label: "Org policy" }, { id: "repo", label: "A file in each repo" }] }],
-    };
+    }, "asking");
     const reads: ((p: Plan) => void)[] = [];
     const replies: ((p: Plan) => void)[] = [];
     const sent: PlanVerdict[] = [];
@@ -1541,6 +1554,7 @@ describe("visuals", () => {
       visuals: async () => [], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => ({}),
       plan: () => new Promise<Plan>((ok) => { reads.push(ok); }),
       decidePlan: (_id, verdict) => { sent.push(verdict); return new Promise<Plan>((ok) => { replies.push(ok); }); },
+      approvePlanVersion: () => new Promise((ok) => { replies.push((p) => ok(versionReply(p))); }),
       confirmPlan: async (_id, rev, decision, option) => ({ ...plan, rev, decisions: plan.decisions.map((d) => d.id === decision ? { ...d, confirmed: option } : d) }),
     };
     const redirected: Plan = { ...plan, state: "redirected", verdict: { approved: false, picks: { d1: "repo" }, comments: [{ section: "s1", text: "Repo file first." }], at: now, rev: 1 } };
@@ -1552,8 +1566,8 @@ describe("visuals", () => {
     expect(screen.getByText(/onerror=alert/)).toBeTruthy();
     expect(document.querySelector("img, iframe")).toBeNull();
     const footer = within(screen.getByTestId("plan-verdict"));
-    const redirect = footer.getAllByRole<HTMLButtonElement>("button").find((control) => control !== footer.getByTestId("plan-build"))!;
-    expect(redirect.disabled).toBe(true);
+    const redirect = footer.getByTestId<HTMLButtonElement>("plan-send-back");
+    expect(redirect.disabled).toBe(false);
     expect(footer.queryByTestId("footer-feedback")).toBeNull();
     await act(async () => fireEvent.click(screen.getByRole("radio", { name: "A file in each repo" })));
     expect(footer.getByTestId("footer-feedback").dataset.count).toBe("1");
@@ -1572,12 +1586,13 @@ describe("visuals", () => {
     const latest = (p: Plan) => act(async () => reads[reads.length - 1](p));
     view.rerender(reader({ ...row, rev: 2 }));
     await latest(settled(2));
-    await act(async () => fireEvent.click(screen.getByTestId("plan-build")));
+    // Approve pressed on revision 2; its reply names revision 2 and lands after revision 3 is read: dropped.
+    await act(async () => fireEvent.click(screen.getByTestId("plan-approve")));
     view.rerender(reader({ ...row, rev: 3 }));
     await latest(settled(3));
-    await act(async () => replies[1]({ ...plan, rev: 2, state: "approved", verdict: { approved: true, at: now, rev: 2 } }));
+    await act(async () => replies[1](atPhase({ ...plan, rev: 2 }, "approved")));
     expect(screen.getByTestId("plan-rev").textContent).toBe("rev 3");
-    expect(screen.getByTestId("plan-build")).toBeTruthy();
+    expect(screen.getByTestId("plan-approve")).toBeTruthy();
     // Reopened later, a decided plan shows the alternative the person sent, not the supervisor's.
     view.unmount();
     render(reader(row));

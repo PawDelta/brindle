@@ -492,7 +492,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
-                 + _plan_offer_items(db, repo_root) + _setup_items()
+                 + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root) + _setup_items()
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
@@ -669,6 +669,13 @@ def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
                                 detail=ap.goal, request_id=offer_id, agent_id=root.id,
                                 workspace_id=ws.id, root_id=root.id, plan_offer=context))
     return out
+
+
+def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """"Building paused" cards: a new draft holds a building plan's queued work (plans.pause_notice)."""
+    from brindle import plans
+
+    return [i for i in plans.paused_inbox_items(db, repo_root) if not identity_lock.locked_by(i.root_id)]
 
 
 def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItemDTO]:

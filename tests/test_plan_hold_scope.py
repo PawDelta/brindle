@@ -51,7 +51,7 @@ def test_plan_worker_task_stays_held_while_alongside_work_runs(db, session):
     assert tasks.sweep(db) == 0 and started == ["bump the release version"]
     # "Holding N tasks" counts only the plan's own work.
     assert plans.holding_count(db, boss.id, pid) == 1
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert started == ["bump the release version", "build the schema"]
 
 
@@ -64,6 +64,21 @@ def test_an_assign_with_no_link_and_no_reason_is_refused(db, session):
 
     assert reply.startswith("Not started") and "outside_plan" in reply and pid in reply
     assert db.list_tasks() == [] and started == []
+
+
+@pytest.mark.variant("a dry run promising a start the real assign would refuse or hold")
+def test_dry_run_runs_plan_checks(db, session):
+    boss, started = session
+    pid = _open_plan(db, boss)
+
+    held = asyncio.run(mcp_server.assign("developer", "build the schema", plan_worker=f"{pid}:schema",
+                                         dry_run=True))
+    refused = asyncio.run(mcp_server.assign("developer", "bump the release version", dry_run=True))
+
+    assert f"queue: would queue behind plan {pid}" in held
+    assert "queue: refused:" in refused and "outside_plan" in refused
+    assert db.list_tasks() == [] and started == []
+    assert plans._board(db, plans.get(db, pid))[0].get("task_id") is None
 
 
 @pytest.mark.variant("a pending reviewer freezing the whole session, the owner's second stall")
@@ -84,7 +99,7 @@ def test_a_pending_reviewer_holds_only_the_shared_plans_work(db, session, librar
 def test_work_linked_to_an_older_plan_runs_alongside_the_open_one(db, session):
     boss, started = session
     old = _open_plan(db, boss)
-    plans.decide(db, old, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, old, 1, True, approval=PERSON_IN_APP, then_build=True)
     pid = _open_plan(db, boss)
 
     # Linked to the approved plan, not the open one: it needs the reason like any other work.

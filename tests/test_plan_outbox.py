@@ -296,3 +296,19 @@ def test_revoked_reader_gets_own_receipt_without_document(app, lib):
     response = app.get(ROUTE)
     assert response.status_code == 403 and "threads" not in response.json()
     assert [r["client_id"] for r in response.json()["error"]["refused_changes"]] == ["comment", "vote"]
+
+
+def test_firewall_refusal_of_a_suggestion_is_kept_refused(app, lib, db):
+    """The firewall in front of the Library refuses a body holding markup with its own
+    403 page (no Library code): a refusal of its content, not of the reader's access,
+    and never saved, so it isn't sent again and its text stays in the outbox."""
+    route = f"POST {DESIGN}/suggestions"
+    lib.calls.routes[route] = lambda *_: (403, {"text": "<html>403 Forbidden</html>", "content_type": "text/html"})
+    body = {"client_id": "mockup", "rev": 1, "section": "summary", "start": 0, "before": "Workers",
+            "after": "<svg><rect/></svg>"}
+    item, = app.post(f"{ROUTE}/suggestions", json=body).json()["outbox"]
+    assert (item["state"], item["code"]) == ("refused", "firewall")
+    shared_docs.sync_open(db)
+    assert lib.calls.paths().count(route) == 1
+    kept, = app.get(ROUTE).json()["outbox"]
+    assert (kept["state"], kept["body"]["after"]) == ("refused", body["after"])

@@ -20,11 +20,11 @@ from brindle.crdt import SharedDoc
 from brindle.daemon import holds
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, credentials, license
+from brindle.pro import auth, credentials, license, local_library
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import BASE as BASE_URL, backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
-from test_plans import AUTH, DECISIONS, TOKEN, messages, session, work  # noqa: F401 - fixture
+from test_plans import AUTH, DECISIONS, TOKEN, asked, messages, session, work  # noqa: F401 - fixture
 from test_pro_remote_learning import login_as
 
 DOC = "doc_1"
@@ -47,11 +47,12 @@ class Library:
         self.sign_offs, self.author, self.refuse_accept = [], "u_e", False
         self.answer_status, self.refuse_suggest = 200, False     # once committed, answer this; refuse before committing
         self.refuse_vote, self.draft, self.reject_section = False, None, None
+        self.frozen = None                          # the version frozen out of the live draft right now
         self.title = "Cloud workers"               # the doc's entry; the design view carries no title
         remote.routes.update({
             f"GET {DESIGN}/people": lambda f, h: (200, {"people": []}),
             f"GET {BASE}": lambda f, h: (200, {"id": DOC, "version": self.rev, "title": self.title}),
-            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": None, "snapshot": base64.b64encode(
+            f"GET {DESIGN}/draft": lambda f, h: (200, {"rev": self.rev, "frozen": self.frozen, "snapshot": base64.b64encode(
                 self.draft.export_snapshot()).decode()}),
             **{f"POST {DESIGN}/threads/{n}": functools.partial(self.act, n) for n in range(1, 12)},
             f"POST {DESIGN}/comments": self.comment, f"POST {DESIGN}/suggestions": self.suggest,
@@ -65,7 +66,7 @@ class Library:
 
     def view(self):
         out = {**copy.deepcopy(self.content), "rev": self.rev, "author": self.author,
-               "threads": copy.deepcopy(self.threads), "draft": self.draft and {"base_rev": self.rev, "frozen": None},
+               "threads": copy.deepcopy(self.threads), "draft": self.draft and {"base_rev": self.rev, "frozen": self.frozen},
                "permissions": dict(self.permissions), "reviewers": list(self.reviewers),
                "sign_offs": list(self.sign_offs), "policy_reviewers": [],
                "pending_reviewers": [r["sub"] for r in self.reviewers if r["required"] and not any(
@@ -192,6 +193,11 @@ class Library:
         for s in self.content["sections"]:
             s["markdown"] = self.draft.text(s["id"])
         self.rev, self.votes = self.rev + 1, {}
+        self.frozen = self.rev
+
+    def reopen(self):
+        """The freeze is withdrawn (another window's Reopen): the draft is editable again."""
+        self.frozen = None
 
     def set_permissions(self, form, headers):
         self.permissions = dict(form["permissions"])
@@ -216,6 +222,14 @@ def parts(db, session, tmp_path, backend):
     pid = plans.propose(db, boss, "# Cloud workers", [{**DECISIONS[0], "section": "summary"}],
                         sections=[{"id": "summary", "title": "Summary", "markdown": SUMMARY}])["id"]
     return pid, Library(backend), {"client": auth.Client(None, backend), "store": store}
+
+
+def share_asked(db, pid, scope, **kw):
+    """Share the plan and ask for approval of it, as the person does to send it out for review: the
+    reviewers named on the draft are asked with the ask (a draft is quiet). Returns the link."""
+    sd.share(db, pid, scope, **kw)
+    asked(db, pid, client=kw.get("client"), store=kw.get("store"))
+    return sd.link(db, pid)
 
 
 def sent(backend, key):
@@ -482,6 +496,7 @@ def test_ask_the_supervisor_author_gets_immediate_answer_and_questions_are_not_f
     assert threads[0]["replies"][0]["from_supervisor"]
     with pytest.raises(ServiceError):
         plans.reply(db, db.get_agent("boss"), pid, threads[-1]["id"], "Not mine to answer.")
+    asked(db, pid)                          # out for approval: a draft has no gate
     sd.sign_off(db, pid, 1, **net)
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["state"] == "ready"
 
@@ -572,6 +587,9 @@ def test_required_reviewers_share_sign_off_and_build_through_the_daemon_routes(d
         got = post("share", scope=TEAM, reviewers=[{"sub": "u_a", "required": True}, {"sub": "user_1", "required": True}])
         assert got.status_code == 200, got.json()
         assert placement == destination
+        assert got.json()["gate"] is None and lib.reviewers == []      # a draft is quiet
+        asked(db, pid)                      # Ask for approval: now its reviewers are asked
+        got = app.get(f"/v1/plans/{pid}")
         assert (got.json()["gate"]["state"], got.json()["gate"]["required"]) == ("waiting", 2)
         assert post("decide", rev=1, approved=True).json()["error"]["code"] == "gate_closed"
 
@@ -737,8 +755,8 @@ def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(d
     assert made["title"] == "Cloud workers"                    # the plan's name, not a heading the Library guesses at
     assert made["design"]["sections"][0]["markdown"] == SUMMARY
     assert sent(backend, f"POST {BASE}/share")[0]["scope"] == TEAM
-    assert lib.reviewers == [{"sub": "u_a", "required": True}, {"sub": "u_b", "required": False}]
-    assert lib.permissions["u_a"]["can_comment"] and lib.permissions["u_c"] == grant["u_c"]
+    assert lib.reviewers == [] and "u_a" not in lib.permissions     # a draft is quiet: asked with the ask
+    assert lib.permissions["u_c"] == grant["u_c"]
     assert sd.sync(db, pid, **net)["pushed"] is False and not sent(backend, f"POST {DESIGN}/revisions")
 
     # What the Library answers: anchors located, an insertion point's context left out; one row this can't read.
@@ -760,7 +778,6 @@ def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(d
     assert (comment["author"], comment["anchor"]["state"]) == ("teammate:u_a", "current")
     assert [r["author"] for r in comment["replies"]] == ["teammate:u_b"]
     assert (got["decisions"][0]["votes"], got["decisions"][0]["confirmed"]) == ({"repo": ["teammate:u_c"]}, None)
-    assert sd.link(db, pid)["review"]["pending_reviewers"] == ["u_a"]
 
     lib.threads[0].update(status="resolved", resolved_at=7.0)
     sd.sync(db, pid, **net)
@@ -796,6 +813,9 @@ def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(d
     plan_docs.edit(db, pid, 2, "summary", 0, "Today", "Now")
     assert sd.sync(db, pid, **net)["pushed"] is False
     assert not sent(backend, f"POST {DESIGN}/revisions") and sd.link(db, pid)["local_rev"] == 2
+    asked(db, pid, **net)                   # out for approval: the reviewers named on the draft are asked now
+    assert lib.reviewers == [{"sub": "u_a", "required": True}, {"sub": "u_b", "required": False}]
+    assert lib.permissions["u_a"]["can_comment"] and sd.link(db, pid)["review"]["pending_reviewers"] == ["u_a"]
     assert plans.to_dto(db, plans.get(db, pid))["gate"]["state"] == "conflict"
     assert plans.gate_shut(db, plans.get(db, pid)["root_id"])
     assert plan_docs.fields(db, plans.get(db, pid))["threads"][-1]["text"] == "Name the VM rule."
@@ -836,9 +856,9 @@ def test_two_writers_in_one_shared_section_both_land_in_the_live_draft_and_only_
     sd.sync(db, pid, **net)
     both = "Hosts run on a machine the customer controls. It stays on."
     assert lib.draft.text("summary") == dto()["sections"][0]["markdown"] == both
-    # No revision is made or sent, so r1's sign-off still counts and nothing is in conflict.
+    # No revision is made or sent; the live draft is quiet, so no gate applies until a freeze asks.
     assert not sent(backend, f"POST {DESIGN}/revisions")
-    assert (dto()["rev"], dto()["gate"]["state"]) == (1, "ready")
+    assert (dto()["rev"], dto()["gate"]) == (1, None) and lib.reviewers == []
 
     # A comment on words only the draft has reaches the Library.
     plan_docs.comment(db, pid, 1, {"kind": "text", "section": "summary", "start": both.index("It"),
@@ -872,6 +892,18 @@ def test_two_writers_in_one_shared_section_both_land_in_the_live_draft_and_only_
     sd.sync(db, pid, **net)
     got = dto()
     assert (got["rev"], got["sections"][0]["markdown"], got["gate"]["state"]) == (2, agreed, "waiting")
+    # The freeze was someone asking for approval: version 1 at the Library's frozen rev, once however
+    # often the sync sees it, and only now is the reviewer named on the draft asked.
+    sd.sync(db, pid, **net)
+    assert [(v["version"], v["rev"], v["state"], v["library_rev"]) for v in db.plan_versions(pid)] == [
+        (1, 2, "asking", 2)]
+    assert lib.reviewers == [{"sub": "u_a", "required": True}]
+
+    # Reopened in another window before anyone approved it: the version is taken back, not left as
+    # the latest, and the text is a quiet draft again.
+    lib.reopen()
+    sd.sync(db, pid, **net)
+    assert db.plan_versions(pid) == [] and dto()["gate"] is None
 
 
 @pytest.mark.parametrize("first", [
@@ -1107,8 +1139,8 @@ def test_an_edit_made_here_before_the_live_draft_arrives_is_carried_into_it_as_a
         assert got["sections"][0]["markdown"] == "Workers coordinate. Machines run on a machine the customer " \
                                                  "controls. It stays on."
         return
-    assert (got["sections"][0]["markdown"], got["gate"]["state"]) == (
-        "Workers coordinate. " + SUMMARY + " It stays on.", "ready")
+    assert (got["sections"][0]["markdown"], got["gate"]) == (
+        "Workers coordinate. " + SUMMARY + " It stays on.", None)          # a draft: quiet, no gate
     [carried] = got["threads"]
     assert (carried["kind"], carried["before"], carried["after"], carried["author"], carried["anchor"]["start"]) == (
         "suggestion", "Workers", "Hosts", "person", len("Workers coordinate. "))
@@ -1222,6 +1254,7 @@ def test_what_the_person_does_on_the_doc_reaches_the_library_once(db, parts, bac
 
     # A comment goes through, then an org rule refuses the vote: the comment's older answer can't clear
     # the refusal, which holds the gate shut until the Library next answers in full.
+    asked(db, pid)                          # out for approval: a draft has no gate
     plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "One more.")
     plan_docs.confirm(db, pid, 1, "d1", "repo")
     lib.refuse_vote = True
@@ -1374,13 +1407,68 @@ def test_a_thread_closed_before_its_first_send_still_goes_up_then_closes(db, par
     assert (by_text["work"]["status"], by_text["Hosts"]["status"]) == ("rejected", "accepted")
 
 
-@pytest.mark.variant("other approvals run these lines but none checks the upload, so an inverted guard would pass")
-def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, monkeypatch):
-    pid, _, _ = parts
+def _private_saves(backend, lib, monkeypatch, kw, where=local_library.SERVER):
+    """The Library a plan is saved to privately: its lookup by plan (no design filter), and the
+    session and Library location every save and approval reads (``where``; None: read them)."""
+    backend.routes[f"GET {LIST.replace('&design=true', '')}"] = lib.list
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (client or kw["client"], store or kw["store"]))
+    if where is not None:
+        monkeypatch.setattr(sd, "library_location", lambda client=None, store=None: where)
+
+
+@pytest.mark.parametrize("order", [
+    "approve-then-pass",
+    pytest.param("save-then-approve", marks=pytest.mark.variant(
+        "the order that left two Library rows: the private save, then an approval record of its own")),
+])
+def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, backend, monkeypatch, order):
+    pid, lib, kw = parts
+    _private_saves(backend, lib, monkeypatch, kw)
     uploads = []
     monkeypatch.setattr(ad, "on_merged", lambda *a: uploads.append(a))
+    if order == "save-then-approve":
+        assert plans.save_to_library(db, pid) == DOC
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
-    assert len(uploads) == 1
+    sd.sync_open(db, **kw)
+    # The approval is recorded in the plan's one document: no second document is made for it.
+    assert uploads == [] and len(sent(backend, "POST /analysis-docs")) == 1
+    assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0] == DOC
+    assert lib.content["sections"][0]["markdown"] == SUMMARY
+
+
+@pytest.mark.variant("with the Library location set to this Mac, a plan and its approval must never be uploaded")
+def test_a_library_on_this_mac_gets_nothing_and_keeps_the_plan_here(db, parts, backend, monkeypatch):
+    pid, lib, kw = parts
+    _signed_in(backend, kw["store"], **NO_TEAM)
+    local_library.remember(local_library.LOCAL, kw["store"])        # Settings › Library location: this Mac
+    _private_saves(backend, lib, monkeypatch, kw, where=None)
+    repo = plans.get(db, pid)["visual"]["repo_root"]
+    up = ad.AnalysisDocs(repo, client=kw["client"], store=kw["store"], identity=lambda: "a" * 40, start_thread=False)
+    monkeypatch.setitem(ad._instances, repo, up)
+
+    sd.sync_open(db, **kw)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    assert up.flush()
+    sd.sync_open(db, **kw)
+
+    assert sent(backend, "POST /analysis-docs") == []
+    assert [r["source"]["ref"] for r in local_library.records(kw["store"])] == [pid]
+
+
+@pytest.mark.variant("a Library location that can't be read is unknown, not 'server': nothing may upload until it is")
+def test_an_unread_library_location_uploads_nothing_until_it_is_read(db, parts, backend, monkeypatch):
+    pid, lib, kw = parts
+    _signed_in(backend, kw["store"], **NO_TEAM)
+    _private_saves(backend, lib, monkeypatch, kw, where=None)
+    backend.routes["GET /me/analysis-docs/settings"] = lambda f, h: (503, {"error": "unavailable"})
+
+    sd.sync_open(db, **kw)
+    assert sent(backend, "POST /analysis-docs") == []
+
+    backend.routes["GET /me/analysis-docs/settings"] = lambda f, h: (200, {"switches": {"store": "on"}})
+    sd.sync_open(db, **kw)
+    assert len(sent(backend, "POST /analysis-docs")) == 1
+    assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id=?", (pid,)).fetchone()[0] == DOC
 
 
 def _signed_in(backend, store, **over):
@@ -1479,7 +1567,7 @@ def test_lapsed_plan_becomes_a_personal_doc(db, parts, session, backend, monkeyp
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
     monkeypatch.setattr(ad, "on_merged", lambda *a: None)
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b"}], **net)
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b"}], **net)
     lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
     lib.threads = [{"id": 1, "kind": "comment", "rev": 1, "author": "u_a", "text": "Which VM?", "status": "open",
                     "at": 5.0, "replies": [], "anchor": {"kind": "section", "section": "summary"}}]
@@ -1593,7 +1681,7 @@ def test_lapsed_plan_becomes_a_personal_doc(db, parts, session, backend, monkeyp
 def test_reviewers_change_after_sharing_and_a_folder_is_only_used_when_named(db, parts, backend):
     pid, lib, net = parts
     folder = {"scope": TEAM, "id": "f_1"}
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}], folder=folder, **net)
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a"}], folder=folder, **net)
     assert sent(backend, f"PUT {DESIGN}/folder") == [{"folder": folder}]
     lib.permissions["u_x"] = {"can_edit": True, "can_suggest": True, "can_comment": True}
 
@@ -1712,7 +1800,7 @@ def test_nothing_is_sent_without_team_or_from_another_account(db, parts, backend
 
 def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(db, parts):
     pid, lib, net = parts
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": False}], **net)
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": False}], **net)
     lib.threads.append({"id": 91, "rev": lib.rev, "author": "u_a", "kind": "comment", "request": True,
                         "text": "Cover rollback.", "status": "open", "at": 9,
                         "anchor": {"kind": "section", "section": "lede"}, "replies": []})
@@ -1731,7 +1819,7 @@ def test_local_author_sees_an_optional_reviewers_request_on_its_imported_thread(
 @pytest.mark.variant("a pick changed after approving must reach the author, not strand the plan")
 def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db, parts):
     pid, lib, net = parts
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
 
     def picks():
         return sorted((e["actor"], e["option"], e["rev"], e["after_approval"])
@@ -1763,6 +1851,7 @@ def test_a_reviewers_changed_pick_after_approving_reaches_the_authors_history(db
     sd.sync(db, pid, **net)
     assert plans.get(db, pid)["rev"] == 2
     assert [p for p in picks() if p[2] == 2] == [("teammate:u_a", "org", 2, False)]
+    asked(db, pid)                          # r2 is a draft until it goes out for approval as version 2
     assert row() == [("u_a", "waiting", None)]
 
 
@@ -1771,7 +1860,7 @@ def test_a_share_from_this_account_in_another_org_says_so_instead_of_a_stale_rev
     # The author's account moved to another org (a joined team seat): every sync is refused here
     # before the Library is asked, so the review must say why, not keep reading as it last stood.
     pid, lib, net = parts
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     _signed_in(backend, net["store"], features=list(TEAM_LOGIN), org_id="org_2")
     _server_says(backend, features=list(TEAM_LOGIN), org_id="org_2")
     sd.sync_open(db, **net)
@@ -1854,3 +1943,126 @@ def test_decision_section_round_trips_to_reader_and_falls_back_for_older_servers
     plan_docs.edit(db, other, 3, "summary", 0, "Agents", "Nodes")
     assert sd.sync(db, other, **net)["pushed"] is True
     assert len(sent(backend, f"POST {DESIGN}/revisions")[revs_before:]) == 3
+
+
+@pytest.mark.parametrize("answer", [
+    # As pawdelta.com's firewall did: the 403 names no error.
+    pytest.param({}, marks=pytest.mark.variant(
+        "the reported bug (plan v_a2dc46db3d0f): the background pass alone must record the refusal, tell the "
+        "person and still send the comment made after it")),
+    {"error": "forbidden"},     # the Library's own: this account may not write here, not a refusal of the text
+])
+def test_a_revision_the_firewall_refuses_for_good_is_told_to_the_person(db, parts, backend, monkeypatch, answer):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    # With a required reviewer, so the unsent revision keeps the build waiting.
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
+    revise = lib.revise
+    # A body holding a drawing never reaches the Library.
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, answer) if "<svg" in json.dumps(f) else revise(f, h)
+    plan_docs.edit(db, pid, 1, "summary", 0, "", "<svg><rect/></svg> ")
+    plan_docs.comment(db, pid, 2, {"kind": "section", "section": "summary"}, "Looks right.")
+    sd.sync_open(db, **net)
+    sd.sync_open(db, **net)
+    if answer:
+        assert sd.link(db, pid)["text_refused"] is None
+        return
+
+    # Nobody clicked Approve, and the background pass alone must say the revision was refused: today the gate
+    # only says it "hasn't reached the Library yet", the comment waits behind it, and each pass posts it again.
+    asked(db, pid)                          # out for approval: a draft has no gate
+    gate = plans.gate(db, plans.get(db, pid))
+    assert sd.link(db, pid)["local_rev"] == 1 and gate["state"] in plans.GATE_SHUT
+    assert gate["unconfirmed"] is not None
+    assert [item["state"] for item in sd.author_delivery(db, pid)] != ["waiting"]
+
+
+@pytest.mark.variant("Approve on a shared draft must first ask its named reviewers, as its own step, then approve and build")
+def test_approving_a_shared_draft_through_the_app_asks_its_reviewers_then_approves_and_builds(
+        db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_2", "required": False}], **net)    # named on the draft
+    assert lib.reviewers == [] and plans.is_quiet(db, pid)
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        decided = app.post(f"/v1/plans/{pid}/decide", json={"approved": True, "rev": plans.get(db, pid)["rev"]})
+
+    assert decided.status_code == 200, decided.json()
+    assert lib.reviewers == [{"sub": "user_2", "required": False}]      # asked with the ask, its own step
+    v = db.latest_plan_version(pid)
+    assert (v["version"], v["state"], v["asked_by"]) == (1, plans.V_BUILDING, plan_docs.PERSON)
+    assert plans.get(db, pid)["state"] == "approved"
+
+
+def test_a_reviewer_ask_the_library_keeps_refusing_never_stops_the_plans_sync(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)    # named on the draft
+    backend.routes[f"PUT {DESIGN}/reviewers"] = lambda f, h: (403, {"error": "forbidden"})
+    asked(db, pid)                          # the ask: user_1 is owed theirs, which the Library refuses
+
+    assert sd.sync_open(db, **net) == 1     # the plan still syncs
+    assert sd.link(db, pid)["reviewers_wanted"] is not None     # and user_1 is asked again next pass
+
+
+def test_the_background_pass_posts_a_refused_text_again_only_when_its_turn_comes(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, **net)
+    revise = lib.revise
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {}) if "<svg" in json.dumps(f) else revise(f, h)
+    plan_docs.edit(db, pid, 1, "summary", 0, "", "<svg><rect/></svg> ")
+    # On the refused words: the Library's text doesn't have them, so the comment waits for it.
+    plan_docs.comment(db, pid, 2, {"kind": "text", "section": "summary", "start": 0, "quote": "<svg>"}, "Drawn?")
+    refused = lambda: [f for f in sent(backend, f"POST {DESIGN}/revisions") if "<svg" in json.dumps(f)]  # noqa: E731
+    now = time.time()
+
+    sd.sync_open(db, **net, now=now)
+    sd.sync_open(db, **net, now=now + 60)
+    assert len(refused()) == 1
+    assert [item["state"] for item in sd.author_delivery(db, pid)] == [sd.WAITING_ON_TEXT]
+
+    sd.sync_open(db, **net, now=now + sd.REFUSED_WAIT)      # its turn: posted once more
+    assert len(refused()) == 2
+
+
+def test_no_review_required_builds_with_library_behind(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, **net)
+    sd.sync(db, pid, **net)                 # the Library says: no reviewers, no org rules
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})      # r2 never lands
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    asked(db, pid)                          # out for approval: a draft has no gate
+    assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
+
+    # Build asks the Library first, which answers and refuses only the text: nothing to wait for.
+    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
+    assert sd.link(db, pid)["local_rev"] == 1
+
+
+@pytest.mark.variant("pressing again while a send is in flight must not post the revision a second time")
+def test_refused_gate_offers_resend(db, parts, backend, monkeypatch):
+    pid, lib, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
+    sd.share(db, pid, TEAM, reviewers=[{"sub": "user_1", "required": True}], **net)
+    revise = lib.revise
+    backend.routes[f"POST {DESIGN}/revisions"] = lambda f, h: (403, {})
+    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
+    asked(db, pid)                          # out for approval: a draft has no gate
+    sd.sync_open(db, **net)
+    posts = lambda: len(sent(backend, f"POST {DESIGN}/revisions"))      # noqa: E731
+    gate = lambda: plans.gate(db, plans.get(db, pid))["state"]          # noqa: E731
+    assert (gate(), posts()) == ("refused", 1) and "refused" in plans.GATE_SHUT
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        press = lambda: app.post(f"/v1/plans/{pid}/sync", json={})      # noqa: E731 - what "Retry now" calls
+        assert not press().is_success and (gate(), posts()) == ("refused", 2)     # posted once, refused again
+
+        db.conn.execute("UPDATE plan_shares SET claimed_at=? WHERE plan_id=?", (time.time(), pid))
+        assert press().json()["gate"]["state"] == "refused" and posts() == 2      # a send is in flight
+
+        db.conn.execute("UPDATE plan_shares SET claimed_at=NULL WHERE plan_id=?", (pid,))
+        backend.routes[f"POST {DESIGN}/revisions"] = revise
+        assert press().json()["gate"]["state"] == "waiting" and posts() == 3      # landed: now the sign-off

@@ -104,6 +104,14 @@ it("lists each person's access and sign-off, teams and the org as rows, with dis
   expect(screen.getByTestId("share-result-sam").className).toContain("dim");
 });
 
+it("shows a shared draft's reviewers as not asked yet: a draft has no gate", async () => {
+  const lib = library({ people: [{ sub: "lena", name: null, access: "comment", sign_off: null }] });
+  const draft: Plan = { ...empty, gate: null, shared: true, draft_reviewers: [{ sub: "lena", required: true }] };
+  await act(async () => render(<SharePanel plan={draft} target={lib.target} nameOf={(s) => s} onBusy={() => {}} owned
+    teams={teams} writes={{ begin: () => true, end: () => {} }} visible onClose={() => {}} />));
+  expect([row("lena").dataset.signOff, row("lena").dataset.state]).toEqual(["required", "not_asked"]);
+});
+
 it("adds a person at the access chosen, and changes sign-off without touching their access", async () => {
   const lib = library({ people: [{ sub: "sam", name: null, access: "comment", sign_off: null }] });
   await act(async () => render(<Reader lib={lib} />));

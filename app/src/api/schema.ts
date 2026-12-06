@@ -72,12 +72,14 @@ export interface ApiSchema {
   PlanDTO: PlanDTO;
   PlanDecisionDTO: PlanDecisionDTO;
   PlanDeliveryItemDTO: PlanDeliveryItemDTO;
+  PlanDraftReviewerDTO: PlanDraftReviewerDTO;
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
   PlanGateRowDTO: PlanGateRowDTO;
   PlanOfferDTO: PlanOfferDTO;
   PlanOfferMilestoneDTO: PlanOfferMilestoneDTO;
   PlanOptionDTO: PlanOptionDTO;
+  PlanPausedDTO: PlanPausedDTO;
   PlanPolicyOpenDTO: PlanPolicyOpenDTO;
   PlanPolicyStandInDTO: PlanPolicyStandInDTO;
   PlanPolicyWaiverDTO: PlanPolicyWaiverDTO;
@@ -88,6 +90,10 @@ export interface ApiSchema {
   PlanThreadDTO: PlanThreadDTO;
   PlanUnconfirmedDTO: PlanUnconfirmedDTO;
   PlanVerdictDTO: PlanVerdictDTO;
+  PlanVersionActionDTO: PlanVersionActionDTO;
+  PlanVersionDTO: PlanVersionDTO;
+  PlanVersionSummaryDTO: PlanVersionSummaryDTO;
+  PlanVersionsDTO: PlanVersionsDTO;
   PlanWorkerDTO: PlanWorkerDTO;
   PrStateDTO: PrStateDTO;
   PreflightActionDTO: PreflightActionDTO;
@@ -1181,17 +1187,23 @@ export interface PlanDTO {
   can_edit?: boolean;
   created_at: number;
   decisions: PlanDecisionDTO[];
+  draft_reviewers?: PlanDraftReviewerDTO[];
   gate?: PlanGateDTO | null;
   id: string;
   lede: string;
+  live?: boolean;
+  live_restore?: boolean;
   markdown: string;
   outbox?: PlanDeliveryItemDTO[];
+  paused?: PlanPausedDTO | null;
+  phase?: "draft" | "asking" | "approved" | "building" | "paused";
   queued: number;
   reference?: string | null;
   rev: number;
   revisions?: PlanRevisionDTO[];
   sections: PlanSectionDTO[];
   session: string;
+  shared?: boolean;
   split: PlanWorkerDTO[];
   state: "open" | "redirected" | "approved" | "writing" | "superseded" | "cancelled" | "closed";
   team_ended?: boolean;
@@ -1201,6 +1213,8 @@ export interface PlanDTO {
   threads?: PlanThreadDTO[];
   title: string;
   verdict?: PlanVerdictDTO | null;
+  version?: PlanVersionSummaryDTO | null;
+  versions?: PlanVersionSummaryDTO[];
 }
 /**
  * A decision that shapes the plan: its alternatives and the supervisor's pick.
@@ -1237,6 +1251,17 @@ export interface PlanOptionDTO {
   touches?: string[];
 }
 /**
+ * A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+ * person asks for approval, not before.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanDraftReviewerDTO".
+ */
+export interface PlanDraftReviewerDTO {
+  required: boolean;
+  sub: string;
+}
+/**
  * A shared plan's build gate (brindle.plans.gate). ``reason``: why it
  * can't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:
  * every org review rule covering it, including those a listed reviewer meets.
@@ -1261,7 +1286,7 @@ export interface PlanGateDTO {
   required: number;
   reviewers?: PlanGateRowDTO[];
   signed: number;
-  state: "waiting" | "changes_requested" | "conflict" | "ready" | "closed";
+  state: "waiting" | "changes_requested" | "conflict" | "refused" | "ready" | "closed";
   unconfirmed?: PlanUnconfirmedDTO | null;
   waiting_on?: string[];
 }
@@ -1369,7 +1394,14 @@ export interface PlanUnconfirmedDTO {
   can_stop_sharing?: boolean;
   message: string;
   reason:
-    "offline" | "sign_in" | "key_unavailable" | "library_error" | "other_account" | "other_org" | "access_refused";
+    | "offline"
+    | "sign_in"
+    | "key_unavailable"
+    | "library_error"
+    | "other_account"
+    | "other_org"
+    | "access_refused"
+    | "text_refused";
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1380,14 +1412,29 @@ export interface PlanDeliveryItemDTO {
     [k: string]: unknown;
   };
   client_id: string;
-  code?: string | null;
-  state: "waiting" | "sending" | "refused" | "unconfirmed" | "sent";
+  code?: ("forbidden" | "stale" | "invalid" | "firewall") | null;
+  state: "waiting" | "waiting_on_text" | "sending" | "refused" | "unconfirmed" | "sent";
   tail: string;
 }
 /**
+ * "Building paused" (plans.pause_notice): version ``version`` was building when a new
+ * draft (now ``draft_rev``; None once the next version is asked) opened, so the plan's
+ * queued work waits. ``ways_out``: build the next version (ask, approve, build), or discard
+ * the draft so ``version`` resumes.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPausedDTO".
+ */
+export interface PlanPausedDTO {
+  draft_rev: number | null;
+  version: number;
+  ways_out: ("build_next" | "discard_draft")[];
+}
+/**
  * One revision of a plan: the supervisor's proposal, the person's edit
- * or accepted suggestion, or a teammate's text from the Library (``author``
- * is teammate:<sub>); ``changed``, the sections it changed.
+ * or accepted suggestion, a teammate's text from the Library (``author``
+ * is teammate:<sub>), or a new draft opened from a version (``draft``, the
+ * version's text unchanged); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -1397,7 +1444,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
   title?: string | null;
 }
 /**
@@ -1495,6 +1542,27 @@ export interface PlanVerdictDTO {
   rev: number;
 }
 /**
+ * One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The
+ * open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
+ * ``state``: every version but the latest reads ``archived``. ``latest``: the version that
+ * approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanVersionSummaryDTO".
+ */
+export interface PlanVersionSummaryDTO {
+  approved_at?: number | null;
+  approved_by?: string | null;
+  asked_at?: number | null;
+  asked_by?: string | null;
+  built_at?: number | null;
+  draft?: boolean;
+  latest?: boolean;
+  rev: number;
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  version?: number | null;
+}
+/**
  * An earlier revision's content: GET /v1/plans/{id}/revisions/{n}.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1510,9 +1578,73 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
   split: PlanWorkerDTO[];
   title?: string | null;
+}
+/**
+ * The reply to a version action (ask, approve, build, start or discard a draft):
+ * ``plan_id`` and ``rev`` (the plan's current revision after the action) name what it
+ * answers, so a reply that arrives after the reader moved on to another plan or revision
+ * can be discarded. ``version``: the version it acted on (for a start or discard, the one
+ * the draft follows; None on a plan with no version yet). ``phase``: the plan's phase now.
+ * ``plan``: the plan as it is now.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanVersionActionDTO".
+ */
+export interface PlanVersionActionDTO {
+  archived?: number[];
+  changed?: boolean;
+  discarded?: number[];
+  draft_rev?: number | null;
+  library_draft_kept?: boolean;
+  paused?: boolean;
+  phase: "draft" | "asking" | "approved" | "building" | "paused";
+  plan: PlanDTO;
+  plan_id: string;
+  resumed?: boolean;
+  rev: number;
+  version?: number | null;
+}
+/**
+ * A version as the reader shows it, read-only (GET /v1/plans/{id}/versions/{n}): the
+ * text frozen when it was asked for approval (``rev`` is that revision's number).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanVersionDTO".
+ */
+export interface PlanVersionDTO {
+  approved_at?: number | null;
+  approved_by?: string | null;
+  ask?: string | null;
+  asked_at?: number | null;
+  asked_by?: string | null;
+  built_at?: number | null;
+  decisions: PlanDecisionDTO[];
+  draft?: boolean;
+  latest?: boolean;
+  lede: string;
+  markdown: string;
+  plan_id: string;
+  rev: number;
+  sections: PlanSectionDTO[];
+  split: PlanWorkerDTO[];
+  state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
+  title?: string | null;
+  version?: number | null;
+}
+/**
+ * GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.
+ * ``rev``: the plan's current revision as read, so a late reply can be discarded.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanVersionsDTO".
+ */
+export interface PlanVersionsDTO {
+  plan_id: string;
+  rev: number;
+  versions: PlanVersionSummaryDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1900,18 +2032,24 @@ export interface SharedDesignDTO {
   can_suggest?: boolean;
   created_at: number;
   decisions: PlanDecisionDTO[];
+  draft_reviewers?: PlanDraftReviewerDTO[];
   gate?: PlanGateDTO | null;
   id: string;
   lede: string;
+  live?: boolean;
+  live_restore?: boolean;
   markdown: string;
   me: string;
   outbox?: PlanDeliveryItemDTO[];
+  paused?: PlanPausedDTO | null;
+  phase?: "draft" | "asking" | "approved" | "building" | "paused";
   queued: number;
   reference?: string | null;
   rev: number;
   revisions?: PlanRevisionDTO[];
   sections: PlanSectionDTO[];
   session: string;
+  shared?: boolean;
   sign_off?: ("required" | "optional") | null;
   sign_offs?: DesignSignOffDTO[];
   signed_off?: boolean;
@@ -1924,6 +2062,8 @@ export interface SharedDesignDTO {
   threads?: PlanThreadDTO[];
   title: string;
   verdict?: PlanVerdictDTO | null;
+  version?: PlanVersionSummaryDTO | null;
+  versions?: PlanVersionSummaryDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

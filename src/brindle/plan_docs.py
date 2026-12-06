@@ -61,6 +61,9 @@ from brindle.service.errors import ServiceError
 PERSON = "person"
 SUPERVISOR = "supervisor"
 TEAMMATE = "teammate:"       # + their account: comments and votes pulled from the Library (brindle.pro.shared_docs)
+# A new draft opened from a version (plans.start_draft): its revision's source, and the history
+# event (key "draft:<rev>") that says who opened it until the draft's first edit stores it.
+DRAFT = "draft"
 # A teammate's pick on a decision, on the history (pick_key). One made after they had approved the
 # revision ends in ":after": the author's Approvals sheet says so on their row (plans._gate).
 PICK = "pick"
@@ -317,6 +320,9 @@ def insert_revision(c, plan_id: str, rev: int, author: str, source: str, lede: s
               (plan_id, rev, author, source, lede, json.dumps(sections), markdown, json.dumps(decisions),
                json.dumps(split), ask, json.dumps(changed), at, title))
     from brindle import plans
+    from brindle.pro import shared_docs
+
+    shared_docs.clear_refusal(c, plan_id)       # a new revision is a new text for the Library to judge
 
     plans.withdraw_signoffs(c, plan_id, f"Your held approval was withdrawn. Read revision {rev} before approving.")
 
@@ -343,6 +349,15 @@ def revision(db: DB, plan_id: str, rev: int | None = None) -> dict:
         return stored
     if n != p["rev"]:
         raise ServiceError("not_found", "no such revision", 404)
+    started = db.conn.execute(
+        "SELECT e.actor, e.at, r.* FROM plan_history_events e JOIN plan_versions v ON v.plan_id=e.plan_id"
+        " AND v.version=e.version JOIN plan_revisions r ON r.plan_id=v.plan_id AND r.rev=v.rev"
+        " WHERE e.plan_id=? AND e.event_key=?", (p["id"], f"{DRAFT}:{n}")).fetchone()
+    if started is not None:
+        # A new draft not yet edited (plans.start_draft): its version's text, kept once it is replaced.
+        return {**_decode(started), "rev": n, "author": started["actor"], "source": DRAFT, "changed": [],
+                "title": started["title"] or _current_visual_title(db, p["id"], n), "created_at": started["at"],
+                "discarded_at": None, "stored": False}
     # A plan from before revisions were kept: its current revision is the plans row.
     lede, parts = from_markdown(p["markdown"])
     return {"plan_id": p["id"], "rev": n, "author": SUPERVISOR, "source": "proposal", "lede": lede,
@@ -454,13 +469,6 @@ def _on_screen(p: dict, rev: Any) -> None:
         raise ServiceError("invalid", "rev (the revision on screen) is required", 400)
     if rev != p["rev"]:
         raise ServiceError("stale", f"the plan has a newer revision (r{p['rev']}); read that one", 409, rev=p["rev"])
-
-
-def _editable(p: dict) -> None:
-    if p["state"] == "approved":
-        raise ServiceError("approved", "this plan is approved and building; it can't change now", 409)
-    if p["state"] != "open":
-        raise ServiceError("redirected", "the supervisor is revising this plan; edit its next revision", 409)
 
 
 @contextmanager
@@ -778,7 +786,7 @@ def suggest(db: DB, plan_id: str, rev: Any, section: Any, start: Any, before: An
     ``rev``; empty to insert there) with ``after``. Returns the thread's id."""
     p = _plan(db, plan_id)
     if p["state"] == "approved":
-        _editable(p)
+        require_draft(db, p)
     _on_screen(p, rev)
     replica = draft(db, p)
     cur = current(db, p, replica)
@@ -812,7 +820,7 @@ def edit(db: DB, plan_id: str, rev: Any, section: Any, start: Any, before: Any, 
     becomes ``after``, as a new revision, or in the live draft of a shared
     plan that has one. Returns the revision, or the text with the draft's."""
     p = _plan(db, plan_id)
-    _editable(p)
+    require_draft(db, p)
     _on_screen(p, rev)
     replica = draft(db, p)
     cur = current(db, p, replica)
@@ -856,7 +864,7 @@ def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) ->
     from brindle.pro import shared_docs
 
     p = _plan(db, plan_id)
-    _editable(p)
+    require_draft(db, p)
     _on_screen(p, rev)
     from_rev = restore_source(rev, from_rev)
     old = revision(db, plan_id, from_rev)
@@ -868,7 +876,7 @@ def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) ->
         # Dismissing a session leaves its Library copy in place. Record a revision
         # the Library already accepted while preserving the plan's closed state.
         if published is None or p["state"] != plans.CLOSED:
-            _editable(p)
+            require_draft(db, p)
         _on_screen(p, rev)
         if share is None and shared_docs.restore_link(db, p) is not None:
             raise ServiceError("stale", "The plan was shared. Read it again before restoring.", 409)
@@ -877,7 +885,7 @@ def _restore(db: DB, plan_id: str, rev: Any, from_rev: Any, *, client, store) ->
         after = {s["id"]: s for s in old["sections"]}
         changed = [sid for sid in dict.fromkeys([*before, *after]) if before.get(sid) != after.get(sid)]
         changed += [field for field in ("lede", "decisions", "split", "ask") if cur[field] != old[field]]
-        now, new_rev = time.time(), rev + 1
+        now, new_rev = time.time(), db.next_plan_rev(c, plan_id)
         title = old.get("title") or plans._title(old["markdown"])
         keep(c, cur)
         c.execute("UPDATE plans SET rev=?, markdown=?, decisions=?, split=?, ask=?, updated_at=? WHERE id=?",
@@ -897,7 +905,7 @@ def accept(db: DB, plan_id: str, thread_id: Any, rev: Any) -> dict:
     screen (``rev``), is a new revision, or goes into the live draft of a
     shared plan that has one, where the suggestion's words are now."""
     p = _plan(db, plan_id)
-    _editable(p)
+    require_draft(db, p)
     _on_screen(p, rev)
     thread = _thread(db, p, thread_id)
     if thread["kind"] != "suggestion" or thread["status"] != "open":
@@ -945,11 +953,15 @@ def _apply(db: DB, p: dict, cur: dict, sid: str, pos: int, before: str, after: s
     if len(markdown.encode("utf-8")) > plans.MAX_MARKDOWN:
         raise ServiceError("too_big", f"a plan may be at most {plans.MAX_MARKDOWN // 1024} KB of markdown", 400)
     visuals._refuse_secrets([("your edit", after)])
-    now, rev = time.time(), p["rev"] + 1
+    now = time.time()
     with revision_guard(db, p["id"]), db.tx() as c:
-        # Claimed from the revision on screen, while open: a second edit made
-        # against the same revision (another window) is refused, never merged blind.
-        claimed = c.execute("UPDATE plans SET rev=?, markdown=?, updated_at=? WHERE id=? AND rev=? AND state='open'",
+        rev = db.next_plan_rev(c, p["id"])
+        # Claimed from the revision on screen, while it is an open draft: a second edit made
+        # against the same revision (another window), or one made after the person asked
+        # for approval of it, is refused, never merged blind.
+        claimed = c.execute("UPDATE plans SET rev=?, markdown=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
+                            " AND NOT EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=plans.id"
+                            " AND v.rev=plans.rev)",
                             (rev, markdown, now, p["id"], p["rev"])).rowcount == 1
         if claimed:
             keep(c, cur)
@@ -964,7 +976,7 @@ def _apply(db: DB, p: dict, cur: dict, sid: str, pos: int, before: str, after: s
         if now_p["rev"] != p["rev"]:
             raise ServiceError("stale", f"the plan has a newer revision (r{now_p['rev']}); read that one", 409,
                                rev=now_p["rev"])
-        _editable(now_p)
+        require_draft(db, now_p)
     _changed(db, p, rev)
     return revision(db, p["id"], rev)
 
@@ -1120,7 +1132,7 @@ def confirm(db: DB, plan_id: str, rev: Any, decision: Any, option: Any, *, voter
     request changes."""
     p = _plan(db, plan_id)
     if p["state"] != "open":
-        _editable(p)
+        require_draft(db, p)
     _on_screen(p, rev)
     from brindle import plan_answers   # an own answer is picked like an option
 
@@ -1279,7 +1291,8 @@ def timeline(db: DB, plan_id: str) -> dict:
                 **{k: r[k] for k in ("kind", "actor", "rev", "version", "at")},
                 **({**dict(zip(("decision", "option"), r["event_key"].split(":")[1:3])),
                     "after_approval": r["event_key"].endswith(AFTER_APPROVAL)} if r["kind"] == PICK else {})}
-               for r in db.conn.execute("SELECT * FROM plan_history_events WHERE plan_id=?", (p["id"],))]
+               for r in db.conn.execute("SELECT * FROM plan_history_events WHERE plan_id=? AND kind<>?",
+                                        (p["id"], DRAFT))]     # a draft is on the timeline as its revision
     return {"events": sorted(events, key=lambda e: (e["at"], e["id"]), reverse=True)}
 
 
@@ -1382,9 +1395,92 @@ def fields(db: DB, p: dict) -> dict:
     for r in rows:
         if r["parent_id"] is not None:
             replies.setdefault(r["parent_id"], []).append(r)
+    from brindle import plans
+
+    rows_of = db.plan_versions(p["id"])
+    versions = _version_summaries(p, rows_of)
     return {"lede": cur["lede"], "sections": cur["sections"], "decisions": decisions,
-            "teammate_names": teammate_names(db, p["id"]),
+            "phase": plans.phase_of(p, rows_of), "version": next((v for v in versions if not v.get("draft")), None),
+            "versions": versions, "teammate_names": teammate_names(db, p["id"]),
             "revisions": [_revision_dto(r) for r in _history(db, p)],
             "threads": [_thread_dto(t, cur, replies.get(t["id"], []), replica) for t in rows
                         if t["parent_id"] is None],
             "can_edit": p["state"] == "open"}
+
+
+# -- drafts and versions (docs/design/plan-versions.md) ---------------------------------
+
+
+def require_draft(db: DB, p: dict) -> None:
+    """Refuse a text change unless plan ``p``'s current revision is an open draft
+    (``frozen`` on a version out for approval or building: start a draft first;
+    ``archived`` on an earlier version, which is read-only). Replaces _editable's state
+    checks for every write path (edit, accept, restore, supervise)."""
+    if p["state"] == "approved":
+        raise ServiceError("approved", "this plan is approved and building; start a new draft to change it", 409)
+    if p["state"] != "open":
+        raise ServiceError("redirected", "the supervisor is revising this plan; edit its next revision", 409)
+    versions = db.plan_versions(p["id"])
+    version = next((v for v in reversed(versions) if v["rev"] == p["rev"]), None)
+    if version is None:
+        return
+    if version is not versions[-1]:
+        raise ServiceError("archived", f"version {version['version']} is archived and read-only", 409)
+    raise ServiceError("frozen", f"this is version {version['version']}, frozen for approval; start a new draft "
+                                 "to change it", 409)
+
+
+def discard_draft_revisions(c: sqlite3.Connection, plan_id: str, keep_rev: int, at: float) -> list[int]:
+    """Mark the draft's revisions after ``keep_rev`` (the latest version's) discarded
+    (plan_revisions.discarded_at), keeping them as history, and return their numbers."""
+    return sorted(r[0] for r in c.execute(
+        "UPDATE plan_revisions SET discarded_at=? WHERE plan_id=? AND rev>? AND discarded_at IS NULL RETURNING rev",
+        (at, plan_id, keep_rev)).fetchall())
+
+
+def _version_summary(v: dict, latest: bool) -> dict:
+    """Version row ``v`` as a list entry: every version but the latest is ``archived`` (read-only)."""
+    return {"version": v["version"], "rev": v["rev"], "state": v["state"] if latest else "archived",
+            "latest": latest, "asked_by": v["asked_by"], "asked_at": v["asked_at"],
+            # Only the person approves a version (plans.approve_version).
+            "approved_by": PERSON if v["approved_at"] is not None else None,
+            "approved_at": v["approved_at"], "built_at": v["built_at"]}
+
+
+def _version_summaries(p: dict, versions: list[dict]) -> list[dict]:
+    from brindle.plans import _draft_open
+
+    out = [_version_summary(v, v is versions[-1]) for v in reversed(versions)]
+    if _draft_open(p, versions[-1] if versions else None):
+        out.insert(0, {"version": None, "rev": p["rev"], "state": "draft", "draft": True})
+    return out
+
+
+def version_dto(db: DB, plan_id: str, version: Any) -> dict:
+    """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
+    its state (``archived`` for every version but the latest), who asked, who approved and
+    when it built. The reader's version picker lists them (versions_dto)."""
+    from brindle.service.dto import PlanVersionDTO
+
+    p = _plan(db, plan_id)
+    n = int(version) if isinstance(version, str) and version.isdigit() else version
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise ServiceError("invalid", "version is a number from 1", 400)
+    versions = db.plan_versions(p["id"])
+    v = next((v for v in versions if v["version"] == n), None)
+    if v is None:
+        raise ServiceError("not_found", f"this plan has no version {n}", 404)
+    r = revision(db, p["id"], v["rev"])
+    return PlanVersionDTO(**_version_summary(v, v is versions[-1]), plan_id=p["id"], lede=r["lede"],
+                          sections=r["sections"],
+                          markdown=r["markdown"], decisions=r["decisions"], split=[], ask=r["ask"],
+                          title=r.get("title")).to_json()
+
+
+def versions_dto(db: DB, plan_id: str) -> list[dict]:
+    """Every version of the plan, newest first, the latest marked ``latest``, and the open
+    draft (if any) first as ``{"draft": True, "rev"}``."""
+    from brindle.service.dto import PlanVersionSummaryDTO
+
+    p = _plan(db, plan_id)
+    return [PlanVersionSummaryDTO(**e).to_json() for e in _version_summaries(p, db.plan_versions(p["id"]))]

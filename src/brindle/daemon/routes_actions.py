@@ -2644,12 +2644,15 @@ def upstream_error(e: BaseException) -> ServiceError:
     if isinstance(e, (Refused, AuthError)):
         code = e.code if e.code and e.code.isidentifier() else None
         if isinstance(e, Refused):
+            # The safe words below don't say what happened, so the status and request size go along.
+            facts = {"refusal": e.facts}
             if e.status == 401:
                 return ServiceError("signed_out", _LIBRARY_ERRORS["signed_out"][1], 402)
             if code == "key_unavailable":
                 return ServiceError(code, _LIBRARY_ERRORS[code][1], 503)
             if e.status == 403 and not code:
-                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502)
+                return ServiceError("upstream", e.firewall_message or "A firewall refused the Library request.", 502,
+                                    **facts)
             if 400 <= e.status < 500:
                 _, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS.get(e.status, _LIBRARY_ERRORS["bad_request"]))
                 if e.status == 403 and code not in _LIBRARY_ERRORS and e.reason:
@@ -2657,9 +2660,9 @@ def upstream_error(e: BaseException) -> ServiceError:
                     from brindle import redact
 
                     message = f"The Library refused this: {redact.mask(e.reason.strip())}"
-                return ServiceError(code or "upstream", message, e.status)
+                return ServiceError(code or "upstream", message, e.status, **facts)
             status, message = _LIBRARY_ERRORS[500 if e.status >= 500 else 502]
-            return ServiceError(code or "upstream", message, status)
+            return ServiceError(code or "upstream", message, status, **facts)
         if e.revoked or code in _LIBRARY_SIGN_IN_CODES:
             code = "signed_out"
         if not isinstance(e, TransportError) or code == "airgap":

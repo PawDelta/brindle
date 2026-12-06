@@ -26,7 +26,7 @@ export function partOf(item: InboxItemDTO): Part {
    then what a teammate or brindle is waiting on. Kinds not named keep the engine's order, last. */
 const WAIT_ORDER = [
   "question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "credentials", "login", "setup",
-  "proposed_checks", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
+  "proposed_checks", "plan_paused", "plan", "visual", "review_requested", "review", "merge_failed", "pr_ready", "pr_failed", "pr_opened", "doc",
 ];
 const rank = (kind: string) => {
   const at = WAIT_ORDER.indexOf(kind);
@@ -82,7 +82,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested"] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested"] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
 ];
