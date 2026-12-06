@@ -155,6 +155,8 @@ def test_scope_globs_on_windows_paths(windows):
 @pytest.mark.parametrize("path, denied", [
     (r"\\?\C:\repo\src\x.py", True),     # outside the *.md scope, though relpath can't compare the two
     pytest.param(r"\\?\C:\repo\notes.md", False, marks=pytest.mark.variant("the in-scope side of the same path")),
+    pytest.param(r"\\?\GLOBALROOT\Device\HarddiskVolume3\x.md", True,
+                 marks=pytest.mark.variant("Windows resolves no device path: the check must not raise")),
 ])
 def test_a_prefixed_path_meets_the_write_scope(windows, path, denied):
     profile = types.SimpleNamespace(write_scope=["*.md"], read_scope=["**"])

@@ -152,7 +152,11 @@ def dir_covered(path: str, globs: list[str]) -> bool:
 def relative(path: str, root: str) -> str:
     """``path`` relative to the worktree ``root`` when it lies inside it,
     else the absolute path (which only an absolute glob matches)."""
-    full = os.path.realpath(path if os.path.isabs(path) else os.path.join(root, path))
+    full = path if os.path.isabs(path) else os.path.join(root, path)
+    try:
+        full = os.path.realpath(full)
+    except (OSError, ValueError):    # Windows resolves no device path (\\?\GLOBALROOT\...): it stays absolute
+        full = os.path.abspath(full)
     base = os.path.realpath(root)
     if paths.match_key(full) == paths.match_key(base):    # one folder, any case or prefix, on Windows
         return ""

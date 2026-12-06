@@ -60,13 +60,15 @@ def slashed(path: str) -> str:
 
 
 # Windows' prefixes that only say how to read the rest: Win32's \\?\ and \\.\, and the
-# NT object manager's \??\. Before UNC\ each stands for a UNC path's \\.
-_PREFIX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?:(unc)[\\/])?", re.IGNORECASE)
+# NT object manager's \??\, before a drive or UNC\ (a UNC path's \\). Before anything
+# else (\\?\GLOBALROOT\...) they name a device, and stay: its key never looks relative.
+_PREFIX = re.compile(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/](?:(unc)[\\/]|(?=[A-Za-z]:(?:[\\/]|$)))", re.IGNORECASE)
 
 
 def unprefixed(path: str) -> str:
     """On Windows ``path`` without a ``\\\\?\\``, ``\\\\.\\`` or ``\\??\\``
-    prefix (``\\\\?\\UNC\\server`` is ``\\\\server``); elsewhere unchanged."""
+    prefix before its drive or ``UNC\\`` (``\\\\?\\UNC\\server`` is
+    ``\\\\server``); a device path keeps its own. Elsewhere unchanged."""
     if not windows():
         return path
     return _PREFIX.sub(lambda m: "\\\\" if m.group(1) else "", path)

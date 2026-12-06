@@ -1311,6 +1311,16 @@ def session_roots(req: Request) -> list[str]:
     return list(dict.fromkeys(os.path.normpath(r) for r in roots if r))
 
 
+def _realpath(path: str) -> str:
+    """os.path.realpath, or the absolute path where it can't resolve one:
+    Windows refuses some (a device path's \\\\?\\GLOBALROOT\\Device: "the handle
+    is invalid"), and a rule check never raises (a hook that fails says nothing)."""
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return os.path.abspath(path)
+
+
 def path_candidates(req: Request, resolved_only: bool = False) -> list[str]:
     """The forms of ``req.path`` a rule may match. ``resolved_only`` (for
     allows) leaves out the name as given: a symlink under an allowed folder
@@ -1323,12 +1333,11 @@ def path_candidates(req: Request, resolved_only: bool = False) -> list[str]:
     drive = pathkeys.drive_form(req.path)
     if drive is not None and resolved_only:
         return []
-    real = os.path.realpath(req.path)
-    given = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(req.path))),
-                         os.path.basename(req.path))
+    real = _realpath(req.path)
+    given = os.path.join(_realpath(os.path.dirname(os.path.abspath(req.path))), os.path.basename(req.path))
     paths = [real] if resolved_only else [real, os.path.abspath(req.path), given]
     if drive is not None:
-        paths += [os.path.realpath(drive), os.path.abspath(drive)]
+        paths += [_realpath(drive), os.path.abspath(drive)]
     out, roots = list(paths), session_roots(req)
     for p in paths:
         for root in roots:
