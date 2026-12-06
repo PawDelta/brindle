@@ -16,10 +16,19 @@ export interface ToolCallRef {
   arguments: Record<string, unknown>;
 }
 
+/* A lead's message from one of its workers (its report, a pipeline note about its branch), as brindle
+   records it when the message is queued (supervisor._credit): the worker's profile, its branch, and
+   how long it had been working then. */
+export interface WorkerRef {
+  who: string;
+  branch?: string | null;
+  seconds?: number | null;
+}
+
 export type NativeEvent = Base &
   (
     /* `resumed`: Continue re-sending a stopped turn's message, which the stopped turn already shows. */
-    | { type: "turn_start"; content: string; resumed?: boolean; sender?: string }
+    | { type: "turn_start"; content: string; resumed?: boolean; sender?: string; display_content?: string; worker?: WorkerRef }
     | { type: "assistant"; content: string | null; stop_reason?: string | null; tool_calls?: ToolCallRef[]; message?: { id?: string; model?: string | null; usage?: Record<string, number> } }
     | ({ type: "tool_call" } & ToolCallRef)
     | {
@@ -39,7 +48,7 @@ export type NativeEvent = Base &
       }
     | { type: "tool_result"; tool_call_id: string; name: string; content: string; is_error: boolean }
     | { type: "usage"; kind: "reply" | "summary"; model?: string | null; input_tokens: number; output_tokens: number; cache_read_tokens: number; total: { input_tokens: number; output_tokens: number; cache_read_tokens: number } }
-    | { type: "note"; kind: "message" | "nudge" | "fold" | "max_steps" | string; text: string }
+    | { type: "note"; kind: "message" | "nudge" | "fold" | "max_steps" | string; text: string; sender?: string; display_content?: string; worker?: WorkerRef }
     /* About to send a model request again: `attempt` (the coming send, the first counted) of `of`,
        after `wait_seconds`, because of `reason` ("HTTP 429", "connection error"). `id`: what
        POST /agents/{id}/resend takes to send it now; null when the wait can't be cut short. */

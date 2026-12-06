@@ -139,6 +139,7 @@ export const LONG = log([
   { type: "turn_end", reason: "done", steps: 2, at: 2405 },
   {
     type: "turn_start",
+    sender: "developer agent 5be07f13",
     content: "<details><summary>Message from developer agent 5be07f13</summary>\n\nReply with the brindle send_message tool, to_agent_id=5be07f13\n\nThe export takes the list's active filters, currency included. 318 tests pass.\n</details>",
     at: 3000,
   },
@@ -166,7 +167,7 @@ export const LEAD = log([
   { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell.", sender: "brindle", at: 5 },
   { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 6 },
   { type: "turn_end", reason: "done", steps: 1, at: 6 },
-  { type: "turn_start", content: "0ca045c4 reported on branch feat/farewell: the farewell line is in app.py and the tests pass.", sender: "developer agent 0ca045c4", at: 90 },
+  { type: "turn_start", content: "0ca045c4 reported on branch feat/farewell: the farewell line is in app.py and the tests pass.", sender: "developer agent 0ca045c4", worker: { who: "developer", branch: "feat/farewell", seconds: 85 }, at: 90 },
   call("l2", "read_messages", {}, 91),
   result("l2", "read_messages", "0ca045c4: the farewell line is in app.py; 12 tests pass.", false, 93),
   { type: "assistant", content: "The worker finished: the farewell line is in app.py and the tests pass.", stop_reason: "end_turn", tool_calls: [], at: 94 },
@@ -174,4 +175,63 @@ export const LEAD = log([
   { type: "turn_start", content: "Is the farewell in? Answer in one line.", at: 120 },
   { type: "assistant", content: "Yes: app.py prints the farewell line on exit.", stop_reason: "end_turn", tool_calls: [], at: 122 },
   { type: "turn_end", reason: "done", steps: 1, at: 122 },
+]);
+
+/* A lead session with all of brindle's behind-the-scenes traffic, as the lead now answers it (it
+   doesn't narrate the hand-off), with brindle's pipeline reviewing and merging: the start note, a
+   question from the worker, the pipeline's merge note (which carries the worker's report, and the
+   worker as brindle recorded it then), the milestone, then the person's own question. */
+export const BUSY = log([
+  { type: "turn_start", content: "Add a farewell line to app.py. Use one worker.", sender: "person", at: 0 },
+  call("b1", "assign", { task: "Add a farewell line to app.py" }, 1),
+  result("b1", "assign", "Started worker 0ca045c4 (developer) in workspace 7e1b09c2 on branch feat/farewell.", false, 3),
+  { type: "turn_end", reason: "done", steps: 1, at: 4 },
+  { type: "turn_start", content: "Started worker 0ca045c4 (developer) for task 54af50d5 on branch feat/farewell.", sender: "brindle", at: 5 },
+  { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 6 },
+  { type: "turn_end", reason: "done", steps: 1, at: 6 },
+  { type: "turn_start", content: "Should the farewell go to stdout or stderr?", sender: "developer agent 0ca045c4", at: 40 },
+  call("b2", "send_message", { to_agent_id: "0ca045c4", message: "stderr, so piped output stays clean." }, 41),
+  result("b2", "send_message", "delivered", false, 42),
+  { type: "turn_end", reason: "done", steps: 1, at: 42 },
+  { type: "turn_start", content: "[brindle pipeline] Merged feat/farewell into brindle/session-71 (+3 -0). Removing the worktree. Worker: the farewell line is in app.py and the tests pass.", sender: "developer agent 0ca045c4", worker: { who: "developer", branch: "feat/farewell", seconds: 85 }, at: 160 },
+  call("b5", "check_milestone", {}, 164),
+  result("b5", "check_milestone", "Milestone 1 passed: uv run pytest tests/test_app.py -q", false, 166),
+  { type: "assistant", content: "The farewell line is in app.py: reviewed, merged, and the tests pass.", stop_reason: "end_turn", tool_calls: [], at: 167 },
+  { type: "turn_end", reason: "done", steps: 1, at: 167 },
+  { type: "turn_start", content: "Milestone 1 passed. Every milestone has passed; brindle is auditing the goal.", sender: "brindle", at: 170 },
+  { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 171 },
+  { type: "turn_end", reason: "done", steps: 1, at: 171 },
+  { type: "turn_start", content: "Is the farewell in? Answer in one line.", sender: "person", at: 200 },
+  { type: "assistant", content: "Yes: app.py prints the farewell line on exit.", stop_reason: "end_turn", tool_calls: [], at: 202 },
+  { type: "turn_end", reason: "done", steps: 1, at: 202 },
+]);
+
+const WORKER_TASK = `Add a farewell line to app.py, printed when the app exits.
+Context: app.py's main() runs the CLI; exits go through sys.exit in three places (normal end, --help, and the error handler at line 41).
+Register the farewell once with atexit so every exit path prints it exactly once, including error exits.
+Keep the wording 'Goodbye from app.py' and print to stderr so piped output stays clean.
+Files: app.py, tests/test_app.py. Add one test that runs main() with an error and asserts the farewell appears once.
+Constraints: no new dependencies; don't touch cli/parser.py; keep Python 3.10 compatible.
+Done when uv run pytest tests/test_app.py -q passes.`;
+
+/* A worker's session: its task from brindle, its work, the review's findings (a fix round, as
+   pipeline._send_back words it), the fix, and the verdict. */
+export const WORKER_BUSY = log([
+  { type: "turn_start", content: WORKER_TASK, sender: "brindle", at: 0 },
+  call("w1", "Read", { path: "app.py" }, 1), result("w1", "Read", "1\timport sys", false, 2),
+  call("w2", "Edit", { path: "app.py", old_string: "def main():", new_string: "def main():\n    atexit.register(farewell)" }, 3), result("w2", "Edit", "ok", false, 4),
+  call("w3", "Bash", { command: "uv run pytest tests/test_app.py -q" }, 5), result("w3", "Bash", "12 passed in 0.31s", false, 8),
+  { type: "assistant", content: "Added the farewell line; it prints on exit and the 12 tests pass.", stop_reason: "tool_use", tool_calls: [], at: 9 },
+  call("w4", "report_result", { result: "the farewell line is in app.py and the tests pass" }, 10), result("w4", "report_result", "Reported. brindle will review feat/farewell.", false, 11),
+  { type: "turn_end", reason: "done", steps: 5, at: 11 },
+  { type: "turn_start", content: "Review of your branch (round 1 of 3) requested changes:\n\n1 finding: app.py:41 prints the farewell twice when the app exits with an error.\n\nFix what's valid, commit, and call report_result again; brindle will have it reviewed again.", sender: "reviewer agent 5d1e9a07", at: 120 },
+  call("w5", "Read", { path: "app.py" }, 121), result("w5", "Read", "41\t    farewell()", false, 122),
+  call("w6", "Edit", { path: "app.py", old_string: "    farewell()", new_string: "" }, 123), result("w6", "Edit", "ok", false, 124),
+  call("w7", "Bash", { command: "uv run pytest tests/test_app.py -q" }, 125), result("w7", "Bash", "13 passed in 0.33s", false, 128),
+  { type: "assistant", content: "Fixed: the farewell prints once, on error exits too. 13 tests pass.", stop_reason: "tool_use", tool_calls: [], at: 129 },
+  call("w8", "report_result", { result: "review finding fixed" }, 130), result("w8", "report_result", "Reported. brindle will review feat/farewell.", false, 131),
+  { type: "turn_end", reason: "done", steps: 5, at: 131 },
+  { type: "turn_start", content: "Review of feat/farewell: approved. Merged into brindle/session-71.", sender: "brindle", at: 200 },
+  { type: "assistant", content: "Noted.", stop_reason: "end_turn", tool_calls: [], at: 201 },
+  { type: "turn_end", reason: "done", steps: 1, at: 201 },
 ]);
