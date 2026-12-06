@@ -365,7 +365,7 @@ def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
 @pytest.mark.parametrize("route", [
     "fast path",
     pytest.param("typer", marks=pytest.mark.variant("cli.hook catches failures on its own, apart from entry's fast path")),
-    "no agent",
+    pytest.param("no agent", marks=pytest.mark.variant("a hook with no agent id printed nothing, so Claude Code ran the call")),
 ])
 def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
     """Claude Code runs a call its PreToolUse hook gives no answer for (or
