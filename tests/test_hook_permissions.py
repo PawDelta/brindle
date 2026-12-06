@@ -362,6 +362,50 @@ def test_pre_tool_fast_path(db, ws, monkeypatch, capsys, route):
     assert json.loads(hook())["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
+@pytest.mark.parametrize("route", [
+    "fast path",
+    pytest.param("typer", marks=pytest.mark.variant("cli.hook catches failures on its own, apart from entry's fast path")),
+    "no agent",
+])
+def test_hook_failure_refuses_the_call(db, ws, monkeypatch, capsys, route):
+    """Claude Code runs a call its PreToolUse hook gives no answer for (or
+    fails, by default) as its own mode decides: under acceptEdits, auto or
+    bypassPermissions with none of brindle's guardrails. So a check that
+    raises, or a hook that doesn't know its agent, prints a deny, naming only
+    the exception's type: its message can hold a path or a secret."""
+    import io
+    import sys
+
+    from typer.testing import CliRunner
+
+    from brindle import entry, guardrails
+    from brindle.cli import app
+
+    def broken(*args):
+        raise RuntimeError("/Users/someone/.ssh/id_rsa")
+
+    monkeypatch.setattr(guardrails, "tool_denial", broken)
+    a = worker(db, ws)
+    payload = json.dumps({"session_id": "s", "permission_mode": "acceptEdits", "tool_name": "Write",
+                          "tool_input": {"file_path": f"{ws.path}/app.py", "content": "x"}})
+    if route == "fast path":
+        monkeypatch.setattr(sys, "argv", ["brindle", "_hook", "pre-tool", "--agent", a.id])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+        with pytest.raises(SystemExit) as done:
+            entry.main()
+        assert done.value.code == 0
+        out = capsys.readouterr().out
+    else:
+        monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
+        res = CliRunner().invoke(app, ["_hook", "pre-tool", *(["--agent", a.id] if route == "typer" else [])],
+                                 input=payload)
+        assert res.exit_code == 0
+        out = res.stdout
+    answer = json.loads(out)["hookSpecificOutput"]
+    assert (answer["hookEventName"], answer["permissionDecision"]) == ("PreToolUse", "deny")
+    assert ".ssh" not in answer["permissionDecisionReason"]
+
+
 @pytest.mark.variant("incident #159: MCP CONNECT_TIMEOUT under load")
 def test_claude_launch_outlasts_default_mcp_startup_timeout(monkeypatch):
     monkeypatch.delenv("MCP_TIMEOUT", raising=False)

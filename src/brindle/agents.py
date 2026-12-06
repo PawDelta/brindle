@@ -8630,6 +8630,9 @@ def _tell_parent_unreported(db: DB, agent: Agent, ws: Workspace | None) -> bool:
 
 CODEX_PRE_TOOL = "codex-pre-tool"
 PERMISSION_EVENTS = ("permission-request", "codex-permission-request", CODEX_PRE_TOOL)
+# The hooks that run before a call (Claude Code's and Codex's PreToolUse). Both
+# CLIs run the call on no answer, or on a failed hook, so a failure is a deny.
+PRE_TOOL_EVENTS = ("pre-tool", CODEX_PRE_TOOL)
 
 
 def codex_pre_tool_failure() -> dict:
@@ -8637,6 +8640,22 @@ def codex_pre_tool_failure() -> dict:
     from brindle import permissions
 
     return permissions.codex_pre_tool_output(None)
+
+
+def pre_tool_failure(event: str, error: BaseException | None = None) -> str:
+    """What a PRE_TOOL_EVENTS hook prints when brindle couldn't check the call:
+    ``error`` raised while deciding it, or (None) the hook doesn't know its
+    agent. Only the exception's type is named: its message can hold a path or a secret."""
+    if event == CODEX_PRE_TOOL:
+        return json.dumps(codex_pre_tool_failure())
+    why = f"the check failed with {type(error).__name__}" if error is not None else "it doesn't know this agent"
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": (
+            f"brindle couldn't check this call ({why}), so it is refused. "
+            "Try again; if it keeps happening, tell your supervisor or the person"),
+    }})
 
 
 def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool = True) -> str:
@@ -8648,8 +8667,8 @@ def hook_main(db: DB, agent_id: str, event: str, stdin_text: str, trusted: bool 
     except json.JSONDecodeError:
         payload = {}
     if event == "pre-tool" and not (isinstance(payload, dict) and payload.get("tool_name")):
-        # Nothing says what the call or the mode is. Fail the hook: a launch with no
-        # prompt to fall back on blocks a failed hook (ClaudeCode._hook), any other prompts.
+        # Nothing says what the call or the mode is. Fail the hook: its caller
+        # (entry's fast path, cli.hook) refuses the call (pre_tool_failure).
         raise ValueError("brindle: unreadable PreToolUse input")
     if event in PERMISSION_EVENTS:
         # Never let a failure turn into an allow: anything wrong means no
