@@ -25,7 +25,7 @@ import json
 import logging
 import time
 
-from brindle import agents, autopilot, bus, gates, knowledge, tasks, workspaces
+from brindle import agents, autopilot, bus, gates, knowledge, paths, tasks, workspaces
 from brindle.config import load_repo_config, set_local
 from brindle.db import DB, Agent, Task, Workspace
 
@@ -122,7 +122,7 @@ def _home(db: DB, coord: Agent) -> Workspace:
 
 def _task(db: DB, coord: Agent, task_id: str) -> Task:
     t = db.get_task(task_id)
-    if t is None or t.repo_root != _home(db, coord).repo_root:
+    if t is None or not paths.same(t.repo_root, _home(db, coord).repo_root):
         raise CoordinatorError(f"No task {task_id} in this repo. list_tasks shows what's queued.")
     return t
 
