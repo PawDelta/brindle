@@ -1550,8 +1550,8 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       ['sv', '08:34', 'Plan approved. Three milestones: segment writer, merge policy, reader switch-over.'],
       ['sv', '09:20', 'Milestone 1 of 3 reached: the segment writer passes 212 tests.'],
       ['fold', '46m', '14 steps', 'edited 6 files · told by @maya once'],
-      ['told', '09:51', 'Told by @maya', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.”', 'Taken as information. Maya cannot direct this supervisor. Stays in view when the work of a finished turn folds to one line.'],
-      ['chose', '09:53', 'chose to update the reader fixture after Maya\'s note', 'Its own decision, inside the goal you gave it. If you disagree, tell it so below: only your word is an instruction.'],
+      ['told', '09:51', 'Told by @maya', 'Maya told this supervisor: “Segment files now carry a version byte. Readers on the cache branch expect v2.”', 'Taken as information. Maya cannot direct this supervisor. Always shown to you, unlike brindle\'s own notes to it, and it stays in view when a finished turn folds.'],
+      ['fold', '2m', '2 steps', 'edited 1 file · what it did after @maya\'s note, by its own choice inside your goal'],
       ['sv', '09:58', 'Working on the merge policy. The reader fixture now writes version 2 segments.']],
     migrate: [['david', '09:10', 'Write a script that migrates the live index to the segment format. It must be safe to run twice.'],
       ['sv', '10:40', 'The script is on brindle/index-migrate. A dry run against a staging copy matches document counts: 4,812,094 in, 4,812,094 out.'],
@@ -1597,12 +1597,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     $('#log-session').innerHTML = kindNote + (term ? '<pre class="term">' + rows.map((m) =>
       m[0] === 'fold' ? ''
       : m[0] === 'told' ? '<span class="dl">[brindle] ' + m[2].toLowerCase() + ' · information, not an instruction</span>\n  ' + m[3] + '\n'
-      : m[0] === 'chose' ? '● ' + esc(handle(sess)) + ' ' + m[2] + '\n'
       : m[0] === 'sv' ? '● ' + esc(m[2]) + '\n'
       : '<b>&gt; ' + esc(m[2]) + '</b>\n').join('\n') + '</pre>' : rows.map((m) =>
       m[0] === 'fold' ? '<div class="foldl"><span class="dim">›</span><b>' + m[2] + '</b><span>' + m[3] + '</span><time>' + m[1] + '</time></div>'
       : m[0] === 'told' ? '<div class="sys tint"><div class="k">' + m[2] + ' · <time>' + m[1] + '</time></div><p>' + m[3] + '</p><p class="d">' + m[4] + '</p></div>'
-      : m[0] === 'chose' ? '<div class="sys"><div class="k">Its own decision · <time>' + m[1] + '</time></div><p>' + mono(handle(sess)) + ' ' + m[2] + '</p><p class="d">' + m[3] + '</p></div>'
       : m[0] === 'sv' ? turn(svAv, '<span class="dim">supervisor</span>', m[1], esc(m[2]))
       : turn(av('david'), '<b>You</b>', m[1], esc(m[2]))).join(''));
     $('#perm-card').hidden = sess !== 'migrate';
