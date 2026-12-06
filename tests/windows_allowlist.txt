@@ -102,6 +102,9 @@ tests/test_permission_asks.py
 tests/test_permission_groups.py
 tests/test_permission_routing.py
 tests/test_permission_substitution.py
+tests/test_permissions_check.py
+tests/test_permissions_shell_regression.py
+tests/test_permissions_windows_paths.py
 tests/test_pidctl.py
 tests/test_pipeline_merge_race.py
 tests/test_pipeline_scratch_files.py

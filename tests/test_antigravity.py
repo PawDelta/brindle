@@ -449,12 +449,15 @@ def test_interactive_supervisor_on_autonomous_needs_no_grants(db, ws, monkeypatc
     permissions.apply_preset("standard")
     permissions.forget("d-push-default")
     allow = permissions.add_rule("bash", f"*{permissions.PUSH_ARROW}{permissions.DEFAULT_BRANCH}", "allow", "push")
-    to_trunk, to_develop = f"git -C {trunk} push origin trunk", f"git -C {develop} push origin develop"
+    # Folders as bash takes them on Windows too (C:/x): to bash an unquoted C:\x is another folder, and the
+    # stricter reading stands (test_permissions_windows_paths).
+    to_trunk = f"git -C {trunk.as_posix()} push origin trunk"
+    to_develop = f"git -C {develop.as_posix()} push origin develop"
     for command, expected in [
         (to_trunk, "allow"),
         (f"{to_trunk} && {to_develop}", "allow"),
-        (f"git -C {develop} push origin feature", "deny"),
-        (f"{to_trunk} && git -C {develop} push origin feature", "deny"),
+        (f"git -C {develop.as_posix()} push origin feature", "deny"),
+        (f"{to_trunk} && git -C {develop.as_posix()} push origin feature", "deny"),
         (f"{to_trunk} feature", "deny"),
         (f"{to_trunk} && touch one.txt", "deny"),
     ]:
