@@ -21,7 +21,7 @@ REVIEW = HERE / "team-chat-review.md"
 SCREENS = [
     "sidebar", "channel", "thread", "dm", "active-work", "picker", "ask",
     "tell", "inbox", "permission", "transcript", "notifications",
-    "org-settings", "slack", "a2a", "members", "session-tag",
+    "org-settings", "slack", "a2a", "members", "session-tag", "backlog",
 ]
 MIN_TASKS = 12
 

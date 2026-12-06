@@ -337,6 +337,41 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 .facts li.no i { color: var(--fail); }
 .facts.mini { grid-template-columns: 96px minmax(0, 1fr); gap: 2px 12px; margin-top: 0; padding: 8px 12px; border-radius: var(--r); background: var(--surface-2); font-size: 12px; color: var(--ink-2); }
 .who-line { display: flex; align-items: center; gap: 10px; }
+.xch { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 12px; font-size: 14px; }
+.xch li { display: grid; grid-template-columns: 44px 24px minmax(0, 1fr); gap: 10px; align-items: start; }
+.xch time { font-size: 12px; color: var(--ink-3); line-height: 1.7; }
+.xch small { display: block; font-size: 12px; color: var(--ink-3); }
+.xch p { margin: 0; }
+.vb > .board { max-width: none; }
+.board { display: grid; grid-template-columns: repeat(5, minmax(176px, 1fr)); gap: 0; align-items: start; margin-top: 16px; overflow-x: auto; padding-bottom: 8px; }
+.board-g { padding: 4px 10px; font: 600 11px/1.4 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); border-bottom: 2px solid var(--branch); }
+.board-g + .board-g { border-bottom-color: var(--line-strong); }
+.board .col { min-width: 0; padding: 12px 10px 0; border-right: 1px solid var(--line); align-self: stretch; }
+.board .col:last-child { border-right: 0; }
+.board h2 { margin: 0 0 8px; font: 600 12px/1.4 var(--sans); color: var(--ink-2); }
+.board h2 span { font-weight: 400; color: var(--ink-3); }
+.tiles { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.tile { padding: 10px 12px; font-size: 13px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface-2); }
+.tile[draggable="true"] { cursor: grab; }
+.tile.drag { opacity: 0.45; }
+.tile.over, .tile.show { border-color: var(--branch); }
+.tile.show, tr.show > td:first-child { box-shadow: inset 3px 0 0 var(--branch); }
+.vh nav.tabs { margin-left: 8px; }
+.vh nav.tabs .link[aria-current] { color: var(--ink); text-decoration: underline; text-underline-offset: 6px; }
+.tsum .tl { color: var(--ink-3); font-weight: 400; }
+.aw-pl { margin: 6px 0 0 36px; font-size: 12px; color: var(--ink-3); }
+.tile-h { display: flex; align-items: baseline; gap: 10px; }
+.tile-h b { flex: 1; min-width: 0; font-weight: 600; }
+.tile-n { flex: none; min-width: 18px; font: 500 12px var(--mono); color: var(--ink-3); }
+.tile-mv { flex: none; display: flex; gap: 0; margin-right: -4px; }
+.tile-mv .ibtn { width: 20px; height: 20px; min-width: 0; padding: 0; }
+.tile-h { gap: 6px; }
+.tile-n { min-width: 12px; }
+.tile-m { margin: 2px 0 0; font-size: 12px; color: var(--ink-3); }
+.tile .acts, .tile .res, .tile .tile-form { margin: 8px 0 0; }
+.tile .acts { flex-wrap: wrap; }
+.tile-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tile-form .fld { flex: 1; min-width: 140px; }
 .steps { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 12px; color: var(--ink-3); }
 .steps li { display: flex; gap: 10px; }
 .steps li.did { color: var(--ink-2); }
@@ -412,7 +447,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   </button>
   <button class="ibtn" data-go="inbox" title="Inbox" aria-label="Inbox">
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5l2-6h8l2 6v3.5H2zM2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>
-    <span class="nb" data-count>4</span>
+    <span class="nb" data-count>5</span>
+  </button>
+  <button class="ibtn" data-go="backlog" title="Library" aria-label="Library">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3h3v10h-3zM6.5 3h3v6h-3zM10.5 3h3v8h-3z"/></svg>
   </button>
   <button class="ibtn" data-go="session" data-arg="migrate" data-needdot title="A session is waiting on you" aria-label="A session is waiting on you"><span class="rdot"></span></button>
   <span class="grow"></span>
@@ -430,7 +468,11 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <button class="nrow" data-go="inbox">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 9.5l2-6h8l2 6v3.5H2zM2 9.5h3.5l1 1.5h3l1-1.5H14"/></svg>
       <span class="grow">Inbox</span>
-      <span class="side-nb" data-count aria-label="4 needing you">4</span>
+      <span class="side-nb" data-count aria-label="5 needing you">5</span>
+    </button>
+    <button class="nrow" data-go="backlog" title="The Library's board: every plan by stage, with the backlog in priority order">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3h3v10h-3zM6.5 3h3v6h-3zM10.5 3h3v8h-3z"/></svg>
+      <span class="grow">Library</span>
     </button>
     <div id="side-chat" style="display:flex;flex-direction:column;gap:14px">
       <div>
@@ -492,11 +534,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <div class="chan-main">
     <header class="vh">
       <h1 title="Everyone here can read everything in this channel"><span class="dim mono">#</span>search</h1>
-      <span class="sub topic" title="Everyone here can read everything in this channel">Everyone here can read everything in this channel</span>
+      <span class="sub topic" title="This channel groups the 3 repositories under github.com/acme-search that the team works in: search, search-ui and search-infra. Everyone here can read everything in this channel.">github.com/acme-search · search, search-ui, search-infra</span>
       <nav>
         <button class="link" data-go="active-work">Active work</button>
-        <button class="link" data-go="rules">Rules</button>
-        <button class="link" data-go="threads">Threads</button>
+        <button class="link" data-go="backlog">Library</button>
         <button class="link" data-go="members">Members</button>
         <button class="link" data-act="mute" data-arg="search"></button>
         <button class="link" data-act="slack" data-slack-mark="search" title="Linked to Slack">⇄ Slack</button>
@@ -572,21 +613,21 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <div class="mnote" data-rnote="jon" hidden></div>
         </div>
       </div>
-      <div class="msg" id="m-overlap">
-        <span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
-        <div class="mb">
-          <div class="mh"><b>brindle</b><span class="tagw">overlap · for information</span><time>10:30</time></div>
-          <div class="sys">
-            <p><span class="mono" data-sv="lock" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> both change <span class="mono">index.py</span></p>
-            <p class="d">Search index lock and Search index rewrite each edit <span class="mono">write_segment()</span>. Neither is blocked yet. <button class="link u" data-go="active-work">See Active work</button></p>
-          </div>
-        </div>
-      </div>
       <div class="msg" data-who="priya">
         <span class="av">PS</span>
         <div class="mb">
           <div class="mh"><b>Priya Shah</b><button class="via" data-act="slack">via Slack</button><time>10:48</time></div>
           <p>Heads-up from support: prefix queries on hyphenated SKUs are slow again since Tuesday.</p>
+        </div>
+      </div>
+      <div class="msg" id="m-gen" data-who="sv:index">
+        <span class="av sv" data-sv="index" data-f="av"></span>
+        <div class="mb">
+          <div class="mh"><button class="svn" data-sv="index" title="Open this supervisor's transcript"></button><span class="tagw">update</span><time>10:52</time></div>
+          <span class="chip">to <button class="svn" data-sv="cache" title="Open this session"></button></span>
+          <p>Update for the cache reader: every segment swap now publishes a generation number on <span class="mono">brindle/index-rewrite</span>. Nothing to do on your side; it is here so the reader can rely on it.</p>
+          <div class="mnote">Sent supervisor to supervisor through brindle's tools, logged here for people · taken as information by <span class="mono" data-sv="cache" data-f="h"></span></div>
+          <button class="tsum" data-act="thread" data-arg="gen"><b>Generation numbers</b>· <span data-tc="gen">6 replies</span></button>
         </div>
       </div>
       <div class="msg">
@@ -596,13 +637,23 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <p>main is green after the tokenizer merge: 1,284 tests, 0 failed.</p>
         </div>
       </div>
+      <div class="msg" id="m-out" data-who="sv:index">
+        <span class="av sv" data-sv="index" data-f="av"></span>
+        <div class="mb">
+          <div class="mh"><button class="svn" data-sv="index" title="Open this supervisor's transcript"></button><span class="tagw">work request</span><time>10:56</time></div>
+          <span class="chip">to Maya Reyes</span>
+          <p><span class="at">@maya</span> a work request for the cache reader: check the generation number on each lookup and drop entries from an older generation. It is outside my goal and on your branch, so I am asking you and not doing it.</p>
+          <div class="mnote" id="out-note"></div>
+          <div class="acts" id="out-acts"></div>
+        </div>
+      </div>
       <div class="msg" id="m-rule">
         <span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
         <div class="mb">
           <div class="mh"><b>brindle</b><span class="tagw">suggested rule · seen on 3 branches</span><time>10:57</time></div>
           <div class="sys need">
             <p>Run <span class="mono">pytest tests/index -k segment</span> before changing <span class="mono">index.py</span></p>
-            <p class="d"><span class="mono" data-sv="lock" data-f="h"></span>, <span class="mono" data-sv="cache" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> each did this by hand. Each owner decides for their own supervisors; nobody's choice changes anyone else's. <button class="link u" data-go="rules">All rules</button></p>
+            <p class="d"><span class="mono" data-sv="lock" data-f="h"></span>, <span class="mono" data-sv="cache" data-f="h"></span> and <span class="mono" data-sv="index" data-f="h"></span> each did this by hand. Learnings are shared: once a member adds it, every member's supervisors follow it, in <span class="mono">search</span> only unless it is widened. <button class="link u" data-go="rules">All rules</button></p>
             <div class="acts" data-rule></div>
           </div>
         </div>
@@ -693,12 +744,14 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <header class="vh">
     <button class="btn btn-quiet sm" data-go="channel">← # search</button>
     <h1>Active work</h1>
+    <span class="sub">Sessions running now</span>
+    <nav><button class="link" data-go="backlog">Library · what is next</button></nav>
   </header>
   <div class="vb">
-    <p class="lede">Every supervisor working in <span class="mono"># search</span> (the channel of the <span class="mono">search</span> repository), by owner.</p>
-    <p class="hint" style="margin-top:6px"><b>Tell</b> posts in # search and is delivered to the supervisor as information. <b>Ask about its status</b> is answered from its records; nothing reaches the supervisor or its owner.</p>
+    <p class="lede">Every supervisor working in <span class="mono"># search</span> across its three repositories (<span class="mono">search</span>, <span class="mono">search-ui</span>, <span class="mono">search-infra</span>), by owner. People working in different repositories of the project see each other's work here. A session that is building a plan names it; the name opens its card in the Library. Most sessions have no plan.</p>
+    <p class="hint" style="margin-top:6px"><b>Tell</b> posts in # search and is delivered to the supervisor as information. <b>Check its status</b> is answered from its records; nothing reaches the supervisor or its owner.</p>
     <table class="awt wide" id="aw"></table>
-    <p class="hint" style="margin-top:12px">Jon Park and Priya Shah are members with no sessions in this repository.</p>
+    <p class="hint" style="margin-top:12px">Jon Park and Priya Shah are members with no sessions in these repositories.</p>
     <details class="fold" style="margin-top:20px">
       <summary>Finished · 1</summary>
       <table class="awt" id="aw-done"></table>
@@ -713,40 +766,40 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <section class="view" data-view="rules">
   <header class="vh">
     <button class="btn btn-quiet sm" data-go="channel">← # search</button>
-    <h1>Rules</h1>
+    <h1>Library</h1>
+    <nav class="tabs"><button class="link" data-go="backlog">Board</button><button class="link" data-go="rules" aria-current="page">Team rules</button></nav>
   </header>
   <div class="vb">
-    <p class="lede">Rules suggested in # search. Each owner applies a rule to their own supervisors. Nobody, in any role, can apply one to someone else's.</p>
+    <p class="lede">Team rules that apply in <span class="mono">search</span>. What brindle learns on anyone's work is shared: once a member adds a suggested rule, every member's supervisors follow it. A rule applies in the repository where it was learned unless someone widens it to every repository the team works in. Any member can edit or remove a team rule, and each change shows who made it.</p>
     <div class="sec-h">Suggested today</div>
     <div class="row">
       <div class="who">Run <span class="mono">pytest tests/index -k segment</span> before changing <span class="mono">index.py</span>
-        <small>Suggested by brindle at 10:57 · seen on 3 branches</small>
-        <small>Maya Reyes: applied to <span class="mono">maya.lock</span>, <span class="mono">maya.cache</span>, <span class="mono">maya.bench</span></small>
+        <small>Suggested by brindle at 10:57 · learned from 3 branches: <span class="mono">maya.lock</span>, <span class="mono">maya.cache</span>, <span class="mono">david.index</span></small>
         <small id="rule-mine"></small>
-        <small>Jon Park, Priya Shah: no supervisors here</small>
         <div class="acts" data-rule></div>
       </div>
     </div>
-    <div class="sec-h">In use</div>
-    <div class="row">
-      <div class="who">Keep doc ids stable when the index format changes
-        <small>Suggested 28 Nov</small>
-        <small>Maya Reyes: applied to her supervisors</small>
-        <small>You: applied to <span class="mono" data-sv="index" data-f="h"></span>, <span class="mono" data-sv="migrate" data-f="h"></span></small>
-      </div>
-    </div>
+    <div class="sec-h">Team rules in use</div>
+    <div id="team-rules"></div>
   </div>
 </section>
 
-<!-- Threads in # search -->
-<section class="view" data-view="threads">
+<!-- Plan backlog for # search -->
+<section class="view" data-view="backlog" data-screen="backlog">
   <header class="vh">
     <button class="btn btn-quiet sm" data-go="channel">← # search</button>
-    <h1>Threads</h1>
+    <h1>Library</h1>
+    <nav class="tabs"><button class="link" data-go="backlog" aria-current="page">Board</button><button class="link" data-go="rules">Team rules</button></nav>
+    <nav><button class="link" data-go="active-work">Active work · who is on what</button></nav>
   </header>
   <div class="vb">
-    <p class="hint">To start a thread, point at a message in # search and choose “Reply in thread”.</p>
-    <div id="thread-list" style="margin-top:8px"></div>
+    <p class="hint wide">The plans in the 3 repositories under <span class="mono">github.com/acme-search</span>, with the backlog built in: the backlog is every column before Building. A card's column is the stage its plan has reached, and nobody sets that by hand. Inside Drafting, In review and Approved, the top card is the most important: drag a card up or down, or use its arrows, and every member of # search sees the same order and who changed it. Take an approved plan yourself, or ask a teammate to take one. A card in Building names the session building it; the name opens that session's row in Active work. A request waits until it is answered or you delete it.</p>
+    <div class="sys wide" style="margin-top:16px">
+      <div class="k">Try it · a morning of sorting the backlog</div>
+      <ol class="steps" id="bk-steps" style="margin-top:8px"></ol>
+    </div>
+    <p class="hint wide" id="bk-log" style="margin-top:12px" hidden></p>
+    <div class="board" id="bk-board"></div>
   </div>
 </section>
 
@@ -757,19 +810,22 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h1>Members</h1>
   </header>
   <div class="vb">
-    <p class="lede">People join by opening a session in this repository, by being added by a manager, or through a linked directory group.</p>
-    <p class="note">Only a manager can add people or link a group, and you are not one here. Ask Maya, the channel manager. <button class="link u" data-act="dm-start" data-arg="maya">Message Maya</button></p>
+    <p class="lede">Who is in this channel is an organization policy, like approval limits and review policies. An organization admin sets it in <button class="link u" data-go="settings" data-arg="org">Settings › Organization</button>: the repositories the channel groups, and the teams, roles and people in it. This page shows the result.</p>
+    <div class="acts"><button class="btn btn-secondary sm" data-go="settings" data-arg="org">Add people…</button><span class="dim">Opens Settings › Organization. Only an organization admin can change it.</span></div>
+    <div class="sec-h">3 repositories · <span class="mono">github.com/acme-search</span></div>
+    <p class="hint">By default a channel groups every repository under one root Git address (the host and the first part of the path, here <span class="mono">github.com/acme-search</span>) that the team works in, so people in different repositories of a project share one room. Every member can read everything in the channel.</p>
+    <div class="row"><div class="who"><span class="mono">acme-search/search</span><small>Grouped by default · 5 sessions · Maya, you</small></div></div>
+    <div class="row"><div class="who"><span class="mono">acme-search/search-ui</span><small>Grouped by default · no sessions yet · Jon works here</small></div></div>
+    <div class="row"><div class="who"><span class="mono">acme-search/search-infra</span><small>Grouped by default · also linked to # billing, since a repository can be in more than one channel · Priya works here</small></div></div>
     <div class="sec-h">4 members</div>
     <div id="member-list">
-      <div class="row"><span class="av">MR</span><div class="who"><button class="pn" data-act="person" data-arg="maya">Maya Reyes</button> <span class="dim mono">@maya</span><small>manager: adds people and links groups, and has no say over anyone else's supervisor · has sessions here</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="maya">Message</button></div>
+      <div class="row"><span class="av">MR</span><div class="who"><button class="pn" data-act="person" data-arg="maya">Maya Reyes</button> <span class="dim mono">@maya</span><small>has sessions here</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="maya">Message</button></div>
       <div class="row"><span class="av you">DL</span><div class="who">David Lerner <span class="dim mono">@david</span><small>you · have sessions here</small></div></div>
-      <div class="row"><span class="av">JP</span><div class="who"><button class="pn" data-act="person" data-arg="jon">Jon Park</button> <span class="dim mono">@jon</span><small>added by Maya</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="jon">Message</button></div>
-      <div class="row"><span class="av">PS</span><div class="who"><button class="pn" data-act="person" data-arg="priya">Priya Shah</button> <span class="dim mono">@priya</span><small>through group search-team · usually writes from Slack</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="priya">Message</button></div>
+      <div class="row"><span class="av">JP</span><div class="who"><button class="pn" data-act="person" data-arg="jon">Jon Park</button> <span class="dim mono">@jon</span><small>added by an admin</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="jon">Message</button></div>
+      <div class="row"><span class="av">PS</span><div class="who"><button class="pn" data-act="person" data-arg="priya">Priya Shah</button> <span class="dim mono">@priya</span><small>in the team Search · usually writes from Slack</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="priya">Message</button></div>
     </div>
     <div class="sec-h">Former</div>
     <div class="row former"><span class="av">SO</span><div class="who"><span>Sam Okafor</span> <span class="dim mono">@sam</span><small>Left on 28 Nov. Can no longer read # search or its transcripts; the messages Sam wrote stay.</small></div></div>
-    <div class="sec-h">Linked groups</div>
-    <div id="group-list"><div class="row"><div class="who"><span class="mono">search-team</span><small>1 person here through this group</small></div></div></div>
   </div>
 </section>
 
@@ -793,11 +849,24 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <div class="acts" data-perm="sm"></div>
         </div>
       </div>
+      <div class="iq-item need" data-ib="bench">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av sv" data-sv="bench" data-f="av"></span>
+          <div><button class="iq-t" data-act="thread" data-arg="gen">Question for you: may it read your staging index tonight?</button>
+            <div class="iq-m">Question · <span class="mono" data-sv="bench" data-f="h"></span> · Maya's supervisor · # search · it expects an answer from you</div></div>
+          <div class="iq-end"><span class="iq-age">5m</span></div>
+        </div>
+        <div class="iq-body">
+          <p class="quote">@david a question: may I read your staging index tonight to measure the reader against it? Reading only. I am asking you because the index is yours, not Maya's.</p>
+          <div class="acts"><button class="btn btn-secondary sm" data-act="thread" data-arg="gen">Answer in the thread</button></div>
+          <p class="hint" style="margin-top:6px">Your answer is information to it, not a permission: it still cannot read anything your settings do not allow.</p>
+        </div>
+      </div>
       <div class="iq-item need" data-ib="rule">
         <div class="iq-r">
           <span class="iq-u"></span><span class="av brand"><svg viewBox="0 0 28 18" aria-hidden="true"><path d="M2 9h5" stroke="var(--thread-in)"/><path d="M7 9c5 0 5-6 10-6h9" stroke="var(--thread-top)"/><path d="M7 9h19" stroke="var(--thread-mid)"/><path d="M7 9c5 0 5 6 10 6h9" stroke="var(--thread-out)"/></svg></span>
           <div><button class="iq-t" data-act="focus" data-arg="m-rule">Rule suggestion: run the segment tests before changing index.py</button>
-            <div class="iq-m">brindle · # search · seen on 3 branches · for your supervisors only</div></div>
+            <div class="iq-m">brindle · # search · seen on 3 branches · shared with the team once added</div></div>
           <div class="iq-end"><span class="iq-age">8m</span></div>
         </div>
         <div class="iq-body"><div class="acts" data-rule></div></div>
@@ -806,7 +875,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         <div class="iq-r">
           <span class="iq-u"></span><span class="av ext">pl</span>
           <div><button class="iq-t" data-go="a2a">Work request: add a dry-run flag to the migration script</button>
-            <div class="iq-m"><span class="mono">planner-bot</span> · external · # search · expires 5 Dec</div></div>
+            <div class="iq-m"><span class="mono">planner-bot</span> · external · # search · waits until you answer or planner-bot deletes it</div></div>
           <div class="iq-end"><span class="iq-age">40m</span><button class="btn btn-quiet sm iq-open" data-go="a2a">Open</button></div>
         </div>
         <div class="iq-body" id="ib-a2a-res" hidden></div>
@@ -843,6 +912,13 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <div class="iq-end"><span class="iq-age">2h</span><button class="btn btn-quiet sm iq-open" data-act="focus" data-arg="m-mention">Open</button></div>
         </div>
       </div>
+    </div>
+
+    <div class="sec-h">Threads you follow</div>
+    <div id="ib-threads">
+      <div class="row"><div class="who"><button class="iq-t" data-act="thread" data-arg="cache">Cache ownership</button><small># search · <span data-tc="cache">6 replies</span> · last reply 10:31</small></div><button class="btn btn-quiet sm" data-act="thread" data-arg="cache">Open</button></div>
+      <div class="row"><div class="who"><button class="iq-t" data-act="thread" data-arg="gen">Generation numbers</button><small># search · <span data-tc="gen">6 replies</span> · last reply 11:00</small></div><button class="btn btn-quiet sm" data-act="thread" data-arg="gen">Open</button></div>
+      <div class="row"><div class="who"><button class="iq-t" data-act="thread" data-arg="tok">Tokenizer rollout</button><small># search · <span data-tc="tok">3 replies</span> · last reply yesterday 16:44</small></div><button class="btn btn-quiet sm" data-act="thread" data-arg="tok">Open</button></div>
     </div>
 
     <div class="sec-h" id="ib-done-h" hidden>Done today</div>
@@ -905,7 +981,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h2 class="page-t">Add a dry-run flag to the migration script</h2>
     <dl class="facts">
       <dt>Who is asking</dt>
-      <dd><div class="who-line"><span class="av ext">pl</span><span><span class="mono">planner-bot</span> · <span class="tagw">external</span></span></div><p class="hint" style="margin-top:4px">An outside agent registered by a chat admin for work requests in # search. It came to you because the script it names belongs to your session <span class="mono" data-sv="migrate" data-f="h"></span>.</p></dd>
+      <dd><div class="who-line"><span class="av ext">pl</span><span><span class="mono">planner-bot</span> · <span class="tagw">external</span></span></div><p class="hint" style="margin-top:4px">An outside agent registered by an organization admin for work requests in # search. It came to you because the script it names belongs to your session <span class="mono" data-sv="migrate" data-f="h"></span>.</p></dd>
       <dt>Repository</dt>
       <dd><span class="mono">search</span></dd>
       <dt>The request</dt>
@@ -923,16 +999,24 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         </ul>
         <p class="hint" style="margin-top:6px">If it needs anything more, the permission request comes to you. planner-bot sees status only.</p>
       </dd>
-      <dt>Expires</dt>
-      <dd>5 Dec, 14:00 · in 27 hours</dd>
+      <dt>Waiting since</dt>
+      <dd>10:25 today · it does not expire. It stays here until you accept or reject it, or planner-bot deletes it. Only you can accept. Your supervisor may reject it for you, with its reason, for example when it clashes with work in progress.</dd>
     </dl>
-    <div class="acts" id="a2a-acts" style="margin-top:28px"><button class="btn btn-primary" data-act="a2a" data-arg="accept">Accept</button><button class="btn btn-quiet" data-act="a2a" data-arg="reject">Reject</button></div>
+    <div class="acts" id="a2a-acts" style="margin-top:28px"><button class="btn btn-primary" data-act="a2a" data-arg="accept">Accept</button><button class="btn btn-quiet" data-act="a2a" data-arg="reject">Reject</button><button class="btn btn-quiet sm" data-act="a2a" data-arg="deleted" title="Mock-up only: show what you see when the sender deletes its request">Mock-up: planner-bot deletes it</button></div>
+    <div id="a2a-why" style="margin-top:28px" hidden>
+      <label class="hint" for="a2a-why-input" style="display:block">Why are you rejecting it? planner-bot gets this with the rejection. You can leave it empty.</label>
+      <input class="fld" type="text" id="a2a-why-input" maxlength="280" placeholder="For example: this script is being replaced this week" style="margin-top:6px;display:block;width:100%;max-width:520px">
+      <div class="acts" style="margin-top:10px"><button class="btn btn-destructive" data-act="a2a" data-arg="reject-send">Reject the request</button><button class="btn btn-quiet" data-act="a2a" data-arg="reject-cancel">Cancel</button></div>
+    </div>
     <p id="a2a-res" style="margin-top:28px" hidden></p>
     <div id="a2a-log" style="margin-top:16px" hidden>
       <div class="sec-h" style="margin-top:0">Status · <span id="a2a-now">working</span></div>
       <ol class="steps" id="a2a-steps"></ol>
-      <div class="acts"><button class="btn btn-destructive sm" id="a2a-stop" data-act="a2a" data-arg="stop">Stop this session</button></div>
+      <div class="acts"><button class="btn btn-destructive sm" id="a2a-stop" data-act="a2a" data-arg="stop">Stop this session</button><button class="btn btn-quiet sm" id="a2a-skip" data-act="a2a" data-arg="done" title="Mock-up only: jump to the moment the session finishes">Mock-up: skip to finished</button></div>
     </div>
+    <div class="sec-h" style="margin-top:28px">Exchange with planner-bot</div>
+    <p class="hint">Everything planner-bot sent and everything it was told, agent to agent. Your supervisor may ask it to clarify the request, before or after you accept. It gets those questions, status and a final summary, never the transcript, the files or channel messages.</p>
+    <ol class="xch" id="a2a-xch"></ol>
   </div>
 </section>
 
@@ -979,10 +1063,21 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     </div>
 
     <div data-screen="org-settings" data-pane="org" hidden>
-      <p class="note"><b>You are a chat admin</b>, so you can change these settings. No role, chat admin and channel manager included, can direct or approve for someone else's supervisor, or apply a rule to it.</p>
+      <p class="note"><b>You are an organization admin</b>, so you can change these settings. No role, organization admin included, can direct or approve for someone else's supervisor. Team rules are the exception: they are shared, and any member can add or edit one.</p>
       <div class="set">
-        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" data-arg="chat" id="sw-chat" aria-label="Team chat"></button><div><h3>Team chat</h3><p>Channels per repository, direct messages and threads.</p></div></div>
+        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" data-arg="chat" id="sw-chat" aria-label="Team chat"></button><div><h3>Team chat</h3><p>Channels, direct messages and threads.</p></div></div>
         <p class="ferr" id="chat-off-note" hidden>Team chat is off for everyone. The three settings below depend on it and are unavailable until it is on again.</p>
+      </div>
+      <div class="set" data-dep data-screen="channel-policy">
+        <div class="set-h"><div><h3>Channels</h3><p>One rule per channel: the repositories it groups and who is in it. Saved as one list, like review policies. A person can be in several channels, and so can a repository.</p></div></div>
+        <div class="set-b">
+          <div id="chan-pol"></div>
+          <form class="inline-form" data-form="chan-pol" autocomplete="off">
+            <select class="fld" aria-label="Channel"><option value="search"># search</option><option value="billing"># billing</option></select>
+            <select class="fld" aria-label="Who"><optgroup label="Teams"><option>team Search</option><option>team Billing</option><option>team Platform</option></optgroup><optgroup label="Roles"><option>role Reviewer</option><option>role Organization admin</option></optgroup><optgroup label="People"><option>Jon Park</option><option>Priya Shah</option><option>Maya Reyes</option></optgroup></select>
+            <button class="btn btn-primary sm">Add to the channel</button>
+          </form>
+        </div>
       </div>
       <div class="set" data-dep>
         <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Agent transcripts"></button><div><h3>Agent transcripts</h3><p>Channel members can read the transcripts of supervisors in that channel. Secrets are masked.</p></div></div>
@@ -1026,10 +1121,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 </main>
 </div>
 
-<!-- Overlays: 7. Ask about its status, 8. Tell, 17. the tag rename, and the confirm dialog -->
+<!-- Overlays: 7. Check its status, 8. Tell, 17. the tag rename, and the confirm dialog -->
 <div class="layer" id="layer" hidden>
   <aside class="sheet" data-screen="ask" id="ask" hidden>
-    <header><h2>Ask about its status</h2><button class="ibtn" data-act="close" aria-label="Close">✕</button></header>
+    <header><h2>Check its status</h2><button class="ibtn" data-act="close" aria-label="Close">✕</button></header>
     <div class="who-line"><span class="av sv" id="ask-av"></span><span class="svn" id="ask-who"></span></div>
     <p class="lead">Answered from its records. Nothing is sent to the supervisor or to its owner.</p>
     <dl class="facts mini" id="ask-facts"></dl>
@@ -1081,7 +1176,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   /* People and supervisors. A supervisor's handle is owner.tag; its goal travels with it. */
   const P = {
     david: { name: 'David Lerner', first: 'David', ini: 'DL', you: true, role: 'you' },
-    maya: { name: 'Maya Reyes', first: 'Maya', ini: 'MR', role: 'channel manager in # search' },
+    maya: { name: 'Maya Reyes', first: 'Maya', ini: 'MR', role: 'member of # search' },
     jon: { name: 'Jon Park', first: 'Jon', ini: 'JP', role: 'member of # search' },
     priya: { name: 'Priya Shah', first: 'Priya', ini: 'PS', role: 'member of # search, through search-team' }
   };
@@ -1143,7 +1238,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     const name = who.indexOf('sv:') === 0 ? '<button class="svn" data-sv="' + who.slice(3) + '" title="Open this session"></button>' : person(who);
     const chips = (o.chips || []).map(chipStatic).join('') + (o.chipHTML || '');
     return '<div class="msg"' + (o.id ? ' id="' + o.id + '"' : '') + (o.tools ? ' data-who="' + who + '"' : '') + '>' + av(who) +
-      '<div class="mb"><div class="mh">' + name + '<time>' + (o.t || now()) + '</time></div>' + chips + (html ? '<p>' + html + '</p>' : '') +
+      '<div class="mb"><div class="mh">' + name + (o.kind ? '<span class="tagw">' + o.kind + '</span>' : '') + '<time>' + (o.t || now()) + '</time></div>' + chips + (html ? '<p>' + html + '</p>' : '') +
       (o.notes || []).map((n) => '<div class="mnote">' + n + '</div>').join('') + '</div>' + (o.tools ? hovHTML(false) : '') + '</div>';
   }
   const turn = (avatar, label, time, html) => '<div class="msg">' + avatar + '<div class="mb"><div class="mh">' + label + '<time>' + time + '</time></div><p>' + html + '</p></div></div>';
@@ -1188,7 +1283,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 
   /* Navigation: one view at a time in the main area. */
   const layer = $('#layer'), app = $('#app');
-  const CHAT = ['channel', 'billing', 'dm', 'threads', 'members', 'active-work', 'rules', 'transcript'];
+  const CHAT = ['channel', 'billing', 'dm', 'members', 'active-work', 'rules', 'transcript'];
   let view = 'channel', viewArg = '', back = { v: 'channel', arg: '' }, chatOn = true, a2a = null, stick = true;
   const chanLog = $('#log-channel');
   const scrollEnd = () => { chanLog.scrollTop = chanLog.scrollHeight; stick = true; };
@@ -1201,7 +1296,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     app.classList.remove('nav-open');
     hidePop();
     $$('.view').forEach((el) => el.classList.toggle('on', el.dataset.view === v));
-    const navView = ['active-work', 'threads', 'members', 'transcript', 'rules'].indexOf(v) >= 0 ? 'channel' : v === 'a2a' && !a2a ? 'inbox' : v;
+    const navView = ['active-work', 'members', 'transcript'].indexOf(v) >= 0 ? 'channel' : v === 'rules' ? 'backlog' : v === 'a2a' && !a2a ? 'inbox' : v;
     $$('.side .nrow[data-go]').forEach((n) => {
       n.setAttribute('aria-current', String(n.dataset.go === navView && (n.dataset.arg || '') === (navView === v ? viewArg : '')));
     });
@@ -1213,6 +1308,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     if (v === 'dm') renderDM(arg);
     if (v === 'session') renderSession(arg);
     if (v === 'transcript') renderTranscript(arg);
+    if (v === 'backlog') renderBacklog();
     if (v === 'settings') {
       $$('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== viewArg; });
       $$('[data-tab]').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === viewArg)));
@@ -1222,12 +1318,12 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   function openLayer(id) { closeLayer(); hidePop(); app.classList.remove('nav-open'); layer.hidden = false; $(id).hidden = false; }
   const openSv = (id) => go(own(S[id]) ? 'session' : 'transcript', id);
   function backLabel() {
-    const names = { channel: '# search', billing: '# billing', 'active-work': 'Active work', inbox: 'Inbox', threads: 'Threads', members: 'Members', rules: 'Rules', settings: 'Settings', a2a: 'Work request', dm: 'Direct message' };
+    const names = { channel: '# search', billing: '# billing', 'active-work': 'Active work', backlog: 'Library', inbox: 'Inbox', members: 'Members', rules: 'Library', settings: 'Settings', a2a: 'Work request', dm: 'Direct message' };
     return names[back.v] || (back.v === 'session' && S[back.arg] ? handle(back.arg) : 'Back');
   }
 
   /* Inbox: the badge counts what waits on David. Handled rows move to "Done today"; undoing puts them back. */
-  const need = { perm: 1, rule: 1, a2a: 1, jon: 1 };
+  const need = { perm: 1, bench: 1, rule: 1, a2a: 1, jon: 1 };
   function settle(key, done) {
     done = done !== false;
     const item = $('[data-ib="' + key + '"]');
@@ -1295,19 +1391,32 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     });
   }
 
-  /* A suggested rule: each owner applies it to their own supervisors, or not. */
-  let rule = null;
+  /* A suggested rule is shared by default: once any member adds it, it is a team rule for every member's supervisors in the repository.
+     Any member can edit or remove a team rule. */
+  let rule = null, trEdit = null;
+  const TEAMR = [{ id: 'ids', scope: 'repo', text: 'Keep doc ids stable when the index format changes', meta: 'Since 28 Nov · added by Maya Reyes' },
+    { id: 'pr', scope: 'team', text: 'Never push to main; open a pull request', meta: 'Since 12 Nov · added by Jon Park' },
+    { id: 'seg', scope: 'repo', text: 'Run pytest tests/index -k segment before changing index.py', meta: 'Since today · added by you', sug: true }];
+  const SCOPE = { repo: 'the search repository only', chan: 'the 3 repositories of # search', team: 'every repository the team works in' };
+  const scopeSel = (id, v) => '<select class="fld sm"' + (id ? ' id="' + id + '"' : '') + ' aria-label="Where it applies"><option value="repo">For the search repository only</option><option value="chan"' + (v === 'chan' ? ' selected' : '') + '>For the 3 repositories of # search</option><option value="team"' + (v === 'team' ? ' selected' : '') + '>For every repository the team works in</option></select>';
+  function renderTeamRules() {
+    $('#team-rules').innerHTML = TEAMR.filter((r) => !r.sug || rule === 'applied').map((r) => '<div class="row"><div class="who">' +
+      (r.gone ? '<span class="dim">' + esc(r.text) + '</span><small>Removed by you at ' + r.gone + ' · every member\'s supervisors stop following it from their next turn</small><div class="acts"><button class="btn btn-quiet sm" data-act="tr" data-arg="undo:' + r.id + '">Undo</button></div>'
+      : trEdit === r.id ? '<input class="fld" type="text" id="tr-input" value="' + esc(r.text) + '" aria-label="Rule text" style="display:block;width:100%"><small>Saving changes it for every member\'s supervisors where it applies.</small><div class="acts">' + scopeSel('tr-scope', r.scope) + '<button class="btn btn-primary sm" data-act="tr" data-arg="save:' + r.id + '">Save for the team</button><button class="btn btn-quiet sm" data-act="tr" data-arg="cancel:' + r.id + '">Cancel</button></div>'
+      : esc(r.text) + '<small>' + r.meta + '</small><small>Applies to every member\'s supervisors · ' + SCOPE[r.scope] + '</small><div class="acts"><button class="btn btn-quiet sm" data-act="tr" data-arg="edit:' + r.id + '">Edit</button><button class="btn btn-quiet sm" data-act="tr" data-arg="rm:' + r.id + '">Remove</button></div>') +
+      '</div></div>').join('');
+    const f = $('#tr-input'); if (f) f.focus();
+  }
   function renderRule() {
-    const mine = handle('index') + ', ' + handle('migrate');
-    const others = 'Maya has applied it to hers; Jon and Priya have no supervisors here.';
     $$('[data-rule]').forEach((el) => {
       el.innerHTML = !rule
-        ? '<button class="btn btn-primary sm" data-act="rule" data-arg="applied">Apply to my supervisors</button><button class="btn btn-quiet sm" data-act="rule" data-arg="declined">Not for mine</button>' +
-          '<span class="hint">Your choice covers ' + mine + ' and nobody else\'s. ' + others + '</span>'
-        : '<span class="res' + (rule === 'declined' ? ' no' : '') + '">' + (rule === 'applied' ? 'Applied to your supervisors (' + mine + ')' : 'Not applied to your supervisors') + '</span>' +
-          '<button class="link u" data-act="rule" data-arg="">Change</button><span class="hint">' + others + ' Nobody else\'s supervisors changed.</span>';
+        ? '<button class="btn btn-primary sm" data-act="rule" data-arg="applied">Add as a team rule</button>' + scopeSel('', 'repo') + '<button class="btn btn-quiet sm" data-act="rule" data-arg="declined">Not now</button>' +
+          '<span class="hint">Adding it shares it with every member\'s supervisors. It was learned in search, so it starts there; widen it if it holds everywhere. Any member can edit or remove it under Team rules in the Library.</span>'
+        : '<span class="res' + (rule === 'declined' ? ' no' : '') + '">' + (rule === 'applied' ? 'Team rule · added by you · every member\'s supervisors follow it · ' + SCOPE[TEAMR.find((r) => r.sug).scope] : 'Left as a suggestion · any member can still add it') + '</span>' +
+          '<button class="link u" data-act="rule" data-arg="">Undo</button>' + (rule === 'applied' ? '<button class="link u" data-go="rules">Edit under Team rules in the Library</button>' : '');
     });
-    $('#rule-mine').innerHTML = 'You: ' + (!rule ? 'not decided yet' : rule === 'applied' ? 'applied to ' + mono(handle('index')) + ', ' + mono(handle('migrate')) : 'not applied');
+    $('#rule-mine').innerHTML = !rule ? 'Nobody has added it yet' : rule === 'applied' ? 'Added by you · now under Team rules in use' : 'You chose not now · it stays here for any member to add';
+    renderTeamRules();
     settle('rule', !!rule);
   }
 
@@ -1323,7 +1432,15 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     tok: { title: 'Tokenizer rollout', link: 'index', root: ['david', 'Yesterday 16:20', 'Tokenizer change: ship behind a flag, or straight to main once the index tests pass?'], r: [
       ['maya', 'Yesterday 16:31', 'Straight to main. The old tokenizer has no callers left after the rewrite.'],
       ['jon', 'Yesterday 16:40', 'Fine for billing, we only pass exact ids.'],
-      ['david', 'Yesterday 16:44', 'Main it is. Landing it before the lock work.']] }
+      ['david', 'Yesterday 16:44', 'Main it is. Landing it before the lock work.']] },
+    /* Supervisors giving updates and asking questions: of each other, of a teammate, of their owner, of someone else's owner. */
+    gen: { title: 'Generation numbers', link: 'index', kind: 'update', root: ['sv:index', '10:52', 'Update for the cache reader: every segment swap now publishes a generation number on brindle/index-rewrite. Nothing to do on your side; it is here so the reader can rely on it.'], r: [
+      ['sv:cache', '10:53', '@david.index a question: does the generation restart at 0 when the index is rebuilt from scratch?', '', [], 'question'],
+      ['sv:index', '10:53', '@maya.cache no. It only increases, and a rebuild continues from the last number.', '', [], 'answer'],
+      ['sv:cache', '10:54', '@jon a question for you: does the billing export read segment files directly, or only through the reader? If directly, it needs the version byte too.', '', ['Went to Jon\'s Inbox · answered by Jon'], 'question'],
+      ['jon', '10:58', 'Only through the reader.'],
+      ['sv:cache', '10:58', 'Thanks, then billing needs no change. @maya an update for you: I can expire by generation now. Whether to also keep a TTL is still your decision, and I am waiting on it.', '', [], 'update'],
+      ['sv:bench', '11:00', '@david a question: may I read your staging index tonight to measure the reader against it? Reading only. I am asking you because the index is yours, not Maya\'s.', '', ['<span id="bench-note">In your Inbox, waiting on you</span>'], 'question']] }
   };
   let thread = null;
   const cnt = (t) => t.r.length + (t.r.length === 1 ? ' reply' : ' replies');
@@ -1332,10 +1449,10 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     thread = id;
     const t = TH[id], log = $('#log-thread'), n = t.unread || 0, cut = t.r.length - n;
     $('#thread-title').textContent = t.title;
-    log.innerHTML = '<div class="troot">' + msgHTML(t.root[0], fmt(t.root[2]), { t: t.root[1] }) +
+    log.innerHTML = '<div class="troot">' + msgHTML(t.root[0], fmt(t.root[2]), { t: t.root[1], kind: t.kind }) +
       (t.link ? '<p class="tlink" style="margin:10px 0 0 40px">linked to <button class="svn" data-sv="' + t.link + '" title="Open this session. Its supervisor can read this thread."></button></p>' : '') + '</div>' +
       (t.r.length ? '' : '<p class="hint" id="thread-empty">No replies yet. Your reply starts the thread; it is titled from the first words of the message.</p>') +
-      t.r.map((r, i) => (n && i === cut ? '<div class="day newd">' + n + ' new</div>' : '') + msgHTML(r[0], fmt(r[2]), { t: r[1], chipHTML: r[3], notes: r[4] })).join('');
+      t.r.map((r, i) => (n && i === cut ? '<div class="day newd">' + n + ' new</div>' : '') + msgHTML(r[0], fmt(r[2]), { t: r[1], chipHTML: r[3], notes: r[4], kind: r[5] })).join('');
     paint();
     t.unread = 0;
     $('#thread').hidden = false;
@@ -1347,14 +1464,21 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   }
   function closeThread() { thread = null; $('#thread').hidden = true; $('.chan').classList.remove('has-thread'); }
   function countThread(id) { $$('[data-tc="' + id + '"]').forEach((el) => { el.textContent = cnt(TH[id]); }); }
+  /* Threads live in the channel: each message's reply line carries the count, what is new and the last reply. */
   function renderThreads() {
-    $('#thread-list').innerHTML = Object.keys(TH).filter((k) => TH[k].r.length).map((k) => {
-      const t = TH[k], who = t.root[0], last = t.r[t.r.length - 1][1].replace('Yesterday', 'yesterday');
-      const by = who === 'david' ? 'you' : who.indexOf('sv:') === 0 ? handle(who.slice(3)) : P[who].first;
-      return '<div class="row">' + av(who) + '<div class="who"><button class="iq-t" data-act="thread" data-arg="' + k + '">' + esc(t.title) + '</button><small><span data-tc="' + k + '">' + cnt(t) +
-        '</span> · started by ' + by + ' · last reply ' + last + '</small></div><button class="btn btn-quiet sm" data-act="thread" data-arg="' + k + '">Open</button></div>';
-    }).join('');
-    paint();
+    $$('.tsum[data-arg]').forEach((el) => {
+      const t = TH[el.dataset.arg]; if (!t || !t.r.length) return;
+      let tl = $('.tl', el); if (!tl) { tl = document.createElement('span'); tl.className = 'tl'; el.appendChild(tl); }
+      tl.textContent = ' · last reply ' + t.r[t.r.length - 1][1].replace('Yesterday', 'yesterday');
+    });
+  }
+
+  /* Channel membership is an organization policy (Settings › Organization), like approval limits and review policies. */
+  const CHPOL = { search: { root: 'github.com/acme-search', repos: '3 repositories', who: ['everyone with a session in its repositories', 'team Search', 'Jon Park'] },
+    billing: { root: 'github.com/acme-billing', repos: '2 repositories, and acme-search/search-infra linked by hand', who: ['everyone with a session in its repositories', 'team Billing'] } };
+  function renderChanPol() {
+    $('#chan-pol').innerHTML = Object.keys(CHPOL).map((k) => { const c = CHPOL[k];
+      return '<div class="row"><div class="who"><b class="mono"># ' + k + '</b> · <span class="mono">' + c.root + '</span><small>' + c.repos + '</small><small>In it: ' + c.who.map((w, i) => esc(w) + (i ? ' <button class="link u" data-act="chan-pol-rm" data-arg="' + k + ':' + i + '">remove</button>' : '')).join(' · ') + '</small></div></div>'; }).join('');
   }
 
   /* Direct conversations */
@@ -1393,13 +1517,14 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 
   /* Active work: one table, one header row, Tell and Ask beside the name. */
   const tellBtn = (id) => '<button class="btn btn-secondary sm" data-act="tell" data-arg="' + id + '" title="Posts your message in # search and delivers it to this supervisor as information. It cannot change what the supervisor works on.">Tell</button>';
-  const askBtn = (id) => '<button class="btn btn-secondary sm" data-act="ask" data-arg="' + id + '" title="Answered from its records. Nothing reaches the supervisor or its owner.">Ask about its status</button>';
+  const askBtn = (id) => '<button class="btn btn-secondary sm" data-act="ask" data-arg="' + id + '" title="Answered from its records. Nothing reaches the supervisor or its owner.">Check its status</button>';
   const AWHEAD = '<thead><tr><th style="width:42%">Supervisor</th><th>Branch</th><th>Last milestone</th><th>Blocked on</th></tr></thead>';
   function awRow(id) {
     const s = S[id];
     const acts = own(s) ? '<button class="btn btn-secondary sm" data-go="session" data-arg="' + id + '">Open session</button>' : (s.st === 'finished' ? '' : tellBtn(id)) + askBtn(id);
-    return '<tr><td><div class="aw-n"><span class="av sv" data-sv="' + id + '" data-f="av"></span><button class="svn" data-sv="' + id + '" title="Open this session"></button></div>' +
-      '<div class="aw-s">' + stHTML(s) + acts + '</div></td><td data-l="Branch" class="mono">' + s.br + '</td><td data-l="Last milestone">' + s.ms + '</td>' +
+    const pl = BK.find((b) => b.sv === id && b.stage === 'building');
+    return '<tr data-aw="' + id + '"><td><div class="aw-n"><span class="av sv" data-sv="' + id + '" data-f="av"></span><button class="svn" data-sv="' + id + '" title="Open this session"></button></div>' +
+      '<div class="aw-s">' + stHTML(s) + acts + '</div>' + (pl ? '<div class="aw-pl">Building the plan <button class="link u" data-act="show" data-arg="bk:' + pl.id + '" title="Open its card in the Library">' + esc(pl.t) + '</button> · ' + pl.m + '</div>' : '') + '</td><td data-l="Branch" class="mono">' + s.br + '</td><td data-l="Last milestone">' + s.ms + '</td>' +
       '<td data-l="Blocked on" class="' + (s.me ? 'need' : s.bl ? '' : 'dim') + '">' + (s.bl || 'nothing') + '</td></tr>';
   }
   function renderAW() {
@@ -1492,11 +1617,11 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       '<p class="d">Secrets are masked before a transcript is shown to anyone.</p></div>' + turn(svAv, sup, t.t[2], esc(t.m[2])) +
       (t.ask ? '<div class="card ro"><div class="k">Waiting on ' + who + ' · <time>' + t.t[2] + '</time></div><p class="what">' + mono(handle(id)) + ' asked ' + who + ': ' + esc(t.ask) + '</p>' +
         '<p class="why">You can read this request. Only ' + who + ', its owner, can answer it; there is nothing for you to press.</p></div>' : '');
-    $('#tr-foot').textContent = 'Read-only. To reach this supervisor use Tell; to learn about it without reaching it, use Ask about its status.';
+    $('#tr-foot').textContent = 'Read-only. To reach this supervisor use Tell; to learn about it without reaching it, use Check its status.';
     paint();
   }
 
-  /* Ask about its status, and Tell */
+  /* Check its status, and Tell */
   const ANS = {
     lock: ['it is still working', 'The lock passes under 8 concurrent writers; it is now wiring the lock into write_segment(), which the index rewrite also changes.'],
     cache: ['it is waiting on Maya', 'The reader passes on a cold cache; the open question is whether entries expire by TTL or by generation only. Nothing else is in progress on brindle/cache-reader.'],
@@ -1596,7 +1721,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         else if (it.kind === 'person') row = av(it.id) + '<span class="n">' + P[it.id].name + '<span> · <span class="mono">@' + it.id + '</span></span></span><span class="m">' + (P[it.id].you ? 'you' : 'person') + '</span>';
         else { const s = S[it.id]; row = '<span class="av sv">' + s.tag.slice(0, 2) + '</span><span class="n"><span class="mono">' + handle(it.id) + '</span><span> · ' + s.goal + '</span></span><span class="m">' + stHTML(s) + '<span class="br">' + s.br + '</span></span>'; }
         return h + '<button type="button" class="pk" role="option" data-act="pick" data-arg="' + i + '" aria-selected="' + (i === sel) + '">' + row + '</button>';
-      }).join('');
+      }).join('') + (items.some((it) => it.kind === 'sv') ? '<div class="ph" style="text-transform:none;letter-spacing:0">The supervisor of a teammate takes your message as information. Only its owner can direct it.</div>' : '');
       const cur = $('[aria-selected="true"]', box); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
     }
     function showLine() {
@@ -1693,22 +1818,40 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     $('#chat-off-note').hidden = on;
     $('#side-chat').hidden = !on; $('#side-off').hidden = on;
   }
-  let a2aT = '', a2aStop = '';
+  let a2aT = '', a2aStop = '', a2aDone = '', a2aWhy = '';
   function renderA2A() {
-    const live = a2a === 'accepted' || a2a === 'stopped';
-    const text = { accepted: 'Accepted · running as a restricted session of yours, listed under Sessions', rejected: 'Rejected · planner-bot was told', stopped: 'Stopped by you · planner-bot was told' }[a2a] || '';
-    const res = '<span class="res' + (a2a === 'accepted' ? '' : ' no') + '">' + text + '</span>';
+    const live = a2a === 'accepted' || a2a === 'stopped' || a2a === 'done';
+    const text = { accepted: 'Accepted · running as a restricted session of yours, listed under Sessions', rejected: 'Rejected by you · planner-bot was told' + (a2aWhy ? ' why: “' + esc(a2aWhy) + '”' : ', with no reason given'), deleted: 'Deleted by planner-bot before you answered · nothing was started', stopped: 'Stopped by you · planner-bot was told', done: 'Finished · the branch waits for your review, planner-bot got a summary' }[a2a] || '';
+    const res = '<span class="res' + (a2a === 'accepted' || a2a === 'done' ? '' : ' no') + '">' + text + '</span>';
+    /* The agent-to-agent exchange: what planner-bot sent, and what brindle answered for the session. */
+    const x = [['pl', '10:25', 'work request', 'Add --dry-run to scripts/migrate_index.py so I can preview a migration, and document it in the README.'],
+      ['br', '10:25', 'status: submitted', 'Received. Waiting for the session\'s owner to accept. It does not expire; delete it if it is no longer wanted.'],
+      ['br', '10:27', 'question from david.migrate', 'Before the owner decides: should --dry-run also skip the backup step, or still take the backup?'],
+      ['pl', '10:28', 'answer', 'Skip it. A dry run must not write anything.']];
+    if (a2a === 'rejected') x.push(['br', a2aT, 'status: rejected', 'Rejected by the owner. No session was started. ' + (a2aWhy ? 'Reason: ' + a2aWhy : 'No reason was given.')]);
+    if (a2a === 'deleted') x.push(['pl', a2aT, 'delete', 'Delete this request. It is no longer needed.'],
+      ['br', a2aT, 'status: canceled', 'Deleted by its sender before the owner answered. No session was started.']);
+    if (live) x.push(['br', a2aT, 'status: working', 'Accepted by the owner. Running as a restricted session on its own branch.'],
+      ['pl', a2aT, 'status query', 'What is the status of this task?'],
+      ['br', a2aT, 'status: working', 'Step 2 of 4. The flag is added; tests are running.']);
+    if (a2a === 'stopped') x.push(['br', a2aStop, 'status: canceled', 'Stopped by the owner. The branch is kept; nothing was merged.']);
+    if (a2a === 'done') x.push(['br', a2aDone, 'result: completed', 'Done on branch brindle/a2a-dry-run: 2 files changed, 6 tests pass. The owner reviews and merges it; nothing is on main yet.'],
+      ['pl', a2aDone, 'status query', 'Is it merged?'],
+      ['br', a2aDone, 'status: completed', 'Not merged. Waiting for the owner\'s review.']);
+    $('#a2a-xch').innerHTML = x.map((m) => '<li><time>' + m[1] + '</time><span class="av ' + (m[0] === 'pl' ? 'ext">pl' : 'sv">br') + '</span><div><small><span class="mono">' + (m[0] === 'pl' ? 'planner-bot' : 'brindle') + '</span> · ' + m[2] + '</small><p>' + esc(m[3]) + '</p></div></li>').join('');
+    $('#a2a-skip').hidden = a2a !== 'accepted';
     $('#a2a-acts').hidden = !!a2a;
+    if (a2a) $('#a2a-why').hidden = true;
     $('#a2a-res').hidden = !a2a; $('#a2a-res').innerHTML = res;
     $('#ib-a2a-res').hidden = !a2a; $('#ib-a2a-res').innerHTML = res;
     $('#a2a-log').hidden = !live;
-    $('#a2a-now').textContent = a2a === 'stopped' ? 'stopped' : 'working';
+    $('#a2a-now').textContent = a2a === 'stopped' ? 'stopped' : a2a === 'done' ? 'completed' : 'working';
     $('#a2a-steps').innerHTML = '<li class="did"><time>10:25</time>submitted by planner-bot</li><li class="did"><time>' + a2aT + '</time>accepted by you</li>' +
-      (a2a === 'stopped' ? '<li class="now"><time>' + a2aStop + '</time>stopped by you</li>' : '<li class="now"><time>' + a2aT + '</time>working</li><li><time>–</time>completed</li>');
+      (a2a === 'done' ? '<li class="did"><time>' + a2aT + '</time>working</li><li class="now"><time>' + a2aDone + '</time>completed</li>' : a2a === 'stopped' ? '<li class="now"><time>' + a2aStop + '</time>stopped by you</li>' : '<li class="now"><time>' + a2aT + '</time>working</li><li><time>–</time>completed</li>');
     $('#a2a-stop').hidden = a2a !== 'accepted';
     $('#side-a2a').hidden = !live;
     $('#side-a2a-dot').className = 'side-dot' + (a2a === 'accepted' ? ' work' : '');
-    $('#side-a2a-tag').textContent = a2a === 'stopped' ? 'stopped' : 'restricted';
+    $('#side-a2a-tag').textContent = a2a === 'stopped' ? 'stopped' : a2a === 'done' ? 'finished' : 'restricted';
     $('#side-a2a-stop').hidden = a2a !== 'accepted';
   }
   function refresh() { renderRoute(); renderRule(); renderPerm(); if (view === 'session') renderSession(sess); paint(); }
@@ -1721,6 +1864,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     thread: (f) => {
       const i = $('#thread-input'), v = i.value.trim(); if (!v || !thread) return;
       const x = extract(v), t = TH[thread], time = now(), ch = x.ids.map(chipStatic).join(''), notes = x.ids.length ? [receipt(x.ids)] : [];
+      if (thread === 'gen' && need.bench) { t.r[5][4] = ['Answered by you']; const bn = $('#bench-note'); if (bn) bn.textContent = 'Answered by you'; settle('bench'); }
       t.r.push(['david', time, x.text, ch, notes]);
       const e = $('#thread-empty'); if (e) e.remove();
       post($('#log-thread'), msgHTML('david', fmt(x.text), { t: time, chipHTML: ch, notes: notes }));
@@ -1762,6 +1906,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       i.value = '';
     }
   };
+  F['chan-pol'] = (f) => { const sel = f.querySelectorAll('select'), c = CHPOL[sel[0].value], w = sel[1].value; if (c.who.indexOf(w) < 0) c.who.push(w); renderChanPol(); };
   document.addEventListener('submit', (e) => { e.preventDefault(); const fn = F[e.target.dataset.form]; if (fn) fn(e.target); });
   document.addEventListener('change', (e) => {
     const t = e.target;
@@ -1818,12 +1963,21 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       const on = el.getAttribute('aria-checked') !== 'true';
       if (arg === 'chat') {
         if (on) return setChat(true);
-        return confirmDlg('Turn team chat off for everyone?', 'Channels, direct messages and threads are hidden for the whole organization until a chat admin turns this back on. Agent transcripts, Slack and outside agents stop with it. Sessions keep running.', 'Turn team chat off', () => setChat(false));
+        return confirmDlg('Turn team chat off for everyone?', 'Channels, direct messages and threads are hidden for the whole organization until an organization admin turns this back on. Agent transcripts, Slack and outside agents stop with it. Sessions keep running.', 'Turn team chat off', () => setChat(false));
       }
       el.setAttribute('aria-checked', String(on)); el.closest('.set').classList.toggle('off', !on);
       if (arg === 'pause') $$('[data-paused]').forEach((p) => { p.hidden = !on; });
     },
-    rule: (how) => { rule = how || null; renderRule(); },
+    rule: (how, el) => { const s = el && $('select', el.parentNode); if (how === 'applied' && s) TEAMR.find((r) => r.sug).scope = s.value; rule = how || null; renderRule(); },
+    tr: (arg) => {
+      const i = arg.indexOf(':'), how = arg.slice(0, i), r = TEAMR.find((x) => x.id === arg.slice(i + 1));
+      if (how === 'edit') trEdit = r.id;
+      if (how === 'cancel') trEdit = null;
+      if (how === 'save') { const v = $('#tr-input').value.trim(), sc = $('#tr-scope').value; if (v && (v !== r.text || sc !== r.scope)) { r.text = v; r.scope = sc; r.meta = r.meta.split(' · edited')[0] + ' · edited by you at ' + now(); } trEdit = null; }
+      if (how === 'rm') r.gone = now();
+      if (how === 'undo') r.gone = null;
+      renderRule();
+    },
     perm: (how) => { perm = how; renderPerm(); },
     route: (arg) => {
       const k = arg.split(':')[0], to = arg.split(':')[1];
@@ -1834,11 +1988,105 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     'route-undo': (k) => { route[k] = null; settle(k, false); renderRoute(); if (view === 'session') renderSession(sess); },
     a2a: (how) => {
       if (how === 'stop') return confirmDlg('Stop this restricted session?', 'The work stops where it is and its branch is kept. planner-bot is told it was stopped.', 'Stop the session', () => { a2a = 'stopped'; a2aStop = now(); renderA2A(); });
-      a2a = how === 'accept' ? 'accepted' : 'rejected'; a2aT = now();
+      if (how === 'done') { a2a = 'done'; a2aDone = now(); return renderA2A(); }
+      if (how === 'reject' || how === 'reject-cancel') { $('#a2a-why').hidden = how !== 'reject'; $('#a2a-acts').hidden = how === 'reject'; if (how === 'reject') $('#a2a-why-input').focus(); return; }
+      if (how === 'reject-send') a2aWhy = $('#a2a-why-input').value.trim();
+      a2a = how === 'accept' ? 'accepted' : how === 'deleted' ? 'deleted' : 'rejected'; a2aT = now();
       renderA2A(); settle('a2a');
       if (view === 'a2a') go('a2a');
+    },
+    out: (how) => { out = how; renderOut(); },
+    'chan-pol-rm': (arg) => { const a = arg.split(':'); CHPOL[a[0]].who.splice(+a[1], 1); renderChanPol(); },
+    show: (arg) => {
+      const bk = arg.slice(0, 2) === 'bk', id = arg.slice(3);
+      go(bk ? 'backlog' : 'active-work');
+      $$('.show').forEach((x) => x.classList.remove('show'));
+      const el = $(bk ? '#bk-board [data-bk="' + id + '"]' : '#aw [data-aw="' + id + '"]');
+      if (el) { el.classList.add('show'); el.scrollIntoView({ block: 'center' }); }
+    },
+    bk: (arg) => {
+      const i = arg.indexOf(':'), how = arg.slice(0, i), id = arg.slice(i + 1), b = BK.find((x) => x.id === id), free = BK.filter((x) => x.stage === b.stage), at = free.indexOf(b);
+      if (how === 'up' || how === 'down') { const o = free[at + (how === 'up' ? -1 : 1)]; if (o) bkMove(id, o.id, how === 'down'); return; }
+      if (how === 'take' || how === 'accept') { b.by = 'david'; b.stage = 'building'; b.note = how === 'accept' ? 'Accepted by you · ' + P[b.from].first + ' was told' : 'Taken by you'; b.from = b.form = null; bkDone.take = 1; }
+      if (how === 'ask' || how === 'reject') b.form = how;
+      if (how === 'cancel') b.form = null;
+      if (how === 'ask-send' && !$('[data-bk="' + id + '"] select').value) return;
+      if (how === 'ask-send') { b.to = $('[data-bk="' + id + '"] select').value; b.form = null; b.note = ''; bkDone.ask = 1; }
+      if (how === 'del') { b.note = 'You deleted your request to ' + P[b.to].first + ' · ' + P[b.to].first + ' was told'; b.to = null; }
+      if (how === 'they-acc') { b.by = b.to; b.stage = 'building'; b.note = 'Accepted by ' + P[b.to].first + ' · you were told'; b.to = null; bkDone.ans = 1; }
+      if (how === 'they-rej') { b.note = 'Rejected by ' + P[b.to].first + ': “I am out next week. Try someone else.” · you were told'; b.to = null; bkDone.ans = 1; }
+      if (how === 'reject-send') { const why = $('[data-bk="' + id + '"] input').value.trim(); b.note = 'Rejected by you · ' + P[b.from].first + ' was told' + (why ? ' why: “' + why + '”' : ', with no reason given'); b.from = b.form = null; bkDone.rej = 1; }
+      renderBacklog();
     }
   };
+
+  /* The Library board, with the backlog built in: the three columns before Building are the backlog.
+     A card's column is its stage, a fact nobody sets by hand; its place within a backlog column is its priority, which members drag. */
+  const STAGES = [['drafting', 'Drafting'], ['review', 'In review'], ['approved', 'Approved'], ['building', 'Building'], ['shipped', 'Shipped']];
+  const BACKLOG = ['drafting', 'review', 'approved'];
+  const BK = [
+    { id: 'syn', stage: 'drafting', t: 'Synonyms for product names', m: 'Written by Priya Shah · still a draft' },
+    { id: 'v1', stage: 'review', t: 'Retire the v1 segment reader', m: 'Written by Maya Reyes · 2 tasks · waits on her approval' },
+    { id: 'geo', stage: 'review', t: 'Geo filter on the query path', m: 'Written by Jon Park · 3 tasks · 2 open comments' },
+    { id: 'sku', stage: 'approved', t: 'Tokenizer: split hyphenated SKUs at index time', m: 'Written by Priya Shah · 3 tasks', from: 'maya' },
+    { id: 'bill', stage: 'approved', t: 'Billing export reads through the cache reader', m: 'Written by Jon Park · 4 tasks' },
+    { id: 'night', stage: 'approved', t: 'Nightly index consistency check', m: 'Written by you · 2 tasks' },
+    { id: 'rw', stage: 'building', t: 'Search index rewrite', m: '2 of 5 tasks merged', by: 'david', sv: 'index' },
+    { id: 'cr', stage: 'building', t: 'Cache layer reader', m: '1 of 3 tasks merged', by: 'maya', sv: 'cache' },
+    { id: 'tokm', stage: 'shipped', t: 'Tokenizer merge', m: 'Maya Reyes · shipped yesterday' }
+  ];
+  const bkDone = {};
+  const BKSTEPS = [['rej', 'Maya asked you to take the tokenizer plan, and you are busy. Reject it and say why.'],
+    ['move', 'The nightly check matters most this week. In Approved, drag it to the top, or use its arrows.'],
+    ['ask', 'The billing plan suits Jon. Use “Ask a teammate” on it and send the request to him.'],
+    ['ans', 'Jon answers. Use a “Mock-up” button on that card to see his answer come back. If he accepts, the card moves to Building.'],
+    ['take', 'Take the plan at the top of Approved yourself. It starts as a session of yours and moves to Building.']];
+  function bkMove(id, beforeId, after) {
+    const b = BK.find((x) => x.id === id), o = BK.find((x) => x.id === beforeId);
+    $('#bk-log').hidden = false;
+    if (b.stage !== o.stage) { $('#bk-log').textContent = 'Not moved. A card changes column when its plan reaches that stage, not by hand. Dragging sets the order inside a column.'; return renderBacklog(); }
+    bkDone.move = 1;
+    BK.splice(BK.indexOf(b), 1);
+    BK.splice(BK.indexOf(o) + (after ? 1 : 0), 0, b);
+    $('#bk-log').textContent = 'Priority changed by you at ' + now() + ' · “' + b.t + '” is now number ' + (BK.filter((x) => x.stage === b.stage).indexOf(b) + 1) + ' in ' + STAGES.find((s) => s[0] === b.stage)[1] + ' · everyone in # search sees this order';
+    renderBacklog();
+  }
+  function renderBacklog() {
+    const next = BKSTEPS.findIndex((s) => !bkDone[s[0]]);
+    const tile = (b, i, free) => {
+      if (BACKLOG.indexOf(b.stage) >= 0) return bkTile(b, i, free);
+      return '<li class="tile" data-bk="' + b.id + '"><div class="tile-h"><b>' + esc(b.t) + '</b></div><div class="tile-m">' + (b.by ? (b.by === 'david' ? 'You' : P[b.by].name) + ' · ' + (b.sv ? '<button class="link u mono" data-act="show" data-arg="aw:' + b.sv + '" title="Open this session in Active work">' + handle(b.sv) + '</button> · ' + b.m : 'starting as a session of ' + (b.by === 'david' ? 'yours' : 'theirs')) : b.m) + '</div>' + (b.note ? '<div><span class="res">' + esc(b.note) + '</span></div>' : '') + '</li>';
+    };
+    $('#bk-steps').innerHTML = BKSTEPS.map((s, i) => '<li class="' + (bkDone[s[0]] ? 'did' : i === next ? 'now' : '') + '"><time>' + (bkDone[s[0]] ? '✓' : i + 1) + '</time>' + s[1] + '</li>').join('') + (next < 0 ? '<li class="now"><time>✓</time>Done. Everyone in # search now sees this order, and Maya and Jon each got your answer or your request.</li>' : '');
+    const bkTile = (b, i, free) => {
+      const mv = '<span class="tile-mv"><button class="ibtn" data-act="bk" data-arg="up:' + b.id + '" aria-label="Move up"' + (i ? '' : ' disabled') + '>↑</button><button class="ibtn" data-act="bk" data-arg="down:' + b.id + '" aria-label="Move down"' + (i < free.length - 1 ? '' : ' disabled') + '>↓</button></span>';
+      let body = b.note ? '<div><span class="res no">' + esc(b.note) + '</span></div>' : '';
+      if (b.form === 'ask') body += '<div class="tile-form"><select class="fld sm" aria-label="Teammate"><option value="">Choose a teammate…</option><option value="maya">Maya Reyes</option><option value="jon">Jon Park</option><option value="priya">Priya Shah</option></select><button class="btn btn-secondary sm" data-act="bk" data-arg="ask-send:' + b.id + '">Send the request</button><button class="btn btn-quiet sm" data-act="bk" data-arg="cancel:' + b.id + '">Cancel</button></div>';
+      else if (b.form === 'reject') body += '<div class="tile-form"><input class="fld" type="text" maxlength="280" placeholder="Why? ' + P[b.from].first + ' gets this with the rejection" aria-label="Reason"><button class="btn btn-destructive sm" data-act="bk" data-arg="reject-send:' + b.id + '">Reject</button><button class="btn btn-quiet sm" data-act="bk" data-arg="cancel:' + b.id + '">Cancel</button></div>';
+      else if (b.from) body += '<div><span class="res aside">' + P[b.from].first + ' asked you to take this · 2 days ago · it does not expire</span></div><div class="acts"><button class="btn btn-primary sm" data-act="bk" data-arg="accept:' + b.id + '">Accept</button><button class="btn btn-quiet sm" data-act="bk" data-arg="reject:' + b.id + '">Reject</button></div>';
+      else if (b.to) body += '<div><span class="res aside">You asked ' + P[b.to].first + ' to take this · waiting · it does not expire</span></div><div class="acts"><button class="btn btn-quiet sm" data-act="bk" data-arg="del:' + b.id + '">Delete the request</button><span class="sep"></span><button class="btn btn-quiet sm" data-act="bk" data-arg="they-acc:' + b.id + '">Mock-up: ' + P[b.to].first + ' accepts</button><button class="btn btn-quiet sm" data-act="bk" data-arg="they-rej:' + b.id + '">Mock-up: ' + P[b.to].first + ' rejects</button></div>';
+      else body += '<div class="acts">' + (b.stage === 'approved' ? '<button class="btn btn-secondary sm" data-act="bk" data-arg="take:' + b.id + '">Take it</button>' : '') + '<button class="btn btn-quiet sm" data-act="bk" data-arg="ask:' + b.id + '">Ask a teammate</button></div>';
+      return '<li class="tile" draggable="true" data-bk="' + b.id + '"><div class="tile-h"><span class="tile-n">' + (i + 1) + '</span><b>' + esc(b.t) + '</b>' + mv + '</div><div class="tile-m">' + b.m + '</div>' + body + '</li>';
+    };
+    $('#bk-board').innerHTML = '<div class="board-g" style="grid-column:1 / 4">Backlog · not started building · drag within a column to set priority</div><div class="board-g" style="grid-column:4 / 6">Started</div>' +
+      STAGES.map((s) => { const cards = BK.filter((x) => x.stage === s[0]); return '<section class="col" data-col="' + s[0] + '" aria-label="' + s[1] + '"><h2>' + s[1] + ' <span>' + cards.length + '</span></h2><ol class="tiles">' + cards.map((b, i) => tile(b, i, cards)).join('') + '</ol></section>'; }).join('');
+    const f = $('#bk-board .tile-form .fld'); if (f) f.focus();
+  }
+  let bkDrag = null;
+  const bkList = $('#bk-board');
+  bkList.addEventListener('dragstart', (e) => { const t = e.target.closest('.tile[draggable]'); if (!t) return; bkDrag = t.dataset.bk; t.classList.add('drag'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', bkDrag); });
+  bkList.addEventListener('dragover', (e) => { const t = e.target.closest('.tile'); if (!bkDrag || !t) return; e.preventDefault(); $$('.tile.over', bkList).forEach((x) => x.classList.remove('over')); if (t.dataset.bk !== bkDrag) t.classList.add('over'); });
+  bkList.addEventListener('drop', (e) => { const t = e.target.closest('.tile'); e.preventDefault(); if (!bkDrag || !t || t.dataset.bk === bkDrag) return; const free = BK.map((x) => x.id); bkMove(bkDrag, t.dataset.bk, free.indexOf(bkDrag) < free.indexOf(t.dataset.bk)); });
+  bkList.addEventListener('dragend', () => { bkDrag = null; $$('.tile', bkList).forEach((x) => x.classList.remove('drag', 'over')); });
+
+  /* A work request a supervisor sent to a teammate: it waits, the sender's side can delete it, the receiver can reject it with a reason. */
+  let out = '';
+  function renderOut() {
+    $('#out-note').innerHTML = { '': 'In Maya\'s Inbox, waiting on her · it does not expire', del: 'Deleted by you, the owner of ' + mono(handle('index')) + ' · Maya was told', rej: 'Rejected by Maya: “The reader is frozen until Friday\'s release. Ask again after that.” · ' + mono(handle('index')) + ' and you were told', acc: 'Accepted by Maya · ' + mono(handle('cache')) + ' took it on as part of her session · ' + mono(handle('index')) + ' gets status and a summary' }[out];
+    $('#out-acts').innerHTML = out ? '<button class="btn btn-quiet sm" data-act="out" data-arg="">Mock-up: start over</button>'
+      : '<button class="btn btn-quiet sm" data-act="out" data-arg="del">Delete the request</button><span class="sep"></span><button class="btn btn-quiet sm" data-act="out" data-arg="rej" title="Mock-up only: show what comes back when Maya rejects it">Mock-up: Maya rejects</button><button class="btn btn-quiet sm" data-act="out" data-arg="acc" title="Mock-up only: show what comes back when Maya accepts it">Mock-up: Maya accepts</button>';
+  }
+  renderOut();
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#pcard, [data-act="person"], [data-act="dm-new"]')) hidePop();
     if (e.target === layer) return closeLayer();
@@ -1867,7 +2115,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     if (m.closest('#log-channel')) m.insertAdjacentHTML('beforeend', hovHTML(!!m.dataset.routeKey));
   });
   $$('[data-paused]').forEach((p) => { p.innerHTML = bell(true) + (p.hasAttribute('data-label') ? 'Paused' : ''); });
-  renderAW(); renderThreads(); renderDM('maya'); renderSession('index'); renderTranscript('cache');
+  renderAW(); renderThreads(); renderChanPol(); renderDM('maya'); renderSession('index'); renderTranscript('cache');
   renderPerm(); renderRoute(); renderRule(); renderMute(); renderSlack(); renderA2A(); paint();
   go('channel');
   /* A hash such as #light,thread opens a state directly, for review screenshots. */
