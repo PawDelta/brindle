@@ -390,12 +390,12 @@ def _record_drift(db: DB, ws: Workspace, default: str,
                     len(git.paths(["diff", "--name-only", "--no-renames", ref, "HEAD"], ws.path)))
     oldest, count = measured
     drifting = _is_drifting(oldest, count)
-    same, root = f"{paths.sql_same('repo_root')} AND branch = ?", paths.sql_arg(ws.repo_root)
+    same, folder = f"{paths.sql_same('repo_root')} AND branch = ?", paths.sql_arg(ws.repo_root)
     row = db.conn.execute(f"SELECT oldest_at, file_count, drifting FROM session_drift WHERE {same}",
-                          (root, ws.branch)).fetchone()
+                          (folder, ws.branch)).fetchone()
     if row is None or (row["oldest_at"], row["file_count"], bool(row["drifting"])) != (oldest, count, drifting):
         # One row per branch: one kept in another spelling of the folder is replaced too.
-        db.conn.execute(f"DELETE FROM session_drift WHERE {same}", (root, ws.branch))
+        db.conn.execute(f"DELETE FROM session_drift WHERE {same}", (folder, ws.branch))
         db.conn.execute(
             "INSERT INTO session_drift (repo_root, branch, oldest_at, file_count, drifting) VALUES (?, ?, ?, ?, ?)",
             (paths.native(ws.repo_root), ws.branch, oldest, count, drifting))
@@ -412,7 +412,8 @@ def _record_drift(db: DB, ws: Workspace, default: str,
 
 def drifting(db: DB, root_id: str) -> bool:
     """The persisted drift flag for this session's current branch."""
-    # The folder by key on Windows: a row kept in another spelling of it is the same one.
+    # A join of two columns (not a column and a value, so not paths.sql_same): by key on Windows,
+    # where a row kept in another spelling of the folder is the same one.
     same = "path_key(d.repo_root) = path_key(w.repo_root)" if paths.windows() else "d.repo_root = w.repo_root"
     return db.conn.execute(
         "SELECT 1 FROM agents a JOIN workspaces w ON w.id = a.workspace_id"
@@ -474,6 +475,7 @@ def tell_refused_fetches(db: DB) -> None:
             if key in told:
                 db.conn.execute(f"DELETE FROM fetch_refused_notices WHERE root_id = ? AND {paths.sql_same('repo_root')}",
                                 (row["root_id"], paths.sql_arg(row["repo_root"])))
+                told.discard(key)
         elif key not in told:
             try:
                 agents.send_message(db, row["root_id"], (
@@ -490,6 +492,8 @@ def tell_refused_fetches(db: DB) -> None:
                 continue
             db.conn.execute("INSERT INTO fetch_refused_notices (root_id, repo_root, told_at) VALUES (?, ?, ?)",
                             (row["root_id"], paths.native(row["repo_root"]), time.time()))
+            # Two recipient rows can spell one folder differently: tell once.
+            told.add(key)
 
 
 def session_checkout(db: DB, ws: Workspace) -> Workspace | None:

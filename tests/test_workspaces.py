@@ -165,6 +165,14 @@ def _fetch_notice(db, refused):
     return said, _rows(db, "SELECT count(*) FROM fetch_refused_notices")
 
 
+def _fetch_notice_told_once_for_two_spellings(db, repo):
+    """The session's checkout and an attached repo name one folder in two spellings: one notice."""
+    db.conn.execute("DELETE FROM fetch_refused_notices")
+    db.conn.execute("INSERT INTO session_repos (root_id, alias, repo_root, added_at) VALUES ('lead', 'a', ?, 1.0)",
+                    ("c:/Users/me/proj",))
+    return _fetch_notice(db, True) == (["lead"], [(1,)])
+
+
 @pytest.mark.parametrize("found", [
     pytest.param(lambda db, repo: [t.id for t in db.list_tasks(repo)] == ["t1"],
                  marks=_reader("list_tasks")),
@@ -241,6 +249,8 @@ def _fetch_notice(db, refused):
                  marks=_reader("session_sync.tell_refused_fetches clears a notice")),
     pytest.param(lambda db, repo: _fetch_notice(db, True) == ([], [(1,)]),
                  marks=_reader("session_sync.tell_refused_fetches tells once")),
+    pytest.param(_fetch_notice_told_once_for_two_spellings,
+                 marks=_reader("session_sync.tell_refused_fetches, one folder in two recipients' spellings")),
 ])
 def test_rows_stored_in_gits_spelling_are_found_on_windows(db, monkeypatch, found):
     """Rows written before folders were kept in one spelling (git's c:/...)
