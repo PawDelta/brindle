@@ -266,7 +266,7 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
 
         if caller is None:
             raise ToolError("A session is required to read a visual file.")
-        req = permissions.Request(caller.provider, "file", "publish_visual", worktree=ws.path)
+        req = permissions.Request(caller.provider, "file", "publish_visual", worktree=ws.path, agent=caller.id)
         try:
             path = (Path(ws.path) / html_path).resolve(strict=True)
             roots = [Path(ws.path)]

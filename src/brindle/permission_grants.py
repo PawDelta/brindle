@@ -27,7 +27,6 @@ so a broad grant never resolves a request its policy forbids."""
 from __future__ import annotations
 
 import fnmatch
-import glob
 import hashlib
 import json
 import os
@@ -275,19 +274,34 @@ def _checkouts(req: Request) -> list[str]:
     return permissions.session_roots(req)
 
 
+def _claude_session(agent: str) -> str | None:
+    """The Claude Code session id of brindle agent ``agent`` (its row's
+    ``session_ref``), read from the database read-only; None when the agent
+    is unknown or not a Claude Code one."""
+    import sqlite3
+
+    from brindle.config import db_path
+
+    path = db_path()
+    if not agent or not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT session_ref FROM agents WHERE id=? AND provider='claude'", (agent,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row[0] if row and row[0] else None
+
+
 def scratchpads(req: Request) -> list[str]:
     """The Claude Code scratchpads of ``req``'s sessions: folders of the
-    agent's own, where its file changes are as a checkout's, under ``<claude_scratch.base>/<the
-    folder the session started in, as claude_scratch.project_names names it>/<session>/``."""
-    base = claude_scratch.base()
-    if base is None:
-        return []    # none, or someone else's folder made to look like this person's
-    found = []
-    for start in dict.fromkeys(r for r in (req.worktree, req.cwd) if r):
-        for name in claude_scratch.project_names(start):
-            project = os.path.join(base, name)
-            found += sorted(glob.glob(os.path.join(glob.escape(project), "*", "scratchpad")))
-    return [p for p in found if os.path.isdir(p) and not os.path.islink(p)]
+    agent's own, where its file changes are as a checkout's: every session's
+    started in ``req``'s worktree or folder, and the asking agent's own
+    session's (claude_scratch.scratchpads, in each layout)."""
+    return claude_scratch.scratchpads((req.worktree, req.cwd), [s for s in [_claude_session(req.agent)] if s])
 
 
 def _runs_in(cwd: str, roots: list[str]) -> bool:
