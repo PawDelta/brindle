@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from brindle import bus, providers, redact
+from brindle import bus, paths, providers, redact
 from brindle.db import DB, Agent, Workspace
 from brindle.service.errors import ServiceError
 
@@ -728,8 +728,8 @@ def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
            " AND p.state IN ('open','redirected','writing'))))")
     args = []
     if repo_root is not None:
-        sql += " AND repo_root=?"
-        args.append(repo_root)
+        sql += f" AND {paths.sql_same('repo_root')}"
+        args.append(paths.sql_arg(repo_root))
     return [_decode(r) for r in db.conn.execute(sql + " ORDER BY created_at, id", args)]
 
 
@@ -784,8 +784,8 @@ def unkeep(db: DB, visual_id: str) -> dict:
 def kept(db: DB, repo: str | None = None) -> list[dict]:
     sql, args = "SELECT * FROM kept_visuals", []
     if repo is not None:
-        sql += " WHERE repo=?"
-        args.append(repo)
+        sql += f" WHERE {paths.sql_same('repo')}"
+        args.append(paths.sql_arg(repo))
     return [dict(r) for r in db.conn.execute(sql + " ORDER BY kept_at DESC, id DESC", args)]
 
 
