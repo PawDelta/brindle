@@ -236,6 +236,7 @@ tests/test_usage_tracking.py
 tests/test_visual_export.py
 tests/test_visuals_order.py
 tests/test_warm_token.py
+tests/test_watch.py
 tests/test_watch_costs.py
 tests/test_web_chat.py
 tests/test_web_diff.py
