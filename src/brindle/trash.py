@@ -20,7 +20,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import config, filelock, git
+from brindle import config, filelock, git, private_file
 
 RETENTION = 30 * 86400
 SIZE_CAP = 10 * 1024 ** 3
@@ -112,7 +112,7 @@ def directory() -> Path:
 @contextmanager
 def _locked():
     root = directory()
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_file.make_dir(root)     # removed worktrees, their uncommitted files with them
     with (root / ".lock").open("a") as lock, filelock.held(lock):
         yield
 

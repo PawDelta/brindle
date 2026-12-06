@@ -12,12 +12,14 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 import pytest
 
-from brindle import ci_federation, jobs_progress, private_file, providers, spawn
+from brindle import (ci_federation, history, jobs_progress, permissions, private_file, provider_homes,
+                     providers, spawn)
 from brindle.db import DB
 
 ICACLS_LIMIT = 30.0
@@ -68,12 +70,18 @@ def _replaced_config(folder):    # is_private: a private config replaced keeps b
     return config
 
 
+def _permission_store(folder):   # write_text: the permission store, which says what may run unasked
+    permissions.load_store()     # none there yet: a new one is written
+    return folder / permissions.FILE
+
+
 WINDOWS_ONLY = ("its bug is Windows': there the file took its folder's ACL and this row failed; "
                 "elsewhere the same lines run (a chmod, a kept mode) and pass")
 
 
 @pytest.mark.parametrize("make", [
     pytest.param(_cloud_token, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_permission_store, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_job_history_key, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_database, marks=pytest.mark.variant(WINDOWS_ONLY)),
     pytest.param(_replaced_config, marks=pytest.mark.variant(WINDOWS_ONLY)),
@@ -85,6 +93,49 @@ def test_a_secret_file_is_private_whatever_its_folder_allows(make, brindle_home)
     finally:
         os.umask(old)
     _assert_private(path)
+
+
+def _archive_folders(folder, monkeypatch):    # make_dir: the history archive, and the folders down to a record
+    leaf = history._private_dir(history.archive_dir() / "transcripts" / "a1")
+    return [history.archive_dir(), leaf]
+
+
+def _provider_home(folder, monkeypatch):      # make_dir: brindle's copy of a CLI's home, which holds its login
+    where = folder / "opencode-home"
+    monkeypatch.setenv("BRINDLE_OPENCODE_CONFIG_HOME", str(where))
+    provider_homes.mark_signed_out("opencode")
+    return [where]
+
+
+def _ci_cloud_folder(folder, monkeypatch):    # make_temp_dir: a CI run's folder for its cloud token
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    tokens = ci_federation.StaticCloudToken(ci_federation.BEDROCK, {"AWS_ROLE_ARN": "arn:aws:iam::1:role/r"}, "t")
+    return [Path(tokens.directory)]
+
+
+@pytest.mark.parametrize("make", [
+    pytest.param(_archive_folders, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_provider_home, marks=pytest.mark.variant(WINDOWS_ONLY)),
+    pytest.param(_ci_cloud_folder, marks=pytest.mark.variant(WINDOWS_ONLY)),
+])
+def test_a_secret_folder_is_private_without_cpython_making_it_so(make, brindle_home, monkeypatch):
+    """Only CPython 3.12.4+ gives ``mkdir(mode=0o700)`` (and so ``tempfile.mkdtemp``) an ACL of
+    the owner's on Windows; brindle supports older ones, whose folder takes the one above it. So
+    the mode is dropped here, as those would, and the folder must be private by what brindle
+    itself makes."""
+    if sys.platform == "win32":
+        real_mkdir = os.mkdir      # what Path.mkdir and tempfile.mkdtemp both call
+        monkeypatch.setattr(os, "mkdir", lambda path, mode=0o777, **kw: real_mkdir(path, **kw))
+    old = os.umask(0o022)
+    try:
+        made = make(_loosen(brindle_home), monkeypatch)
+    finally:
+        os.umask(old)
+    for path in made:
+        if sys.platform == "win32":
+            assert private_file.is_private(path)
+        else:
+            assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
 
 
 def _umask() -> int:

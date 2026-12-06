@@ -145,8 +145,11 @@ def running() -> dict | None:
 
 
 def _private_dir(d: Path) -> None:
-    d.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(d, 0o700)
+    """``d`` (brindle home, the socket's folder) made this user's alone: 0700, or on
+    Windows an ACL of its own (never left to the interpreter: only CPython 3.12.4+
+    gives ``mkdir(mode=0o700)`` one)."""
+    private_file.make_dir(d)
+    os.chmod(d, 0o700)      # POSIX: tightens one made before; Windows: only the read-only flag
 
 
 @contextmanager
