@@ -88,7 +88,7 @@ def test_provider_logout_runs_the_cli_with_brindles_config_home(machine, tmp_pat
     code, row = _send("POST", f"/v1/providers/{provider}/logout")
     assert (code, row["signed_in"]) == (200, False)
     [(cmd, env)] = runs
-    assert cmd == [str(exe), *argv]
+    assert [os.path.normcase(cmd[0]), *cmd[1:]] == [os.path.normcase(exe), *argv]     # PATHEXT's .EXE, not .exe
     assert env[variable] == str(brindles)
     # brindle keeps launching with its own home; the person's login stays.
     assert _row(provider)["signed_in"] is False
