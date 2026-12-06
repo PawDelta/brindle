@@ -113,7 +113,8 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
-@pytest.mark.parametrize("layout", ["long", "short"])
+@pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(
+    "the short layout names a session by a number, which was compared with its id: never swept"))])
 def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch, layout):
     """A worktree an agent made by hand in its session's scratchpad stays
     while that session runs, and goes (changes saved) once it has ended.
@@ -144,7 +145,8 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert "an experiment" in patch.read_text()
 
 
-@pytest.mark.parametrize("record", ["none", "archived", "archived-short"])
+@pytest.mark.parametrize("record", ["none", "archived", pytest.param("archived-short", marks=pytest.mark.variant(
+    "an archived session is looked up by its short-layout number, which no archived line holds as text"))])
 def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monkeypatch, record):
     """A session whose agent rows are gone counts as ended only when brindle
     archived them with their removed workspace: a session it has no record
