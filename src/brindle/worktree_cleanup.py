@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, disk, git, paths, private_file
+from brindle import claude_scratch, config, disk, git, paths, private_file
 
 log = logging.getLogger(__name__)
 
@@ -252,17 +252,10 @@ def sweep_workspaces(db, now: float) -> list[str]:
 
 
 def _tmp_base() -> str | None:
-    """``<tmp>/claude-<uid>``, where Claude Code keeps its sessions'
-    scratchpads, when it is this person's; None otherwise."""
-    if not hasattr(os, "getuid"):
-        return None
-    base = os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", f"claude-{os.getuid()}")
-    try:
-        if os.stat(base).st_uid != os.getuid():
-            return None
-    except OSError:
-        return None
-    return os.path.realpath(base)
+    """The folder where Claude Code keeps its sessions' scratchpads
+    (claude_scratch.base), resolved, when it is this person's; None otherwise."""
+    base = claude_scratch.base()
+    return None if base is None else os.path.realpath(base)
 
 
 def scratchpad_of(path: str, base: str | None) -> tuple[str, str] | None:
