@@ -84,6 +84,8 @@ _OWNER_RIGHTS = "S-1-3-4"     # the owner, who is checked to be one of those: Py
 class Entry(NamedTuple):
     sid: str             # who it allows something
     inherited: bool      # from the folder above, not given to this one itself
+    mask: int = 0        # what it allows (the access rights)
+    inherit_only: bool = False      # it applies only to what is made in the folder, not to the folder
 
 
 class Acl(NamedTuple):
@@ -144,6 +146,44 @@ def check_file(fd: int) -> None:
         raise NotPrivate("other accounts have access to it")
 
 
+# Rights that change a file or folder: its data (or what is in a folder), what it may hold,
+# itself (delete), its ACL or its owner; and the generic forms of those.
+_CHANGES = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
+_TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+_OWNER_RIGHTS = "S-1-3-4"     # whoever owns it now: the owner by another name (%TEMP% grants it)
+# Names for the accounts a default ACL grants, to say who else may change a file.
+_WELL_KNOWN = {"S-1-1-0": "Everyone", "S-1-5-11": "Authenticated Users", "S-1-5-32-545": "Users",
+               "S-1-5-32-546": "Guests", "S-1-5-4": "INTERACTIVE", "S-1-3-4": "OWNER RIGHTS",
+               "S-1-3-0": "CREATOR OWNER"}
+
+
+def account(sid: str) -> str:
+    """How to name the account ``sid`` to a person."""
+    return f"{_WELL_KNOWN[sid]} ({sid})" if sid in _WELL_KNOWN else sid
+
+
+def other_writers(path: str | os.PathLike[str]) -> list[str]:
+    """Windows: the SIDs of whoever besides this user, SYSTEM, Administrators and
+    TrustedInstaller may change the file or folder ``path``: by its ACL's allow entries
+    (a deny entry makes none of them safe), and its owner when it is anyone else, who may
+    rewrite that ACL at will. NotPrivate when that can't be told: an ACL that can't be
+    read, or none at all (everyone may)."""
+    try:
+        acl = _windows_acl(os.fspath(path))
+    except NotPrivate:
+        raise
+    except Exception as e:  # noqa: BLE001 - whatever went wrong, who may change it is unknown: refuse
+        raise NotPrivate(f"its access list can't be read ({type(e).__name__})") from None
+    trusted = {acl.user, _SYSTEM, _ADMINISTRATORS, _TRUSTED_INSTALLER}
+    if acl.owner in trusted:
+        writers: set[str] = set()
+        trusted.add(_OWNER_RIGHTS)
+    else:
+        writers = {acl.owner}
+    return sorted(writers | {e.sid for e in acl.entries
+                             if not e.inherit_only and e.mask & _CHANGES and e.sid not in trusted})
+
+
 def _is_link(st: os.stat_result) -> bool:
     """A symlink or a junction (which ``lstat`` calls a directory): its tag is a name surrogate."""
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_reparse_tag", 0) & 0x20000000)
@@ -159,6 +199,7 @@ _SDDL_REVISION = 1
 _FILE_OBJECT, _OWNER_INFO, _DACL_INFO, _PROTECTED_DACL = 1, 0x1, 0x4, 0x80000000     # Get/SetSecurityInfo
 _DACL_PROTECTED = 0x1000                          # a descriptor's control bit
 _ALLOWED, _DENIED, _INHERITED = 0, 1, 0x10        # an entry's types and flag
+_INHERIT_ONLY = 0x08                              # an entry's flag: for what is made in a folder, not the folder
 
 
 def _error() -> OSError:
@@ -379,7 +420,8 @@ def _windows_acl(target: str | int) -> Acl:
             if kind != _ALLOWED:
                 raise NotPrivate("its access list has an entry of an unknown kind")
             sid = _windows_sid_text(kernel32, advapi32, ctypes.c_void_p(ace.value + 8))
-            entries.append(Entry(sid, bool(flags & _INHERITED)))
+            mask = wintypes.DWORD.from_address(ace.value + 4).value
+            entries.append(Entry(sid, bool(flags & _INHERITED), mask, bool(flags & _INHERIT_ONLY)))
         return Acl(_windows_sid_text(kernel32, advapi32, owner), _windows_user_sid(kernel32, advapi32),
                    bool(control.value & _DACL_PROTECTED), tuple(entries))
     finally:

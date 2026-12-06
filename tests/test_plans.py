@@ -117,7 +117,8 @@ def connected_app(session, monkeypatch):
 
     try:
         assert caller.recv() == "ready"
-        monkeypatch.setattr(holds, "_UnixConnection", Connection)
+        # Every client connects through daemon_connection: a Unix socket, or TCP on Windows.
+        monkeypatch.setattr(holds, "daemon_connection", lambda seconds: Connection())
         monkeypatch.setattr(holds, "app_connected", APP_CONNECTED)
         yield
         caller.send(None)
