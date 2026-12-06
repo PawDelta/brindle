@@ -228,6 +228,39 @@ export async function captureBubblesV2(browser, base, out, theme, favourite) {
   return bubbleFrames(browser, base, out, theme, `${theme}-${favourite}`, `&bubbles=${favourite}`);
 }
 
+/* The rows against two calmer takes, one picture each, to read one at a time: for rows (as merged), a1
+   (&bubbles=round) and a4 (&bubbles=light), <out>/<style>-collapsed.png (the worker's chat as it opens) and
+   <out>/<style>-task-open.png (its Task message opened). Each is the conversation's column and message box
+   with a margin, under the header, cropped the same in all six so they line up. Returns the files written. */
+export async function captureCompare(browser, base, out, theme) {
+  const files = [];
+  for (const [id, query] of [["rows", ""], ["a1", "&bubbles=round"], ["a4", "&bubbles=light"]]) {
+    for (const task of [false, true]) {
+      const { page, story, settle, toTop, finish } = await open(browser, base, out, theme, `${theme}-${id}-compare`, query, 2);
+      await story("feed", 20);
+      await story("open", "dev2");
+      await page.evaluate(() => document.getElementById("pointer").remove());
+      await settle();
+      if (task) await page.locator("[data-testid=brindle-line] summary").first().click();
+      await settle();
+      await toTop();
+      const clip = await page.evaluate(() => {
+        const scroller = document.querySelector("[data-testid=native-conversation] > div").getBoundingClientRect();
+        const col = document.querySelector("[data-testid=native-conversation] > div > div").getBoundingClientRect();
+        const box = document.querySelector("textarea").closest("form, [data-testid=composer]") ?? document.querySelector("textarea").parentElement;
+        const b = box.getBoundingClientRect();
+        const left = Math.min(col.left, b.left) - 24, right = Math.max(col.right, b.right) + 24;
+        return { x: left, y: scroller.top, width: right - left, height: innerHeight - scroller.top };
+      });
+      const file = resolve(out, `${id}-${task ? "task-open" : "collapsed"}.png`);
+      await page.screenshot({ path: file, clip });
+      await finish();
+      files.push(file);
+    }
+  }
+  return files.join("\n");
+}
+
 /* The third round's calmer takes on the Pill (native-bubbles-v3.css), each named in the stills. */
 const CALMER = [
   ["round", "A1 · One card a round", "brindle's message heads that round's steps card"],
