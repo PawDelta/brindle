@@ -18,8 +18,9 @@ How to fix, by cause:
 - Ask "is this Windows" the way the code around you does (`pidctl.WINDOWS` in product code).
 
 Edit only your group's test files and the product files your fixes need. Do not edit
-`tests/conftest.py`, `tests/windows_allowlist.txt`, `scripts/windows/*.json` or another group's
-test files: if a shared helper has to change, message the supervisor with the exact change.
+`tests/conftest.py`, `scripts/windows/*.json` or another group's test files: if a shared helper
+has to change, message the supervisor with the exact change. In `tests/windows_known_failures.txt`,
+only delete the lines of tests your fix makes pass (the test-windows job requires it); never add one.
 
 Verify on GitHub's Windows runner, files only:
 

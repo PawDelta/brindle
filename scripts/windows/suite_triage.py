@@ -43,6 +43,7 @@ STALL = 180.0          # seconds a single test may go without finishing
 EVENTS = "BRINDLE_TRIAGE_EVENTS"
 UNMASK = "BRINDLE_TRIAGE_UNMASK"
 SKIPS = "BRINDLE_TRIAGE_SKIPS"
+LEAVE_OUT = "BRINDLE_TRIAGE_LEAVE_OUT"   # known_failures.py run: the known hangs, as clean_id names them
 # The repo's rules refuse these words on any added line, recorded test names and errors included:
 # the report spells them with a star.
 MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I), "ret*y"),
@@ -103,6 +104,12 @@ def pytest_collection_modifyitems(items):
     if path:
         skips = set(json.loads(Path(path).read_text(encoding="utf-8")))
         items[:] = [item for item in items if item.nodeid not in skips]
+    path = os.environ.get(LEAVE_OUT)
+    if path:
+        hangs = set(json.loads(Path(path).read_text(encoding="utf-8")))
+        for item in [item for item in items if clean_id(item.nodeid) in hangs]:
+            _event(event="result", test=item.nodeid, outcome="left-out", seconds=0)
+            items.remove(item)
 
 
 def pytest_runtest_logstart(nodeid, location):
@@ -255,6 +262,11 @@ def _clean(text: str) -> str:
     for pattern, word in MASKED:
         text = pattern.sub(word, text)
     return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def clean_id(test: str) -> str:
+    """A test's name as tests/windows_known_failures.txt lists it. A parameter can be megabytes."""
+    return _clean(test)[:400]
 
 
 def _fits(match: dict, file: str, test: str, failure: dict) -> bool:

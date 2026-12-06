@@ -15,7 +15,7 @@ spec.loader.exec_module(quality)
 
 @pytest.fixture(autouse=True)
 def judged_as_off_windows(monkeypatch):
-    """These tests build their own tests/ with no windows_allowlist.txt: the
+    """These tests build their own tests/ with no windows_known_failures.txt: the
     check reads them as off Windows, on any platform, unless a test says otherwise."""
     monkeypatch.setattr(quality.windows_allowlist, "WINDOWS", False)
 
@@ -233,7 +233,7 @@ def test_on_windows_only_the_allowlisted_test_files_are_judged(tmp_path, monkeyp
     tests.mkdir()
     (tests / "test_quality_listed.py").write_text("def test_runs(): pass\n")
     (tests / "test_quality_unlisted.py").write_text("import module_windows_lacks\n")
-    (tests / "windows_allowlist.txt").write_text("tests/test_quality_listed.py\n")
+    (tests / "windows_known_failures.txt").write_text("tests/test_quality_unlisted.py file-does-not-import\n")
     monkeypatch.setattr(quality.windows_allowlist, "WINDOWS", True)
     assert quality.main(["--root", str(tmp_path), "--strict"]) == 0
 

@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from brindle import agents, company_identity, company_login, provider_homes, providers, workspaces
+from brindle import agents, company_identity, company_login, git, provider_homes, providers, workspaces
 from brindle import providers_install as pi
 from brindle.daemon import routes_actions
 from brindle.daemon.app import build_app
@@ -158,6 +158,8 @@ def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after
         seen.append(("pane", agents.agent_env(ws, agent.id, agent).get("CLAUDE_CONFIG_DIR")))
         raise Opened
 
+    # Not this test's concern, and four git runs: on a busy macOS runner the call went past 10 s.
+    monkeypatch.setattr(git, "missing_identity", lambda path, env=None: [])
     monkeypatch.setattr(agents, "model_problem", sign_in_completes)
     monkeypatch.setattr(company_identity, "launch_check", identity_check)
     monkeypatch.setattr(agents, "launch_blockers", preflight)

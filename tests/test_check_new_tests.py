@@ -13,7 +13,7 @@ spec.loader.exec_module(gate)
 
 @pytest.fixture(autouse=True)
 def judged_as_off_windows(monkeypatch):
-    """These tests build their own tests/ with no windows_allowlist.txt: the
+    """These tests build their own tests/ with no windows_known_failures.txt: the
     gate reads them as off Windows, on any platform, unless a test says otherwise."""
     monkeypatch.setattr(gate.windows_allowlist, "WINDOWS", False)
 
@@ -230,7 +230,7 @@ def test_on_windows_only_the_allowlisted_test_files_are_judged(tmp_path, monkeyp
     tests.mkdir()
     for name in ("test_listed.py", "test_unlisted.py"):
         (tests / name).write_text("from brindle import agents\ndef test_x(): agents.go()\n")
-    (tests / "windows_allowlist.txt").write_text("tests/test_listed.py\n")
+    (tests / "windows_known_failures.txt").write_text("tests/test_unlisted.py file-does-not-import\n")
     monkeypatch.setattr(gate, "ROOT", tmp_path)
     monkeypatch.setattr(gate, "_git", lambda *a, **kw: "tests/test_listed.py\ntests/test_unlisted.py\n")
     monkeypatch.setattr(gate.windows_allowlist, "WINDOWS", True)
