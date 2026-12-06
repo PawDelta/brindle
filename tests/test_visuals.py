@@ -77,7 +77,8 @@ def test_inline_choices_deliver_every_group_once(db, session, client, declared):
 @pytest.mark.parametrize("caller,html,options,enabled,refused", [
     pytest.param("w1", "<p>ok</p>", OPTIONS, True, None, marks=pytest.mark.variant(
         "a worker's requested visual must be stored in its supervisor's session")),
-    ("w1", "x" * (visuals.MAX_BYTES + 1), None, True, "too_big"),
+    # A named id: pytest puts a test's id in an environment variable, which Windows caps at 32767 characters.
+    pytest.param("w1", "x" * (visuals.MAX_BYTES + 1), None, True, "too_big", id="too-big"),
     ("w1", "<p>ok</p>", [{"id": "A", "label": "a"}, {"id": "A", "label": "b"}], True, "invalid"),
     ("w1", f"<p>{SECRET}</p>", None, True, "secret"),
     (None, "<p>ok</p>", None, True, "invalid"),
