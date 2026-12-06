@@ -86,6 +86,7 @@ def test_an_allow_never_matches_a_spelling_it_cannot_place(windows):
     assert permissions.decide(device, rules=[Rule("read", "*", "glob", "allow")], unmatched="allow").decision == "ask"
 
 
+@pytest.mark.variant("bypass: a device path's ask once came before the rules, downgrading a deny")
 def test_a_deny_of_a_device_path_stands(windows):
     """What can't be placed is never allowed, and never less than denied where a rule denies it."""
     device = _read(r"\\?\GLOBALROOT\Device\HarddiskVolume3\notes.txt")
@@ -126,6 +127,7 @@ def test_credential_stores_in_windows_shell_words(windows, command, prints):
     assert permissions.prints_credentials(req) == prints
 
 
+@pytest.mark.variant("bypass: bash drops an unquoted backslash, so the as-written reading alone misses the store")
 def test_an_unquoted_backslash_path_is_decided_as_both_commands(windows):
     """bash drops each backslash (C:Usersme.ssh...), a Windows program reads the
     path: the stricter reading stands."""
@@ -153,7 +155,8 @@ def test_scope_globs_on_windows_paths(windows):
 
 
 @pytest.mark.parametrize("path, denied", [
-    (r"\\?\C:\repo\src\x.py", True),     # outside the *.md scope, though relpath can't compare the two
+    pytest.param(r"\\?\C:\repo\src\x.py", True,      # outside the *.md scope, though relpath can't compare the two
+                 marks=pytest.mark.variant("bypass: relpath raised on \\\\?\\, and the failed hook said nothing")),
     pytest.param(r"\\?\C:\repo\notes.md", False, marks=pytest.mark.variant("the in-scope side of the same path")),
     pytest.param(r"\\?\GLOBALROOT\Device\HarddiskVolume3\x.md", True,
                  marks=pytest.mark.variant("Windows resolves no device path: the check must not raise")),
@@ -164,8 +167,10 @@ def test_a_prefixed_path_meets_the_write_scope(windows, path, denied):
 
 
 @pytest.mark.parametrize("path, changeable", [
-    (r"C:\work\LIB", False),                   # another repo's root, in another case: never removed
-    (r"\\?\C:\work\lib\.git\hooks\x", False),   # a prefixed path: relpath can't compare it to C:\work
+    pytest.param(r"C:\work\LIB", False,         # another repo's root, in another case: never removed
+                 marks=pytest.mark.variant("bypass: rm -rf of a nested repo's root spelled in another case")),
+    pytest.param(r"\\?\C:\work\lib\.git\hooks\x", False,   # a prefixed path: relpath can't compare it to C:\work
+                 marks=pytest.mark.variant("bypass: relpath raised on a \\\\?\\ path inside a repo")),
     pytest.param(r"C:\Work\lib\src\x.py", True, marks=pytest.mark.variant("inside a repo, in another case")),
 ])
 def test_a_change_never_reaches_a_repo_root_in_another_spelling(windows, path, changeable):
