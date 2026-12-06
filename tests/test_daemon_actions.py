@@ -2052,7 +2052,7 @@ def test_session_review_readiness_says_what_is_missing(db, lead, monkeypatch):
     assert missing() == 0, said
     # Undone again, one condition at a time: a failing milestone, a running worker, a
     # coordinator-held task, a supervisor waiting at a prompt, and a worker's failed merge.
-    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", "true", None)])
+    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", PASSES, None)])    # run again after a review edit
     db.add_workspace(Workspace("proj/w-r", lead.repo_root, "feat-r", "worktree", "feat-r", "sess", str(sess),
                                None, "brindle-r", time.time()))
     db.add_agent(Agent("wr", "proj/w-r", "developer", "claude", "lead", "assign", "processing", "%8", None,
