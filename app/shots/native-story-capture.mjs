@@ -2,7 +2,8 @@
    story scene (native-conversation.html?f=story, shots/native-story.tsx) step by step in a real browser.
    For each theme it writes, in a new folder <out>/<theme>-frames-XXXXXX, the frames NNNN.png and
    frames.txt (an ffmpeg concat list, each frame with how long it shows), and the key states as
-   <out>/<theme>-1-lead.png, -2-worker.png, -3-task.png.
+   <out>/<theme>-1-lead.png, -2-worker.png, -3-task.png, and the lead's reply mid-stream as -stream-1.png (inside
+   its `code` span) and -stream-2.png (just after it closes).
    --scene bubbles does the same for the bubble prototype (&bubbles=1, native-bubbles.css): the worker's
    chat opened, then its Task bubble, with key states <out>/<theme>-bubbles-1-worker.png and
    -2-task.png, and <out>/<theme>-rows-vs-bubbles.png: the worker's chat in each style, side by side.
@@ -98,38 +99,46 @@ export async function captureStory(browser, base, out, theme) {
     await snap(0.3);
     await story("feed", 3);
     await snap(0.4);
-    for (let k = 8; k < texts.HANDED.length + 8; k += 8) {
-      await story("feed", 3, texts.HANDED, k);
-      await snap(0.07);
-    }
+    // A reply streams a token (one delta of native-story.tsx's PIECE characters) a frame, after the
+    // lead's n-th event. `holds` maps a length streamed to a key frame shown longer. No frame may show
+    // raw markdown: a backtick or ** of a span still arriving is drawn as the span, never as the marks.
+    const PIECE = 4;
+    const streamIn = async (n, text, holds = new Map()) => {
+      for (let k = PIECE; k < text.length + PIECE; k += PIECE) {
+        await story("feed", n, text, k);
+        await settle();
+        const raw = await page.evaluate(() => /`|\*\*/.test(document.querySelector("[data-testid=native-conversation]").textContent));
+        if (raw) throw new Error(`raw markdown on screen with ${k} characters of "${text.slice(0, 24)}…" streamed`);
+        await snap(holds.has(k) ? 0.7 : 0.04, holds.get(k));
+      }
+    };
+    // The hand-off holds twice: inside its `code` span, and just after the span closes.
+    const opens = texts.HANDED.indexOf("`"), closes = texts.HANDED.indexOf("`", opens + 1);
+    const token = (k) => Math.ceil(k / PIECE) * PIECE;
+    await streamIn(3, texts.HANDED, new Map([[token(opens + 8), "stream-1"], [token(closes + 8), "stream-2"]]));
     await story("feed", 5);
-    await snap(1.2);
+    await snap(1.1);
     // brindle's note that the worker started and the worker's question come and go behind the scenes.
     await story("feed", 8);
     await snap(0.3);
     await story("feed", 12);
-    await snap(0.4);
-    await story("feed", 15);
-    await snap(0.4);
-    await story("feed", 17);
     await snap(0.3);
+    // The worker's credit lands, then the lead's words on its result stream in.
+    await story("feed", 15);
+    await snap(0.6);
+    await streamIn(15, texts.RESULT);
+    await story("feed", 17);
+    await snap(0.2);
     await story("feed", 20);
     await snap(1.8, "1-lead");
 
-    // 2. The worker's chat: brindle's messages are one quiet line each; its own steps open in full.
+    // 2. The worker's chat: brindle's messages are soft pills; the worker's steps a quiet line over its words.
     await pointTo(page.locator("[data-row=dev2]"), 8);
     await settle();
     await toTop();
-    await snap(0.4);
-    const folds = page.locator("[data-testid=folded-work]");
-    for (let i = 0; i < (await folds.count()); i++) {
-      await pointTo(folds.nth(i), 6);
-      await toTop();
-      await snap(0.3);
-    }
-    await snap(1.6, "2-worker");
+    await snap(1.8, "2-worker");
 
-    // 3. The task line, still one line, opens to the whole task.
+    // 3. The task pill opens in place to the whole task.
     await pointTo(page.locator("[data-testid=native-conversation] details summary").first(), 8);
     await toTop();
     await snap(1.8, "3-task");
