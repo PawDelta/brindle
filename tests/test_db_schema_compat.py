@@ -7,6 +7,7 @@ import warnings
 import pytest
 
 from brindle import db as db_module
+from brindle import paths
 from brindle.db import DB, Task, Workspace, _columns
 
 # Columns of every table v0.5.12's schema and migrations declare (frozen from
@@ -162,7 +163,9 @@ def test_an_older_engine_writes_and_reads_rows_a_newer_engine_added_columns_to(t
     # Helpers launched from a development worktree use the released engine.
     monkeypatch.setattr(db_module, "SCHEMA_VERSION", 1)
     db = DB(path)
-    ws = Workspace("ws1", "/repo", "w", "worktree", "feat/x", "main", "/repo/w", None, "s", time.time())
+    # Folders are stored in one spelling (paths.native), so build the row in it.
+    ws = Workspace("ws1", paths.native("/repo"), "w", "worktree", "feat/x", "main",
+                   paths.native("/repo/w"), None, "s", time.time())
     db.add_workspace(ws)
     db.add_task(Task("t1", "/repo", None, None, "ws1", "developer", "do it", "assign", 1, "feat/x",
                      None, None, None, "pending", time.time()))

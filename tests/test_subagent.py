@@ -102,11 +102,13 @@ def test_session_root_can_complete_nested_subagent(db, boss, monkeypatch):
     worker = _subagent(db, boss.id, "nested-worker", "child")
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
 
-    out = mcp_server.complete_subagent(worker.id, "root result")
+    # Not "root result": brindle masks the value of a secret-named variable wherever it
+    # appears, and the Windows runner's PGPASSWORD is "root".
+    out = mcp_server.complete_subagent(worker.id, "nested result")
 
     assert out.startswith("Recorded")
     done = db.get_agent(worker.id)
-    assert done.result == "root result" and done.status == "done"
+    assert done.result == "nested result" and done.status == "done"
 
 
 @pytest.mark.parametrize("caller_id", [

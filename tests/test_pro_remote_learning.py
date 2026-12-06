@@ -1,7 +1,6 @@
 """The cloud learner: what it sends, what it never sends, and how it falls
 back (to no suggestion: the learner only ever runs on the server)."""
 import json
-import threading
 import time
 from dataclasses import replace
 
@@ -162,12 +161,10 @@ def test_unsafe_and_rogue_profile_names_are_never_sent_or_followed(parts, remote
     assert lr.suggest(task(), ["developer", "reviewer"]) is None
 
 
-def test_records_are_sent_by_the_background_thread(parts, remote, monkeypatch):
-    # The send is held until flush is polling, so flush's wait loop always runs.
-    polling = threading.Event()
-    send = remote.routes["POST /learning/record"]
-    remote.routes["POST /learning/record"] = lambda f, h: (polling.wait(5), send(f, h))[1]
-    monkeypatch.setattr(cloud.time, "sleep", lambda _: polling.set())
+def test_records_are_sent_by_the_background_thread(parts, remote, db):
+    # `db`: the database exists before the sender thread and this one both open it (a
+    # terminal record is looked up by the sender and marked sent by this thread), so
+    # neither makes its schema while the other waits on it.
     lr = make(parts, remote, start_thread=True)
     lr.record(task(), Outcome("merged"))
     assert lr.flush(5)

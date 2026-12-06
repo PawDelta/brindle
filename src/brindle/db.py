@@ -3244,9 +3244,10 @@ class DB:
     # -- attached repos (brindle.repos) ---------------------------------------
 
     def add_session_repo(self, root_id: str, alias: str, repo_root: str, branch: str | None = None) -> None:
+        # In the spelling workspaces keep (paths.native): the attached checkout is found by joining the two.
         with self.tx() as c:
             c.execute("INSERT INTO session_repos (root_id, alias, repo_root, added_at) VALUES (?,?,?,?)",
-                      (root_id, alias, repo_root, time.time()))
+                      (root_id, alias, paths.native(repo_root), time.time()))
             if branch is not None:
                 c.execute("INSERT INTO session_repo_branches (root_id, alias, branch) VALUES (?,?,?)",
                           (root_id, alias, branch))

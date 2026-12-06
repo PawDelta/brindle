@@ -651,6 +651,98 @@ def shell_line(command: str) -> list[str] | str:
     return ["/bin/sh", "-c", command]
 
 
+# What models are told on native Windows wherever they write a check or a done_when command
+# (the autopilot guide, the MCP tools that take one), so they write one cmd.exe runs.
+CMD_RULES = ("no `;` separators, `$VAR`, single quotes, `VAR=x cmd` prefixes, `! cmd`, backticks or "
+             "`$(...)`, `test`/`[ ... ]`. Chain with `&&`, quote with double quotes, and write anything more "
+             "as `python -c \"...\"` or a script")
+CMD_CHECK_NOTE = ("This machine is native Windows: brindle runs checks (milestone checks, the repo's checks) "
+                  "under cmd.exe, not a POSIX shell, and refuses one only a POSIX shell runs. Write each check, "
+                  f"and the command a done_when names, as a plain command line: {CMD_RULES}.")
+# What a check written for /bin/sh does under cmd.exe, by construct: why each is refused there.
+_POSIX_ONLY = {
+    "separator": "`;` as a separator: cmd.exe hands the rest to the first command as arguments, so the "
+                 "check can pass without running it (chain with `&&`)",
+    "variable": "a `$VAR` expansion: cmd.exe leaves it as text (it expands %VAR%)",
+    "substitution": "a command substitution (backticks or `$(...)`): cmd.exe has none",
+    "single-quote": "a single-quoted argument: cmd.exe quotes only with double quotes, so the quotes stay "
+                    "in the argument",
+    "prefix": "a `VAR=value` prefix: cmd.exe has no per-command environment and runs it as a program",
+    "bang": "`! cmd`: cmd.exe has no `!` to invert a status",
+    "test": "`test` or `[ ... ]`: cmd.exe has neither (use `python -c \"...\"`)",
+}
+
+
+def _posix_construct(command: str) -> str | None:
+    """The first construct in ``command`` that only a POSIX shell runs (a key
+    of _POSIX_ONLY), or None. Reads the line as cmd.exe would split it:
+    double quotes protect ``;`` and ``'``, but /bin/sh still expands ``$``
+    and backticks inside them, so those count anywhere."""
+    quoted, word, start, i = False, "", True, 0
+    words: list[tuple[str, bool]] = []      # (word, starts a command)
+
+    def end_word() -> None:
+        nonlocal word, start
+        if word:
+            words.append((word, start))
+            start = False
+        word = ""
+
+    while i < len(command):
+        c = command[i]
+        if c == "`" or c == "$" and command[i + 1:i + 2] == "(":
+            return "substitution"
+        if c == "$" and (command[i + 1:i + 2].isalpha() or command[i + 1:i + 2] in ("_", "{")):
+            return "variable"
+        if c == '"':
+            quoted = not quoted
+            word += c
+        elif quoted:
+            word += c
+        elif c == "'":
+            return "single-quote"
+        elif c == ";":
+            return "separator"
+        elif c in " \t":
+            end_word()
+        elif c in "&|" and not (c == "&" and command[i - 1:i] in (">", "<")):
+            end_word()
+            start = True
+            if command[i + 1:i + 2] == c:
+                i += 1
+        else:
+            word += c
+        i += 1
+    end_word()
+    for w, first in words:
+        if not first:
+            continue
+        if w == "!":
+            return "bang"
+        if w in ("test", "[", "[["):
+            return "test"
+        name, eq, _ = w.partition("=")
+        if eq and name and (name[0].isalpha() or name[0] == "_") and all(ch.isalnum() or ch == "_" for ch in name):
+            return "prefix"
+    return None
+
+
+def check_refusal(command: str) -> str | None:
+    """Why ``command`` can't be a check here, or None: on native Windows,
+    where checks run under cmd.exe (shell_line), a command only a POSIX
+    shell runs. The one place that decides, for every way a check is set
+    (set_goal, add_checks) and every way one runs (a repo config's checks,
+    a milestone set before this rule), so a refusal is the same everywhere."""
+    if not pidctl.WINDOWS:
+        return None
+    found = _posix_construct(command)
+    if found is None:
+        return None
+    return (f"`{command}` uses {_POSIX_ONLY[found]}. On Windows brindle runs checks under cmd.exe, not a "
+            "POSIX shell: write the check as a command cmd.exe runs (chain with `&&`, quote with double "
+            "quotes, or call `python -c \"...\"` or a script).")
+
+
 def start(argv: list[str] | str, *, write: bool = True, until: float | None = None,
           **popen: Any) -> subprocess.Popen:
     """Start a process the caller looks after itself (a helper that outlives

@@ -8,20 +8,21 @@ import time
 
 import pytest
 
+from portable import exists
 from brindle import autopilot, mcp_server, workspaces
 from brindle.db import Agent
 
-GOALS = """# Settings page
+GOALS = f"""# Settings page
 
 Users can change their name.
 
 ## Settings API
-check: `test -f api.txt`
+check: `{exists("api.txt")}`
 profile: reviewer
 The endpoint saves the name.
 
 ## Settings UI
-check: test -f ui.txt
+check: {exists("ui.txt")}
 
 Some *user prose* to keep.
 """
