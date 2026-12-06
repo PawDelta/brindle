@@ -3,6 +3,9 @@
   "checks": [
     "uv run python scripts/check_test_quality.py",
     "uv run python scripts/check_new_tests.py --scoped",
+    "uv run python scripts/check_private_files.py",
+    "uv run python scripts/check_posix_only.py",
+    "uv run python scripts/check_folder_spelling.py",
     "uv run python -m pytest -q -n auto -m \"not serial\" -p scripts.windows_allowlist",
     "uv run python -m pytest -q -m serial -p scripts.windows_allowlist",
     "uv run python scripts/repo_check.py app-unit",
