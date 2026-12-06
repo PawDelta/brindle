@@ -103,6 +103,87 @@ def test_native_profiles_keep_their_api_key_env_but_never_a_job_secret(repo):
     assert secrets.agent_credentials("native", "no-such-profile", str(repo)) == frozenset()
 
 
+def test_native_pane_keeps_cloud_identity(db, repo, monkeypatch):
+    from brindle.native import supervisor as native_supervisor
+    from brindle.profiles import load_profile
+
+    d = repo / ".brindle" / "agents"
+    d.mkdir(parents=True)
+    (d / "bed.md").write_text("---\nname: bed\nprovider: native\napi: bedrock\nregion: us-east-1\n"
+                              "model: us.anthropic.claude-sonnet-4-5-20250929-v1:0\n---\nWork.\n")
+    (d / "vtx.md").write_text("---\nname: vtx\nprovider: native\napi: vertex\nregion: us-east5\n"
+                              "project: p1\nmodel: claude-sonnet-4-5\n---\nWork.\n")
+    (d / "plain.md").write_text("---\nname: plain\nprovider: native\napi: anthropic\n"
+                                "base_url: https://api.anthropic.com\nmodel: claude-sonnet-4-5\n"
+                                "api_key_env: ANTHROPIC_API_KEY\n---\nWork.\n")
+
+    aws_secrets = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+                   "AWS_SHARED_CREDENTIALS_FILE")
+    inherited = {
+        "AWS_ACCESS_KEY_ID": "AKIAEXAMPLE000000000",
+        "AWS_SECRET_ACCESS_KEY": "aws-example-secret",
+        "AWS_SESSION_TOKEN": "aws-example-token",
+        "AWS_SHARED_CREDENTIALS_FILE": str(repo / "aws-creds"),
+        "AWS_CONFIG_FILE": str(repo / "aws-config"),
+        "AWS_PROFILE": "work",
+        "AWS_REGION": "us-east-1",
+        "GOOGLE_APPLICATION_CREDENTIALS": str(repo / "gcp-adc.json"),
+        "CLOUDSDK_CONFIG": str(repo / "gcloud"),
+        "ANTHROPIC_API_KEY": "sk-ant-example",
+        "GH_TOKEN": "gh-example-secret",
+    }
+    monkeypatch.setattr(tmux, "inherited_env", lambda _s: dict(inherited))
+    ws = workspaces.adopt_root(db, str(repo))
+
+    def pane_env(agent: Agent) -> dict[str, str]:
+        return agents._effective_window_env(agent, ws, m=None)
+
+    bed = Agent("w-bed", ws.id, "bed", "native", None, "assign", "starting", "", None, time.time())
+    bed_env = pane_env(bed)
+    for name in (*aws_secrets, "AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_REGION"):
+        assert bed_env.get(name) == inherited[name], f"Bedrock pane dropped {name}"
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in bed_env
+    assert "ANTHROPIC_API_KEY" not in bed_env
+    assert "GH_TOKEN" not in bed_env
+
+    vtx = Agent("w-vtx", ws.id, "vtx", "native", None, "assign", "starting", "", None, time.time())
+    vtx_env = pane_env(vtx)
+    assert vtx_env.get("GOOGLE_APPLICATION_CREDENTIALS") == inherited["GOOGLE_APPLICATION_CREDENTIALS"]
+    assert vtx_env.get("CLOUDSDK_CONFIG") == inherited["CLOUDSDK_CONFIG"]
+    for name in (*aws_secrets, "ANTHROPIC_API_KEY", "GH_TOKEN"):
+        assert name not in vtx_env, f"Vertex pane leaked {name}"
+
+    plain = Agent("w-plain", ws.id, "plain", "native", None, "assign", "starting", "", None, time.time())
+    plain_env = pane_env(plain)
+    assert plain_env.get("ANTHROPIC_API_KEY") == inherited["ANTHROPIC_API_KEY"]
+    for name in (*aws_secrets, "GOOGLE_APPLICATION_CREDENTIALS", "GH_TOKEN"):
+        assert name not in plain_env, f"Plain-key native pane leaked {name}"
+
+    # Native supervisor started from New session: its recorded route (not the base
+    # supervisor profile) decides which cloud identity reaches its pane.
+    base_sup = load_profile("supervisor", str(repo))
+    bed_boss = Agent("s-bed", ws.id, "supervisor", "native", None, "interactive", "starting", "", None,
+                     time.time(), headless=1)
+    db.add_agent(bed_boss)
+    native_supervisor.record_choice(
+        db, bed_boss.id, native_supervisor.supervisor_profile(base_sup, load_profile("bed", str(repo))))
+    bed_boss_env = pane_env(bed_boss)
+    for name in aws_secrets:
+        assert bed_boss_env.get(name) == inherited[name], f"Bedrock lead pane dropped {name}"
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in bed_boss_env
+    assert "ANTHROPIC_API_KEY" not in bed_boss_env
+
+    plain_boss = Agent("s-plain", ws.id, "supervisor", "native", None, "interactive", "starting", "", None,
+                       time.time(), headless=1)
+    db.add_agent(plain_boss)
+    native_supervisor.record_choice(
+        db, plain_boss.id, native_supervisor.supervisor_profile(base_sup, load_profile("plain", str(repo))))
+    plain_boss_env = pane_env(plain_boss)
+    assert plain_boss_env.get("ANTHROPIC_API_KEY") == inherited["ANTHROPIC_API_KEY"]
+    for name in (*aws_secrets, "GOOGLE_APPLICATION_CREDENTIALS"):
+        assert name not in plain_boss_env, f"Plain-key lead pane leaked {name}"
+
+
 # -- the pane ----------------------------------------------------------------------------------
 
 def test_scrubbed_command_runs_through_env_u():

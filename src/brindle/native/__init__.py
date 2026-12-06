@@ -13,6 +13,8 @@ between turns, so nothing has to be inferred.
 - ``permissions``: ``permission_mode`` and ``allowed_tools`` patterns, the
   same shapes a profile gives Claude Code.
 - ``loop``: the turn loop, context compaction and the transcript log.
+- ``events``: the transcript's versioned event schema, the streamed-text
+  sidecar, and reading both from a seq on (what the app follows live).
 """
 
 from brindle.native.client import Client, ClientError, Endpoint, Reply, ToolCall, ToolSpec, Usage

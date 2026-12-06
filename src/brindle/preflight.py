@@ -34,6 +34,8 @@ from typing import Any
 PROVIDERS = ("claude", "codex", "antigravity", "opencode", "native")
 
 CLAUDE_SECURITY_URL = "https://docs.claude.com/en/docs/claude-code/security"
+CLAUDE_ONBOARDING = "claude.onboarding"
+CLAUDE_API_KEY = "claude.api_key"
 
 
 @dataclass(frozen=True)
@@ -143,7 +145,7 @@ def check(provider: str, repo_root: str | None = None, *, env: dict[str, str] | 
     if provider not in PROVIDERS:
         raise ValueError(f"provider must be one of {', '.join(PROVIDERS)}")
     if provider == "native":
-        return _native(repo_root, profile)
+        return _native(repo_root, profile, env=env)
     off = turned_off(provider)
     if off:
         return [off]
@@ -193,7 +195,7 @@ def bind_launch(items: list[Item], launch: dict[str, str] | None) -> list[Item]:
     for item in items:
         action = item.action
         if action is not None and (item.id == f"{item.provider}.cloud" or
-                                   (item.id == "claude.api_key" and action.name == "consent")):
+                                   (item.id == CLAUDE_API_KEY and action.name == "consent")):
             item = dataclasses.replace(item, action=dataclasses.replace(action, body={**action.body, **launch}))
         out.append(item)
     return out
@@ -205,12 +207,21 @@ def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list
     out = []
     if not providers.claude_onboarded():
         out.append(Item(
-            "consent", "claude.onboarding", "claude", "Claude Code's security notes",
+            "consent", CLAUDE_ONBOARDING, "claude", "Claude Code's security notes",
             "Before its first session Claude Code shows its security notes: Claude can make mistakes, "
             "so review what it does, and code or content it reads can try to steer it (prompt "
             "injection). Read them, then confirm to continue (or run `claude` once in a terminal); "
             "brindle records it as Claude Code does.",
-            _consent("claude", "claude.onboarding"), CLAUDE_SECURITY_URL))
+            _consent("claude", CLAUDE_ONBOARDING), CLAUDE_SECURITY_URL))
+    if key_consent := claude_api_key_consent(env, launch):
+        out.append(key_consent)
+    return out
+
+
+def claude_api_key_consent(env: dict[str, str] | None, launch: dict[str, str] | None = None) -> Item | None:
+    """Check whether the current launch still needs key consent without probing sign-in."""
+    from brindle import providers
+
     # Claude Code asks about a key only when it would use one: not under its
     # managed settings, a cloud backend or a token, which come first.
     first = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
@@ -218,12 +229,12 @@ def _claude_consents(env: dict[str, str] | None, launch: dict[str, str]) -> list
     value = _key_value("ANTHROPIC_API_KEY", env)
     if value and not providers.claude_org_managed() and not any(_key_value(k, env) for k in first) \
             and not providers.api_key_approved(value):
-        out.append(Item(
-            "consent", "claude.api_key", "claude", "Use ANTHROPIC_API_KEY in Claude Code?",
+        return Item(
+            "consent", CLAUDE_API_KEY, "claude", "Use ANTHROPIC_API_KEY in Claude Code?",
             f"Claude Code asks once whether to use the key ending {value[-4:]}; with it, usage "
             "is billed to that key, not a subscription login.",
-            _consent("claude", "claude.api_key", **launch, key=key_fingerprint(value))))
-    return out
+            _consent("claude", CLAUDE_API_KEY, **(launch or {}), key=key_fingerprint(value)))
+    return None
 
 
 def _codex_trust(repo_root: str) -> list[Item]:
@@ -242,22 +253,23 @@ def _codex_trust(repo_root: str) -> list[Item]:
                  Action("trust", "POST", "/v1/providers/codex/trust", {"repo": repo_root}))]
 
 
-def _native(repo_root: str | None, profile=None) -> list[Item]:
+def _native(repo_root: str | None, profile=None, *, env: dict[str, str] | None = None) -> list[Item]:
     from brindle.profiles import list_profiles
 
     out: dict[str, Item] = {}
     for p in [profile] if profile is not None else list_profiles(repo_root):
         if p.provider != "native":
             continue
-        if not p.base_url or not p.model:
+        name = p.api_key_env
+        key_env = env if name and env is not None and name in env else p.env
+        cloud = (p.api or "").lower() in ("bedrock", "vertex")   # the host comes from the region
+        if not (p.base_url or cloud) or not p.model:
             out[p.name] = Item("setup", f"native.{p.name}", "native", f"Finish profile {p.name}",
                                f"profile {p.name!r} uses the native provider but gives no "
                                f"{'base_url' if not p.base_url else 'model'}")
-        elif p.api_key_env and not _key_value(p.api_key_env, p.env if p.api_key_env in p.env else None):
-            out.setdefault(p.api_key_env, Item("key", f"key.{p.api_key_env}", "native",
-                                               f"Add {p.api_key_env}",
-                                               f"profile {p.name!r} needs {p.api_key_env}",
-                                               _set_key(p.api_key_env)))
+        elif name and not _key_value(name, key_env):
+            out.setdefault(name, Item("key", f"key.{name}", "native", f"Add {name}",
+                                      f"profile {p.name!r} needs {name}", _set_key(name)))
     return list(out.values())
 
 
@@ -285,7 +297,7 @@ def _record_onboarding(env: dict[str, str] | None, key: str | None) -> None:
 
 # Consents a CLI keeps a record of, by item id. Each runs only on the
 # person's confirmation in the app (POST /v1/providers/{p}/consent).
-RECORDERS = {"claude.onboarding": _record_onboarding, "claude.api_key": _record_api_key}
+RECORDERS = {CLAUDE_ONBOARDING: _record_onboarding, CLAUDE_API_KEY: _record_api_key}
 
 
 def record_consent(provider: str, item_id: str, env: dict[str, str] | None = None, key: str | None = None) -> None:

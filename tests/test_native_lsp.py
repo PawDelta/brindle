@@ -200,13 +200,14 @@ def test_server_failure_preserves_write_and_reaps_process(tmp_path, server, fail
     "normal idle exit must shut down the LSP server reused across two turns")), "error", "signal"])
 def test_runner_owns_servers_across_turns(tmp_path, server, monkeypatch, stop):
     (tmp_path / "a.py").write_text("good")
-    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer")
+    worker = SimpleNamespace(workspace_id="w", mode="chat", profile="developer", provider="native", headless=True)
     workspace = SimpleNamespace(path=str(tmp_path), repo_root=str(tmp_path))
     profile = SimpleNamespace(write_scope=None, read_scope=None, permission_mode="plan",
                               allowed_tools=[], prompt="", context_tokens=None)
-    pending = [SimpleNamespace(body="read"), SimpleNamespace(body="finish")]
+    pending = [SimpleNamespace(id=1, body="read", sender_id=None), SimpleNamespace(id=2, body="finish", sender_id=None)]
     db = SimpleNamespace(get_agent=lambda _: worker, get_workspace=lambda _: workspace,
                          update_agent=lambda *a, **k: None, set_status=lambda *a: None,
+                         mark=lambda *a: None,
                          pop_pending=lambda _: pending.pop(0) if pending else None)
     monkeypatch.setattr(runner.agents, "_profile_for", lambda *a: profile)
     monkeypatch.setattr(runner, "brindle_home", lambda: tmp_path)

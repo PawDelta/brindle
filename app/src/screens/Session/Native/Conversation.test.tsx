@@ -1,0 +1,176 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Conversation } from "./Conversation";
+import type { NativeEvent } from "./events";
+import { FAILED, LONG, WAITING, WORKING, log } from "./fixtures";
+import { build } from "./turns";
+
+afterEach(cleanup);
+
+describe("native conversation", () => {
+  it("marks the credential card resolved when the resent turn completes", () => {
+    const events = log([
+      { type: "turn_start", content: "Inspect the repository." },
+      { type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable." },
+      { type: "turn_end", reason: "error", steps: 0 },
+      { type: "turn_start", content: "Inspect the repository." },
+      { type: "assistant", content: "Done.", stop_reason: "stop" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    const { rerender } = render(<Conversation conversation={build(events.slice(0, 3))} agent="developer" />);
+    expect(screen.getByTestId("stopped").dataset.state).toBe("credentials");
+
+    rerender(<Conversation conversation={build(events)} agent="developer" />);
+    const previous = screen.getByTestId("folded-work");
+    expect(previous.dataset.state).toBe("resolved");
+    fireEvent.click(previous);
+    const card = screen.getByTestId("stopped");
+    expect(card.dataset.state).toBe("resolved");
+    expect(card.querySelector("code, button")).toBeNull();
+  });
+
+  it("resent message shows once", () => {
+    const sent = "Run the check, then fix the greeting in app.py.";
+    // Also when the resumed turn summarises its context, which folds the stopped turn away.
+    for (const fold of [false, true]) {
+      const events = log([
+        { type: "turn_start", content: sent },
+        { type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable." },
+        { type: "turn_end", reason: "error", steps: 0 },
+        { type: "turn_start", content: sent, resumed: true },
+        ...(fold ? [{ type: "note" as const, kind: "fold", text: "Summary." }] : []),
+        { type: "assistant", content: "Running the check.", stop_reason: "stop" },
+      ]);
+      render(<Conversation conversation={build(events)} agent="developer" />);
+      expect(screen.getAllByText(sent)).toHaveLength(1);
+      cleanup();
+    }
+  });
+
+  it("notice is not drawn as the person", () => {
+    // A native lead's turn input from brindle or a worker: the sender is on the event, not in the text.
+    const events = log([
+      { type: "turn_start", content: "Started worker 0ca045c4.", sender: "brindle" },
+      { type: "turn_end", reason: "done", steps: 0 },
+      { type: "turn_start", content: "0ca045c4 reported.", sender: "developer agent 0ca045c4" },
+      { type: "turn_end", reason: "done", steps: 0 },
+      { type: "turn_start", content: "How is it going?" },
+    ]);
+    render(<Conversation conversation={build(events)} agent="supervisor" />);
+    const from = screen.getAllByTestId("message").map((m) => m.dataset.from);
+    expect(from).toEqual(["brindle", "developer", "you"]);
+  });
+
+  it("keeps a streamed reply visible and marked as stopped, including after the next prompt", () => {
+    const text = "I found the source of the error";
+    const events = log([
+      { type: "turn_start", content: "Find the error." },
+      { type: "assistant", content: text, stop_reason: "stopped" },
+      { type: "turn_end", reason: "stopped", steps: 0 },
+      { type: "turn_start", content: "What did you find?" },
+    ]);
+    const [{ seq, ts }] = events;
+    const live = build(events.slice(0, 1), [{ v: 1, type: "delta", after: seq, dseq: 1, ts, text }]);
+    const { rerender } = render(<Conversation conversation={live} agent="developer" />);
+    expect(screen.getByText(text)).toBeTruthy();
+
+    for (const count of [3, 4]) {
+      rerender(<Conversation conversation={build(events.slice(0, count))} agent="developer" />);
+      const reply = screen.getByTestId("stopped-reply");
+      expect(within(reply).getByText(text)).toBeTruthy();
+      expect(within(reply).getByText("Stopped by you")).toBeTruthy();
+      expect(screen.getAllByText(text)).toHaveLength(1);
+    }
+  });
+
+  it("draws a running call with how long it has run", () => {
+    const c = build(WORKING);
+    render(<Conversation conversation={c} agent="developer" now={WORKING[WORKING.length - 1].ts + 12} />);
+    const running = screen.getAllByTestId("step").filter((r) => r.dataset.state === "running");
+    expect(running).toHaveLength(1);
+    expect(running[0].textContent).toContain("pytest -q");
+    expect(running[0].textContent).toContain("12s");
+  });
+
+  it("draws a failed call as a red result, open on what came back", () => {
+    render(<Conversation conversation={build(FAILED)} agent="developer" />);
+    const failed = screen.getAllByTestId("step").filter((r) => r.dataset.state === "failed");
+    expect(failed.map((r) => within(r).queryByTestId("output") !== null)).toEqual([true, true]);
+    expect(within(failed[1]).getByTestId("output").textContent).toMatch(/old_string was not found/);
+  });
+
+  it("opens a call that fails while it is drawn running, and keeps it closed once closed by hand", () => {
+    const at = WORKING[WORKING.length - 1];
+    const fail: NativeEvent = { v: 1, seq: at.seq + 1, ts: at.ts + 3, type: "tool_result", tool_call_id: "t2", name: "Bash", content: "2 failed, 212 passed\n[exit code 1]", is_error: true };
+    const next: NativeEvent = { v: 1, seq: at.seq + 2, ts: at.ts + 4, type: "tool_call", id: "r7", name: "Read", arguments: { path: "billing/money.py" } };
+    const row = () => screen.getAllByTestId("step").find((r) => r.textContent?.includes("pytest -q") && !r.textContent.includes("test_rollup"))!;
+    const { rerender } = render(<Conversation conversation={build(WORKING)} agent="developer" />);
+    expect(within(row()).queryByTestId("output")).toBeNull();
+    rerender(<Conversation conversation={build([...WORKING, fail])} agent="developer" />);
+    expect(row().dataset.state).toBe("failed");
+    expect(within(row()).queryByTestId("output")).not.toBeNull();
+    fireEvent.click(within(row()).getAllByRole("button")[0]);
+    rerender(<Conversation conversation={build([...WORKING, fail, next])} agent="developer" />);
+    expect(within(row()).queryByTestId("output")).toBeNull();
+  });
+
+  it("opens reads in a row into a row per read, and numbers an edit's diff from where it applied", () => {
+    render(<Conversation conversation={build(WORKING)} agent="developer" />);
+    const reads = screen.getByTestId("reads");
+    fireEvent.click(within(reads).getAllByRole("button")[0]);
+    const each = within(reads).getAllByTestId("step");
+    expect(each).toHaveLength(6);
+    fireEvent.click(within(each[2]).getAllByRole("button")[0]);
+    expect(within(each[2]).getByTestId("output").textContent).toContain("billing/money.py");
+
+    const edit = screen.getAllByTestId("step").find((r) => r.textContent?.includes("billing/rollup.py") && r.textContent.includes("+2"))!;
+    fireEvent.click(within(edit).getAllByRole("button")[0]);
+    const removed = within(edit).getByTestId("diff").querySelectorAll("[data-line=del]");
+    expect([...removed].map((l) => l.firstElementChild?.textContent)).toEqual(["40", "41"]);
+    cleanup();
+
+    // The line comes after the path the call named, never from words inside that path.
+    const path = "notes from line 99.txt";
+    render(
+      <Conversation
+        conversation={build(log([
+          { type: "turn_start", content: "Fix the typo." },
+          { type: "tool_call", id: "n1", name: "Edit", arguments: { path, old_string: "teh\n", new_string: "the\n" } },
+          { type: "tool_result", tool_call_id: "n1", name: "Edit", content: `edited ${path}: 1 replacement from line 2`, is_error: false },
+        ]))}
+        agent="developer"
+      />,
+    );
+    fireEvent.click(within(screen.getByTestId("step")).getAllByRole("button")[0]);
+    expect(screen.getByTestId("diff").querySelector("[data-line=del]")?.firstElementChild?.textContent).toBe("2");
+  });
+
+  it("answers the permission from its buttons and keys, and holds the call off the steps", async () => {
+    const answer = vi.fn(async () => ({}));
+    render(<Conversation conversation={build(WAITING)} agent="developer" where="ledger · fix/rollup-rounding" permission={{ always: "git push origin *", answer }} />);
+    const card = screen.getByTestId("permission");
+    expect(card.textContent).toContain("git push origin fix/rollup-rounding");
+    expect(screen.getAllByTestId("step").some((r) => r.textContent?.includes("git push"))).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: /Always allow/ }));
+    expect(answer).toHaveBeenLastCalledWith("allow_always");
+    cleanup();
+
+    const keyed = vi.fn(async () => ({}));
+    render(<Conversation conversation={build(WAITING)} agent="developer" permission={{ always: null, answer: keyed }} />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(keyed).toHaveBeenLastCalledWith("deny");
+  });
+
+  it("folds a finished turn's work when the next turn starts, and earlier turns into one chip", () => {
+    render(<Conversation conversation={build(LONG)} agent="brindle" />);
+    expect(screen.getByTestId("earlier-turns").textContent).toContain("1 earlier turn");
+    expect(screen.getByTestId("summarised")).toBeTruthy();
+    // Two finished turns below the rule fold; the running one keeps its rows.
+    const folded = screen.getAllByTestId("folded-work");
+    expect(folded).toHaveLength(2);
+    // Each says what its work did: the worker it handed the task to, then the branch it merged and its edit.
+    expect(folded.map((f) => [...f.querySelectorAll("[data-did]")].map((d) => (d as HTMLElement).dataset.did))).toEqual([["assign"], ["merge", "edit"]]);
+    expect(folded.map((f) => f.textContent)).toEqual([expect.stringMatching(/developer.*feat\/invoice-csv/), expect.stringContaining("feat/invoice-csv")]);
+    expect(screen.getAllByTestId("turn").at(-1)!.querySelectorAll("[data-testid=step]").length).toBe(2);
+  });
+});

@@ -220,11 +220,14 @@ export interface ActivePingStatusDTO {
 export interface AgentDTO {
   accepts_files?: boolean;
   chat_queue?: QueuedChatMessageDTO[];
+  cost_as_of?: string | null;
+  cost_usd?: number | null;
   dismissed_at?: number | null;
   failed_why?: string | null;
   headless?: boolean | null;
   hooks_off?: string | null;
   id: string;
+  local?: boolean | null;
   locked?: string | null;
   milestone?: string | null;
   mode: string;
@@ -236,11 +239,14 @@ export interface AgentDTO {
   provider: string;
   reported?: boolean | null;
   role?: string | null;
+  route?: string | null;
   status: string;
   status_since?: number | null;
   subagents?: NativeSubagentDTO[];
+  surface: "native" | "terminal";
   tmux_server?: string | null;
   tokens?: string | null;
+  tokens_total?: number | null;
   unread?: number | null;
   weight?: string | null;
   window?: string | null;
@@ -752,6 +758,7 @@ export interface InboxItemDTO {
   permission?: PermissionDTO | null;
   plan_offer?: PlanOfferDTO | null;
   pr_head_sha?: string | null;
+  preflight?: PreflightItemDTO | null;
   read?: boolean | null;
   reason: string;
   request_id?: string | null;
@@ -833,6 +840,33 @@ export interface PlanOfferDTO {
 export interface PlanOfferMilestoneDTO {
   title: string;
   verified: boolean;
+}
+/**
+ * One thing a provider's CLI would stop on before a session (brindle.preflight).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PreflightItemDTO".
+ */
+export interface PreflightItemDTO {
+  action?: PreflightActionDTO | null;
+  detail: string;
+  id: string;
+  kind: string;
+  link?: string | null;
+  provider: string;
+  title: string;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PreflightActionDTO".
+ */
+export interface PreflightActionDTO {
+  body?: {
+    [k: string]: unknown;
+  };
+  method: string;
+  name: string;
+  path: string;
 }
 /**
  * A design's sign-off progress, as of its newest sign-off: ``signed`` of
@@ -1513,33 +1547,6 @@ export interface PlanRevisionDetailDTO {
   source: "proposal" | "edit" | "suggestion" | "restore";
   split: PlanWorkerDTO[];
   title?: string | null;
-}
-/**
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PreflightActionDTO".
- */
-export interface PreflightActionDTO {
-  body?: {
-    [k: string]: unknown;
-  };
-  method: string;
-  name: string;
-  path: string;
-}
-/**
- * One thing a provider's CLI would stop on before a session (brindle.preflight).
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PreflightItemDTO".
- */
-export interface PreflightItemDTO {
-  action?: PreflightActionDTO | null;
-  detail: string;
-  id: string;
-  kind: string;
-  link?: string | null;
-  provider: string;
-  title: string;
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

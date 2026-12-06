@@ -294,7 +294,7 @@ export interface PreflightDTO {
 
 /* The engine sends only unresolved items. The desktop's original contract
    grouped items with done flags; keep both shapes at the API boundary. */
-function preflightResult(value: PreflightDTO | PreflightItemDTO[], provider = ""): PreflightDTO {
+export function preflightResult(value: PreflightDTO | PreflightItemDTO[], provider = ""): PreflightDTO {
   if (!Array.isArray(value)) return value;
   return {
     provider: provider || value[0]?.provider || "",
@@ -1587,6 +1587,19 @@ export interface StartSession {
   /* The answer to a "running" SessionConflict: a choice key and the session it applies to. */
   choice?: string;
   session_id?: string;
+  /* With provider "native": the lead's model and the native profile it comes from (a NativeLead's). */
+  model?: string;
+  profile?: string;
+}
+
+/* A model a session's lead can run on in brindle's own loop (native.leads.Lead). */
+export interface NativeLead {
+  /* What POST /sessions takes with provider "native". */
+  model: string;
+  label: string;
+  /* What pays for it: "Anthropic key", "Bedrock", "This machine"… */
+  pays: string;
+  profile: string | null;
 }
 
 /* What the CLI prints along the way (service.sessions.Note). */
@@ -1646,6 +1659,24 @@ export interface InboxActionResult {
    agents.send_message's own word for how the message went (queued, delivered ...). */
 export interface MessageResult {
   status: string;
+}
+
+/* POST /agents/{id}/permission: allow_pattern keeps `pattern` (an allowed_tools
+   entry covering the call; the exact call when left out) for the agent's profile. */
+export interface NativePermissionAnswer {
+  request: string;
+  answer: "allow_once" | "allow_pattern" | "deny";
+  pattern?: string;
+}
+
+/* `delivered`: the loop has it; `ignored`: the request was answered already or no longer held. */
+export interface NativePermissionResult {
+  request: string;
+  answer?: string;
+  rule?: string | null;
+  delivered?: boolean;
+  ignored?: boolean;
+  outcome?: string | null;
 }
 
 /* `stopped`: the agent was still running and had to be stopped first. */
@@ -2113,6 +2144,25 @@ export class DaemonClient {
   /* The person's message, queued until the agent is idle. */
   message(id: string, text: string) {
     return this.post<MessageResult>(`/agents/${encodeURIComponent(id)}/message`, { text });
+  }
+
+  /* POST /agents/{id}/permission (routes_actions.answer_native_permission): the
+     person's answer to native agent `id`'s permission_request `request`, held
+     for the app. The first answer wins; a later one comes back `ignored`. */
+  answerNativePermission(id: string, body: NativePermissionAnswer) {
+    return this.post<NativePermissionResult>(`/agents/${encodeURIComponent(id)}/permission`, body);
+  }
+
+  /* POST /agents/{id}/resend (routes_actions.resend_native_request): send native agent `id`'s
+     waiting model request now, cutting short the wait of its `backoff` event `request`. */
+  resendNative(id: string, request: string) {
+    return this.post<{ delivered: boolean }>(`/agents/${encodeURIComponent(id)}/resend`, { request });
+  }
+
+  /* POST /agents/{id}/stop (routes_actions.stop_agent_turn): the person's Stop for
+     native agent `id`'s running turn. `stopped` false: no turn was running. */
+  stopAgent(id: string) {
+    return this.post<{ stopped: boolean; status: string }>(`/agents/${encodeURIComponent(id)}/stop`, {});
   }
 
   /* Chat stubs (501 until implemented). The queue is AgentDTO.chat_queue in
@@ -3220,6 +3270,12 @@ export class DaemonClient {
     return this.get<{ usable: string[]; default: string | null }>("/providers/usable", { repo });
   }
 
+  /* The models a new session's lead can run on in brindle's own loop, New session's "In brindle"
+     group (engine: GET /providers/native-leads). Started with provider "native" and the row's model. */
+  nativeLeads(repo: string) {
+    return this.get<{ leads: NativeLead[]; default: string | null }>("/providers/native-leads", { repo });
+  }
+
   /* Each provider CLI as brindle detects it: where it is, its version, whether it's signed in. */
   providersInstalled() {
     return this.get<ProviderInstalled[]>("/providers/installed");
@@ -3360,8 +3416,9 @@ export class DaemonClient {
 
   /* The URL of WS /v1/events. The token is never in it: the stream sends it
      as its first frame (see events.ts). */
-  eventsUrl(since: number, repo?: string): string {
-    const url = new URL(this.url("/events", { since, repo }));
+  eventsUrl(since: number, repo?: string, follow?: { agent: string; since: number }): string {
+    /* `follow`: also native agent `agent`'s transcript events after seq `since` (agent_events). */
+    const url = new URL(this.url("/events", { since, repo, agent: follow?.agent, agent_since: follow?.since }));
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return url.toString();
   }

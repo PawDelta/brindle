@@ -18,21 +18,38 @@ summary built by brindle stands in.
 from __future__ import annotations
 
 import json
-import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
+from time import monotonic
 from typing import Callable
 
-from brindle.native.client import Client, ClientError, Reply, ToolCall, Usage
+from brindle.native import asks
+from brindle.native.client import Client, ClientError, CredentialError, Reply, ToolCall, Usage
+from brindle.native.events import EventLog, _last_seq, mask_interrupted_tail
 from brindle.native.permissions import Permissions
+from brindle.native.route import origin
 from brindle.native.tools import Toolbox, ToolResult
 from brindle.redact import mask_data
 
 DELIVERY_PREFIX = "brindle delivered this message"
 MAX_SUMMARY_LINES = 150
+# What a call the person's Stop cut short returns to the model.
+STOPPED = "Stopped by the person before it finished. Wait for their next message."
 SUMMARY_SYSTEM = ("You are summarizing your own work so far so you can continue it later with less context. "
                   "Write terse notes for yourself: files changed, commands run and their results, and "
                   "what remains to be done. Do not call tools.")
+
+
+@dataclass(frozen=True)
+class InboxInput:
+    id: int
+    text: str
+    prefix: str = ""
+    # Who sent it, for the drawn view only (turn_start's ``sender``): "brindle" for brindle's own
+    # notices, "<profile> agent <id>" for an agent's mail; None for the person's own words.
+    sender: str | None = None
 
 
 @dataclass
@@ -55,24 +72,37 @@ class NativeAgent:
                  system_prompt: str, *, config: LoopConfig | None = None,
                  transcript: Path | str | None = None,
                  on_status: Callable[[str], None] | None = None,
-                 inbox: Callable[[], list[str]] | None = None,
+                 inbox: Callable[[], list[InboxInput]] | None = None,
                  ask: Callable[[str, dict], bool] | None = None,
                  policy: Callable[[str, dict], str | None] | None = None,
                  log: Callable[[str], None] | None = None,
-                 on_text: Callable[[str], None] | None = None):
+                 on_text: Callable[[str], None] | None = None,
+                 app: Callable[[str, str, dict, bool], asks.Pending | None] | None = None,
+                 allowed: Callable[[], list[str]] | None = None,
+                 agent_id: str | None = None):
         self.client = client
         self.toolbox = toolbox
         self.permissions = permissions
         self.system_prompt = system_prompt
         self.config = config or LoopConfig()
         self.transcript = Path(transcript) if transcript else None
+        # The transcript's events (brindle.native.events): what the app follows live.
+        self.events = EventLog(self.transcript) if self.transcript else None
+        self._agent_id = agent_id
         self._on_status = on_status or (lambda s: None)
         self._inbox = inbox or (lambda: [])
         self._ask = ask  # None: nobody to ask, so 'ask' means refuse
+        # Opens a request in the app first (asks.open_request): its id, the tool and arguments,
+        # and whether a pattern allowed for it could take effect (not where the shared policy
+        # asked). None, or None from it: no app to ask, straight to ``ask``.
+        self._app = app
+        self._allowed = allowed  # the patterns kept by allow_pattern (asks.allowed), read again after one
         self._policy = policy  # The runner owns identity and shared policy; CLI helpers do not.
         self._log = log or (lambda s: None)
         self._on_text = on_text  # streamed text deltas of the model's replies
         self.messages: list[dict] = []
+        self.pending_message_id: int | None = None
+        self.input_ids: list[int] = []
         self.usage = Usage()
         self.model: str | None = None
         self.steps = 0
@@ -81,42 +111,161 @@ class NativeAgent:
 
     # -- one turn ------------------------------------------------------------
 
-    def run(self, prompt: str) -> str:
+    def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "",
+            sender: str | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
-        for good."""
-        self._on_status("processing")
-        self._user(prompt)
+        for good. ``prefix``: the line that says who sent queued message
+        ``message_id`` (a supervisor's turn input), kept with it for recovery.
+        ``sender``: who that was, recorded on turn_start (InboxInput.sender)."""
         cutoffs = 0
+        start, reason = self.steps, "error"
+        # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
+        # no turn_start of its own would close the turn before it). The setup is inside the try,
+        # so the person's Stop arriving during it still leaves the agent idle; one arriving just
+        # after the start is written, before ``opened`` is, is settled by what the log holds.
+        opened = False
+        before = len(self.messages)
+        written = self.events.seq if self.events is not None else 0
+        streamed: list[str] = []
+        before_assistant: tuple[int, int] | None = None
+
+        def stream(delta: str) -> None:
+            streamed.append(delta)
+            self._stream(delta)
+
         try:
+            self._on_status("processing")
+            if message_id is not None and message_id == self.pending_message_id:
+                # The checkpoint already contains the prompt and any tool results: this goes on
+                # with the stopped turn (``resumed``), so the view draws its message once.
+                self._record("turn_start", content=prompt, resumed=True)
+                self.pending_message_id = None
+            else:
+                self.input_ids.clear()
+                source = InboxInput(message_id, prompt, prefix, sender) if message_id is not None else None
+                self._user(prefix + prompt, "turn_start", source=source)
+            opened = True
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
-                extra = {"on_text": self._on_text} if self._on_text else {}
+                extra = {"on_text": stream} if self._on_text else {}
+                if self.events is not None:
+                    extra["on_backoff"] = self._backoff
                 reply = self.client.complete(self.system_prompt, self.messages, self.toolbox.specs(), **extra)
                 self.steps += 1
                 self.usage = self.usage + reply.usage
                 self.model = reply.model or self.model
+                before_assistant = (self.events.seq if self.events is not None else 0, len(self.messages))
                 self._assistant(reply)
+                streamed.clear()
+                before_assistant = None
                 if reply.tool_calls:
                     for call in reply.tool_calls:
+                        self._record("tool_call", id=call.id, name=call.name, arguments=call.arguments)
                         self._tool(call, self._execute(call))
                     continue
                 if reply.stop_reason == "length" and cutoffs < self.config.continue_on_length:
                     cutoffs += 1
-                    self._user("Your reply was cut off by the output limit. Continue from where it stopped.")
+                    self._user("Your reply was cut off by the output limit. Continue from where it stopped.", "nudge")
                     continue
                 if reply.truncated_call and cutoffs < self.config.continue_on_length:
                     cutoffs += 1
                     self._user("Your last tool call didn't come through: the reply ended at an unfinished "
-                               "<tool_call>. Make the call again, as a proper tool call.")
+                               "<tool_call>. Make the call again, as a proper tool call.", "nudge")
                     continue
+                reason = "done"
                 return reply.text
-            self._record({"type": "note", "text": f"stopped after {self.config.max_steps} model calls"})
+            reason = "max_steps"
+            self._record("note", kind="max_steps", text=f"stopped after {self.config.max_steps} model calls")
             last = self.messages[-1]
             return (last.get("content") or "") if last["role"] == "assistant" else ""
+        except KeyboardInterrupt:
+            # The person's Stop (the runner raises it for the pane's Ctrl-C): the
+            # request or call in flight is abandoned, and every call the model
+            # asked for gets an answer, so the conversation goes on from here.
+            reason = "stopped"
+            opened = opened or self._recorded_since(written, before)
+            if opened:
+                if before_assistant is not None and self._recorded_since(*before_assistant):
+                    streamed.clear()
+                self._close_calls(STOPPED)
+                partial = mask_interrupted_tail("".join(streamed)) if streamed else ""
+                if partial.strip():
+                    self.messages.append({"role": "assistant", "content": partial, "tool_calls": []})
+                    self._record("assistant", content=partial, stop_reason="stopped", tool_calls=[])
+                else:
+                    self._record("note", kind="stopped", text="Stopped by the person.")
+            raise
+        except Exception as e:
+            if opened:
+                details = {}
+                if isinstance(e, CredentialError):
+                    details["credential"] = e.credential
+                    if e.key_env:
+                        details["key_env"] = e.key_env
+                self._record("error", kind=type(e).__name__, message=str(e), **details)
+            raise
         finally:
+            if opened:
+                self._record("turn_end", reason=reason, steps=self.steps - start)
             self._on_status("idle")
+
+    def _recorded_since(self, written: int, before: int) -> bool:
+        """Reconcile a turn start or reply interrupted between history and the log.
+
+        The last complete line decides whether the message was recorded and
+        resets the writer's sequence. Drop a history entry the log never got.
+        With no log, the conversation decides.
+        """
+        if self.events is None:
+            return len(self.messages) > before
+        last = _last_seq(self.events.path)
+        self.events.seq = self.events.deltas.after = last
+        if last > written:
+            return True
+        del self.messages[before:]
+        return False
+
+    def _backoff(self, attempt: int, of: int, wait_seconds: int, reason: str) -> bool:
+        channel = None
+        request_id = None
+        deadline = monotonic() + wait_seconds
+        if self._agent_id is not None:
+            from brindle.daemon.holds import RESEND_PREFIX
+
+            candidate = RESEND_PREFIX + uuid.uuid4().hex
+            channel = asks.HoldChannel(self._agent_id, candidate, candidate, keepable=False)
+            if channel.register(wait_seconds):
+                request_id = candidate
+            else:
+                channel = None
+        try:
+            self._record("backoff", attempt=attempt, of=of, wait_seconds=wait_seconds,
+                         reason=reason, id=request_id)
+            if channel is None:
+                return False
+            while (left := deadline - monotonic()) > 0:
+                held, answer = channel.wait(min(left, asks.WAIT_STEP))
+                if answer == "resend":
+                    return True
+                if not held:
+                    # Losing the daemon leaves the original backoff deadline in force.
+                    Event().wait(max(0, deadline - monotonic()))
+                    break
+            return True
+        finally:
+            if channel is not None:
+                channel.end()
+
+    def _stream(self, delta: str) -> None:
+        """A streamed text delta: to the sidecar the app follows, then to ``on_text``."""
+        if self.events is not None:
+            try:
+                self.events.deltas.write(delta)
+            except OSError:
+                pass    # the live view is an extra: never stops the reply
+        self._on_text(delta)
 
     def _execute(self, call: ToolCall) -> ToolResult:
         if call.parse_error:
@@ -124,8 +273,13 @@ class NativeAgent:
         if call.name not in self.toolbox.tools:
             return self.toolbox.call(call.name, call.arguments)  # the "unknown tool" error
         verdict = self._policy(call.name, call.arguments) if self._policy is not None else None
+        # The shared policy's own verdict stands every time: a pattern kept for the
+        # profile (Permissions) is never read for this call, so none may be kept for it.
+        keepable = verdict is None
         if verdict is None:
             verdict = self.permissions.decide(call.name, call.arguments)
+        if verdict == "ask":
+            verdict = self._ask_app(call, keepable)
         if verdict == "ask":
             if self._ask is not None:
                 self._on_status("waiting")
@@ -145,66 +299,178 @@ class NativeAgent:
         self._log(f"{call.name} {_brief(call.arguments)}")
         return self.toolbox.call(call.name, call.arguments)
 
+    def _ask_app(self, call: ToolCall, keepable: bool = True) -> str:
+        """Record the request (``permission_request``) and, while the app can
+        answer it (brindle.native.asks), wait for that answer: 'allow',
+        'deny', or 'ask' when none came, for the old way (``ask``). The hold
+        is opened before the event is written, so an answer sent as soon as
+        the app shows it has somewhere to go. ``keepable``: whether the app
+        may offer allow_pattern (``keepable`` on the event)."""
+        request_id = uuid.uuid4().hex[:16]
+        pending = self._app(request_id, call.name, call.arguments, keepable) if self._app is not None else None
+        self._record("permission_request", id=request_id, tool=call.name, **asks.fields(call.name, call.arguments),
+                     tool_call_id=call.id, name=call.name, arguments=call.arguments, keepable=keepable,
+                     via="app" if pending else "inbox")
+        if pending is None:
+            return "ask"
+        self._on_status("waiting")
+        try:
+            answer = pending.wait()
+        finally:
+            self._on_status("processing")
+        if answer == "allow_pattern" and self._allowed is not None:
+            self.permissions.add(self._allowed())    # the pattern the route kept, for the calls after this one
+        self._record("note", kind="permission_answer", text=f"{request_id}: {answer or 'no answer in the app'}")
+        if answer in ("allow_once", "allow_pattern"):
+            return "allow"
+        return "deny" if answer == "deny" else "ask"
+
     # -- messages ------------------------------------------------------------
 
-    def _user(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
-        self._record({"type": "user", "content": text})
+    def _user(self, text: str, kind: str, *, source: InboxInput | None = None) -> None:
+        """A user message: the turn's prompt (``turn_start``), or one that
+        came mid-turn (a ``note`` of ``kind``: a delivered message, a nudge)."""
+        message: dict = {"role": "user", "content": text}
+        if source is not None:
+            self.input_ids.append(source.id)
+            message["inbox"] = (source.id, source.prefix)
+        self.messages.append(message)
+        if kind == "turn_start":
+            # What was sent, without the delivery line a supervisor's turn input carries; a notice or
+            # an agent's mail names its sender, so the view doesn't draw it as the person's.
+            sender = {"sender": source.sender} if source and source.sender else {}
+            self._record("turn_start", content=text.removeprefix(source.prefix) if source else text, **sender)
+        else:
+            self._record("note", kind=kind, text=text)
 
     def _assistant(self, reply: Reply) -> None:
-        self.messages.append({"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls})
+        message = {"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls}
+        if reply.raw is not None:   # the reply's own blocks, sent back as they came (see Reply.raw)
+            message["raw"] = reply.raw
+        self.messages.append(message)
         # ``message`` has the shape brindle.usage reads from Claude Code's own
         # transcripts, so a native worker's usage shows up like any other.
-        self._record({"type": "assistant", "content": reply.text, "stop_reason": reply.stop_reason,
-                      "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in reply.tool_calls],
-                      "message": {"id": f"native-{self.steps}", "model": reply.model, "usage": {
-                          "input_tokens": reply.usage.input_tokens, "output_tokens": reply.usage.output_tokens,
-                          "cache_read_input_tokens": reply.usage.cache_read_tokens}}})
+        self._record("assistant", content=reply.text, stop_reason=reply.stop_reason,
+                     tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in reply.tool_calls],
+                     message={"id": f"native-{self.steps}", "model": reply.model, "usage": {
+                         "input_tokens": reply.usage.input_tokens, "output_tokens": reply.usage.output_tokens,
+                         "cache_read_input_tokens": reply.usage.cache_read_tokens}})
+        self._record_usage(reply, "reply")
+
+    def _record_usage(self, reply: Reply, kind: str) -> None:
+        u, total = reply.usage, self.usage
+        # Where the request went: the client's endpoint after the call, which a refusal can have
+        # switched to a local model. The header's route and cost read it (view._native_meter).
+        # Only its origin (scheme, host, port) is kept: a custom endpoint's path or query can hold a key.
+        endpoint = getattr(self.client, "endpoint", None)
+        where = ({"route": {"api": endpoint.api, "origin": origin(endpoint.base_url), "region": endpoint.region}}
+                 if endpoint is not None else {})
+        self._record("usage", kind=kind, model=reply.model, input_tokens=u.input_tokens,
+                     output_tokens=u.output_tokens, cache_read_tokens=u.cache_read_tokens,
+                     total={"input_tokens": total.input_tokens, "output_tokens": total.output_tokens,
+                            "cache_read_tokens": total.cache_read_tokens}, **where)
 
     def _tool(self, call: ToolCall, result: ToolResult) -> None:
         self.messages.append({"role": "tool", "tool_call_id": call.id, "name": call.name,
                               "content": result.content, "is_error": result.is_error})
-        self._record({"type": "tool", "tool_call_id": call.id, "name": call.name,
-                      "content": result.content, "is_error": result.is_error})
+        self._record("tool_result", tool_call_id=call.id, name=call.name,
+                     content=result.content, is_error=result.is_error)
+
+    def _close_calls(self, text: str) -> None:
+        """Answer, with ``text``, each call of the last reply that has no result
+        yet: a reply's calls must all be answered before the model is asked again."""
+        at = next((i for i in range(len(self.messages) - 1, -1, -1) if self.messages[i]["role"] == "assistant"), None)
+        if at is None:
+            return
+        answered = {m.get("tool_call_id") for m in self.messages[at + 1:] if m["role"] == "tool"}
+        for call in self.messages[at].get("tool_calls") or []:
+            if call.id not in answered:
+                self._tool(call, ToolResult(text, True))
 
     def _drain_inbox(self) -> None:
-        for text in self._inbox():
-            self._user(text if text.startswith(DELIVERY_PREFIX) else f"{DELIVERY_PREFIX}:\n\n{text}")
+        for source in self._inbox():
+            text = source.prefix + source.text
+            if not text.startswith(DELIVERY_PREFIX):
+                source = InboxInput(source.id, source.text, f"{DELIVERY_PREFIX}:\n\n")
+                text = source.prefix + source.text
+            self._user(text, "message", source=source)
 
-    def _record(self, entry: dict) -> None:
-        if not self.transcript:
-            return
-        entry["ts"] = time.time()
-        self.transcript.parent.mkdir(parents=True, exist_ok=True)
-        with self.transcript.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(mask_data(entry)) + "\n")   # a masked copy; the live call is unchanged
+    def _record(self, type_: str, **fields) -> None:
+        if self.events is not None:
+            self.events.record(type_, **fields)   # a masked copy; the live call is unchanged
 
     # -- saving the conversation (so a paused worker resumes where it was) ---
 
-    def save(self, path: Path | str) -> None:
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Saved after a turn, when every call in it has run: the masked copy
-        # is history for the model on resume, never something executed again.
-        data = {
-            "messages": mask_data([_to_json(m) for m in self.messages]),
+    def _saved_state(self, *, in_flight: bool = False) -> dict:
+        messages = [_to_json(m) for m in self.messages]
+        active = set(self.input_ids) if in_flight else set()
+        for message in messages:
+            if "inbox" in message and message["inbox"][0] not in active:
+                message.pop("inbox", None)
+        return {
+            "messages": mask_data(messages),
             "summary_lines": mask_data(self._summary_lines), "folded": self.folded, "steps": self.steps,
             "usage": [self.usage.input_tokens, self.usage.output_tokens, self.usage.cache_read_tokens],
             "model": self.model,
         }
+
+    def checkpoint(self, message_id: int | None = None) -> str:
+        """Keep masked history, with inbox references for an unfinished request."""
+        data = self._saved_state(in_flight=message_id is not None)
+        if message_id is not None:
+            data.update(pending_message_id=message_id, input_ids=self.input_ids)
+        return json.dumps(data)
+
+    def save(self, path: Path | str) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.write_text(self.checkpoint(), encoding="utf-8")
         tmp.replace(path)
 
     def load(self, path: Path | str) -> bool:
         """Restore a saved conversation; False (and nothing changed) if
         ``path`` is missing or unreadable."""
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            messages = [_from_json(m) for m in data["messages"]]
+            return self._load(json.loads(Path(path).read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, TypeError):
             return False
+
+    def restore_checkpoint(self, checkpoint: str, inbox_body: Callable[[int], str | None]) -> bool:
+        try:
+            data = json.loads(checkpoint)
+            if "pending_message_id" not in data and "input_ids" not in data:
+                return self._load(data)
+            message_id = data["pending_message_id"]
+            input_ids = data["input_ids"]
+            if type(message_id) is not int or not input_ids or input_ids[0] != message_id:
+                return False
+            restored = []
+            for message in data["messages"]:
+                if "inbox" in message:
+                    mid, prefix = message["inbox"]
+                    if message["role"] != "user" or mid not in input_ids:
+                        return False
+                    body = inbox_body(mid)
+                    if body is None:
+                        return False
+                    message["content"] = prefix + body
+                    message["inbox"] = (mid, prefix)
+                    restored.append(mid)
+            if restored != input_ids:
+                return False
+            self._load(data)
+        except (ValueError, KeyError, TypeError):
+            return False
+        self.pending_message_id = message_id
+        self.input_ids = input_ids
+        return True
+
+    def _load(self, data: dict) -> bool:
+        messages = [_from_json(m) for m in data["messages"]]
         self.messages = messages
+        self.pending_message_id = None
+        self.input_ids.clear()
         self._summary_lines = list(data.get("summary_lines") or [])
         self.folded = int(data.get("folded") or 0)
         self.steps = int(data.get("steps") or 0)
@@ -233,7 +499,21 @@ class NativeAgent:
         #    and the recent messages stay as they are. A summary already
         #    there (an earlier fold) is extended, not summarized again.
         start = 3 if len(self.messages) > 2 and self.messages[1].get("summary") else 1
-        folded = self.messages[start:keep_from]
+        if keep_from <= start:
+            return
+        # Fold complete exchanges, including the results of calls at the boundary.
+        while keep_from < len(self.messages) and self.messages[keep_from]["role"] == "tool":
+            keep_from += 1
+        # Keep active inbox inputs verbatim and in order while compacting work
+        # around them. The credential checkpoint still needs their references.
+        active_ids = set(self.input_ids)
+        retained = []
+        folded = []
+        for message in self.messages[start:keep_from]:
+            if "inbox" in message and message["inbox"][0] in active_ids:
+                retained.append(message)
+            else:
+                folded.append(message)
         if not folded:
             return
         self.folded += len(folded)
@@ -251,12 +531,9 @@ class NativeAgent:
         self.messages[1:keep_from] = [
             {"role": "user", "content": summary, "summary": True},
             {"role": "assistant", "content": "Understood; continuing from that state.", "tool_calls": []},
+            *retained,
         ]
-        # Recent messages must not start with a tool result whose call was
-        # folded away: drop leading orphans.
-        while len(self.messages) > 3 and self.messages[3]["role"] == "tool":
-            del self.messages[3]
-        self._record({"type": "note", "text": f"context folded: {len(folded)} messages summarized by {by}"})
+        self._record("note", kind="fold", text=f"context folded: {len(folded)} messages summarized by {by}")
 
     def _model_summary(self, head: list[dict], folded: list[dict]) -> list[str] | None:
         """Ask the model to summarize ``folded``; None if it can't (endpoint
@@ -275,10 +552,12 @@ class NativeAgent:
                                           "of lines: files changed, commands run and their results, what "
                                           "remains. Reply with the summary only."}
         try:
-            reply = self.client.complete(SUMMARY_SYSTEM, head + body + [ask], [])
+            extra = {"on_backoff": self._backoff} if self.events is not None else {}
+            reply = self.client.complete(SUMMARY_SYSTEM, head + body + [ask], [], **extra)
         except (ClientError, OSError):
             return None
         self.usage = self.usage + reply.usage
+        self._record_usage(reply, "summary")
         if reply.tool_calls:
             return None
         lines = [ln.rstrip() for ln in (reply.text or "").splitlines() if ln.strip()]
@@ -308,9 +587,13 @@ def _to_json(m: dict) -> dict:
 
 
 def _from_json(m: dict) -> dict:
+    from brindle.native import cloud
+
     out = dict(m)
-    if "tool_calls" in out:
+    if "tool_calls" in out:   # a malformed entry raises here, and load refuses the save
         out["tool_calls"] = [ToolCall(c["id"], c["name"], c.get("arguments") or {}) for c in out["tool_calls"]]
+    if legacy := cloud.legacy_gemini_raw(m):   # a save from before Reply.raw: its signed calls as Gemini parts
+        out["raw"] = legacy
     return out
 
 
