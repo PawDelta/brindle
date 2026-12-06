@@ -81,7 +81,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--branch); margi
 .av.brand { border-radius: var(--r); background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
 .av.brand svg { width: 18px; height: 12px; fill: none; stroke-width: 2; stroke-linecap: round; }
 .av.xs { width: 20px; height: 20px; letter-spacing: -0.05em; }
-.av.xs + .av.xs { margin-left: -5px; box-shadow: 0 0 0 1.5px var(--canvas-2), inset 0 0 0 1px var(--line); }
+.av.xs + .av.xs { margin-left: 2px; }
 .svn { color: var(--ink); font-weight: 500; min-width: 0; }
 .svn .g { font-weight: 400; color: var(--ink-2); }
 button.svn .mono { text-decoration: underline dotted var(--ink-3); text-underline-offset: 3px; }
@@ -1069,7 +1069,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         <p class="ferr" id="chat-off-note" hidden>Team chat is off for everyone. The three settings below depend on it and are unavailable until it is on again.</p>
       </div>
       <div class="set" data-dep data-screen="channel-policy">
-        <div class="set-h"><div><h3>Channels</h3><p>One rule per channel: the repositories it groups and who is in it. Saved as one list, like review policies. A person can be in several channels, and so can a repository.</p></div></div>
+        <div class="set-h"><div><h3>Channels</h3><p>One rule per channel: the repositories it groups and who is in it. Saved as one list, like review policies. A person can be in several channels, and so can a repository. Naming a team needs the Enterprise plan, where teams exist; on other plans a rule names roles and people.</p></div></div>
         <div class="set-b">
           <div id="chan-pol"></div>
           <form class="inline-form" data-form="chan-pol" autocomplete="off">
