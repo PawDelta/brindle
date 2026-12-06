@@ -61,6 +61,19 @@ if (params.get("inline") === "1") {
     choices: groups.map((g) => ({ id: g.id, question: g.question, options: g.options.map(([id, label, detail]) => ({ id, label, detail })) })) }, ...rows];
 }
 
+// A page handed in by the script (visual-theme-shots.mjs sets window.__brindleInlinePage before load):
+// shown as v_inline, its choice groups read from the page as the engine reads them.
+const supplied = (window as { __brindleInlinePage?: string }).__brindleInlinePage;
+if (supplied) {
+  const parsed = new DOMParser().parseFromString(supplied, "text/html");
+  rows = [{ id: "v_inline", session: "sup-42", title: parsed.title || "Visual", by: "supervisor", kind: "visual", rev: 1, answer: null, kept: false, unread: true, created_at: now - 60,
+    inline_html: supplied,
+    choices: Array.from(parsed.querySelectorAll("fieldset[data-choice]")).map((field) => ({
+      id: field.getAttribute("data-choice")!, question: field.querySelector("legend")?.textContent ?? "",
+      options: Array.from(field.querySelectorAll("button[data-option]")).map((button) => ({ id: button.getAttribute("data-option")!, label: button.textContent ?? "" })),
+    })) }, ...rows];
+}
+
 // The plan row's design doc (shots/plan-shots.mjs): text sections, a diagram,
 // code with a suggestion on it, a table, an open question, three
 // decisions (one confirmed), comment threads, and a split where two workers change one file.
