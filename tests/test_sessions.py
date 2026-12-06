@@ -577,6 +577,7 @@ def test_psmux_answers_a_window_kill_once_the_window_no_longer_lists(monkeypatch
     assert len(looks) == 3
 
 
+@pytest.mark.variant("a staged file already under the process's name (the other writer's, open or mid-replace) must not lose the record")
 def test_recording_the_resume_list_stages_it_under_a_name_nothing_else_uses(brindle_home):
     """The way out and the recovery thread both record it. A staged file under one name per
     process let the second writer find the first's (open, or mid-replace: Windows then refused
