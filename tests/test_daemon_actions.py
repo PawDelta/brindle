@@ -188,8 +188,9 @@ def test_an_action_reaches_its_engine_call(db, world, monkeypatch, method, path,
 
 
 def _review_lock_returns_busy_without_starting_work(db, world, monkeypatch, checks):
-    import fcntl
     import hashlib
+
+    from brindle import filelock
 
     started = []
     monkeypatch.setattr(config, "load_repo_config", lambda *a, **k: config.RepoConfig(checks=checks))
@@ -201,23 +202,24 @@ def _review_lock_returns_busy_without_starting_work(db, world, monkeypatch, chec
     directory = config.brindle_home() / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{name}.lock").open("w") as holder:
-        flock = fcntl.flock
-        flock(holder.fileno(), fcntl.LOCK_EX)
+        acquire = filelock.acquire
+        acquire(holder)
 
-        def guarded_flock(fd, operation):
-            if os.fstat(fd).st_ino == os.fstat(holder.fileno()).st_ino:
-                assert operation != fcntl.LOCK_EX, "review route attempted an unbounded lock wait"
-            return flock(fd, operation)
+        def guarded_acquire(file, *, shared=False, blocking=True):
+            # Another open of the holder's file: a waiting (blocking) take of it never ends.
+            if os.path.samestat(os.fstat(file if isinstance(file, int) else file.fileno()), os.fstat(holder.fileno())):
+                assert not blocking, "review route attempted an unbounded lock wait"
+            return acquire(file, shared=shared, blocking=blocking)
 
-        monkeypatch.setattr(fcntl, "flock", guarded_flock)
+        monkeypatch.setattr(filelock, "acquire", guarded_acquire)
         before = time.monotonic()
         code, reply = _send("POST", "/v1/workspaces/w-1/review")
         assert time.monotonic() - before < 1
         assert code == 409 and reply["error"]["code"] == "busy", reply
         assert started == [] and len(db.list_agents("w-1")) == 1
         assert not agents._review_request_file("w-1", "reviewer").exists()
-        flock(holder.fileno(), fcntl.LOCK_UN)
-        monkeypatch.setattr(fcntl, "flock", flock)
+        filelock.release(holder)
+        monkeypatch.setattr(filelock, "acquire", acquire)
         code, reply = _send("POST", "/v1/workspaces/w-1/review")
         assert code == 200 and len(started) == 1, reply
 
@@ -710,20 +712,19 @@ NOFLOCK = False  # True: children skip flock, which must make the lock test belo
         pytest.mark.variant("race: cross-process delete during update")]),
 ])
 def test_api_key_lifecycle_key_updates_hold_the_store_lock(monkeypatch, provider_http, fault):
-    import fcntl
     import multiprocessing
 
     import key_lock_procs
-    from brindle import keys_cmds, keystore
+    from brindle import filelock, keys_cmds, keystore
 
     name = "ANTHROPIC_API_KEY"
     keys_cmds.store(name, SECRET, None)
     if fault == "lock-unavailable":
-        def refuse(fd, op):
+        def refuse(*args, **kwargs):
             raise OSError("no lock")
 
         with monkeypatch.context() as m:
-            m.setattr(fcntl, "flock", refuse)
+            m.setattr(filelock, "acquire", refuse)
             with pytest.raises(keystore.CredentialError):
                 keystore.set_check(name, "rejected", SECRET)
             with pytest.raises(keystore.CredentialError):

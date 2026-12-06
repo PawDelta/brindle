@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import sys
 import threading
 import time
@@ -16,7 +15,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import sh
-from brindle import agents, autopilot, bus, cli, cull, gates, pipeline, procs, providers, workspaces
+from brindle import agents, autopilot, bus, cli, cull, gates, pidctl, pipeline, procs, providers, workspaces
 from brindle.config import RepoConfig
 from test_merge_order import add
 from test_pipeline_idempotent import drain
@@ -511,7 +510,7 @@ def test_issue190_the_check_run_before_a_review_outlives_the_reporting_worker(db
     finally:
         if helper is not None:
             with contextlib.suppress(ProcessLookupError):
-                os.kill(helper, signal.SIGKILL)
+                pidctl.kill(helper)
 
 
 @pytest.mark.parametrize("check_run, delay", [("launching", 15)])
@@ -1163,3 +1162,10 @@ def test_review_round_scope_tests_only_findings_past_the_cap(db, repo, monkeypat
         assert sum(summary in b for b in told if "Merged feat" not in b) == 1, told
     else:
         assert len(reopened) == 1 and db.get_agent("w1").pipeline == "fixing"
+
+
+@pytest.mark.variant("Windows: a review citing a file by its native path, with backslashes")
+def test_a_native_absolute_citation_names_the_file_it_points_at(tmp_path):
+    root = str(tmp_path)
+    assert not pipeline._cites(f"Blocker: {os.path.join(root, 'tests', 'work.py')}:1 asserts nothing.", "work.py", root)
+    assert pipeline._cites(f"Blocker: see {os.path.join(root, 'work.py')}:1.", "work.py", root)

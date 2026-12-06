@@ -209,6 +209,7 @@ def test_startup_reaper_parses_the_owner_pid(monkeypatch, name, alive, reaped):
 
 @pytest.mark.variant("suite overhead: a test's tmux server starts at its first tmux write, keeper "
                      "first (#199); the lazy start lives in unmeasured conftest.py")
+@pytest.mark.skipif(sys.platform == "win32", reason="tmux's socket file: psmux (Windows) keeps none, and tmux.socket_dir raises there")
 def test_a_tests_tmux_server_starts_at_its_first_write_with_the_keeper(tmp_path):
     socket = tmux.socket_dir() / os.environ["BRINDLE_TMUX_SOCKET"]
     assert not tmux.has_session("brindle-test-keeper") and not socket.exists()   # a read starts nothing

@@ -1,5 +1,4 @@
 import base64
-import fcntl
 import json
 import os
 import re
@@ -22,7 +21,7 @@ import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 from brindle import (
-    active_ping, agents, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn,
+    active_ping, agents, cli, config, cull, debuglog, filelock, login_shell_env, procs, sidebar_follow, spawn,
     telemetry_region, tmux, usage_events,
 )
 from brindle.daemon import lifecycle, peer
@@ -40,6 +39,9 @@ AGENT_CALLER = peer.agent_caller        # the real brindle-agent check, before `
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
+
+
+_MY_UID = os.getuid() if hasattr(os, "getuid") else 1000     # Windows has no uid: a stand-in for a faked process table
 
 
 def seen():
@@ -427,17 +429,17 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     ping.clock.zone = None
     blocked = threading.Event()
     submitter = threading.Thread(target=cli_supervisor_prompt.submit)
-    flock = fcntl.flock
+    acquire = filelock.acquire
 
-    def observe_contention(fd, operation):
+    def observe_contention(file, **kwargs):
         try:
-            return flock(fd, operation)
+            return acquire(file, **kwargs)
         except BlockingIOError:
             if threading.current_thread() is submitter:
                 blocked.set()
             raise
 
-    monkeypatch.setattr(fcntl, "flock", observe_contention)
+    monkeypatch.setattr(filelock, "acquire", observe_contention)
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
     try:
@@ -1533,6 +1535,7 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
     assert len(_bodies(ping)) == 1
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and nothing wakes a waiting send")
 def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
     """A send waiting in another process (a command's detached helper, the
     daemon) is woken by the notice recorded here: each waiter has its own
@@ -2231,7 +2234,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
     def logout():
         probe = os.open(auth.lock_path(), os.O_RDWR)
         try:
-            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(probe, blocking=False)
         except BlockingIOError:
             return      # the send holds it through its network wait: the logout would have to wait
         finally:
@@ -2258,7 +2261,7 @@ def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account
         try:
             probe = os.open(auth.lock_path(), os.O_RDWR)
             try:
-                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(probe, blocking=False)
             except BlockingIOError:
                 held.set()
             finally:
@@ -2592,11 +2595,11 @@ def _lock_free(path: Path) -> bool:
     """Whether another holder could take the flock at ``path`` now."""
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except BlockingIOError:
         return False
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return True
     finally:
         os.close(fd)
@@ -2722,7 +2725,7 @@ def test_a_count_a_step_or_an_opt_out_never_waits_past_its_deadline_for_the_stat
         return not running.is_alive()
 
     fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    filelock.acquire(fd)
     try:
         assert finishes(lambda: usage_events.count("worker_started"))
         assert finishes(lambda: active_ping.record_funnel("opened"))
@@ -2917,7 +2920,7 @@ def under_held_state_lock(monkeypatch, *disables):
     held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     workers = [threading.Thread(target=run, args=pair, daemon=True) for pair in zip(disables, done)]
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        filelock.acquire(held)
         for worker in workers:
             worker.start()
         finished = all(event.wait(WAIT) for event in done)
@@ -3104,7 +3107,7 @@ def test_cli_detected_agent_can_opt_out_and_cannot_turn_counts_on(ping, monkeypa
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
             (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         build ="/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
         monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
         if agent == "brindle ancestry":
@@ -3177,7 +3180,7 @@ def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
         env = b"".join(f"{k}={v}\0".encode() for k, v in p["env"].items())
         return p["ppid"], b"\0".join(a.encode() for a in p["argv"]) if command else b"", env if environment else b""
 
-    monkeypatch.setattr(os, "getuid", lambda: ME)
+    monkeypatch.setattr(os, "getuid", lambda: ME, raising=False)
     monkeypatch.setattr(process_probe, "_read", read)
     monkeypatch.setattr(process_probe, "identity", lambda pid: (
         (table[pid]["ppid"], table[pid]["uids"]) if pid in table else None))
@@ -3601,7 +3604,7 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
         kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (4240, b"claude\0", parent_env),
                   4240: (1, b"tmux\0", b"")}
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         monkeypatch.setattr(process_probe, "name", lambda pid: "tmux" if pid == 4240 else "env")
 
         def read(pid, *, environment, command):
@@ -4172,7 +4175,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     monkeypatch.setattr(active_ping, "NETWORK_DEADLINE" if request_kind == "post" else "ACTIVE_DEADLINE", 0.3)
     _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
     held = os.open(active_ping._dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)
+    filelock.acquire(held)
     if request_kind == "post":
         target, kwargs = active_ping.post, {"route": "/usage", "body": {"install": "a" * 32}}
     else:
@@ -4191,6 +4194,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     assert ping.requests == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo: Windows has no FIFOs, so the waiter falls back to _Unwoken and there is no wait to set up")
 def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypatch):
     """The notice is recorded right as the app's send sets up its wait (its
     FIFO made, its ends not yet open): the wake doesn't take that waiter for
@@ -4241,9 +4245,11 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
 
 
 @pytest.mark.variant("an open FIFO descriptor above FD_SETSIZE must still receive a wakeup")
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo, fcntl and resource.RLIMIT_NOFILE: Windows has no FIFOs or descriptor limit, so there is no FIFO waiter (_Unwoken)")
 def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
     """A long-lived daemon can hand a waiter's FIFO a descriptor past
     select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""
+    import fcntl
     import resource
 
     high = 1500

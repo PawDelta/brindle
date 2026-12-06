@@ -2603,6 +2603,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
+    last, taken = _closed_last(closing, windows)
     # Before the windows close: closing one ends the CLI in it, and what that
     # CLI started in a session of its own (a Bash tool's shell, a background
     # job) is left with launchd as its parent, out of reach of the agent's
@@ -2629,19 +2630,41 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
         for w in windows:
             # Dead or alive: a dead pane (the chat that just exited) would
             # otherwise hold the window, and the session, open.
-            tmux.kill_window(w)
+            if w not in taken:
+                tmux.kill_window(w)
         if sidebar_is_ours:
             assert sidebar is not None
             tmux.kill_pane(sidebar)
             db.clear_sidebar_pane(root_id)
     others = _sessions_in_use(closing)
-    for session in closing.sessions - others:
+    for session in closing.sessions - others - {last}:
         if closing.closes(session, tmux.windows(session)):
             tmux.kill_session(session)
     if stop_local_models:
         _stop_local_models(db)
     _paused(db, closing)
+    if last:
+        tmux.kill_session(last)
     return closing.paused
+
+
+def _closed_last(closing: Closing, windows: list[str]) -> tuple[str | None, set[str]]:
+    """Where closing a pane ends every process started from it (psmux,
+    Dialect.kills_pane_tree), a pause run from the chat's own pane (_ended)
+    would end itself with that pane's window, before the rest of the pause:
+    there the chat's session, which closes in any case when no other chat
+    uses it (Closing.closes), is closed last, and takes the panes of
+    ``windows`` in it with it. Returns that session and those panes; None
+    and none elsewhere, or when it can't be told."""
+    if not tmux.DIALECT.kills_pane_tree or not closing.root_session:
+        return None, set()
+    if closing.root_session in _sessions_in_use(closing):
+        return None, set()
+    try:
+        places = tmux.pane_places()
+    except tmux.TmuxError:
+        return None, set()
+    return closing.root_session, {w for w in windows if w in places and places[w].session == closing.root_session}
 
 
 @dataclass

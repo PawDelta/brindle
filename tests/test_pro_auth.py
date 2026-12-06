@@ -2,6 +2,7 @@
 rules) and the ``brindle account`` plugin."""
 import io
 import json
+import os
 import ssl
 import threading
 import time
@@ -234,9 +235,8 @@ def test_refreshers_with_different_homes_spend_the_keychain_sign_in_once(tmp_pat
     process has (the app's engine, a CLI or worker with a home of its own), so
     they share one refresh lock. A spends the token and holds the request
     until B has either hit A's lock or spent the same token itself."""
-    import fcntl
     from subprocess import CompletedProcess
-    from brindle import config, keystore
+    from brindle import config, filelock, keystore
 
     external = credentials.FileStore(tmp_path / "keychain")
 
@@ -253,7 +253,7 @@ def test_refreshers_with_different_homes_spend_the_keychain_sign_in_once(tmp_pat
     monkeypatch.setattr(config, "brindle_home", lambda: getattr(homes, "path", None) or real_home())
     seen = seed(external, backend)
     spent, a_spending, b_moved = [], threading.Event(), threading.Event()
-    real_refresh, real_flock = backend.routes["POST /token/refresh"], fcntl.flock
+    real_refresh, real_acquire = backend.routes["POST /token/refresh"], filelock.acquire
 
     def refresh_route(form, headers):
         spent.append(form["refresh_token"])
@@ -264,15 +264,15 @@ def test_refreshers_with_different_homes_spend_the_keychain_sign_in_once(tmp_pat
             b_moved.set()
         return real_refresh(form, headers)
 
-    def flock(fd, op):
+    def acquire(file, **kwargs):
         try:
-            return real_flock(fd, op)
+            return real_acquire(file, **kwargs)
         except BlockingIOError:
             b_moved.set()        # B is waiting on A's lock
             raise
 
     backend.routes["POST /token/refresh"] = refresh_route
-    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(filelock, "acquire", acquire)
     results, errors = {}, []
 
     def worker(home):
@@ -525,7 +525,8 @@ def test_refresh_lock_times_out(tmp_path):
         th.start()
         th.join(5)
     assert result == ["lock_timeout"] and time.monotonic() - t0 >= 0.2
-    assert oct(auth.lock_path().stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":      # Windows has no mode bits to read: its file is made private by an ACL
+        assert oct(auth.lock_path().stat().st_mode & 0o777) == "0o600"
 
 
 def test_server_errors_are_sanitized(store, backend):

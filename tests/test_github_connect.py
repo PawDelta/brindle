@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
-import fcntl
 import functools
 import http.server
 import io
@@ -17,7 +16,7 @@ import pytest
 from conftest import sh
 from typer.testing import CliRunner
 
-from brindle import cli, clone, git, github_connect, keystore, mac_keychain, providers
+from brindle import cli, clone, filelock, git, github_connect, keystore, mac_keychain, providers
 from brindle.daemon import auth, holds, peer, routes_actions, routes_read
 from brindle.service.errors import ServiceError
 
@@ -216,7 +215,7 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     writer[0].start()
     assert mid_write.wait(WAIT)
     with open(github_connect._dir() / github_connect.LOCK_FILE) as lock, pytest.raises(BlockingIOError):
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)        # as another process would find it
+        filelock.acquire(lock, blocking=False)        # as another process would find it
     assert github_connect.credential() == ("octo", TOKEN)
     go_on.set()
     writer[0].join(WAIT)

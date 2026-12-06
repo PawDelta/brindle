@@ -9,6 +9,7 @@ import os
 import signal
 import sqlite3
 import socket
+import sys
 import threading
 import time
 
@@ -43,7 +44,7 @@ READ_PATHS = {
 
 
 @contextlib.contextmanager
-def wall_clock(seconds: float):
+def wall_clock(seconds: float):  # posix-only: only the soak tests use it, and they are skipped on Windows
     """Interrupt the test thread after ``seconds`` wherever it is waiting (a
     handshake, an HTTP call, a receive, cleanup): the client's own waits have
     no timeout. The serial pass runs tests on the main thread, where alarms land."""
@@ -123,6 +124,7 @@ class Sockets:
 
 @pytest.mark.serial
 @pytest.mark.slow("a leak soak must repeat every read route and the events feed against a real tmux server")
+@pytest.mark.skipif(sys.platform == "win32", reason="signal.SIGALRM/setitimer (the wall clock) and /dev/fd (the descriptor count): Windows has neither")
 def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
     ws = workspaces.create(db, str(repo), "feat/soak").workspace
     pane = tmux._tmux("new-session", "-d", "-s", "soak", "-P", "-F", "#{pane_id}", "sh").stdout.strip()
@@ -159,6 +161,7 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
 
 @pytest.mark.serial
 @pytest.mark.variant("Long supervisor history with clients abandoning and re-asking for attributed diffs")
+@pytest.mark.skipif(sys.platform == "win32", reason="signal.SIGALRM/setitimer (the wall clock): Windows has no interval timer signal")
 def test_session_diff_overload(db, repo, monkeypatch):
     # Import 204 worker commits and 12 genuine two-parent supervisor merges.
     # The final merge deletes a base file, making attribution walk the whole history.

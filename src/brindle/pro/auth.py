@@ -796,9 +796,11 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
 def _user_home() -> Path:
     """The account's own home directory, from the password database: not
     ``$HOME``, which a sandboxed or test process may have pointed elsewhere."""
+    if not hasattr(os, "getuid"):     # Windows: the profile directory, which is the account's home there
+        return Path.home()
     try:
         import pwd
-    except ImportError:     # Windows: the profile directory, which is the account's home there
+    except ImportError:
         return Path.home()
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
