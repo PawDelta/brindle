@@ -28,7 +28,11 @@ TOKEN = "t" * 43
 ROUNDS = 2
 EVENT_CLIENTS = 10
 
-DEADLINE = 50.0     # seconds the whole test may wait on the daemon before it fails
+# Windows' handle count is the whole process's (thread, event and timer handles too) and drifts by a few
+# as pools settle; a leak of one per request, the least a real one is, adds over 50 in the second round.
+HANDLE_DRIFT = 16 if sys.platform == "win32" else 0
+
+DEADLINE = 120.0 if sys.platform == "win32" else 50.0   # seconds the whole test may wait on the daemon (Windows takes ~40)
 pause = threading.Event()   # never set: pause.wait(n) is a plain timed wait
 
 # path -> the status it must answer; the 404s and the 402 are deliberate error paths
@@ -187,7 +191,7 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
         fds = settled(open_fds)
         conns = settled(lambda: len(Tracked.live))
         hammer(client, socks)
-        assert settled(open_fds) <= fds
+        assert settled(open_fds) <= fds + HANDLE_DRIFT
         assert settled(lambda: len(Tracked.live)) <= conns
 
 
