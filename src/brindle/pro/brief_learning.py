@@ -21,6 +21,7 @@ import json
 import logging
 from dataclasses import dataclass
 
+from brindle import paths
 from brindle.db import DB
 
 log = logging.getLogger(__name__)
@@ -115,9 +116,9 @@ def finished(db: DB, repo_root: str) -> list[tuple[list[str], bool]]:
         "SELECT t.task_text, t.done_when, t.files, t.weight, t.depends_on, "
         "       r.outcome, r.review_rounds "
         "FROM tasks t JOIN routing_decisions r ON r.task_id = t.id "
-        "WHERE t.repo_root = ? AND r.outcome IN ('merged', 'removed_unmerged') "
+        f"WHERE {paths.sql_same('t.repo_root')} AND r.outcome IN ('merged', 'removed_unmerged') "
         "  AND r.id = (SELECT MAX(id) FROM routing_decisions WHERE task_id = t.id)",
-        (repo_root,)).fetchall()
+        (paths.sql_arg(repo_root),)).fetchall()
     return [(traits(r["task_text"], r["done_when"], r["files"], r["weight"], r["depends_on"]),
              r["outcome"] == "merged" and (r["review_rounds"] or 0) <= 1)
             for r in rows]

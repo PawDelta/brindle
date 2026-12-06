@@ -2334,18 +2334,11 @@ def _path_key(text: str | None) -> str | None:
     return None if text is None else paths.key(text)
 
 
-def _same_path(column: str) -> str:
-    """SQL that compares ``column`` with a ``?`` given as ``_path_arg``: on
-    Windows by ``paths.key`` on both sides, so a row stored in another
-    spelling of the folder (git's C:/..., a lower-case drive, from before
-    folders were kept in one) still matches; elsewhere as text, which can
-    use an index."""
-    return f"path_key({column})=?" if paths.windows() else f"{column}=?"
-
-
-def _path_arg(path: str) -> str:
-    """The value for a ``_same_path`` comparison."""
-    return paths.key(path) if paths.windows() else path
+# SQL that compares a folder column by paths.key on Windows, so a row stored in
+# another spelling (git's C:/..., a lower-case drive, from before folders were
+# kept in one) still matches; and the value to compare it with.
+_same_path = paths.sql_same
+_path_arg = paths.sql_arg
 
 
 def _columns(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
@@ -5358,8 +5351,8 @@ class DB:
     ) -> list[AgentWaitMetrics]:
         clauses, params = [], []
         if repo_root is not None:
-            clauses.append("repo_root=?")
-            params.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            params.append(_path_arg(repo_root))
         if since is not None:
             clauses.append("e.recorded_at>=?")
             params.append(since)
@@ -5847,15 +5840,15 @@ class DB:
                 "tip=COALESCE(excluded.tip, tip), branch_mark=COALESCE(excluded.branch_mark, branch_mark), "
                 "archived_at=excluded.archived_at, goal=excluded.goal, "
                 "goals_text=COALESCE(excluded.goals_text, goals_text), restored_by=NULL, restored_at=NULL",
-                (root_id, extra.get("repo_root"), extra.get("branch"), extra.get("tip"), extra.get("branch_mark"),
-                 time.time(), json.dumps(goal), extra.get("goals_text")))
+                (root_id, extra.get("repo_root") and paths.native(extra["repo_root"]), extra.get("branch"),
+                 extra.get("tip"), extra.get("branch_mark"), time.time(), json.dumps(goal), extra.get("goals_text")))
 
     def goal_archive_for(self, repo_root: str, branch: str) -> GoalArchive | None:
         """The newest goal archived from a deleted session on ``branch`` that
         no session has taken back yet."""
         row = self.conn.execute(
-            f"SELECT * FROM goal_archives WHERE repo_root=? AND branch=? AND {self._ARCHIVE_FREE} "
-            "ORDER BY archived_at DESC LIMIT 1", (repo_root, branch)).fetchone()
+            f"SELECT * FROM goal_archives WHERE {_same_path('repo_root')} AND branch=? AND {self._ARCHIVE_FREE} "
+            "ORDER BY archived_at DESC LIMIT 1", (_path_arg(repo_root), branch)).fetchone()
         return _load(GoalArchive, row) if row else None
 
     def restore_goal_archive(self, archived_root: str, root_id: str) -> bool:
@@ -6296,7 +6289,7 @@ class DB:
             c.execute(
                 "INSERT INTO history (repo_root, ts, kind, agent_id, branch, profile, task, "
                 "result, tokens) VALUES (?,?,?,?,?,?,?,?,?)",
-                (repo_root, time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
+                (paths.native(repo_root), time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
             )
             if mark is not None:
                 transcript_path, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens = mark
@@ -6311,17 +6304,17 @@ class DB:
     def history_after(self, repo_root: str, kind: str, after_id: int) -> list[HistoryEntry]:
         """``repo_root``'s ``kind`` rows newer than ``after_id``, oldest first."""
         rows = self.conn.execute(
-            "SELECT * FROM history WHERE repo_root=? AND kind=? AND id>? ORDER BY id",
-            (repo_root, kind, after_id))
+            f"SELECT * FROM history WHERE {_same_path('repo_root')} AND kind=? AND id>? ORDER BY id",
+            (_path_arg(repo_root), kind, after_id))
         return [_load(HistoryEntry, r) for r in rows]
 
     def branch_worker_profile(self, repo_root: str, branch: str, before_id: int) -> str | None:
         """The profile of the worker that last reported on ``branch`` before
         history row ``before_id``."""
         row = self.conn.execute(
-            "SELECT profile FROM history WHERE repo_root=? AND branch=? AND kind='worker_result' "
+            f"SELECT profile FROM history WHERE {_same_path('repo_root')} AND branch=? AND kind='worker_result' "
             "AND id<? AND profile IS NOT NULL ORDER BY id DESC LIMIT 1",
-            (repo_root, branch, before_id)).fetchone()
+            (_path_arg(repo_root), branch, before_id)).fetchone()
         return row["profile"] if row else None
 
     # -- learned rules (brindle.learned_rules) -------------------------------------
@@ -6368,8 +6361,8 @@ class DB:
                      limit: int = 50) -> list[HistoryEntry]:
         clauses, args = [], []
         if repo_root:
-            clauses.append("repo_root=?")
-            args.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            args.append(_path_arg(repo_root))
         if kind:
             clauses.append("kind=?")
             args.append(kind)
@@ -6393,9 +6386,9 @@ class DB:
         were dropped."""
         with self.tx() as c:
             cur = c.execute(
-                "DELETE FROM history WHERE repo_root=? AND id NOT IN "
-                "(SELECT id FROM history WHERE repo_root=? ORDER BY id DESC LIMIT ?)",
-                (repo_root, repo_root, cap),
+                f"DELETE FROM history WHERE {_same_path('repo_root')} AND id NOT IN "
+                f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)",
+                (_path_arg(repo_root), _path_arg(repo_root), cap),
             )
             self._prune_usage_marks(c)
             return cur.rowcount
@@ -6415,8 +6408,8 @@ class DB:
         for i in range(0, len(agent_ids), 500):
             chunk = agent_ids[i:i + 500]
             rows = self.conn.execute(
-                "SELECT agent_id, tokens FROM history WHERE repo_root=? AND tokens IS NOT NULL "
-                f"AND agent_id IN ({','.join('?' * len(chunk))})", (repo_root, *chunk))
+                f"SELECT agent_id, tokens FROM history WHERE {_same_path('repo_root')} AND tokens IS NOT NULL "
+                f"AND agent_id IN ({','.join('?' * len(chunk))})", (_path_arg(repo_root), *chunk))
             for r in rows:
                 out.setdefault(r["agent_id"], []).append(r["tokens"])
         return out
@@ -6524,7 +6517,7 @@ class DB:
                 "INSERT INTO tasks (id, repo_root, agent_id, caller_id, caller_ws_id, profile, "
                 "task_text, mode, isolate, branch, done_when, files, depends_on, state, "
                 "created_at, started_at, weight) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (t.id, t.repo_root, t.agent_id, t.caller_id, t.caller_ws_id, t.profile,
+                (t.id, paths.native(t.repo_root), t.agent_id, t.caller_id, t.caller_ws_id, t.profile,
                  t.task_text, t.mode, int(t.isolate), t.branch, t.done_when, t.files,
                  t.depends_on, t.state, t.created_at, t.started_at, t.weight),
             )
@@ -6536,8 +6529,8 @@ class DB:
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
-            clauses.append("repo_root=?")
-            args.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            args.append(_path_arg(repo_root))
         if isinstance(state, tuple):
             if not state:
                 return []
@@ -6565,6 +6558,8 @@ class DB:
                           (task_id, plan_id, time.time()))
 
     def update_task(self, task_id: str, **fields: object) -> None:
+        if isinstance(fields.get("repo_root"), str):
+            fields["repo_root"] = paths.native(fields["repo_root"])
         cols = ", ".join(f"{k}=?" for k in fields)
         with self.tx() as c:
             c.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))

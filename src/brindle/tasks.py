@@ -39,7 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from brindle import agents, bus, conflicts, filelock, git, savings, spawn
+from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
 
@@ -1269,7 +1269,7 @@ def _refers_to(dep: str, t: Task, from_repo: str | None = None) -> bool:
     branch with the same name."""
     if dep in (t.id, f"task:{t.id}") or (t.agent_id is not None and dep == t.agent_id):
         return True
-    return dep == t.branch and (from_repo is None or from_repo == t.repo_root)
+    return dep == t.branch and (from_repo is None or paths.same(from_repo, t.repo_root))
 
 
 def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> list[str]:
@@ -2422,7 +2422,7 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
         if t.state == "started":
             worker = db.get_agent(t.agent_id) if t.agent_id else None
             ws = db.get_workspace(worker.workspace_id) if worker else None
-            if ws is None or ws.repo_root != repo_root:
+            if ws is None or not paths.same(ws.repo_root, repo_root):
                 continue
             review = pipeline.review_state(db, ws)
             if review is None:

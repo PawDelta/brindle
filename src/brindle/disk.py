@@ -466,7 +466,11 @@ def _repos(db, here: str | None) -> list[str]:
     (a repo whose workspace rows are all gone still has worktrees on disk)."""
     roots = {ws.repo_root for ws in db.find_workspaces()} | ({here} if here else set())
     roots |= {r[0] for r in db.conn.execute("SELECT DISTINCT repo_root FROM history")}
-    return sorted(r for r in roots if r and os.path.isdir(os.path.join(r, ".git")))
+    # One repo once, however each source spells its folder (paths.key).
+    by_key: dict[str, str] = {}
+    for r in sorted(r for r in roots if r):
+        by_key.setdefault(paths.key(r), r)
+    return sorted(r for r in by_key.values() if os.path.isdir(os.path.join(r, ".git")))
 
 
 def all_trees(db, here: str | None = None, now: float | None = None, *, sizes: bool = True) -> list[Tree]:
