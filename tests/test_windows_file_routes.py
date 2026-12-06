@@ -1,5 +1,6 @@
 """Viewing, editing and attaching a file where the OS has no directory
-descriptors (native Windows): what the app's file and attachment routes call.
+descriptors (native Windows): what the app's file and attachment routes call,
+and the job monitor's log and history key.
 Windows is forced, so these run on every platform; on Windows itself the
 folder link is a real junction (what ``mklink /J`` makes)."""
 
@@ -10,7 +11,7 @@ import sys
 import pytest
 from conftest import sh
 
-from brindle import attachments, git, pidctl, providers
+from brindle import attachments, git, jobs, jobs_progress, pidctl, providers
 from brindle.daemon import routes_actions
 from brindle.db import Workspace
 from brindle.service.errors import ServiceError
@@ -108,3 +109,33 @@ def test_a_name_that_leaves_the_root_is_never_opened(windows, repo):
                 folder.child(name)
             with pytest.raises(safe_dir.LinkError):
                 folder.open(name, os.O_RDONLY)
+
+
+def _job(log):
+    return jobs.Job("job", "owner", "ws", "req", "key", "build", ".", 0.0, log_path=str(log))
+
+
+def test_a_job_log_and_the_history_key_are_read(windows, brindle_home, tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "getuid", raising=False)     # no owner ids on Windows
+    log = tmp_path / "job.log"
+    log.write_bytes(b"built\n")
+    assert jobs._read_job_log(_job(log), 100)[0] == b"built\n"
+    key = jobs_progress._local_history_secret()          # made, then read back
+    assert len(key) == 32 and jobs_progress._local_history_secret() == key
+
+
+def test_a_job_log_swapped_for_a_link_is_not_read(windows, tmp_path, monkeypatch):
+    secret = tmp_path / "secret"
+    secret.write_bytes(b"secret\n")
+    log = tmp_path / "job.log"
+    log.write_bytes(b"built\n")
+    real_open = os.open
+
+    def swap_then_open(path, *args, **kwargs):     # after the link check, before the open
+        if os.path.basename(path) == "job.log" and not log.is_symlink():
+            log.unlink()
+            log.symlink_to(secret)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert jobs._read_job_log(_job(log), 100) == (b"", None, None, False)

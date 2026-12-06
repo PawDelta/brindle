@@ -1017,8 +1017,14 @@ def _read_job_log(job: Job, max_bytes: int) -> tuple[bytes, int | None, int | No
     import os
     import stat
 
+    from brindle import safe_dir
+
     try:
-        fd = os.open(job.log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # Never through a link swapped in for the log (O_NOFOLLOW, or on Windows
+        # the opened handle's own path), and never blocking on a FIFO.
+        folder, name = os.path.split(os.path.abspath(job.log_path))
+        with safe_dir.open_root(folder) as parent:
+            fd = parent.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb", buffering=0) as log:
             info = os.fstat(fd)
             if (

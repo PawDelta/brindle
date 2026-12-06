@@ -44,6 +44,16 @@ def create_temp(folder: str | os.PathLike[str], prefix: str) -> tuple[int, str]:
     return _windows_create(path), path
 
 
+def open_no_link(path: str | os.PathLike[str], flags: int, mode: int = 0o600) -> int:
+    """``os.open(path, flags, mode)`` that never follows a link in place of ``path``'s last
+    part: OSError (ELOOP) for one, as O_NOFOLLOW gives on POSIX. Windows has no O_NOFOLLOW:
+    there the link itself is opened, so nothing it points at is read or made, and refused.
+    A file it makes there takes its folder's ACL (``create`` makes one of this user's alone)."""
+    if pidctl.WINDOWS:
+        return _windows_open_no_link(os.fspath(path), flags)
+    return os.open(path, flags | os.O_NOFOLLOW, mode)
+
+
 def make_dir(path: str | os.PathLike[str]) -> None:
     """Make the folder ``path``, private to this user, and any missing above it. One that
     is there already is left as it is: ``check_dir`` (Windows) or its mode (POSIX) tells
@@ -141,6 +151,8 @@ def _is_link(st: os.stat_result) -> bool:
 
 _TOKEN_QUERY, _TOKEN_USER = 0x8, 1                # OpenProcessToken, GetTokenInformation
 _GENERIC_WRITE, _CREATE_NEW, _NORMAL = 0x40000000, 1, 0x80     # CreateFileW
+_GENERIC_READ, _SHARE_READ_WRITE, _OPEN_ALWAYS, _REPARSE_ITSELF = 0x80000000, 0x3, 4, 0x00200000
+_ATTRIBUTE_TAG_INFO, _REPARSE_POINT, _NAME_SURROGATE = 9, 0x400, 0x20000000     # GetFileInformationByHandleEx
 _READ_CONTROL, _WRITE_DAC, _WRITE_OWNER, _SHARE_ALL, _OPEN_EXISTING = 0x20000, 0x40000, 0x80000, 0x7, 3
 _OPEN_ITSELF = 0x02000000 | 0x00200000            # BACKUP_SEMANTICS (a folder), OPEN_REPARSE_POINT (no link followed)
 _SDDL_REVISION = 1
@@ -169,6 +181,7 @@ def _windows_libraries():
     kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, dword, dword, void, dword, dword, handle]
     kernel32.CreateFileW.restype = handle
     kernel32.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, void]
+    kernel32.GetFileInformationByHandleEx.argtypes = [handle, ctypes.c_int, void, dword]
     advapi32.OpenProcessToken.argtypes = [handle, dword, pointer(handle)]
     advapi32.GetTokenInformation.argtypes = [handle, ctypes.c_int, void, dword, pointer(dword)]
     advapi32.ConvertSidToStringSidW.argtypes = [void, pointer(wintypes.LPWSTR)]
@@ -255,7 +268,10 @@ def _windows_create(path: str) -> int:
     try:
         security = _windows_attributes(descriptor)
         # Shared with nobody while it is written. CREATE_NEW: an existing file would keep its own ACL.
-        handle = kernel32.CreateFileW(path, _GENERIC_WRITE, 0, ctypes.byref(security), _CREATE_NEW, _NORMAL, None)
+        # OPEN_REPARSE_POINT: a link in its place, dangling or not, is the file that exists (so it
+        # fails), never one to make where it points; it changes nothing when the file is made.
+        handle = kernel32.CreateFileW(path, _GENERIC_WRITE, 0, ctypes.byref(security), _CREATE_NEW,
+                                      _NORMAL | _REPARSE_ITSELF, None)
         if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
             raise _error()
     finally:
@@ -284,6 +300,43 @@ def _windows_open(kernel32, path: str, access: int) -> int:
     if handle == ctypes.c_void_p(-1).value:
         raise _error()
     return handle
+
+
+def _windows_open_no_link(path: str, flags: int) -> int:
+    """``open_no_link`` on Windows: CreateFileW opens a link itself (OPEN_REPARSE_POINT),
+    and one whose tag is a name surrogate (a symlink or a junction) is refused."""
+    import ctypes
+    import errno
+    import msvcrt
+    from ctypes import wintypes
+
+    if flags & os.O_TRUNC:
+        raise ValueError("open_no_link doesn't truncate")
+    access = {os.O_RDONLY: _GENERIC_READ, os.O_WRONLY: _GENERIC_WRITE,
+              os.O_RDWR: _GENERIC_READ | _GENERIC_WRITE}[flags & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR)]
+    if flags & os.O_CREAT:
+        disposition = _CREATE_NEW if flags & os.O_EXCL else _OPEN_ALWAYS
+    else:
+        disposition = _OPEN_EXISTING
+    kernel32, _ = _windows_libraries()
+    handle = kernel32.CreateFileW(path, access, _SHARE_READ_WRITE, None, disposition, _NORMAL | _REPARSE_ITSELF, None)
+    if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _error()
+
+    class TagInfo(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+
+    try:
+        info = TagInfo()
+        if not kernel32.GetFileInformationByHandleEx(handle, _ATTRIBUTE_TAG_INFO, ctypes.byref(info),
+                                                     ctypes.sizeof(info)):
+            raise _error()
+        if info.attributes & _REPARSE_POINT and info.tag & _NAME_SURROGATE:
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP))
+        return msvcrt.open_osfhandle(handle, flags & (os.O_WRONLY | os.O_RDWR | os.O_APPEND))  # type: ignore[attr-defined]
+    except BaseException:
+        kernel32.CloseHandle(handle)
+        raise
 
 
 def _windows_acl(target: str | int) -> Acl:
