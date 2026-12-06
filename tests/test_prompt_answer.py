@@ -227,6 +227,7 @@ def test_unrecognized_startup_prompt(db, launch, question, options, reply, keys,
     assert all(str(worktrees_dir()) not in p for p in asked)  # folder paths never leave the machine
 
 
+@pytest.mark.variant("a Windows folder path (drive, 8.3 short name, either slash) went to the model unmasked")
 def test_a_windows_folder_path_is_hidden_from_the_model():
     # A drive path with an 8.3 short name and a forward slash after it, as a CLI shows a Windows worktree.
     screen = "Trust this folder?\nC:\\Users\\RUNNER~1\\proj\\feature/README.md\n> Yes"
