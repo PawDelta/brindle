@@ -153,6 +153,30 @@ describe("native conversation", () => {
     expect(screen.queryAllByTestId("credit")).toHaveLength(0);
   });
 
+  it("behind the scenes hidden: a resumed internal turn keeps its stopped steps and acknowledgement hidden", () => {
+    const report = "0ca045c4 reported on branch feat/farewell: done.";
+    const answer = "The farewell change is ready for review.";
+    const events = log([
+      { type: "turn_start", content: report, sender: "developer agent 0ca045c4" },
+      { type: "tool_call", id: "read", name: "Read", arguments: { path: "app.py" } },
+      { type: "tool_result", tool_call_id: "read", name: "Read", content: "print('Farewell')", is_error: false },
+      { type: "assistant", content: "Noted.", stop_reason: "tool_use" },
+      { type: "error", kind: "CredentialError", credential: "aws", message: "Credentials unavailable." },
+      { type: "turn_end", reason: "error", steps: 1 },
+      { type: "turn_start", content: report, resumed: true },
+      { type: "assistant", content: answer, stop_reason: "end_turn" },
+      { type: "turn_end", reason: "done", steps: 1 },
+    ]);
+    render(<Conversation conversation={build(events)} agent="brindle" role="lead" />);
+    expect(screen.getByText(answer)).toBeTruthy();
+
+    const previous = screen.getByTestId("folded-work");
+    fireEvent.click(previous);
+    expect(screen.getByTestId("stopped").dataset.state).toBe("resolved");
+    expect.soft(screen.queryByTestId("step")).toBeNull();
+    expect(screen.queryByText("Noted.")).toBeNull();
+  });
+
   it("behind the scenes hidden: a worker's chat draws brindle's messages as lines and keeps its own work", () => {
     render(<Conversation conversation={build(WORKER_BUSY)} agent="developer" role="worker" />);
     // Its task, the review's findings and the verdict: one line each, none drawn as the person's.
