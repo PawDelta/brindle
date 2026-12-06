@@ -270,6 +270,76 @@ def _review_open(p: dict) -> None:
         raise ServiceError("review_closed", "this plan is building, so its review is closed", 409)
 
 
+def _want_reviewers(db: DB, p: dict, people: list[dict]) -> dict:
+    """While the plan is a draft, which is quiet (plans.is_quiet), no reviewer is asked or told:
+    keep the reviewers the person named (plan_shares.reviewers_wanted) for send_wanted_reviewers,
+    which asks them once the person asks for approval. Nothing is kept when they are the
+    Library's list already (none named on a new share): there is no one to ask. Returns the link."""
+    with db.tx() as c:
+        row = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        wanted = None if row is not None and people == _listed(row["review"]) else json.dumps(people)
+        c.execute("UPDATE plan_shares SET reviewers_wanted=? WHERE plan_id=?", (wanted, p["id"]))
+    plan_docs._changed(db, p, p["rev"])
+    return link(db, p["id"])
+
+
+def want_reviewer(db: DB, p: dict, sub: str, required: bool | None, *, notify: bool = True) -> dict:
+    """Name ``sub`` to sign off (``required``, or optional), or no longer (None), among the
+    reviewers asked with the ask for approval: one change to the list, read and written in one
+    transaction, so two people's changes never undo each other. Every change to one reviewer comes
+    here, quiet or not (set_reviewer, the share panel's invite, sign-off and removal). On a quiet
+    draft (plans.is_quiet) the list starts from the Library's. Once asked, the change has already
+    gone to the Library, and the list is changed only while it is still owed (an ask whose send
+    failed): send_wanted_reviewers must never ask someone removed since, nor drop someone added.
+    ``notify``: tell open readers (an invite still being sent tells them once it settles). Returns
+    the link."""
+    quiet = plans.is_quiet(db, p["id"])
+    with db.tx() as c:
+        row = c.execute("SELECT reviewers_wanted, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        if row is not None and (quiet or row["reviewers_wanted"] is not None):
+            listed = _listed(row["review"])
+            named = json.loads(row["reviewers_wanted"]) if row["reviewers_wanted"] is not None else listed
+            people = [r for r in named if r["sub"] != sub] + ([] if required is None else
+                                                              [{"sub": sub, "required": bool(required)}])
+            c.execute("UPDATE plan_shares SET reviewers_wanted=? WHERE plan_id=?",
+                      (None if people == listed else json.dumps(people), p["id"]))
+    if notify:
+        plan_docs._changed(db, p, p["rev"])
+    return link(db, p["id"])
+
+
+def _listed(review: str | None) -> list[dict]:
+    """The reviewers the Library's last answer (plan_shares.review) lists."""
+    listed = json.loads(review or "{}").get("reviewers")
+    return [{"sub": r["sub"], "required": bool(r.get("required"))} for r in listed or []
+            if isinstance(r, dict) and isinstance(r.get("sub"), str)]
+
+
+def _wanted(db: DB, p: dict) -> list[dict]:
+    """The reviewers a change made on the draft starts from: the ones named on it so far,
+    else the Library's list."""
+    row = db.conn.execute("SELECT reviewers_wanted, review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+    if row is None:
+        return []
+    if row["reviewers_wanted"] is not None:
+        return json.loads(row["reviewers_wanted"])
+    return _listed(row["review"])
+
+
+def send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> bool:
+    """Ask the reviewers named while the plan was a draft, once it no longer is (the person
+    asked for approval). Returns whether they were asked; until then the gate waits on them,
+    and the background pass (sync_open) tries again."""
+    row = db.conn.execute("SELECT reviewers_wanted, doc_id FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    if row is None or row["reviewers_wanted"] is None or row["doc_id"] is None or plans.is_quiet(db, plan_id):
+        return False
+    set_reviewers(db, plan_id, json.loads(row["reviewers_wanted"]), client=client, store=store)
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET reviewers_wanted=NULL WHERE plan_id=? AND reviewers_wanted=?",
+                  (plan_id, row["reviewers_wanted"]))
+    return True
+
+
 _no_decision_section: set[str] = set()   # Library base URLs that refused Decision.section (422) this session
 license._clear_hooks.append(_no_decision_section.clear)
 
@@ -711,11 +781,15 @@ def share(db: DB, plan_id: str, scope: Any, *, reviewers: Any = None, permission
         send()
     if existing_doc is None:
         doc_templates.set_team(db, p["id"], team)  # new destination: its gates follow that team's format
+    if people is not None and plans.is_quiet(db, p["id"]):
+        _want_reviewers(db, p, people)      # a draft is quiet: they are asked with the ask for approval
+        people = None
     if people or permissions:
         _grant(db, p, doc_id, people or [], permissions, client, store)
     if people is not None:
         _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(doc_id, "/reviewers"), {"reviewers": people},
                                                    document=False, client=client, store=store))
+        _sent_reviewers(db, p)
     if folder is not None:
         _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(doc_id, "/folder"), {"folder": folder},
                                                    document=False, client=client, store=store))
@@ -728,6 +802,8 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
 
     p = plan_docs._plan(db, plan_id)
     _review_open(p)
+    if plans.is_quiet(db, p["id"]):
+        return want_reviewer(db, p, sub, required)
     client, store = ad._session(client, store)
     doc_id = _shared(db, p["id"], store)["doc_id"]
 
@@ -738,7 +814,9 @@ def set_reviewer(db: DB, plan_id: str, sub: str, required: bool | None, *, clien
 
     view = (call("DELETE", f"/reviewers/{quote(sub, safe='')}") if required is None
             else ask_to_sign(call, sub, required))
-    if _remember(db, p["id"], view):
+    changed = _remember(db, p["id"], view)
+    want_reviewer(db, p, sub, required, notify=False)       # a list still owed follows the change
+    if changed:
         plan_docs._changed(db, p, p["rev"])
     return link(db, p["id"])
 
@@ -773,17 +851,28 @@ def set_reviewers(db: DB, plan_id: str, reviewers: Any, *, client=None, store=No
     """Replace the required and optional reviewers of a shared plan. Returns the link."""
     p = plan_docs._plan(db, plan_id)
     _review_open(p)
+    people = _reviewers(reviewers)
+    if plans.is_quiet(db, p["id"]):
+        return _want_reviewers(db, p, people)
     client, store = ad._session(client, store)
     share_ = _shared(db, p["id"], store)
     if share_["access_refused"] == NOT_FOUND:
         raise ServiceError("share_not_found", "the Library has no saved plan for this share, so its reviewers "
                            "can't be changed. Stop sharing and build, then share it again.", 409)
-    people = _reviewers(reviewers)
     _grant(db, p, share_["doc_id"], people, None, client, store)
-    if _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
-                                                  {"reviewers": people}, document=False, client=client, store=store)):
+    changed = _remember(db, p["id"], review_policies.ask(db, p, "PUT", _path(share_["doc_id"], "/reviewers"),
+                                                         {"reviewers": people}, document=False, client=client,
+                                                         store=store))
+    _sent_reviewers(db, p)
+    if changed:
         plan_docs._changed(db, p, p["rev"])
     return link(db, p["id"])
+
+
+def _sent_reviewers(db: DB, p: dict) -> None:
+    """The whole reviewer list went to the Library: none named earlier is still owed."""
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET reviewers_wanted=NULL WHERE plan_id=?", (p["id"],))
 
 
 # -- pulling what teammates wrote --------------------------------------------------------
@@ -1818,7 +1907,7 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
 
             meta, view, names = share_access.plan_reads(db, p, doc_id, client, store, metadata_optional=True)
             if meta is not None:
-                access = {"shared": True, **share_access.summary(meta, view, names)}
+                access = {"shared": True, **share_access.plan_summary(db, p, meta, view, names)}
         else:
             view = review_policies.ask(db, p, "GET", _path(doc_id), document=True, design=True, client=client,
                                        store=store)
@@ -1865,6 +1954,14 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
     if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])
+    author = view.get("author")
+    asked_by = (plan_docs.TEAMMATE + author if isinstance(author, str) and author and author != names_share["owner"]
+                else plan_docs.PERSON)
+    if plans.record_library_freeze(db, p["id"], asked_by) == "asked":
+        try:            # the quiet is over: the reviewers named on the draft are asked now
+            send_wanted_reviewers(db, p["id"], client=client, store=store)
+        except Exception:  # noqa: BLE001 - the gate waits on them, and the background pass asks them
+            log.info("brindle: couldn't ask plan %s's reviewers yet", p["id"], exc_info=True)
     plans.settle_held_approval(db, p["id"], signoffs_only=True)
     return {**link(db, p["id"]), "pulled": imported + typed + changes, "pushed": pushed,
             **({"access": access} if access is not None else {})}
@@ -2163,6 +2260,10 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     done = 0
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                                " WHERE s.doc_id IS NOT NULL AND p.state IN ('open','redirected')").fetchall():
+        try:
+            send_wanted_reviewers(db, row["plan_id"], client=client, store=store)
+        except Exception:  # noqa: BLE001 - still owed: the next pass asks again, and the sync goes on without it
+            log.info("brindle: couldn't ask shared plan %s's reviewers yet", row["plan_id"], exc_info=True)
         try:
             sync(db, row["plan_id"], client=client, store=store, now=now, background=True)
             done += 1

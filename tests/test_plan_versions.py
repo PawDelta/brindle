@@ -8,13 +8,14 @@ Each test is one worker's part of the design, written before the code: it is
 strict-xfail until its stubs (plans / plan_docs / db, "drafts and versions") are
 implemented, and the worker who writes a part takes its mark off."""
 
+import contextlib
 import json
 
 import pytest
 
 from brindle import bus, plans
 from brindle.approval_sources import PERSON_IN_APP
-from brindle.db import DB, Agent, Workspace
+from brindle.db import DB, Agent, Task, Workspace
 from brindle.pro import analysis_docs, shared_docs
 from brindle.service.errors import ServiceError
 
@@ -103,6 +104,9 @@ def plan(db, monkeypatch, clock):
     db.add_agent(Agent(ROOT, ws.id, "supervisor", "claude", None, "interactive", "idle", "%1", None, clock.now,
                        headless=1))
     with db.tx() as c:
+        c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, options, created_at,"
+                  " updated_at) VALUES (?,?,?,?, 'plan', 'Org presets', 1, '[]', ?, ?)",
+                  (PID, ROOT, REPO, ROOT, clock.now, clock.now))
         c.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
                   " VALUES (?,?,0,'', '[]', '[]', 'open', ?, ?)", (PID, ROOT, clock.now, clock.now))
     revise(db, clock, 1, "Presets per org.")
@@ -142,14 +146,20 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     with old.tx() as c:         # a database from before versions: no new columns
         c.execute("ALTER TABLE plans DROP COLUMN library_doc_id")
         c.execute("ALTER TABLE plan_revisions DROP COLUMN discarded_at")
+        c.execute("ALTER TABLE plan_shares DROP COLUMN reviewers_wanted")
         add = ("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, decision, created_at,"
                " updated_at) VALUES (?, 'boss', ?, '', '[]', '[]', ?, ?, 1, 9)")
         c.execute(add, ("built", 3, "approved", json.dumps({"rev": 3, "at": 5})))
         c.execute(add, ("frozen", 4, "open", None))
         c.execute(add, ("writing", 1, "open", None))
+        c.execute(add, ("reviewed", 2, "open", None))
         # The frozen plan's local r4 is the Library's r2.
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
                   " VALUES ('frozen', 'doc1', 'me', 2, 4, ?)", (json.dumps({"draft": {"frozen": 2}}),))
+        # Shared, never frozen, out for review: its local r2 is the Library's r1, which Maya must sign.
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
+                  " VALUES ('reviewed', 'doc2', 'me', 1, 2, ?)",
+                  (json.dumps({"reviewers": [{"sub": "maya", "required": True}]}),))
     old.conn.close()
 
     db = DB(path)
@@ -161,18 +171,20 @@ def test_migration_gives_existing_plans_their_versions(tmp_path):
     assert versions("built") == [(1, 3, "building", 5, 5, None)]
     assert versions("frozen") == [(1, 4, "asking", 9, None, 2)]
     assert versions("writing") == []
+    assert versions("reviewed") == [(1, 2, "asking", 9, None, 1)]     # its pending sign-offs still count
     assert db.conn.execute("SELECT library_doc_id FROM plans WHERE id='frozen'").fetchone()[0] == "doc1"
     db.conn.close()
 
 
-@unwritten
 def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
     share_with_reviewer(db)
     revise(db, clock, 2, "Presets per org, kept in one file.")
+    shared_docs.set_reviewer(db, plan, "lee", True)        # named on the draft: kept until the ask
 
     assert plans.is_quiet(db, plan)
     assert plans.phase(db, plan) == plans.P_DRAFT
     assert plans.version_gate(db, plan, 1) is None
+    assert plans.gate(db, plans.get(db, plan)) is None
     assert told["asked"] == []
 
 
@@ -193,7 +205,84 @@ def test_ask_freezes_version_and_ends_the_quiet(db, plan, clock, told):
     assert plans.phase(db, plan) == plans.P_ASKING
 
 
-@unwritten
+def test_the_supervisor_asks_for_approval_and_only_the_person_approves_and_builds(db, plan, clock):
+    from brindle import plan_docs
+
+    got = plans.ask_for_approval(db, plan, 1, asked_by=plan_docs.SUPERVISOR, now=clock.tick())
+
+    latest = db.latest_plan_version(plan)
+    assert (got["version"], latest["state"], latest["asked_by"]) == (1, plans.V_ASKING, plan_docs.SUPERVISOR)
+    for act in (plans.approve_version, plans.build):
+        with pytest.raises(ServiceError) as refused:
+            act(db, plan, 1, approval=None, now=clock.tick())
+        assert refused.value.code == "forbidden"
+    assert db.latest_plan_version(plan)["state"] == plans.V_ASKING
+
+
+def test_an_ask_and_its_own_sync_landing_one_library_freeze_make_one_version(db, plan, clock, monkeypatch):
+    from brindle import plan_docs
+    from brindle.pro import live_docs
+
+    review = {"rev": 2, "reviewers": [], "policy_reviewers": [], "sign_offs": [], "draft": {"frozen": None}}
+    with db.tx() as c:          # a live draft whose Library r2 is this plan's r1
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
+                  " VALUES (?, 'doc1', 'me', 2, 1, ?)", (PID, json.dumps(review)))
+
+    def synced(db_, plan_id, **kw):     # the sync after the freeze sees it, and records it first
+        plans.record_library_freeze(db, plan_id, plan_docs.PERSON, now=clock.tick())
+
+    monkeypatch.setattr(live_docs, "unsent", lambda db_, doc_id: False)
+    monkeypatch.setattr(live_docs, "_library_freeze", lambda doc_id, reopen: 2)
+    monkeypatch.setattr(shared_docs, "sync", synced)
+
+    assert plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick()) == {"version": 1, "rev": 1}
+    assert [(v["version"], v["rev"], v["state"], v["library_rev"]) for v in db.plan_versions(plan)] == [
+        (1, 1, plans.V_ASKING, 2)]
+
+
+def test_someone_removed_after_an_unsent_ask_is_not_asked_later(db, plan, clock):
+    from brindle.pro import share_access
+
+    share_with_reviewer(db)
+    shared_docs.set_reviewer(db, plan, "lee", True)        # named on the draft
+    shared_docs.set_reviewer(db, plan, "kim", True)
+    # Asked for approval while the Library is out of reach: lee and kim are still owed their ask.
+    plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
+    assert {r["sub"] for r in shared_docs._wanted(db, plans.get(db, plan))} == {"maya", "lee", "kim"}
+
+    share_access.unname_on_draft(db, plan, "lee")          # the panel's removal, once the Library revoked lee
+
+    owed = db.conn.execute("SELECT reviewers_wanted FROM plan_shares WHERE plan_id=?", (plan,)).fetchone()[0]
+    assert [r["sub"] for r in json.loads(owed)] == ["maya", "kim"]    # the next pass never asks lee
+
+
+def test_a_discarded_drafts_reviewers_are_not_asked_to_sign_the_version(db, plan, clock):
+    share_with_reviewer(db)
+    plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+    shared_docs.set_reviewer(db, plan, "lee", True)        # named on the new draft
+
+    plans.discard_draft(db, plan, approval=PERSON_IN_APP, now=clock.tick())
+
+    # Version 1 owes no one an ask: maya was asked with it, and lee only on the discarded draft.
+    assert db.conn.execute("SELECT reviewers_wanted FROM plan_shares WHERE plan_id=?", (plan,)).fetchone()[0] is None
+
+
+def test_a_freeze_made_by_the_person_on_a_teammates_words_is_asked_by_the_person(db, plan, clock):
+    from brindle import plan_docs
+
+    review = {"rev": 2, "reviewers": [], "policy_reviewers": [], "sign_offs": [], "draft": {"frozen": None}}
+    with db.tx() as c:          # a live draft whose Library r2 is this plan's r1
+        c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review)"
+                  " VALUES (?, 'doc1', 'me', 2, 1, ?)", (PID, json.dumps(review)))
+    shared_docs.remember_live_state(db, "doc1", 2, "me", clock.tick())     # the relay: the person froze r2
+
+    # The sync's guess is who last wrote the text, a teammate.
+    plans.record_library_freeze(db, plan, plan_docs.TEAMMATE + "kim", now=clock.tick())
+
+    assert db.latest_plan_version(plan)["asked_by"] == plan_docs.PERSON
+
+
 def test_no_approval_carries_to_a_later_version(db, plan, clock):
     share_with_reviewer(db)
     v1 = plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())["version"]
@@ -212,7 +301,6 @@ def test_no_approval_carries_to_a_later_version(db, plan, clock):
     assert refused.value.code == "not_approved"
 
 
-@unwritten
 def test_build_only_latest_version(db, plan, clock):
     v1 = plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())["version"]
     plans.approve_version(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())
@@ -230,7 +318,6 @@ def test_build_only_latest_version(db, plan, clock):
     assert states == {v1: plans.V_ARCHIVED, v2: plans.V_BUILDING}
 
 
-@unwritten
 def test_new_draft_pauses_and_tells_the_person(db, plan, clock, told):
     building(db, clock)
 
@@ -246,7 +333,6 @@ def test_new_draft_pauses_and_tells_the_person(db, plan, clock, told):
     assert any(kind == "plan.paused" for kind, _, _ in told["events"])     # the reader banner and chat line
 
 
-@unwritten
 def test_discard_draft_resumes_without_new_approval(db, plan, clock):
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
@@ -265,6 +351,80 @@ def test_discard_draft_resumes_without_new_approval(db, plan, clock):
         assert db.next_plan_rev(c, plan) == 3
 
 
+def test_approve_only_approves_and_a_second_build_releases_nothing_again(db, plan, clock, monkeypatch):
+    from brindle import tasks
+
+    db.add_task(Task("t1", REPO, None, ROOT, "ws1", "developer", "Presets", "interactive", 1, None, None, None,
+                     None, "pending", clock.now))
+    released: list[str] = []
+    monkeypatch.setattr(tasks, "start_in_background", released.append)
+    v1 = plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())["version"]
+    plans.approve_version(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())
+    assert released == [] and plans.holding(db, ROOT)["id"] == plan       # approving only approves
+
+    first = plans.build(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())
+    again = plans.build(db, plan, v1, approval=PERSON_IN_APP, now=clock.tick())     # another window's click
+
+    assert (first["started"], again["started"]) == (True, False)
+    assert released == ["t1"]
+    assert plans.holding(db, ROOT) is None
+
+
+def test_approve_on_an_approved_version_whose_build_never_started_builds_it(db, plan, clock, monkeypatch):
+    from brindle import tasks
+
+    db.add_task(Task("t1", REPO, None, ROOT, "ws1", "developer", "Presets", "interactive", 1, None, None, None,
+                     None, "pending", clock.now))
+    released: list[str] = []
+    monkeypatch.setattr(tasks, "start_in_background", released.append)
+    # The daemon stopped between the approval and its build: version 1 approved, the plan still holding.
+    plans.decide(db, plan, 1, True, approval=PERSON_IN_APP)
+    assert released == [] and db.latest_plan_version(plan)["state"] == plans.V_APPROVED
+
+    plans.decide(db, plan, 1, True, approval=PERSON_IN_APP, then_build=True)        # the app's Approve again
+
+    assert db.latest_plan_version(plan)["state"] == plans.V_BUILDING
+    assert released == ["t1"] and plans.holding(db, ROOT) is None
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("the daemon stopped"),
+                                     ServiceError("gate_closed", "a reviewer asked for changes", 409)])
+def test_a_held_approval_whose_build_failed_builds_on_the_next_pass(db, plan, clock, monkeypatch, failure):
+    share_with_reviewer(db)
+    plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
+    wanted = json.dumps({"rev": 1, "version": None, "picks": {}, "comments": [], "note": None, "attachments": None,
+                         "build": True})
+    with db.tx() as c:      # maya signs version 1, and the person's Approve is held for the Library
+        c.execute("UPDATE plan_shares SET approve_wanted=?, review=json_set(review, '$.sign_offs',"
+                  " json('[{\"sub\": \"maya\", \"rev\": 1, \"at\": 1}]')) WHERE plan_id=?", (wanted, plan))
+    real = plans.build
+
+    def fails_once(*a, **kw):
+        monkeypatch.setattr(plans, "build", real)
+        raise failure
+
+    monkeypatch.setattr(plans, "build", fails_once)
+    with pytest.raises(RuntimeError) if isinstance(failure, RuntimeError) else contextlib.nullcontext():
+        plans.settle_held_approval(db, plan)
+    assert db.latest_plan_version(plan)["state"] == plans.V_APPROVED       # approved, its build not started
+
+    plans.settle_held_approval(db, plan)
+
+    assert db.latest_plan_version(plan)["state"] == plans.V_BUILDING
+    assert db.conn.execute("SELECT approve_wanted FROM plan_shares WHERE plan_id=?", (plan,)).fetchone()[0] is None
+
+
+def test_discard_draft_is_the_persons_alone(db, plan, clock):
+    building(db, clock)
+    plans.start_draft(db, plan, author="person", now=clock.tick())
+
+    with pytest.raises(ServiceError) as refused:
+        plans.discard_draft(db, plan, approval=None, now=clock.tick())
+
+    assert refused.value.code == "forbidden"
+    assert plans.phase(db, plan) == plans.P_PAUSED
+
+
 def test_a_second_start_or_discard_respects_the_first(db, plan, clock):
     plans.ask_for_approval(db, plan, 1, approval=PERSON_IN_APP, now=clock.tick())
     first = plans.start_draft(db, plan, author="person", now=clock.tick())
@@ -281,7 +441,6 @@ def test_a_second_start_or_discard_respects_the_first(db, plan, clock):
     assert plans.phase(db, plan) == plans.P_ASKING
 
 
-@unwritten
 def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock):
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())

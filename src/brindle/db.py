@@ -1467,7 +1467,13 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     text_refused_code TEXT,
     text_refused_rev INTEGER,
     text_refused_size INTEGER,
-    text_next_attempt REAL
+    text_next_attempt REAL,
+    -- JSON [{sub, required}]: reviewers the person named while the plan was a draft, which is
+    -- quiet (plans.is_quiet). Asked when they ask for approval; until then the gate waits on them.
+    reviewers_wanted TEXT,
+    -- JSON {"wanted": reviewers_wanted as it was} when a draft started on a version: discarding
+    -- the draft puts it back, so nobody named only on that draft is asked (plans.discard_draft).
+    reviewers_at_draft TEXT
 );
 -- Which Library revision holds each local revision of a shared plan, as the share's
 -- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
@@ -2858,6 +2864,9 @@ class DB:
             # What these shares saw before it was kept is unknown: nothing may be assumed unreviewed.
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
         self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
+        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
@@ -6678,6 +6687,30 @@ class DB:
                 by, at = (asked["actor"], asked["at"]) if asked else ("person", p["updated_at"])
                 c.execute(insert, (p["id"], p["rev"] if local is None else local, "asking", by, at, None, None,
                                    frozen))
+
+    def migrate_reviewed_drafts(self) -> None:
+        """Add plan_shares.reviewers_wanted (reviewers named while the plan is a quiet draft,
+        asked when the person asks for approval) and give every open plan that is shared, in
+        review (reviewers listed, or review_asked) and has no version yet version 1, ``asking``,
+        at its current revision: a draft is quiet, and a review already under way must not
+        silently drop its pending sign-offs. The new column marks the move as made."""
+        if "reviewers_wanted" in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            return
+        with self.tx() as c:
+            if "reviewers_wanted" in {r["name"] for r in c.execute("PRAGMA table_info(plan_shares)")}:
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_wanted TEXT")
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.local_rev, s.remote_rev, s.review, s.review_asked"
+                    " FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')"
+                    " AND s.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id)"
+                    ).fetchall():
+                reviewers = json.loads(p["review"] or "{}").get("reviewers")
+                if not p["review_asked"] and not (isinstance(reviewers, list) and reviewers):
+                    continue
+                c.execute("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                          " library_rev) VALUES (?,1,?,'asking','person',?,?)",
+                          (p["id"], p["rev"], p["updated_at"], p["remote_rev"] if p["local_rev"] == p["rev"] else None))
 
     def plan_versions(self, plan_id: str) -> list[dict]:
         """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,

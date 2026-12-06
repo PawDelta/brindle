@@ -703,12 +703,21 @@ class PlanDeliveryItemDTO(_DTO):
 
 class PlanPausedDTO(_DTO):
     """"Building paused" (plans.pause_notice): version ``version`` was building when a new
-    draft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build
-    the next version (ask, approve, build), or discard the draft so ``version`` resumes."""
+    draft (now ``draft_rev``; None once the next version is asked) opened, so the plan's
+    queued work waits. ``ways_out``: build the next version (ask, approve, build), or discard
+    the draft so ``version`` resumes."""
 
     version: int
-    draft_rev: int
+    draft_rev: int | None
     ways_out: list[Literal["build_next", "discard_draft"]]
+
+
+class PlanDraftReviewerDTO(_DTO):
+    """A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+    person asks for approval, not before."""
+
+    sub: str
+    required: bool
 
 
 class PlanDTO(_DTO):
@@ -744,7 +753,15 @@ class PlanDTO(_DTO):
     # Its reference from Settings › Doc format's naming (DES-0042), shown beside the
     # title; null for a plan written without one (brindle.doc_templates).
     reference: str | None = None
-    # Set once the plan is shared for team review (brindle.pro.shared_docs).
+    # Whether the plan is shared (brindle.pro.shared_docs), its draft included, which has no gate.
+    shared: bool = False
+    # A shared draft's reviewers, asked to sign off once the person asks for approval.
+    draft_reviewers: list[PlanDraftReviewerDTO] = []
+    # A shared plan's Library has a live draft, draft or not (the gate's ``live``, which a draft lacks).
+    live: bool = False
+    # ... and takes a restore of a whole revision into it (the gate's ``live_restore``).
+    live_restore: bool = False
+    # The build gate of a shared plan's version out for approval or decided; None on a draft.
     gate: PlanGateDTO | None = None
     # The Team plan it was shared under has ended: a personal doc, with no gate, until it comes back.
     team_ended: bool = False

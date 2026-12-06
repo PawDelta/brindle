@@ -13,8 +13,8 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixture
-from test_plans import DECISIONS, session  # noqa: F401 - fixture
-from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent  # noqa: F401 - fixture
+from test_plans import DECISIONS, asked, session  # noqa: F401 - fixture
+from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent, share_asked  # noqa: F401 - fixture
 
 
 def _owner_shares(db, pid, net, monkeypatch, backend, status, error):
@@ -23,7 +23,7 @@ def _owner_shares(db, pid, net, monkeypatch, backend, status, error):
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     monkeypatch.setattr(ad, "on_merged", lambda *a: None)
     monkeypatch.setattr(sd, "account", lambda store=None: "user_1")   # the account that shared it
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}])
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     backend.routes[f"GET {DESIGN}"] = lambda form, headers: (status, {"error": error})
     with pytest.raises(RuntimeError):
         sd.sync(db, pid)
@@ -91,12 +91,14 @@ def test_firewall_refusals_after_sharing_name_the_firewall(db, parts, backend, m
     sd.sync_open(db, **net)
     assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))    # a held revision says nothing new
     assert len(sent(backend, route)) == 1
+    asked(db, pid)                          # out for approval as version 1: a draft has no gate
     assert plans.FIREWALL_REFUSED in plans.gate(db, plans.get(db, pid))["unconfirmed"]["message"]
 
-    plan_docs.edit(db, pid, 2, "summary", 0, "<svg><rect/></svg>", "Hosts")
+    plans.start_draft(db, pid, author=plan_docs.PERSON)                 # r3: version 1 is frozen
+    plan_docs.edit(db, pid, 3, "summary", 0, "<svg><rect/></svg>", "Hosts")
     comments = f"POST {DESIGN}/comments"
     backend.routes[comments] = _firewall(backend.routes[comments])
-    tid = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "summary"}, "Like <b>this</b>?")
+    tid = plan_docs.comment(db, pid, 4, {"kind": "section", "section": "summary"}, "Like <b>this</b>?")
     assert sd.sync(db, pid, **net)["pushed"] is True
     refused, = sd.author_delivery(db, pid)
     assert (refused["body"]["thread_item"], refused["state"], refused["code"]) == (tid, "refused", ad.FIREWALL)
@@ -111,5 +113,5 @@ def test_a_share_the_library_has_no_document_for_can_be_stopped_and_approved(db,
         sd.set_reviewers(db, pid, [{"sub": "u_a", "required": True}], **net)
     sd.stop_sharing(db, pid, 1)
     assert plans.gate(db, plans.get(db, pid)) is None
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert plans.get(db, pid)["state"] == "approved"

@@ -173,6 +173,48 @@ def _plan_call(db: DB, p: dict, doc_id: str, client, store) -> Call:
     return call
 
 
+def plan_summary(db: DB, p: dict, meta: dict, view: dict, names: dict[str, str] | None) -> dict:
+    """summary() for plan ``p``. On a quiet draft (plans.is_quiet) its sign-offs are the reviewers
+    named on the draft (shared_docs._wanted), who are asked with the ask for approval."""
+    from brindle import plans
+
+    if plans.is_quiet(db, p["id"]):
+        view = {**view, "reviewers": sd._wanted(db, p)}
+    return summary(meta, view, names)
+
+
+def name_on_draft(db: DB, plan_id: str, sub: Any, must: Any) -> dict | None:
+    """The share panel's sign-off for ``sub`` on a quiet draft: named, or no longer, among the
+    reviewers asked with the ask for approval (shared_docs.want_reviewer). None when the plan
+    isn't a draft: there the sign-off is asked at once."""
+    from brindle import plans
+
+    sub, required = _sub(sub), _must(must) == "required"
+    if not plans.is_quiet(db, plan_id):
+        return None
+    p = plan_docs._plan(db, plan_id)
+    sd._review_open(p)
+    return sd.want_reviewer(db, p, sub, True if required else None)
+
+
+def follow_sign_off(db: DB, plan_id: str, sub: Any, must: Any) -> None:
+    """After the share panel's sign-off for ``sub`` went to the Library (the plan isn't a draft):
+    a reviewer list still owed from the ask for approval follows it (shared_docs.want_reviewer)."""
+    sd.want_reviewer(db, plan_docs._plan(db, plan_id), _sub(sub), True if _must(must) == "required" else None)
+
+
+def unname_on_draft(db: DB, plan_id: str, sub: str, *, notify: bool = True) -> None:
+    """Someone no longer given the plan isn't asked to sign it off either: not named on its draft,
+    nor among the reviewers still owed from an ask (shared_docs.want_reviewer)."""
+    sd.want_reviewer(db, plan_docs._plan(db, plan_id), sub, None, notify=notify)
+
+
+def unname_all(db: DB, plan_id: str) -> None:
+    """Stop sharing for everyone: nobody named on the draft is asked to sign it off either."""
+    with db.tx() as c:
+        c.execute("UPDATE plan_shares SET reviewers_wanted=NULL, reviewers_at_draft=NULL WHERE plan_id=?", (plan_id,))
+
+
 def plan_access(db: DB, plan_id: str, *, client=None, store=None) -> dict:
     """Who has the plan now, read from the Library; nobody before its first share."""
     p = plan_docs._plan(db, plan_id)
@@ -183,7 +225,7 @@ def plan_access(db: DB, plan_id: str, *, client=None, store=None) -> dict:
     share_ = sd._shared(db, p["id"], store)
     meta, view, names = plan_reads(db, p, share_["doc_id"], client, store)
     assert meta is not None
-    return {"shared": True, **summary(meta, view, names)}
+    return {"shared": True, **plan_summary(db, p, meta, view, names)}
 
 
 def plan_reads(db: DB, p: dict, doc_id: str, client, store, *, metadata_optional: bool = False

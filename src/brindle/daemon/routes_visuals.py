@@ -405,7 +405,9 @@ def plan(db: DB, request: Request) -> Any:
 
 class _DecidePlan:
     """The person's Approve or Redirect. The daemon serves the app and people,
-    never agents (its Guard refuses an agent's process), so this is the person."""
+    never agents (its Guard refuses an agent's process), so this is the person.
+    The app's Approve is its one button for approving and building the version on
+    screen: plans.decide approves, then plans.build builds, each recorded on its own."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         from brindle import approval_sources, plans
@@ -417,7 +419,8 @@ class _DecidePlan:
             p = plans.decide(db, params["id"], body.get("rev"), _get(body, "approved", bool, required=True),
                              body.get("picks"), body.get("comments"), _get(body, "note"),
                              approval=approval_sources.PERSON_IN_APP,
-                             attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply)
+                             attachments=_get(body, "attachments", list), version=body.get("version"), reply=reply,
+                             then_build=True)
             return plans.to_dto(db, p)
 
         request = Request(scope, receive, send)
@@ -753,7 +756,11 @@ def plan_person_sign_off(db: DB, params: dict, body: dict) -> Any:
     if row := _library_call(lambda sd: share_invites.change(db, params["id"], params["sub"], "sign_off",
                                                              body.get("must"))):
         return _invite_out(db, params["id"], row)
-    return _access_write(db, params["id"], lambda call: sa.sign_off(call, params["sub"], body.get("must")))
+    if sa.name_on_draft(db, params["id"], params["sub"], body.get("must")) is not None:
+        return _plan_now(db, params["id"])              # a draft is quiet: asked with the ask for approval
+    out = _access_write(db, params["id"], lambda call: sa.sign_off(call, params["sub"], body.get("must")))
+    sa.follow_sign_off(db, params["id"], params["sub"], body.get("must"))
+    return out
 
 
 def plan_person_delete(db: DB, params: dict, body: dict) -> Any:
@@ -765,7 +772,10 @@ def plan_person_delete(db: DB, params: dict, body: dict) -> Any:
         return _invite_out(db, params["id"], row)
     if row == {}:
         return _plan_now(db, params["id"])              # never sent: nothing to take back
-    return _access_write(db, params["id"], lambda call: sa.revoke(call, params["sub"]), revoking=True)
+    _library_call(lambda sd: sa.plan_write(db, params["id"], lambda call: sa.revoke(call, params["sub"]),
+                                           revoking=True))
+    sa.unname_on_draft(db, params["id"], params["sub"])     # nor asked to sign off the draft
+    return _plan_now(db, params["id"])
 
 
 def plan_scope_delete(db: DB, params: dict, body: dict) -> Any:
@@ -786,6 +796,7 @@ def plan_unshare(db: DB, params: dict, body: dict) -> Any:
     def stop(call: sa.Call) -> dict:
         design = sa.stop(call)
         share_invites.drop_all(db, plan_id)
+        sa.unname_all(db, plan_id)          # nor is anyone left to ask to sign off the draft
         return design
 
     with share_invites.held(plan_id):

@@ -8,7 +8,7 @@ from brindle import plan_docs, plans
 from brindle.pro import share_invites
 from brindle.pro import shared_docs as sd
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
-from test_plans import AUTH, TOKEN, session  # noqa: F401
+from test_plans import AUTH, TOKEN, asked, session  # noqa: F401
 from test_share_panel_access import add_person, panel  # noqa: F401
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts  # noqa: F401
 
@@ -45,6 +45,7 @@ def _entry_read_404(db, pid, backend, app):
 def test_a_404_not_on_the_design_never_opens_stop_sharing(panel, backend, db, monkeypatch, arrive):
     pid, library, app = panel
     monkeypatch.setattr(sd, "account", lambda store=None: library.author)    # the owner asks to stop
+    asked(db, pid)                  # out for approval: ann is asked to sign off at once
     assert add_person(app, pid, {"sub": "ann", "access": "comment", "sign_off": True}).status_code == 202
     before = sd.link(db, pid)
     assert before["access_refused"] is None and plans.demands_review(before["review"])

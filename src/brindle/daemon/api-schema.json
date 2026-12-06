@@ -7227,6 +7227,25 @@
           "title": "PlanDeliveryItemDTO",
           "type": "object"
         },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        },
         "PlanGateDTO": {
           "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
@@ -7705,11 +7724,18 @@
           "type": "object"
         },
         "PlanPausedDTO": {
-          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``; None once the next version is asked) opened, so the plan's\nqueued work waits. ``ways_out``: build the next version (ask, approve, build), or discard\nthe draft so ``version`` resumes.",
           "properties": {
             "draft_rev": {
-              "title": "Draft Rev",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Draft Rev"
             },
             "version": {
               "title": "Version",
@@ -8411,6 +8437,14 @@
           "title": "Decisions",
           "type": "array"
         },
+        "draft_reviewers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanDraftReviewerDTO"
+          },
+          "title": "Draft Reviewers",
+          "type": "array"
+        },
         "gate": {
           "anyOf": [
             {
@@ -8429,6 +8463,16 @@
         "lede": {
           "title": "Lede",
           "type": "string"
+        },
+        "live": {
+          "default": false,
+          "title": "Live",
+          "type": "boolean"
+        },
+        "live_restore": {
+          "default": false,
+          "title": "Live Restore",
+          "type": "boolean"
         },
         "markdown": {
           "title": "Markdown",
@@ -8491,6 +8535,11 @@
         "session": {
           "title": "Session",
           "type": "string"
+        },
+        "shared": {
+          "default": false,
+          "title": "Shared",
+          "type": "boolean"
         },
         "split": {
           "items": {
@@ -8797,6 +8846,25 @@
         "body"
       ],
       "title": "PlanDeliveryItemDTO",
+      "type": "object"
+    },
+    "PlanDraftReviewerDTO": {
+      "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+      "properties": {
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        },
+        "sub": {
+          "title": "Sub",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub",
+        "required"
+      ],
+      "title": "PlanDraftReviewerDTO",
       "type": "object"
     },
     "PlanGateDTO": {
@@ -9938,11 +10006,18 @@
       "type": "object"
     },
     "PlanPausedDTO": {
-      "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+      "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``; None once the next version is asked) opened, so the plan's\nqueued work waits. ``ways_out``: build the next version (ask, approve, build), or discard\nthe draft so ``version`` resumes.",
       "properties": {
         "draft_rev": {
-          "title": "Draft Rev",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Draft Rev"
         },
         "version": {
           "title": "Version",
@@ -14284,6 +14359,25 @@
           "title": "PlanDeliveryItemDTO",
           "type": "object"
         },
+        "PlanDraftReviewerDTO": {
+          "description": "A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the\nperson asks for approval, not before.",
+          "properties": {
+            "required": {
+              "title": "Required",
+              "type": "boolean"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub",
+            "required"
+          ],
+          "title": "PlanDraftReviewerDTO",
+          "type": "object"
+        },
         "PlanGateDTO": {
           "description": "A shared plan's build gate (brindle.plans.gate). ``reason``: why it\ncan't build now; ``signed`` of ``required`` sign-offs are in. ``policies``:\nevery org review rule covering it, including those a listed reviewer meets.\n``approval_refused``: why an Approve held for the Library wasn't applied.\n``live``: the Library holds a live draft of it, so approvals go to its\nfrozen versions; otherwise sign-offs on the head revision count.\n``live_restore``: with a live draft, the Library also takes a restore of\nan earlier revision into it.",
           "properties": {
@@ -14762,11 +14856,18 @@
           "type": "object"
         },
         "PlanPausedDTO": {
-          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``) opened, so the plan's queued work waits. ``ways_out``: build\nthe next version (ask, approve, build), or discard the draft so ``version`` resumes.",
+          "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``; None once the next version is asked) opened, so the plan's\nqueued work waits. ``ways_out``: build the next version (ask, approve, build), or discard\nthe draft so ``version`` resumes.",
           "properties": {
             "draft_rev": {
-              "title": "Draft Rev",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Draft Rev"
             },
             "version": {
               "title": "Version",
@@ -15506,6 +15607,14 @@
           "title": "Decisions",
           "type": "array"
         },
+        "draft_reviewers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanDraftReviewerDTO"
+          },
+          "title": "Draft Reviewers",
+          "type": "array"
+        },
         "gate": {
           "anyOf": [
             {
@@ -15524,6 +15633,16 @@
         "lede": {
           "title": "Lede",
           "type": "string"
+        },
+        "live": {
+          "default": false,
+          "title": "Live",
+          "type": "boolean"
+        },
+        "live_restore": {
+          "default": false,
+          "title": "Live Restore",
+          "type": "boolean"
         },
         "markdown": {
           "title": "Markdown",
@@ -15590,6 +15709,11 @@
         "session": {
           "title": "Session",
           "type": "string"
+        },
+        "shared": {
+          "default": false,
+          "title": "Shared",
+          "type": "boolean"
         },
         "sign_off": {
           "anyOf": [
