@@ -106,7 +106,9 @@ def test_session_root_can_complete_nested_subagent(db, boss, monkeypatch):
 
     assert out.startswith("Recorded")
     done = db.get_agent(worker.id)
-    assert done.result == "root result" and done.status == "done"
+    from brindle import redact  # DIAG
+    names = [k for k, v in os.environ.items() if v.strip() == "root"]
+    assert done.result == "root result" and done.status == "done", (names, [k for k in os.environ if redact._SECRET_NAME.search(k)])
 
 
 @pytest.mark.parametrize("caller_id", [

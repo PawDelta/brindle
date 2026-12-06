@@ -384,7 +384,12 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
 
     def cancel_while_blocked(from_client: int, from_server: int, filled: int) -> None:
         try:
-            assert registered.wait(5.0), "run_job did not register an after_reply callback"
+            if not registered.wait(5.0):
+                left = filled
+                while left:     # DIAG: what did the server answer?
+                    left -= len(os.read(from_server, left))
+                filled = 0
+                raise AssertionError(f"DIAG filled={left} reply={os.read(from_server, 65536)!r} routes={daemon_routes_called}")
             # While the receipt is still unwritten in the full pipe, nothing may start.
             assert dispatched == []
             _send(from_client, cancel_msg)
