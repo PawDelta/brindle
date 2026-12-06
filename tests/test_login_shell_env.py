@@ -17,6 +17,9 @@ from brindle import agents, config, entry, git, login_shell_env, spawn, tmux
 from brindle.daemon import holds, lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
+from platform_marks import no_login_shell
+
+pytestmark = no_login_shell
 
 PROXY = "http://builder:hunter2@proxy.corp.example:8080"
 PASSPHRASE = "open sesame 42"

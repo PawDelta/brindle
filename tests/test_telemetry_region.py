@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from brindle import telemetry_region as region
+from platform_marks import no_etc_localtime
 
 TZDATA = Path("/usr/share/zoneinfo")
 ZONE_TAB = TZDATA / "zone.tab"          # tzdata's zone -> country table
@@ -121,6 +122,7 @@ def test_region_a_real_zone_outside_the_table_needs_no_opt_in(monkeypatch):
     assert _required(monkeypatch, "America/Denver", ["C.UTF-8"]) is False
 
 
+@no_etc_localtime
 @pytest.mark.parametrize("tz", [
     pytest.param("CET-1CEST,M3.5.0/2,M10.5.0/3", marks=pytest.mark.variant("a POSIX TZ rule hid the system zone")),
     pytest.param("Europe/Not_A_Zone", marks=pytest.mark.variant("a TZ naming no real zone hid the system's")),
@@ -145,6 +147,7 @@ def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch
         region.consent_required.cache_clear()
 
 
+@no_etc_localtime
 @pytest.mark.parametrize("env, system, required", [
     # Second reviewer (B), p3_region.py: TZ replaced the system's EU zone.
     pytest.param({"TZ": "America/New_York"}, "Europe/Berlin", True, marks=pytest.mark.variant(
