@@ -37,8 +37,9 @@ def _post_without_token(port: int) -> int:
 
 def test_daemon_stop_asks_the_daemon_which_stops_itself_and_is_never_ended(monkeypatch):
     """The whole way, over loopback TCP as on Windows: a request without the
-    token changes nothing; `daemon stop` asks with it, the daemon's server
-    shuts down as on SIGTERM, and nothing is ended."""
+    token changes nothing; `daemon stop` asks with it, straight to the daemon
+    whatever proxy is set, the daemon's server shuts down as on SIGTERM, and
+    nothing is ended."""
     monkeypatch.setattr(peer, "TCP_ONLY", True)
     monkeypatch.setattr(lifecycle, "ASKS_TO_STOP", True)
     with monkeypatch.context() as m:
@@ -55,6 +56,11 @@ def test_daemon_stop_asks_the_daemon_which_stops_itself_and_is_never_ended(monke
         assert _post_without_token(info["port"]) == 401
         assert not server.should_exit       # refused before anything changed
 
+        # A proxy the environment names (here one nobody answers) never sees the token.
+        for name in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(name, "http://127.0.0.1:9")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
         monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: True)
         # daemon.json names this process: it is "alive" while the server serves.
         monkeypatch.setattr(procs, "alive", lambda pid: thread.is_alive())

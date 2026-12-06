@@ -1851,20 +1851,22 @@ def _ask_to_stop(info: dict) -> bool:
     """Ask the daemon ``info`` describes to stop (app.stop_engine), with the
     token from daemon.json. True once it has said it is stopping, or was
     already; False when it couldn't be asked or didn't answer so (one already
-    shutting down has closed its listener)."""
-    import urllib.request
+    shutting down has closed its listener). Straight to the daemon's port,
+    never through a proxy the environment or the system names: the token
+    is for the daemon alone."""
+    import http.client
 
     port, token = info.get("port"), info.get("token")
     if not port or not isinstance(token, str):
         return False
-    request = urllib.request.Request(f"http://{HOST}:{port}/v1/engine/stop", data=b"", method="POST",
-                                     headers={"Authorization": f"Bearer {token}"})
-    limit = STOP_ASK_LIMIT
+    conn = http.client.HTTPConnection(HOST, port, timeout=STOP_ASK_LIMIT)
     try:
-        with urllib.request.urlopen(request, timeout=limit) as answer:     # loopback: the daemon's own port
-            return answer.status == ACCEPTED
-    except (OSError, ValueError):       # refused, unanswered, or an answer other than 2xx (HTTPError)
+        conn.request("POST", "/v1/engine/stop", b"", {"Authorization": f"Bearer {token}"})
+        return conn.getresponse().status == ACCEPTED
+    except (OSError, ValueError, http.client.HTTPException):    # refused, unanswered, or garbled
         return False
+    finally:
+        conn.close()
 
 
 def stop(*, clock=time.monotonic, wait=threading.Event().wait,

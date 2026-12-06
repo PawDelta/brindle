@@ -38,7 +38,7 @@ frames go back through this process's writer (settling requests, dropping the
 replayed answers). What the in-process server still sends is dropped. A later
 update starts a fresh backend the same way, and the one it replaces has its
 input closed: one process between the client and the newest install, never a
-chain. A backend that can't start, or fails its check, leaves the current one
+chain (a backend is marked, BACKEND_ENV, and never reloads itself). A backend that can't start, or fails its check, leaves the current one
 serving. One that dies ends this connection, as a server that died would.
 """
 
@@ -379,12 +379,20 @@ class Backend:
     out_fd: int
     close: Callable[[], None]
     wait: Callable[[], object] = lambda: None
+    # Made on the event loop once it is taken on (_pass_on), not where it was started (a thread):
+    done: anyio.Event | None = None     # its output has ended and it has exited, or it was given up on
+    scope: anyio.CancelScope | None = None  # gives up reading it (_end_backend)
 
-    def __post_init__(self) -> None:
-        self.done = anyio.Event()       # its output has ended and it has exited
+
+BACKEND_DRAIN = 10.0    # seconds backends get to answer what they were sent once the client has gone
+BACKEND_ENV = "BRINDLE_MCP_BACKEND"     # set for a server start_successor starts: it never reloads itself
 
 
-BACKEND_DRAIN = 10.0    # seconds a backend gets to answer what it was sent once the client has gone
+def take_backend_mark() -> bool:
+    """Whether this process is a backend (start_successor): the server in
+    front of it moves the client on to each new install, so it never starts
+    one of its own. Read once, and not passed on to what it starts."""
+    return os.environ.pop(BACKEND_ENV, None) is not None
 
 
 def start_successor() -> Backend | None:
@@ -397,6 +405,7 @@ def start_successor() -> Backend | None:
     if argv is None:
         return None
     env = {k: v for k, v in os.environ.items() if k != HANDOVER_ENV}
+    env[BACKEND_ENV] = "1"
     try:
         proc = spawn.piped(argv, env=env)
     except OSError:
@@ -448,6 +457,7 @@ class Connection:
         self._reading: asyncio.Future | None = None     # threaded: the read under way, or done and not taken
         self._start_backend = start_backend or start_successor
         self._backend: Backend | None = None    # the newer install this process passes the client on to
+        self._backends: list[Backend] = []      # every one started, the replaced ones too
         self._backend_stamp = _NEVER    # the install's stamp when that backend was started
         self._backend_gone = False      # it died while it served: so does this connection
         self._write_send = None         # the writer's inbox (serve), for the backends' frames
@@ -812,7 +822,9 @@ class Connection:
             return False
         if self._to_client is None:
             self._to_client = self._write_send.clone()
+        backend.done, backend.scope = anyio.Event(), anyio.CancelScope()
         old, self._backend, self._backend_stamp = self._backend, backend, attempted
+        self._backends.append(backend)
         self._tg.start_soon(self._from_backend, backend)
         if old is not None:
             old.close()     # idle: it has answered everything; its EOF ends it
@@ -824,30 +836,33 @@ class Connection:
 
     async def _from_backend(self, backend: Backend) -> None:
         """Copy ``backend``'s frames to the writer while it is the one serving;
-        once replaced, read on to its end, and drop what it sends."""
+        once replaced, read on to its end, and drop what it sends. Given up
+        (``backend.scope``) when the connection ends and it hasn't: the
+        thread reading it and the wait for its exit are left, not stopped."""
         buffer = b""
         try:
-            while True:
-                reading = _in_thread(os.read, backend.out_fd, _CHUNK)
-                await asyncio.wait({reading})
-                try:
-                    chunk = reading.result()
-                except OSError:
-                    chunk = b""
-                if not chunk:
-                    break
-                buffer += chunk
-                while (nl := buffer.find(b"\n")) >= 0:
-                    line, buffer = buffer[:nl + 1], buffer[nl + 1:]
-                    if backend is not self._backend or not line.strip():
-                        continue
-                    message = _parse(line)
-                    if message is None:
-                        logging.getLogger(__name__).warning("brindle mcp: the backend wrote a line "
-                                                            "that isn't JSON-RPC; dropped")
-                        continue
-                    await self._to_client.send((backend, SessionMessage(message)))
-            await anyio.to_thread.run_sync(backend.wait)
+            with backend.scope:
+                while True:
+                    reading = _in_thread(os.read, backend.out_fd, _CHUNK)
+                    await asyncio.wait({reading})
+                    try:
+                        chunk = reading.result()
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    while (nl := buffer.find(b"\n")) >= 0:
+                        line, buffer = buffer[:nl + 1], buffer[nl + 1:]
+                        if backend is not self._backend or not line.strip():
+                            continue
+                        message = _parse(line)
+                        if message is None:
+                            logging.getLogger(__name__).warning("brindle mcp: the backend wrote a line "
+                                                                "that isn't JSON-RPC; dropped")
+                            continue
+                        await self._to_client.send((backend, SessionMessage(message)))
+                await anyio.to_thread.run_sync(backend.wait, abandon_on_cancel=True)
         finally:
             backend.done.set()
             if backend is self._backend and not self._backend_gone:
@@ -856,14 +871,22 @@ class Connection:
 
     async def _end_backend(self) -> None:
         """The client has gone (or the backend died): close the backend's
-        input, let it answer what it was sent, up to BACKEND_DRAIN seconds,
-        then close its way to the writer."""
+        input, and let it and any it replaced that are still running answer
+        what they were sent, up to BACKEND_DRAIN seconds. One that hasn't
+        ended by then (it doesn't exit on EOF, or is stuck in a call) is no
+        longer read, so this process can exit; it is left running, not ended.
+        Then close the backends' way to the writer."""
         backend = self._backend
         if backend is not None and not backend.done.is_set():
             self._backend_gone = True   # it ends because we end: nothing to wake for
             backend.close()
+        live = [b for b in self._backends if not b.done.is_set()]
+        if live:
             with anyio.move_on_after(BACKEND_DRAIN):
-                await backend.done.wait()
+                for b in live:
+                    await b.done.wait()
+            for b in live:
+                b.scope.cancel()
         if self._to_client is not None:
             await self._to_client.aclose()
 
