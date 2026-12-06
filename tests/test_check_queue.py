@@ -145,8 +145,7 @@ def test_an_unset_check_concurrency_follows_the_host_size(repo, brindle_home, mo
 
     def host(cores, gb):
         monkeypatch.setattr(config.os, "cpu_count", lambda: cores)
-        pages = int(gb * 2**30 // 4096)
-        monkeypatch.setattr(config.os, "sysconf", lambda name: 4096 if name == "SC_PAGE_SIZE" else pages)
+        monkeypatch.setattr(config, "_memory_gb", lambda: gb)     # Windows reads its memory another way
         return load_repo_config(str(repo)).check_concurrency
 
     assert host(2, 4) == 2

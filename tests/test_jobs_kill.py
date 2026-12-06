@@ -571,6 +571,8 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, g
     else:
         os.unlink(job.wrapper_state_path)
         if gap == "record_is_fifo":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("os.mkfifo: Windows has no FIFOs, so a record can't be one")
             # No writer: a blocking open of the record would never return.
             os.mkfifo(job.wrapper_state_path)
         elif gap == "record_is_directory":
@@ -584,7 +586,7 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, g
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
-def test_live_wrapper_signals_its_group_and_publishes_the_claim(db, running_job, tmp_path, monkeypatch):
+def test_live_wrapper_signals_its_group_and_publishes_the_claim(db, running_job, tmp_path, monkeypatch):  # posix-only: its skipif runs it only where select has macOS's kqueue
     job, _ = running_job
     record = str(tmp_path / "state.json")
     gate = tmp_path / "gate"
@@ -658,7 +660,7 @@ os.read(gate, 1)
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
-def test_wrapper_survives_daemon_closing_pipe_after_release(db, running_job, tmp_path, monkeypatch):
+def test_wrapper_survives_daemon_closing_pipe_after_release(db, running_job, tmp_path, monkeypatch):  # posix-only: its skipif runs it only where select has macOS's kqueue
     job, _ = running_job
     record = str(tmp_path / "state.json")
     gate = tmp_path / "gate"

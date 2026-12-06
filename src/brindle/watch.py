@@ -584,6 +584,12 @@ def nearest_visible_row(rows: list[int], offset: int, visible: int) -> int:
 ESC = 27
 ENTER_KEYS = (curses.KEY_ENTER, 10, 13) if curses else (10, 13)
 BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8) if curses else (127, 8)
+# ncurses' codes for the rest, so handle_key (the keyboard logic, which draws nothing) also runs where
+# there is no curses module (Windows).
+KEY_DOWN, KEY_UP, KEY_HOME, KEY_NPAGE, KEY_PPAGE, KEY_END, KEY_RESIZE = (
+    getattr(curses, name, code) for name, code in (
+        ("KEY_DOWN", 258), ("KEY_UP", 259), ("KEY_HOME", 262), ("KEY_NPAGE", 338),
+        ("KEY_PPAGE", 339), ("KEY_END", 360), ("KEY_RESIZE", 410)))
 
 
 def selectable(lines: list[Line]) -> list[int]:
@@ -641,7 +647,7 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
     """Apply ``key`` to ``state``. Returns what the loop has to do beyond
     redrawing: "quit", "refresh", or "attach"/"peek"/"close" on the selected
     agent. ``visible`` is how many rows of ``lines`` fit on screen."""
-    if key in (-1, curses.KEY_RESIZE):
+    if key in (-1, KEY_RESIZE):
         return "refresh"
     if state.help:  # any key closes it, and does nothing else
         state.help = False
@@ -655,8 +661,8 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
             state.filter = state.filter[:-1]
         elif 32 <= key < 127:
             state.filter += chr(key)
-        elif key in (curses.KEY_UP, curses.KEY_DOWN):  # move through the matches meanwhile
-            _move(state, lines, -1 if key == curses.KEY_UP else 1)
+        elif key in (KEY_UP, KEY_DOWN):  # move through the matches meanwhile
+            _move(state, lines, -1 if key == KEY_UP else 1)
         state.follow = True
         return None
     i = selection(state, lines)
@@ -674,9 +680,9 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
         state.help = True
     elif key == ord("/"):
         state.filtering = True
-    elif key in (curses.KEY_UP, ord("k")):
+    elif key in (KEY_UP, ord("k")):
         _move(state, lines, -1)
-    elif key in (curses.KEY_DOWN, ord("j")):
+    elif key in (KEY_DOWN, ord("j")):
         _move(state, lines, 1)
     elif key == ord("n"):
         _next_needing(state, lines)
@@ -690,12 +696,12 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
         return "peek"
     elif key == ord("x") and agent:
         return "close"
-    elif key in (curses.KEY_NPAGE, curses.KEY_PPAGE, curses.KEY_HOME, curses.KEY_END):
+    elif key in (KEY_NPAGE, KEY_PPAGE, KEY_HOME, KEY_END):
         step = max(1, visible)
-        state.offset = clamp_scroll({curses.KEY_NPAGE: state.offset + step,
-                                     curses.KEY_PPAGE: state.offset - step,
-                                     curses.KEY_HOME: 0,
-                                     curses.KEY_END: len(lines)}[key], len(lines), visible)
+        state.offset = clamp_scroll({KEY_NPAGE: state.offset + step,
+                                     KEY_PPAGE: state.offset - step,
+                                     KEY_HOME: 0,
+                                     KEY_END: len(lines)}[key], len(lines), visible)
         rows = selectable(lines)
         if rows:
             _select(state, lines, rows, nearest_visible_row(rows, state.offset, visible))

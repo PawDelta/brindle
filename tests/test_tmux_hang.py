@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 
 import pytest
@@ -32,6 +33,8 @@ def fake_tmux(tmp_path, monkeypatch):
     returns the log path. Undone with the test, before conftest's teardown
     talks to the real tmux."""
     def make(body: str):
+        if sys.platform == "win32":
+            pytest.skip("a /bin/sh script standing in for the tmux binary: Windows can't run it (psmux is its tmux)")
         bin_ = tmp_path / "bin"
         bin_.mkdir(exist_ok=True)
         log = tmp_path / "tmux.log"
@@ -129,6 +132,7 @@ def test_orphan_servers_leaves_a_hung_server_and_its_socket_alone(monkeypatch):
     pytest.param("metadata", marks=pytest.mark.variant("a sandbox that also denies reading the socket's metadata")),
     pytest.param(None, marks=pytest.mark.variant("a live server whose list-sessions failed for another reason")),
 ])
+@pytest.mark.skipif(sys.platform == "win32", reason="tmux's AF_UNIX socket files: psmux (Windows) keeps none, and tmux.socket_dir raises there")
 def test_orphan_servers_keeps_the_socket_of_a_live_server_it_could_not_list(monkeypatch, tmp_path, denied):
     # A sandboxed process can't connect to a live server ("Operation not
     # permitted"), so its list-sessions fails and server_homes reads None.

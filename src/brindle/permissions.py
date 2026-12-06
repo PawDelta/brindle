@@ -3224,8 +3224,13 @@ def _credential_file_under(req: Request, part: ShellPart, name: str, home: str) 
     name = written if quoted_tilde and not _TILDE_PATH.fullmatch(written) else _expand_home(written, home)
     if name.startswith("~"):    # ~user, for a user this host doesn't know: still a home
         return _credential_store(_slashed(name).partition("/")[2])
-    # On Windows compared by paths.match_key: any case or slash, and \\?\C:\x or \??\C:\x is C:\x.
-    key = pathkeys.match_key
+    # On Windows compared by paths.match_key (any case or slash, and \\?\C:\x or \??\C:\x is C:\x),
+    # then as every credential check compares a path (_slashed: Git Bash's /c/Users is /Users).
+    # Both, as each asks its own "is this Windows" (sys.platform, pidctl.WINDOWS): a store
+    # seen by either is seen.
+    def key(path: str) -> str:
+        return _slashed(pathkeys.match_key(path))
+
     name = pathkeys.unprefixed(name)
     full = os.path.normpath(os.path.join(part.cwd or "", name))
     home = key(home)

@@ -84,6 +84,7 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     assert exits == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the curses sidebar re-exec: Windows has no curses and watch.run refuses there")
 @pytest.mark.variant("an upgraded sidebar must exec the current brindle invocation with its original arguments")
 def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     monkeypatch.delenv("TMUX_PANE", raising=False)     # not the pane of whoever runs the suite
@@ -99,6 +100,7 @@ def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     assert execs == [["/venv/bin/brindle", "watch", "--sidebar"]]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="exec in place and the curses sidebar: Windows starts the new install beside itself and has no curses")
 def test_sidebar_upgrade_waits_for_the_new_install_instead_of_exiting(monkeypatch):
     """uv removes the old venv before the new one is in place: an exec in that
     window fails, and the sidebar must wait for it rather than die with its pane."""

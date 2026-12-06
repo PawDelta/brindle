@@ -21,7 +21,7 @@ def test_monitor_jobs_and_escalate_owner_supervisor_person(tmp_path, monkeypatch
     now = 1_000.0
     signaled: list[tuple[int, int]] = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: signaled.append((pid, sig)))
-    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signaled.append((pgid, sig)))
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: signaled.append((pgid, sig)), raising=False)     # Windows has none
     monkeypatch.setattr(tmux, "window_alive", lambda *_args, **_kwargs: True)
 
     try:

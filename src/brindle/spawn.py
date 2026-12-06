@@ -392,9 +392,11 @@ def _load() -> float:
 
 
 def _loadavg() -> float:
+    if not hasattr(os, "getloadavg"):      # Windows has none
+        return 0.0
     try:
         return min(os.getloadavg()[0], float(_cores()))
-    except (OSError, AttributeError):      # Windows has no os.getloadavg
+    except (OSError, AttributeError):
         return 0.0
 
 

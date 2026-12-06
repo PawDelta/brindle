@@ -1416,7 +1416,10 @@ def kill_server() -> None:
 
 
 def socket_dir() -> Path:
-    """Where tmux keeps its named sockets (``tmux -L <name>``)."""
+    """Where tmux keeps its named sockets (``tmux -L <name>``). OSError on
+    Windows, where psmux keeps no socket files (``Psmux`` answers instead)."""
+    if not hasattr(os, "getuid"):
+        raise OSError("Windows has no tmux socket directory")
     return Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
 
 
