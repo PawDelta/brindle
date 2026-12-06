@@ -43,7 +43,7 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
     def git_read(args, *a, **kw):
         reads.append(args)
         files = f"{mode} {'d' * 40} 0\t{name}\0" if "--stage" in args else f"{name}\0"
-        return SimpleNamespace(stdout=files if args[0] == "ls-files" else "s", returncode=0)
+        return SimpleNamespace(stdout=files if args[0] == "ls-files" else "s", returncode=1 if args[0] == "merge-base" else 0)
     monkeypatch.setattr(spawn, "room", lambda: 1)
     monkeypatch.setattr(review.session_sync, "refresh_drift_flags", lambda db: None)
     monkeypatch.setattr(review.session_sync, "refresh_idle_sessions", lambda db, fetched_at: None)
@@ -99,7 +99,7 @@ def test_missing_gh_is_not_confirmed_absence(db, monkeypatch, recorded, expected
     from types import SimpleNamespace
     from brindle import status_cache, workspaces
     from brindle.daemon import session_review as review
-    monkeypatch.setattr(review, "session", lambda db, root: (None, SimpleNamespace(path="/p", branch="b")))
+    monkeypatch.setattr(review, "session", lambda db, root: (None, SimpleNamespace(path="/p", branch="b", base_branch=None)))
     monkeypatch.setattr(status_cache, "read_head", lambda path: "h")
     monkeypatch.setattr(workspaces.shutil, "which", lambda *a: None)
     monkeypatch.setattr(review._pr_pool, "submit", lambda fn, *a: fn(*a) or SimpleNamespace(done=lambda: True))
