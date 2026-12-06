@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
-from brindle import agents, company_identity, company_login, signin_pause
+from brindle import agents, company_identity, company_login, private_file, signin_pause
 from brindle.company_identity import Identity
 from brindle.db import Agent, Workspace
 from brindle.pro.team_policy import AgentSetup, AwsSetup, ClaudeSetup
@@ -211,7 +214,14 @@ def test_the_state_file_holds_ids_only_and_is_private(w, brindle_home):
     w.agent("c1")
     signin_pause.record_launch(w.db.get_agent("c1"))
     path = signin_pause._path()
-    assert path.stat().st_mode & 0o777 == 0o600
+    if sys.platform == "win32":     # no modes there: the ACL names this user alone
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert path.stat().st_mode & 0o777 == 0o600
     assert "token" not in path.read_text().lower()
 
 

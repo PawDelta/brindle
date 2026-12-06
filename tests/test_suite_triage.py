@@ -11,6 +11,29 @@ suite_triage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(suite_triage)
 
 
+def test_a_failure_whose_line_moved_still_lands_in_its_bucket(tmp_path):
+    traceback = ("tests\\test_t.py:12: in test_t\n    pane.capture()\n"
+                 "src\\brindle\\tmux.py:1696: in capture\n    raise OSError\n")
+    where = suite_triage._where(SimpleNamespace(longrepr=traceback))
+    assert where == "src/brindle/tmux.py:1696 in capture"
+
+    results = tmp_path / "results"
+    results.mkdir()
+    (results / "tests__test_t.py.json").write_text(json.dumps({
+        "file": "tests/test_t.py", "exit": 1, "hung": [],
+        "tests": {"tests/test_t.py::test_t": {"outcome": "failed", "error": "boom", "where": where, "seconds": 0}},
+    }), encoding="utf-8")
+    triage = tmp_path / "triage.json"
+    triage.write_text(json.dumps({"buckets": [{"id": "tmux", "severity": "unknown",
+                                               "match": [{"where": r"tmux\.py:\d+ in (capture|paste)$"}]}]}),
+                      encoding="utf-8")
+
+    suite_triage.report(SimpleNamespace(results=str(results), triage=str(triage)))
+
+    done = json.loads(triage.read_text(encoding="utf-8"))
+    assert done["unbucketed"] == [] and done["buckets"][0]["failures"] == 1
+
+
 def test_report_marks_each_part_open_or_done_by_what_still_fails(tmp_path):
     results = tmp_path / "results"
     results.mkdir()

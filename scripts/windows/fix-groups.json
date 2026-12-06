@@ -2,7 +2,17 @@
  "about": "The test files that did not pass whole in the Windows whole-suite run 47608652122 of 5 December, split so no file is in two groups. 'done' maps a group to the Windows run whose downloaded results showed every file of it passing whole (scripts/windows/group_done.py). g8's files belong to part 8's worker; g17a and g17b are measured again after the posix-imports merge.",
  "done": {
   "g16": 47611128815,
-  "g22": 47612042664
+  "g22": 47612042664,
+  "g18-helper": 47611610923,
+  "g24a": 47615234029,
+  "g19a": 47616626642,
+  "g30a": 47616901371,
+  "g30b": 47617055520,
+  "g30d": 47616221577,
+  "g18a": 47616834939,
+  "g19b": 47617572301,
+  "g19c": 47618490046,
+  "g24b": 47618709637
  },
  "groups": {
   "g16": [
@@ -51,8 +61,6 @@
    "tests/test_worker_wake.py"
   ],
   "g19a": [
-   "tests/e2e/test_profiles_guardrails.py",
-   "tests/test_agents.py",
    "tests/test_agy_session_start.py",
    "tests/test_chat_send.py",
    "tests/test_load_speed_resume.py",
@@ -109,6 +117,7 @@
   "g8": [
    "tests/e2e/test_orchestration.py",
    "tests/test_autopilot.py",
+   "tests/test_check_queue.py",
    "tests/test_cli.py",
    "tests/test_escapes.py",
    "tests/test_history.py",
@@ -129,16 +138,13 @@
   ],
   "g30c": [
    "tests/test_disk_cleanup.py",
-   "tests/test_idle_spawns_sidebar.py",
    "tests/test_sessions.py"
   ],
   "g30d": [
    "tests/test_app_replace_scenarios.py",
    "tests/test_attachments.py",
    "tests/test_busy_spawns_daemon.py",
-   "tests/test_check_queue.py",
    "tests/test_daemon_api.py",
-   "tests/test_daemon_idle_cpu.py",
    "tests/test_daemon_pty_view.py",
    "tests/test_doctor_context.py",
    "tests/test_jobs_kill.py",
@@ -146,6 +152,14 @@
    "tests/test_open_pr_button.py",
    "tests/test_permission_presets.py",
    "tests/test_usage_events.py"
+  ],
+  "g19c": [
+   "tests/e2e/test_profiles_guardrails.py",
+   "tests/test_agents.py"
+  ],
+  "gwait-person": [
+   "tests/test_daemon_idle_cpu.py",
+   "tests/test_idle_spawns_sidebar.py"
   ]
  }
 }
