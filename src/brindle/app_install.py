@@ -207,7 +207,7 @@ def _close(roots: dict[str, int]) -> None:
         os.close(fd)
 
 
-def _entries(roots: dict[str, int]):
+def _entries(roots: dict[str, int]):  # posix-only: only a macOS app's bundle is walked (own_bundle() is None elsewhere)
     """Each tree's folder (``roots``: open folders) and every file and folder
     under it, never through a link: its place, an open fd, and whether it is
     one of the engine's executables. Raises OSError when any part can't be
