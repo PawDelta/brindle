@@ -557,7 +557,8 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
     from brindle import approval_sources, plans
 
     got = plans.discard_draft(db, params["id"], approval=approval_sources.PERSON_IN_APP)
-    return _version_reply(db, params["id"], got, discarded=got["discarded"], resumed=got["resumed"])
+    return _version_reply(db, params["id"], got, discarded=got["discarded"], resumed=got["resumed"],
+                          library_draft_kept=got["library_draft_kept"])
 
 
 @_json

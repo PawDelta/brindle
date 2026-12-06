@@ -1580,7 +1580,8 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const presence = docLive && (
     <Suspense fallback={null}>
       <DocPresence client={docLive} visual={plan.id} isAuthor={!!author || (teammate?.author === "person" && !!host?.openInApp)} name={myName} onState={setLiveReview} onCapability={setLiveCapability} onText={setLiveTexts} refreshes={refreshes}
-        mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined} />
+        mode={mode} stripHost={stripHost} reviewers={reviewerNames} onHistory={source.history ? () => setHistoryOpen(true) : undefined}
+        onNewDraft={startDraft ? () => void startDraft() : undefined} />
     </Suspense>
   );
   // What the Library has yet to confirm about a shared plan, under its status line.

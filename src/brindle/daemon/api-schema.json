@@ -13269,6 +13269,11 @@
           "default": null,
           "title": "Draft Rev"
         },
+        "library_draft_kept": {
+          "default": false,
+          "title": "Library Draft Kept",
+          "type": "boolean"
+        },
         "paused": {
           "default": false,
           "title": "Paused",

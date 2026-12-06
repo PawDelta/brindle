@@ -840,6 +840,9 @@ class PlanVersionActionDTO(_DTO):
     draft_rev: int | None = None
     paused: bool = False
     resumed: bool = False
+    # discard of a shared plan's draft: the Library (an older one) has no way to take its live draft
+    # back, so the draft was discarded here only and stays open there for teammates.
+    library_draft_kept: bool = False
     plan: PlanDTO
 
 

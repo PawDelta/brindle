@@ -2553,16 +2553,13 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
     p = _row(db, plan_id)
     visuals._unlocked(p["root_id"])
     at = time.time() if now is None else now
+    _discardable(p, db.latest_plan_version(p["id"]))      # refused here before the Library is asked
+    kept_there = _library_discard(db, p)    # before anything here: refused or unreachable, nothing is discarded
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Read again under the write lock: a discard, revision or ask may have landed meanwhile.
         p = _row(db, p["id"])
         latest = db.latest_plan_version(p["id"])
-        if latest is None:
-            raise ServiceError("no_version", "this plan has no version to go back to yet", 409)
-        if not _draft_open(p, latest):
-            raise ServiceError("no_draft", f"version {latest['version']} has no new draft to discard", 409)
-        if p["state"] not in ("open", "redirected"):
-            raise ServiceError("decided", "this plan is closed", 409)
+        _discardable(p, latest)
         plan_docs.keep(c, plan_docs.revision(db, p["id"]))     # the draft's newest text stays as history
         kept = plan_docs.revision(db, p["id"], latest["rev"])
         discarded = plan_docs.discard_draft_revisions(c, p["id"], latest["rev"], at)
@@ -2587,7 +2584,35 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
         bus.publish_agent(db, "plan.resumed", p["root_id"], visual=p["id"], version=latest["version"])
         _dispatch_approved_tasks(db, p["root_id"])      # the work the pause held goes on
     bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=latest["rev"])
-    return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded}
+    return {"version": latest["version"], "rev": latest["rev"], "resumed": resumed, "discarded": discarded,
+            "library_draft_kept": kept_there}
+
+
+def _discardable(p: dict, latest: dict | None) -> None:
+    """Refuse a discard of plan ``p`` that can't be made: no version to go back to, no draft
+    open on the latest version, or the plan is closed."""
+    if latest is None:
+        raise ServiceError("no_version", "this plan has no version to go back to yet", 409)
+    if not _draft_open(p, latest):
+        raise ServiceError("no_draft", f"version {latest['version']} has no new draft to discard", 409)
+    if p["state"] not in ("open", "redirected"):
+        raise ServiceError("decided", "this plan is closed", 409)
+
+
+def _library_discard(db: DB, p: dict) -> bool:
+    """A shared plan's side of a discard: the Library's live draft goes back to its latest
+    version, sign-offs intact (shared_docs.discard_library_draft). True when the Library has no
+    way to take its draft back (an older server): it stays open there, and the person is told
+    that the discard was made here only. A failed call is unknown, so nothing is discarded."""
+    from brindle.pro import shared_docs
+
+    try:
+        return shared_docs.discard_library_draft(db, p["id"]) == shared_docs.KEPT_THERE
+    except ServiceError:
+        raise
+    except Exception as e:  # noqa: BLE001 - refused or unreachable: nothing was discarded there
+        raise ServiceError("library_refused", f"The Library couldn't discard this plan's draft, so nothing was "
+                                              f"discarded: {redact.mask(str(e))}", 503) from e
 
 
 def save_to_library(db: DB, plan_id: str, *, now: float | None = None) -> str | None:

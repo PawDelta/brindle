@@ -4,16 +4,19 @@ Library's draft with POST /design/draft and keeps the version's sign-offs, an ol
 without that route falls back to its reopen, and a sign-off the Library refuses as
 ``not_a_version`` brings the newer version in and is refused as stale."""
 
+import functools
+
 import pytest
 
-from brindle import plan_docs, plans
+from brindle import plan_docs, plan_outbox, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
+from brindle.pro import shared_reader
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixtures
 from test_plans import session  # noqa: F401 - fixture
-from test_shared_plan_docs import DESIGN, TEAM, Library, parts, sent  # noqa: F401 - fixture
+from test_shared_plan_docs import DESIGN, DOC, TEAM, Library, parts, sent  # noqa: F401 - fixture
 
 
 class VersionedLibrary(Library):
@@ -28,6 +31,9 @@ class VersionedLibrary(Library):
             f"POST {DESIGN}/draft": self.new_draft if newer else (lambda f, h: (405, {"detail": "Method Not Allowed"})),
             f"POST {DESIGN}/reopen": self.withdraw, f"POST {DESIGN}/sign-offs": self.sign_off,
             f"POST {DESIGN}/freeze": self.freeze_route,
+            **{f"DELETE {DESIGN}/draft?rev={n}": (functools.partial(self.discard, n) if newer else
+                                                  (lambda f, h: (405, {"detail": "Method Not Allowed"})))
+               for n in range(1, 12)},
         })
 
     def freeze(self):
@@ -60,6 +66,19 @@ class VersionedLibrary(Library):
         if form["rev"] != self.rev:
             return 409, {"error": "stale", "rev": self.rev}
         self.frozen = None
+        return 200, self.view()
+
+    def discard(self, rev, form, headers):
+        """As the newer server: the live draft goes back to the latest version's text and state,
+        its sign-offs intact; with no draft open after a version, nothing changes."""
+        latest = self.latest()
+        if latest is None:
+            return 409, {"error": "no_version"}
+        if rev != self.rev:
+            return 409, {"error": "stale", "rev": self.rev}
+        if self.frozen is None:
+            self.open_draft()
+            self.frozen = latest["rev"]
         return 200, self.view()
 
     def withdraw(self, form, headers):
@@ -113,8 +132,13 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
     assert lib.frozen is None and plans.phase(db, pid) == "draft"
     sd.sync(db, pid, **net)
 
-    # The draft is discarded: version 1 is the plan again, still asking, and u_a's sign-off still counts.
-    plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    # The draft is discarded at the Library first, while it is still the draft here: its live draft
+    # is back at version 1, sign-offs and all.
+    key, seen = f"DELETE {DESIGN}/draft?rev=2", []
+    backend.routes[key] = lambda f, h, discard=backend.routes[key]: (seen.append(plans.phase(db, pid)), discard(f, h))[1]
+    assert plans.discard_draft(db, pid, approval=PERSON_IN_APP)["library_draft_kept"] is False
+    assert seen == ["draft"] and lib.frozen == 2 and lib.sign_offs == [{"rev": 2, "sub": "u_a", "at": 9.0}]
+    # Version 1 is the plan again, still asking, and u_a's sign-off still counts.
     sd.sync(db, pid, **net)
     assert [(v["version"], v["state"], v["library_rev"]) for v in db.plan_versions(pid)] == [(1, "asking", 2)]
     assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
@@ -137,6 +161,35 @@ def test_an_older_library_without_the_draft_route_reopens_the_version_as_before(
     assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
     assert len(sent(backend, f"POST {DESIGN}/draft")) == 1
     assert sent(backend, f"POST {DESIGN}/reopen") == [{"rev": 2}, {"rev": 3}]
+
+
+def test_a_library_without_the_discard_route_keeps_its_draft_and_the_person_is_told(db, library, backend):  # noqa: F811
+    pid, lib, net = library(newer=False)
+    asking(db, pid, lib, net, [])
+    assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
+
+    # The Library can't take its draft back: discarded here only, and the reply says so.
+    assert plans.discard_draft(db, pid, approval=PERSON_IN_APP)["library_draft_kept"] is True
+    assert plans.phase(db, pid) != "draft" and lib.frozen is None
+    assert sent(backend, f"DELETE {DESIGN}/draft?rev=2") == [{}]
+
+    # Remembered for the process: the next discard doesn't ask it again, and still says so.
+    assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
+    assert plans.discard_draft(db, pid, approval=PERSON_IN_APP)["library_draft_kept"] is True
+    assert len(sent(backend, f"DELETE {DESIGN}/draft?rev=2")) == 1
+
+
+def test_a_discard_the_library_fails_discards_nothing_here(db, library, backend):  # noqa: F811
+    pid, lib, net = library(newer=True)
+    asking(db, pid, lib, net, [])
+    assert plans.start_draft(db, pid, author=plan_docs.PERSON)["started"]
+    draft_rev = plans.get(db, pid)["rev"]
+    backend.routes[f"DELETE {DESIGN}/draft?rev=2"] = lambda f, h: (409, {"error": "conflict"})
+
+    with pytest.raises(ServiceError) as refused:
+        plans.discard_draft(db, pid, approval=PERSON_IN_APP)
+    assert refused.value.code == "library_refused"
+    assert plans.phase(db, pid) == "draft" and plans.get(db, pid)["rev"] == draft_rev and lib.frozen is None
 
 
 @pytest.mark.parametrize("there", [
@@ -166,4 +219,15 @@ def test_a_sign_off_on_a_version_the_library_has_replaced_brings_the_newer_one_i
     assert refused.value.extra["rev"] == plans.get(db, pid)["rev"]
     # The sync it made brought the newer version in: version 2 at Library rev 3.
     assert [(v["version"], v["library_rev"]) for v in db.plan_versions(pid)] == [(1, 2), (2, 3)]
+    assert lib.sign_offs == []
+
+
+def test_a_teammates_sign_off_on_a_replaced_version_is_refused_as_stale_naming_the_newer_one(db, library):
+    pid, lib, net = library(newer=True)
+    asking(db, pid, lib, net, [{"sub": "user_1"}])
+    lib.freeze_on_sign_off = True
+
+    with plan_outbox.writing(db, None, None), pytest.raises(ServiceError) as refused:
+        shared_reader.sign_off(DOC, 2, **net)
+    assert refused.value.code == "stale" and refused.value.extra["rev"] == 3
     assert lib.sign_offs == []

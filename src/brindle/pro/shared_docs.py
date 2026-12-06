@@ -100,8 +100,8 @@ CLAIM_FOR = 60.0             # seconds a create or push in flight holds the plan
 # waits for its answer, and never looks for the doc it is still making.
 _creating: set[str] = set()
 _creating_lock = threading.Lock()
-# One opening of a plan's Library draft at a time in this process (open_draft): a second
-# start waits for the first and then finds the draft open.
+# One opening (open_draft) or discard (discard_library_draft) of a plan's Library draft at a
+# time in this process: a second waits for the first and then finds the draft as it left it.
 _opening: dict[str, threading.Lock] = {}
 _opening_lock = threading.Lock()
 NOT_A_VERSION = "not_a_version"     # the Library's 409 for a sign-off on a revision that isn't its latest version
@@ -351,6 +351,8 @@ _no_decision_section: set[str] = set()   # Library base URLs that refused Decisi
 license._clear_hooks.append(_no_decision_section.clear)
 _no_draft_route: set[str] = set()   # Library base URLs without POST /design/draft (an older server) this session
 license._clear_hooks.append(_no_draft_route.clear)
+_no_discard_route: set[str] = set()   # Library base URLs without DELETE /design/draft (an older server) this session
+license._clear_hooks.append(_no_discard_route.clear)
 
 
 def _server_key(client) -> str:
@@ -624,6 +626,57 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
                             client=client, store=store)
         record_freeze(db, doc_id, frozen, True, at)
         return "reopened"
+
+
+DISCARDED, KEPT_THERE = "discarded", "kept"
+
+
+def discard_library_draft(db: DB, plan_id: str, *, client=None, store=None) -> str | None:
+    """The person discards the draft of a shared plan (plans.discard_draft): the Library's live
+    draft goes back to its latest version's text and state, sign-offs intact
+    (DELETE /design/draft?rev=, the draft's head revision), before anything is discarded here. ``"discarded"``: the Library
+    took its draft back (or had none open after a version). ``"kept"``: a Library without that
+    route has no way to take its draft back, so it stays open there; remembered as such for the
+    process. None when nothing at the Library needed discarding (not shared, no live draft
+    there, or its draft is frozen already). A failed call raises (the Library's refusal, or the
+    network's): nothing is known discarded, so the caller discards nothing. One opening or
+    discard per plan at a time."""
+    p = plan_docs._plan(db, plan_id)
+    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
+    if row is None or lapse_stands(row, p) or not isinstance(json.loads(row["review"] or "{}").get("draft"), dict):
+        return None
+    with _opening_lock:
+        gate = _opening.setdefault(p["id"], threading.Lock())
+    with gate:
+        client, store = ad._session(client, store)
+        if _server_key(client) in _no_discard_route:
+            return KEPT_THERE
+        doc_id = row["doc_id"]
+        draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
+        if type(draft.get("frozen")) is int:
+            return None         # frozen there: no draft open at the Library to take back
+        if type(draft.get("rev")) is not int:
+            raise ServiceError("upstream", "The Library didn't say which revision its draft is at.", 502)
+        body = {"rev": draft["rev"]}          # the draft's head revision, sent as the query
+        status, got = ad._call("DELETE", _path(doc_id, f"/draft?{urlencode(body)}"), client=client, store=store)
+        if _older_server(status, got):
+            _no_discard_route.add(_server_key(client))
+            log.info("brindle: the Library has no DELETE /design/draft; plan %s's draft stays open there", p["id"])
+            return KEPT_THERE
+        view = review_policies.checked(db, p, (status, got), body, document=False)
+        frozen = (view.get("draft") or {}).get("frozen") if isinstance(view.get("draft"), dict) else None
+        if type(frozen) is not int:
+            latest = db.latest_plan_version(p["id"])
+            frozen = latest["library_rev"] if latest is not None else None
+        with db.tx() as c:
+            # Its version is out for sign-off again, as it was before the draft: nothing is withdrawn.
+            share_ = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+            review = json.loads(share_["review"] or "{}")
+            review["draft"] = {"frozen": frozen}
+            c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), p["id"]))
+            if type(view.get("rev")) is int:
+                _remember(db, p["id"], view, connection=c)
+        return DISCARDED
 
 
 def _grant(db: DB, p: dict, doc_id: str, reviewers: list[dict], permissions: dict | None, client, store) -> None:

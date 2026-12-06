@@ -1598,6 +1598,7 @@ export interface PlanVersionActionDTO {
   changed?: boolean;
   discarded?: number[];
   draft_rev?: number | null;
+  library_draft_kept?: boolean;
   paused?: boolean;
   phase: "draft" | "asking" | "approved" | "building" | "paused";
   plan: PlanDTO;

@@ -539,7 +539,30 @@ def remove_answer(doc_id: str, rev: Any, answer_id: Any, *, client=None, store=N
 
 
 def sign_off(doc_id: str, rev: Any, *, client=None, store=None) -> dict:
-    return _ask(doc_id, "POST", "/sign-offs", {"rev": _rev(rev)}, client, store)
+    """This account's sign-off on the revision (or frozen version) on screen. The Library's 409
+    ``not_a_version`` (what was signed isn't its latest version) is answered as
+    shared_docs.sign_off answers it: the design is read again and the sign-off refused as stale,
+    naming the revision to read now."""
+    try:
+        return _ask(doc_id, "POST", "/sign-offs", {"rev": _rev(rev)}, client, store)
+    except ad.Refused as e:
+        if e.status == 409 and e.code == sd.NOT_A_VERSION:
+            _newer_version(doc_id, client, store)
+        raise
+
+
+def _newer_version(doc_id: str, client, store) -> None:
+    """A newer version of ``doc_id`` is out for sign-off: read the design for its revision (a read
+    that fails names none: the stale answer still stands), then refuse as stale."""
+    client, store = ad._session(client, store)
+    try:
+        now = ad.api("GET", sd._path(doc_id), client=client, store=store).get("rev")
+    except Exception:  # noqa: BLE001 - unknown: the reader reads the design again anyway
+        logging.getLogger(__name__).info("brindle: couldn't read design %s after the Library named a newer version",
+                                         doc_id, exc_info=True)
+        now = None
+    raise ServiceError("stale", "A newer version of this plan is out for sign-off; read it again.", 409,
+                       rev=now if type(now) is int else None)
 
 
 def asked_thread(design: dict, text: str) -> int | None:

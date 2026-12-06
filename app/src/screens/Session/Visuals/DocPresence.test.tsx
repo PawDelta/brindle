@@ -226,6 +226,36 @@ it("shows awareness colours, freezes credited text for everyone and withdraws si
   expect(daemon.liveState("doc").version?.writers).toContain("Bo");
 });
 
+it("starts the plan author's new draft on a frozen version through the plan route, not the relay's reopen", async () => {
+  const daemon = new FakeDaemon();
+  const live = daemon.client();
+  const visual: VisualDTO = { id: "frozen", session: "boss", title: "Review", by: "supervisor", kind: "plan", rev: 7, kept: false, unread: false, created_at: 1 };
+  const plan: Plan = atPhase({ id: "frozen", session: "boss", title: "Review", rev: 7, state: "open", markdown: "Text", lede: "Text", sections: [], decisions: [], split: [], queued: 0, created_at: 1,
+    gate: { state: "ready", required: 1, signed: 1, waiting_on: [], reviewers: [{ sub: "Bo", required: true, status: "signed_off" }] } }, "asking");
+  daemon.seedLive("frozen", { lede: "Text" }, { plan, author: "Ann" });
+  const calls: string[] = [];
+  const client = {
+    visualLive: live.visualLive.bind(live), plan: async () => plan, decidePlan: async () => plan, ...versionSteps(() => plan, calls),
+    visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual, keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
+    commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan, acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
+    sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, overridePlanPolicy: async () => plan, signOffPlan: async () => plan,
+    docScopes: async () => ({ scopes: [] }), libraryPeople: async () => ({ people: [], me: "Ann" }),
+  };
+  render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: "Freeze for approval" }));
+  await settle();
+  const frozen = daemon.liveState("frozen").version!;
+  await act(async () => daemon.setLiveState("frozen", { version: { ...frozen, signOffs: ["Bo"] } }));
+  const strip = screen.getByTestId("doc-lock-strip");
+  expect(within(strip).queryByRole("button", { name: "Reopen" })).toBeNull();
+  fireEvent.click(strip.querySelector<HTMLButtonElement>('[data-action="new-draft"]')!);
+  await settle();
+  expect(calls).toEqual(["draft"]);
+  // Nothing went to the relay: the version is still frozen there, its sign-offs kept.
+  expect(daemon.liveState("frozen").version).toEqual({ ...frozen, signOffs: ["Bo"] });
+});
+
 it("locks others' text while the author is offline and still sends comments and suggestions", async () => {
   const daemon = new FakeDaemon();
   daemon.seedLive("doc", { lede: "Workers run here." }, { author: "Ann", canFreeze: false });
