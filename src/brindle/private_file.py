@@ -140,6 +140,7 @@ def check_file(fd: int) -> None:
 # itself (delete), its ACL or its owner; and the generic forms of those.
 _CHANGES = 0x2 | 0x4 | 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x40000000 | 0x10000000
 _TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+_OWNER_RIGHTS = "S-1-3-4"     # whoever owns it now: the owner by another name (%TEMP% grants it)
 
 
 def other_writers(path: str | os.PathLike[str]) -> list[str]:
@@ -153,7 +154,7 @@ def other_writers(path: str | os.PathLike[str]) -> list[str]:
         raise
     except Exception as e:  # noqa: BLE001 - whatever went wrong, who may change it is unknown: refuse
         raise NotPrivate(f"its access list can't be read ({type(e).__name__})") from None
-    trusted = {acl.owner, acl.user, _SYSTEM, _ADMINISTRATORS, _TRUSTED_INSTALLER}
+    trusted = {acl.owner, acl.user, _OWNER_RIGHTS, _SYSTEM, _ADMINISTRATORS, _TRUSTED_INSTALLER}
     return sorted({e.sid for e in acl.entries
                    if not e.inherit_only and e.mask & _CHANGES and e.sid not in trusted})
 

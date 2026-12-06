@@ -15,7 +15,7 @@ from brindle import cloud_credential as cc
 from brindle import pidctl, private_file, spawn
 
 ORG = "acme"
-ME, SYSTEM, USERS = "S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-545"
+ME, SYSTEM, USERS, OWNER_RIGHTS = "S-1-5-21-1-2-3-1001", "S-1-5-18", "S-1-5-32-545", "S-1-3-4"
 FULL, MODIFY, READ_EXECUTE = 0x1F01FF, 0x1301BF, 0x1200A9
 
 
@@ -35,6 +35,7 @@ def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_ma
         writes = how == ("stranger_writes_file" if os.path.basename(target) == "python" else "stranger_writes_folder")
         return private_file.Acl(ME, ME, False, (
             private_file.Entry(ME, True, FULL), private_file.Entry(SYSTEM, True, FULL),
+            private_file.Entry(OWNER_RIGHTS, True, FULL),     # as %TEMP% grants it
             private_file.Entry(USERS, True, MODIFY if writes else READ_EXECUTE)))
 
     monkeypatch.setattr(pidctl, "WINDOWS", True)
@@ -47,12 +48,17 @@ def test_a_windows_hook_path_is_written_with_slashes_and_refused_where_others_ma
             cc.hook_command("aws", ORG, python=str(exe))
 
 
-@pytest.mark.variant("on Windows, the real ACLs of the runner's own interpreter and its C:/... path run for real")
-def test_the_running_interpreter_runs_from_the_hook_line_as_each_cloud_sdk_runs_it():
-    """The hook line's program, as the SDKs run it: AWS's credential_process through
-    the shell (Node's exec: cmd.exe /d /s /c on Windows), Google's executable split
-    on spaces outside quotes and started without one."""
-    program = cc.hook_command("aws", ORG, python=sys.executable).split('"')[1]
+@pytest.mark.variant("on Windows, a real ACL (the user's temp folder's) and a C:/... path run for real")
+def test_a_hook_executable_of_the_users_own_is_accepted_and_its_slashed_path_runs(tmp_path):
+    """Accepted under the user's own folder's real ACL; and the hook line's way of
+    writing a path runs as the SDKs run it: AWS's credential_process through the shell
+    (Node's exec: cmd.exe /d /s /c on Windows), Google's executable split on spaces
+    outside quotes and started without one."""
+    exe = tmp_path / "python"
+    exe.write_text("")
+    exe.chmod(0o755)
+    assert cc.hook_command("aws", ORG, python=str(exe)).startswith(f'"{exe.as_posix()}" ')
+    program = sys.executable.replace("\\", "/")
     probe = f'"{program}" -c "print(42)"'
     shell = ["cmd.exe", "/d", "/s", "/c", f'"{probe}"'] if sys.platform == "win32" else ["/bin/sh", "-c", probe]
     assert spawn.read(shell).stdout.strip() == "42"
