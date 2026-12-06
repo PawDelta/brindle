@@ -39,7 +39,6 @@ src/brindle/github_connect.py:open  # lock in the private_file.make_dir folder: 
 src/brindle/github_connect.py:open  # staging lock in the private_file.make_dir folder: empty
 src/brindle/history.py:chmod  # archive folders 0700, POSIX re-tighten: transcripts are archived with secrets masked
 src/brindle/history.py:fchmod  # archived workspace records (masked): POSIX only (hasattr fchmod)
-src/brindle/history.py:mkdir  # archive folders: CPython gives a folder it makes an owner ACL on Windows
 src/brindle/history.py:open  # archive lock: an empty lock file
 src/brindle/history.py:open  # an archived transcript, secrets masked: in the 0700 archive folder
 src/brindle/history.py:open  # archived workspace records, masked: in the 0700 archive folder
@@ -61,10 +60,6 @@ src/brindle/pro/team_events.py:open_no_link  # events spool lock in the Pro priv
 src/brindle/pro/team_events.py:open_no_link  # events sender lock in the Pro private folder
 src/brindle/pro/team_seat.py:fchmod  # team seat file, POSIX side of private_file.create_temp
 src/brindle/pro/team_seat.py:open_no_link  # team seat lock in the Pro private folder
-src/brindle/provider_homes.py:mkdir  # brindle's copy of a CLI's home (its login): CPython gives a folder it makes an owner ACL on Windows
-src/brindle/provider_homes.py:mkdir  # as above
-src/brindle/provider_homes.py:mkdir  # as above
-src/brindle/provider_homes.py:mkdir  # as above
 src/brindle/providers.py:chmod  # _replace_text: Windows makes a private one with private_file.create; the chmod keeps the mode
 src/brindle/providers.py:chmod  # agy settings (modelProvider): no secret
 src/brindle/providers.py:makedirs  # brindle's Claude config folder (settings.json theme)
