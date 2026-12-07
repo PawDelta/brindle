@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from brindle.pro import auth, credentials, license
+from brindle.pro import auth, credentials, license, loopback
 from pro_fixtures import (  # noqa: F401 - fixtures
     FakeBackend, claims, pro_env, sign, signing_key,
 )
@@ -41,14 +41,32 @@ def store(tmp_path):
     return credentials.FileStore(tmp_path / "pro")
 
 
-def test_signing_in_at_the_default_address_works(live, store):
-    """The app's sign-in (daemon /account/login -> cmd_login(None)): the default client."""
-    live.routes["POST /device/authorize"] = [(200, {
-        "device_code": "dev-1", "user_code": "BCDF-GHJK", "expires_in": 600, "interval": 1,
-        "verification_uri": "https://getbrindle.io/api/v1/device/approve"})]
-    live.routes["POST /device/token"] = lambda form, headers: (200, live.issue())
+class Redirected:
+    """``loopback.CallbackServer`` without a socket: the browser has already come back."""
 
-    ent = auth.login(auth.Client(None, live), store, show=lambda s: None, sleep=lambda s: None)
+    redirect_uri = "http://127.0.0.1:49152/callback"
+
+    def __init__(self, state):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def wait(self, limit):
+        return loopback.CallbackResult(code="code-1")
+
+
+def test_signing_in_at_the_default_address_works(live, store, monkeypatch):
+    """The app's sign-in (daemon /account/login -> cmd_login(None)): the browser flow
+    with the default client."""
+    monkeypatch.setattr(loopback, "CallbackServer", Redirected)
+    live.routes["POST /cli/token"] = lambda form, headers: (200, live.issue())
+
+    ent = auth.login(auth.Client(None, live), store, show=lambda s: None, browser=True,
+                     open_url=lambda url: True)
 
     assert ent.plan == "pro"
     assert store.load()["base_url"] == auth.DEFAULT_BASE_URL
