@@ -188,6 +188,9 @@ def main(argv: list[str] | None = None) -> int:
     # Failures are written down as they happen: the suite takes over an hour here.
     FAILURES.unlink(missing_ok=True)
     env["GATE_RUN_FAILURES"] = str(FAILURES)
+    # The app's end-to-end check downloads its browser where it is told to: inside this copy (in a
+    # folder git ignores), never in the account's own AppData, which is not this run's to fill.
+    env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(ROOT / ".venv" / "pw-browsers"))
     env["PYTEST_ADDOPTS"] = " ".join(filter(None, [env.get("PYTEST_ADDOPTS"), "-p scripts.windows.live_failures"]))
     tools = {name: shutil.which(name) for name in TOOLS}
 
