@@ -131,9 +131,9 @@ def cwd_gone(server: str | None) -> bool:
 
 
 
-def _bin() -> str:
+def _bin(dialect: Dialect | None = None) -> str:
     """BRINDLE_TMUX_BIN, else ``tmux`` (``psmux`` on Windows) on PATH."""
-    return os.environ.get("BRINDLE_TMUX_BIN") or DIALECT.binary
+    return os.environ.get("BRINDLE_TMUX_BIN") or (dialect or DIALECT).binary
 
 
 def _argv(server: str | None) -> list[str]:
@@ -2662,7 +2662,12 @@ class Psmux(Dialect):
         return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
 
 
-DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()
+def dialect_for(platform: str) -> Dialect:
+    """The multiplexer dialect brindle uses on ``platform`` (a ``sys.platform``)."""
+    return Psmux() if platform == "win32" else Dialect()
+
+
+DIALECT: Dialect = dialect_for(sys.platform)
 
 
 if __name__ == "__main__":      # what a pane on psmux runs (Psmux.pane_argv)

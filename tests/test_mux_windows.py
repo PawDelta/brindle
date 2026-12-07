@@ -7,6 +7,7 @@ taking its name off. The list ends up empty, and nothing may be added to it.
 """
 
 import ctypes
+import importlib.util
 import io
 import os
 import queue
@@ -795,3 +796,22 @@ def test_the_first_run_check_takes_the_binary_brindle_runs(psmux, monkeypatch, t
     exe.chmod(0o755)
     monkeypatch.setenv("BRINDLE_TMUX_BIN", str(exe))     # not on PATH: the override is what runs
     assert doctor.preflight("native") == []
+
+
+# ---- scripts/tmux_conformance.py ----
+
+@pytest.mark.parametrize("system, binary, forgiven", [
+    pytest.param("linux", "tmux", False,
+                 marks=pytest.mark.variant("psmux's resolutions applied to tmux would hide its failures")),
+    ("win32", "psmux", True),
+])
+def test_conformance_picks_the_multiplexer(monkeypatch, system, binary, forgiven):
+    path = Path(__file__).parents[1] / "scripts" / "tmux_conformance.py"
+    spec = importlib.util.spec_from_file_location("tmux_conformance", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.delenv("BRINDLE_TMUX_BIN", raising=False)
+    name, found, known = script.multiplexer(system, which=lambda n: f"/fake/{n}")
+    assert (name, found) == (binary, f"/fake/{binary}")
+    assert bool(known) is forgiven
+    assert known <= {case for case, _group, _fn in script.CASES}    # a renamed case loses its resolution
