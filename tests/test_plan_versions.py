@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import bus, plans
+from brindle import bus, paths, plans
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import DB, Agent, Task, Workspace
 from brindle.pro import analysis_docs, local_library, shared_docs
@@ -24,7 +24,7 @@ from test_shared_plan_docs import parts  # noqa: F401 - fixture
 
 PID = "v_00000000000a"
 ROOT = "boss"
-REPO = "/repo"
+REPO = paths.native("/repo")      # as brindle keeps it (\repo on Windows)
 
 
 class Clock:
