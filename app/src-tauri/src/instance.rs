@@ -437,6 +437,25 @@ mod tests {
         );
         assert_eq!((code, asks_at_open), (Some(0), Some(vec![5000, 4900, 4800, 4700])));
 
+        // An ask that stalls uses up what is left of the bound and counts as not listed
+        // (`answers_within`): the helper still opens, once.
+        clock.set(Duration::ZERO);
+        let stalled = |_, left: Duration| {
+            clock.set(clock.get() + left);
+            false
+        };
+        let opens = Cell::new(0);
+        let code = start(
+            &argv,
+            |pid| wait_for_relaunch_with(pid, |_| true, stalled, now, || panic!("asked again past the bound"), Duration::from_secs(5)),
+            |_| {
+                opens.set(opens.get() + 1);
+                0
+            },
+            || panic!("the helper started the app"),
+        );
+        assert_eq!((code, opens.get()), (Some(0), 1));
+
         // LaunchServices never letting go: the bound runs out and the open goes ahead.
         clock.set(Duration::ZERO);
         assert_eq!(wait_for_relaunch_with(4242, |_| true, |_, _| true, now, pause, Duration::from_secs(5)), Some(5000));
