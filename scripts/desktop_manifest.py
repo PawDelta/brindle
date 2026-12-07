@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""desktop_manifest.py: the desktop app's updater manifest (latest.json), as
+the release workflow's `macos-publish` job writes it, here so it can be built
+and tested off CI. Standard library only: the job runs it with the runner's
+python3.
+
+One manifest names every platform's updater bundle, under the Tauri updater's
+`{os}-{arch}` keys:
+
+  darwin-aarch64, darwin-x86_64   each Mac build's brindle_<v>_<arch>.app.tar.gz
+                                  and its .sig, from --mac-dir (required: no
+                                  manifest without them)
+  windows-x86_64                  the NSIS installer brindle_<v>_x64-setup.exe,
+                                  whose .sig the `windows` job hands over in
+                                  --windows-dir only once it has published the
+                                  installer (windows.status.json); optional
+
+Every signature must be the minisign signature of the key --pubkey names (the
+production key, tauri.conf.json's plugins.updater.pubkey): Tauri's .sig file is
+the base64 of a minisign signature box, its key id in bytes 2..10 of the
+signature line, as the public key box carries it. A Mac bundle that is missing
+or signed with another key is an error, and no manifest is written. Windows is
+only ever left out: a Windows build that failed, was not signed, did not
+publish, is of another version, or was signed with another key leaves a valid
+manifest of the Macs alone, with a warning saying why.
+
+Usage:
+  python3 scripts/desktop_manifest.py --version V --notes TEXT --pub-date DATE
+      --base URL --pubkey KEY --mac-dir DIR [--arch aarch64 --arch x86_64]
+      [--windows-dir DIR] --out FILE
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import json
+import sys
+from pathlib import Path
+
+MAC_ARCHES = ("aarch64", "x86_64")
+WINDOWS_KEY = "windows-x86_64"
+WINDOWS_STATUS = "windows.status.json"
+
+
+class ManifestError(Exception):
+    """A manifest that must not be written."""
+
+
+def mac_bundle(version: str, arch: str) -> str:
+    return f"brindle_{version}_{arch}.app.tar.gz"
+
+
+def windows_installer(version: str) -> str:
+    return f"brindle_{version}_x64-setup.exe"
+
+
+def key_id(box: str) -> bytes:
+    """The minisign key id of `box`: a Tauri public key or .sig, each the
+    base64 of a minisign box whose second line is the base64 of 2 algorithm
+    bytes, the 8-byte key id and the key or signature."""
+    try:
+        lines = base64.b64decode(box.strip(), validate=True).decode("utf-8").splitlines()
+        raw = base64.b64decode(lines[1].strip(), validate=True)
+    except (binascii.Error, UnicodeDecodeError, IndexError) as e:
+        raise ValueError(f"not a minisign box ({e})") from None
+    if len(raw) < 10:
+        raise ValueError("not a minisign box (too short)")
+    return raw[2:10]
+
+
+def signature_of(path: Path, want: bytes) -> str:
+    """The signature in `path`, if it is one by the key whose id is `want`."""
+    if not path.is_file():
+        raise ValueError(f"no {path.name}")
+    signature = path.read_text(encoding="utf-8").strip()
+    try:
+        got = key_id(signature)
+    except ValueError as e:
+        raise ValueError(f"{path.name} is {e}") from None
+    if got != want:
+        raise ValueError(f"{path.name} is signed with key {got[::-1].hex().upper()}, not the production key {want[::-1].hex().upper()}")
+    return signature
+
+
+def mac_entry(mac_dir: Path, version: str, arch: str, base: str, want: bytes) -> dict:
+    bundle = mac_bundle(version, arch)
+    if not (mac_dir / bundle).is_file():
+        raise ManifestError(f"no {arch} updater bundle {bundle}")
+    try:
+        signature = signature_of(mac_dir / f"{bundle}.sig", want)
+    except ValueError as e:
+        raise ManifestError(f"the {arch} updater bundle: {e}") from None
+    return {"signature": signature, "url": f"{base}/{bundle}"}
+
+
+def windows_entry(windows_dir: Path | None, version: str, base: str, want: bytes) -> tuple[dict | None, str | None]:
+    """The Windows entry, or None and why it is left out."""
+    if windows_dir is None or not windows_dir.is_dir():
+        return None, "no Windows updater bundle was published"
+    status_file = windows_dir / WINDOWS_STATUS
+    try:
+        status = json.loads(status_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, f"no readable {WINDOWS_STATUS}"
+    if not isinstance(status, dict) or status.get("version") != version:
+        return None, f"the Windows build is not {version}"
+    if status.get("published") is not True:
+        return None, "the Windows installer was not published"
+    installer = windows_installer(version)
+    try:
+        signature = signature_of(windows_dir / f"{installer}.sig", want)
+    except ValueError as e:
+        return None, f"the Windows updater bundle: {e}"
+    return {"signature": signature, "url": f"{base}/{installer}"}, None
+
+
+def build(*, version: str, notes: str, pub_date: str, base: str, pubkey: str, mac_dir: Path,
+          arches: list[str], windows_dir: Path | None = None) -> tuple[dict, list[str]]:
+    """The manifest and its warnings. Raises ManifestError when it must not be written."""
+    if not arches or any(arch not in MAC_ARCHES for arch in arches):
+        raise ManifestError(f"Mac architectures must be among {', '.join(MAC_ARCHES)}, got {arches}")
+    try:
+        want = key_id(pubkey)
+    except ValueError as e:
+        raise ManifestError(f"the updater public key is {e}") from None
+    base = base.rstrip("/")
+    platforms = {f"darwin-{arch}": mac_entry(mac_dir, version, arch, base, want) for arch in arches}
+    warnings = []
+    windows, why = windows_entry(windows_dir, version, base, want)
+    if windows is None:
+        warnings.append(f"latest.json names the Macs only: {why}")
+    else:
+        platforms[WINDOWS_KEY] = windows
+    return {"version": version, "notes": notes, "pub_date": pub_date, "platforms": platforms}, warnings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--notes", required=True)
+    parser.add_argument("--pub-date", required=True)
+    parser.add_argument("--base", required=True, help="the URL the version's files are published under")
+    parser.add_argument("--pubkey", required=True, help="the production updater public key (base64)")
+    parser.add_argument("--mac-dir", required=True, type=Path)
+    parser.add_argument("--arch", action="append", dest="arches")
+    parser.add_argument("--windows-dir", type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        manifest, warnings = build(
+            version=args.version, notes=args.notes, pub_date=args.pub_date, base=args.base,
+            pubkey=args.pubkey, mac_dir=args.mac_dir, arches=args.arches or list(MAC_ARCHES),
+            windows_dir=args.windows_dir)
+    except ManifestError as e:
+        print(f"::error::{e}: no latest.json")
+        return 1
+    for warning in warnings:
+        print(f"::warning::{warning}")
+    args.out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(args.out.read_text(encoding="utf-8"), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

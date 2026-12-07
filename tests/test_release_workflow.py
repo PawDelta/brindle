@@ -48,7 +48,7 @@ def test_intel_builds_on_apple_silicon():
     assert 'TARGET: ${{ matrix.arch }}-apple-darwin' in yaml.safe_dump(job)
     publish = workflow["jobs"]["macos-publish"]
     combine = next(step for step in publish["steps"] if step.get("name") == "Combine (latest.json)")["run"]
-    assert 'arches=(aarch64)' in combine and 'if $include_x64 == "2"' in combine
+    assert 'arches=(aarch64)' in combine and 'arch_args+=(--arch "$arch")' in combine
     release_publish = (root / "app/scripts/release_publish.mjs").read_text()
     assert 'for (const arch of ["aarch64"])' in release_publish
     steps = {step.get("id", step.get("name")): step for step in job["steps"]}

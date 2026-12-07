@@ -182,9 +182,9 @@ describe("app-release publish gate", () => {
     expect(text).toContain("TARGET: ${{ matrix.arch }}-apple-darwin");
     expect(text).toMatch(/name: macos \(\$\{\{ matrix\.arch \}\}\)\n[\s\S]*?runs-on: macos-latest\n/);
     const publish = text.slice(text.indexOf("\n  macos-publish:\n"), text.indexOf("\n  linux:\n"));
-    expect(publish).toContain("    needs: [release-gate, staff-gate, macos]\n");
-    expect(publish).toContain('"darwin-aarch64": {signature: $arm_sig, url: $arm_url}');
-    expect(publish).toContain('"darwin-x86_64": {signature: $x64_sig, url: $x64_url}');
+    // The one writer of latest.json waits for windows too (scripts/desktop_manifest.py builds it).
+    expect(publish).toContain("    needs: [release-gate, staff-gate, macos, windows]\n");
+    expect(publish).toContain("python3 scripts/desktop_manifest.py");
     const build = text.slice(text.indexOf("\n  macos:\n"), text.indexOf("\n  macos-publish:\n"));
     expect(build).not.toContain("publish_gate.sh");
     expect(build).toContain('run: bash app/scripts/notarize_dmg.sh "$DMG"');

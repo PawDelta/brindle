@@ -10,6 +10,20 @@
 # latest.json naming each architecture's own updater bundle and signature, and
 # publishes both DMGs, both updater bundles and latest.json to the site's
 # public downloads (served as getbrindle.io/downloads/desktop/).
+#
+# latest.json (the updater's manifest) has one writer: `macos-publish`, which
+# waits for the `windows` job as well as both Macs, and builds it with
+# scripts/desktop_manifest.py (tests/test_windows_release_updater.py). It names
+# darwin-aarch64 and darwin-x86_64 always, and windows-x86_64 only when the
+# windows job succeeded and handed over its updater signature
+# (brindle-desktop-windows-updater-<version>, uploaded only after that job had
+# published the installer). A Windows build that failed, is unsigned, didn't
+# publish or was signed with another key leaves a Mac-only manifest; it never
+# stops the Macs' publish. The order of uploads: the windows job's versioned
+# installer and its .sig (then, for a final release, brindle_x64-setup.exe);
+# then macos-publish's versioned Mac files, the stable DMG names (final
+# release only), and last the manifest (latest.json, or rc/<version>/latest.json
+# then rc/latest.json), so it never names a bundle that isn't there yet.
 # Without the Apple secrets the builds are unsigned and only kept as workflow
 # artifacts: nothing unsigned is published. app/README.md lists the secrets
 # and variables.
@@ -23,7 +37,7 @@
 # (x86_64) with app/scripts/smoke_bundle.sh --linux, which also checks them
 # (the .deb's control file, each binary's --version under xvfb), and publishes
 # them to the same downloads. They need no OS signing; they carry no updater
-# bundle yet (latest.json lists the Macs only).
+# bundle yet (latest.json lists the Macs and Windows only).
 #
 # The `windows` job builds the Windows app as an NSIS installer that carries
 # its own engine, as the Mac app does: scripts/build_engine_windows.py (the
@@ -43,7 +57,14 @@
 # files that has no valid signature with that same command, signtool verify
 # /pa must accept all of them, and a pushed tag publishes the installer to the
 # same downloads (brindle_x64-setup.exe). Without them the installer is
-# unsigned and only kept as a workflow artifact, never published.
+# unsigned and only kept as a workflow artifact, never published. With
+# TAURI_SIGNING_PRIVATE_KEY set (the production key's rules are the macos
+# job's: tauri.conf.json's plugins.updater.pubkey, and TAURI_UPDATER_PUBKEY,
+# when set, must be that key) the job also signs the installer for the
+# updater after the build (tauri signer sign, its .sig): the installer is the
+# Windows updater bundle, and the installed app runs it in passive mode
+# (progress only, no prompts), which restarts the app afterwards
+# (tauri.windows.conf.json, updates.rs).
 #
 # Nothing here makes a GitHub Release: publish.yml (PyPI) runs on published
 # releases, and app tags stay out of it.
@@ -655,17 +676,20 @@ jobs:
           if-no-files-found: error
 
   # Both Mac builds' files, one latest.json naming each architecture's own
-  # updater bundle and signature, and the publish, only once both builds
-  # (and their Gatekeeper checks) have passed.
+  # updater bundle and signature (and Windows', when the windows job published
+  # one), and the publish, only once both builds (and their Gatekeeper checks)
+  # have passed. The only job that writes latest.json.
   macos-publish:
     # Never for a release-branch build (release-publish is its publish).
     # needs.macos.result: macos's own needs (staff-identity) is skipped here.
     # It needs staff-gate too, so nothing that publishes runs before the CI
     # gate has decided; skipped (tags, dispatch) it holds nothing up.
+    # It waits for windows so the manifest can name its installer once that
+    # is uploaded; whatever windows' result, only macos's decides this job.
     if: >-
       !cancelled() && needs.macos.result == 'success'
       && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
-    needs: [release-gate, staff-gate, macos]
+    needs: [release-gate, staff-gate, macos, windows]
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'push' && 'desktop-release' || '' }}
     timeout-minutes: 20
@@ -696,7 +720,19 @@ jobs:
           path: ${{ runner.temp }}/desktop
           merge-multiple: true
 
+      # The windows job's updater signature and status, uploaded only once it
+      # had published the installer, outside the Mac files' directory (never
+      # re-uploaded from here). Missing (Windows failed, unsigned, a dispatch),
+      # the manifest names the Macs alone; a failed download never stops them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.windows.result == 'success' && needs.windows.outputs.updater == 'true'
+        continue-on-error: true
+        with:
+          name: brindle-desktop-windows-updater-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/windows
+
       # Signed, notarized and with an updater bundle only if both builds are.
+      # The manifest itself: scripts/desktop_manifest.py.
       - name: Combine (latest.json)
         id: collect
         env:
@@ -732,24 +768,19 @@ jobs:
           done
           rm -f "$dir"/macos-*.status.json
           if [ "$updater" = true ]; then
-            # The updater's static manifest: each architecture gets its own bundle and signature.
+            # The updater's static manifest: each architecture gets its own bundle and signature,
+            # Windows its installer when the windows job handed one over (the Macs alone otherwise).
+            # Every signature must be by the production key (tauri.conf.json's).
             # A release candidate's manifest goes beside its files (rc/<version>/latest.json),
             # never to the top-level latest.json installed apps read.
-            base="$SITE_DOWNLOADS/$DEST_PATH"
             manifest="$dir/latest.json"
             [ "$RC" != true ] || manifest="$dir/$VERSION/latest.json"
-            jq -n --arg version "$VERSION" \
-              --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              --arg notes "$notes" \
-              --arg arm_url "$base/brindle_${VERSION}_aarch64.app.tar.gz" \
-              --arg arm_sig "$(cat "$dir/$VERSION/brindle_${VERSION}_aarch64.app.tar.gz.sig")" \
-              --arg x64_url "$base/brindle_${VERSION}_x86_64.app.tar.gz" \
-              --arg x64_sig "$(if [ "${#arches[@]}" -gt 1 ]; then cat "$dir/$VERSION/brindle_${VERSION}_x86_64.app.tar.gz.sig"; fi)" \
-              --arg include_x64 "${#arches[@]}" \
-              '{version: $version, notes: $notes, pub_date: $date, platforms: ({
-                 "darwin-aarch64": {signature: $arm_sig, url: $arm_url}} + (if $include_x64 == "2" then {
-                 "darwin-x86_64": {signature: $x64_sig, url: $x64_url}} else {} end))}' > "$manifest"
-            cat "$manifest"
+            arch_args=()
+            for arch in "${arches[@]}"; do arch_args+=(--arch "$arch"); done
+            python3 scripts/desktop_manifest.py --version "$VERSION" --notes "$notes" \
+              --pub-date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --base "$SITE_DOWNLOADS/$DEST_PATH" \
+              --pubkey "$(jq -r '.plugins.updater.pubkey' app/src-tauri/tauri.conf.json)" \
+              --mac-dir "$dir/$VERSION" "${arch_args[@]}" --windows-dir "$RUNNER_TEMP/windows" --out "$manifest"
           else
             echo "::warning::not both builds have an updater bundle: no latest.json"
           fi
@@ -829,13 +860,18 @@ jobs:
           # The versioned files first (immutable), then the stable DMG names the
           # site links to (brindle.dmg stays the Apple Silicon one), and
           # latest.json last, so the manifest never names a bundle that isn't
-          # there yet. A release candidate stops after its own directory
-          # (rc/<version>/, its latest.json included) and the rc channel's
-          # rc/latest.json, a copy of that manifest, which rc builds read.
-          aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" \
+          # there yet (the windows job, which this one waits for, has already
+          # uploaded the installer it names). A release candidate stops after
+          # its own directory, then its own rc/<version>/latest.json (not part
+          # of the recursive copy, which uploads files in no set order), then
+          # the rc channel's rc/latest.json, a copy of that manifest, which rc
+          # builds read.
+          aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" --exclude latest.json \
             --cache-control "public, max-age=31536000, immutable"
           if [ "$RC" = true ]; then
             if [ -f "$DIR/$VERSION/latest.json" ]; then
+              aws s3 cp "$DIR/$VERSION/latest.json" "$dest/$DEST_PATH/latest.json" \
+                --cache-control no-cache --content-type application/json
               aws s3 cp "$DIR/$VERSION/latest.json" "$dest/rc/latest.json" \
                 --cache-control no-cache --content-type application/json
             fi
@@ -1162,6 +1198,11 @@ jobs:
     permissions:
       contents: read
       id-token: write   # the downloads bucket's role, and Azure signing without a client secret, through GitHub's OIDC
+    # 'true' once the installer is published and its updater signature handed
+    # over (brindle-desktop-windows-updater-<version>): macos-publish then
+    # names it in latest.json.
+    outputs:
+      updater: ${{ steps.updater.outputs.ready }}
     defaults:
       run:
         shell: bash
@@ -1275,13 +1316,57 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      # No updater bundle (latest.json lists the Macs only). Signed when the
-      # signing setup merged a signCommand into tauri.windows.conf.json, else
-      # unsigned. Its beforeBuildCommand builds the engine (and signs its
-      # files with that signCommand) first.
+      # Whether the build signs its installer for the updater, under the macos
+      # job's rules for a tag: the public key is the committed production one
+      # (tauri.conf.json's plugins.updater.pubkey), the optional
+      # TAURI_UPDATER_PUBKEY variable must be that same key, and only with
+      # TAURI_SIGNING_PRIVATE_KEY set. The key itself reaches only this check
+      # and the Updater signature step (their env), never $GITHUB_ENV.
+      - name: Updater key
+        id: updater_key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          production="$(jq -r '.plugins.updater.pubkey // empty' app/src-tauri/tauri.conf.json)"
+          if [ -n "$TAURI_UPDATER_PUBKEY" ] && [ "$TAURI_UPDATER_PUBKEY" != "$production" ]; then
+            echo "::error::the TAURI_UPDATER_PUBKEY variable differs from tauri.conf.json's plugins.updater.pubkey"
+            exit 1
+          fi
+          updater=false
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$production" ]; then
+            updater=true
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set: no Windows updater bundle (latest.json names the Macs only)"
+          fi
+          echo "updater=$updater" >> "$GITHUB_OUTPUT"
+
+      # Signed when the signing setup merged a signCommand into
+      # tauri.windows.conf.json, else unsigned. Its beforeBuildCommand builds
+      # the engine (and signs its files with that signCommand) first. The
+      # updater's signature is the next step's, not the build's.
       # Tried twice: Tauri downloads NSIS on a first build.
       - name: Build (NSIS installer)
         run: bash app/scripts/retry.sh -n 2 npm --prefix app run tauri -- build --ci --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      # The Windows updater bundle is the installer itself: with the updater
+      # key it is signed for the updater (brindle_<v>_x64-setup.exe.sig beside
+      # it, bound to the version, as createUpdaterArtifacts would make it),
+      # here, after the build has put its Authenticode signature on it, so the
+      # updater's signature covers the file as published. The key reaches
+      # this step alone.
+      - name: Updater signature
+        if: steps.updater_key.outputs.updater == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
+          [ -f "$setup" ] || { echo "::error::no $setup to sign for the updater"; exit 1; }
+          rm -f "$setup.sig"
+          app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "$setup"
+          [ -s "$setup.sig" ] || { echo "::error::tauri signer sign left no $setup.sig"; exit 1; }
 
       # What a downloader gets, checked before anything is published: the
       # installer, installed silently on this runner, puts the engine beside
@@ -1364,15 +1449,23 @@ jobs:
         run: |
           cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- native_engine:: wsl:: pty_bridge::
 
+      # The installer, and with the updater key its updater signature, which
+      # is published beside it.
       - name: Collect
         id: collect
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          UPDATER: ${{ steps.updater_key.outputs.updater }}
         run: |
           bundle=app/src-tauri/target/release/bundle
           out="$RUNNER_TEMP/desktop/$VERSION"
           mkdir -p "$out"
-          cp "$bundle/nsis/brindle_${VERSION}_x64-setup.exe" "$out/"
+          setup="$bundle/nsis/brindle_${VERSION}_x64-setup.exe"
+          cp "$setup" "$out/"
+          if [ "$UPDATER" = true ]; then
+            [ -s "$setup.sig" ] || { echo "::error::no updater signature $setup.sig"; exit 1; }
+            cp "$setup.sig" "$out/"
+          fi
           echo "dir=$RUNNER_TEMP/desktop" >> "$GITHUB_OUTPUT"
           ls -lR "$RUNNER_TEMP/desktop"
 
@@ -1435,6 +1528,7 @@ jobs:
 
       - name: Publish Windows installer to getbrindle.io/downloads/desktop/
         if: github.event_name == 'push' && steps.publish.outputs.go == 'true'
+        id: published
         env:
           VERSION: ${{ steps.version.outputs.version }}
           RC: ${{ steps.version.outputs.rc }}
@@ -1443,17 +1537,44 @@ jobs:
           BUCKET: ${{ vars.DESKTOP_DOWNLOADS_BUCKET }}
         run: |
           dest="s3://$BUCKET/$S3_PREFIX"
-          # The versioned file first (immutable), then the stable name the site
-          # links to (not for a release candidate: rc/<version>/ only).
+          # The versioned files first (immutable: the installer, the updater
+          # bundle latest.json names, and its .sig), then the stable name the
+          # site links to (not for a release candidate: rc/<version>/ only).
+          # latest.json is macos-publish's to write, after this job.
           aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" \
             --cache-control "public, max-age=31536000, immutable"
           if [ "$RC" = true ]; then
             echo "Published brindle desktop $VERSION (release candidate, Windows) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          else
+            aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_x64-setup.exe" "$dest/brindle_x64-setup.exe" \
+              --cache-control no-cache --content-type application/vnd.microsoft.portable-executable
+            echo "Published brindle desktop $VERSION (Windows) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
           fi
-          aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_x64-setup.exe" "$dest/brindle_x64-setup.exe" \
-            --cache-control no-cache --content-type application/vnd.microsoft.portable-executable
-          echo "Published brindle desktop $VERSION (Windows) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      # The hand-over to macos-publish, only once the installer is published
+      # and only with its updater signature: the signature and this build's
+      # status, outside the published files. macos-publish names the installer
+      # in latest.json only when this job succeeded with it (job output updater).
+      - name: Updater entry (for latest.json)
+        id: updater
+        if: steps.published.outputs.published == 'true' && steps.updater_key.outputs.updater == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DIR: ${{ steps.collect.outputs.dir }}
+        run: |
+          out="$RUNNER_TEMP/windows-updater"
+          mkdir -p "$out"
+          cp "$DIR/$VERSION/brindle_${VERSION}_x64-setup.exe.sig" "$out/"
+          jq -n --arg version "$VERSION" '{version: $version, published: true}' > "$out/windows.status.json"
+          { echo "dir=$out"; echo "ready=true"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.updater.outputs.ready == 'true'
+        with:
+          name: brindle-desktop-windows-updater-${{ steps.version.outputs.version }}
+          path: ${{ steps.updater.outputs.dir }}
+          if-no-files-found: error
 
   nightly:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly)

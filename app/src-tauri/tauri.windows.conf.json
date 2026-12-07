@@ -7,5 +7,12 @@
     "resources": {
       "engine": "engine"
     }
+  },
+  "plugins": {
+    "updater": {
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }
