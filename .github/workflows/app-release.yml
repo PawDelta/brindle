@@ -1386,8 +1386,16 @@ jobs:
           powershell -NoProfile -NonInteractive -Command "\$ErrorActionPreference = 'Stop'; \$p = Start-Process -FilePath '$(cygpath -w "$setup")' -ArgumentList '/S','/D=$(cygpath -w "$dir")' -Wait -PassThru; exit \$p.ExitCode" \
             || { echo "::error::the installer failed"; exit 1; }
           engine="$dir/engine"
-          for f in "$dir/brindle.exe" "$engine/python/python.exe" "$engine/bin/psmux.exe" "$engine/BUILD"; do
-            [ -f "$f" ] || { echo "::error::the installed app has no $f"; exit 1; }
+          # The app's exe by what the installer put there, not by a name assumed here (as the
+          # signature check below finds it). What is there is shown when something is missing.
+          app_exe="$(find "$dir" -maxdepth 1 -iname '*.exe' ! -iname 'uninstall*.exe' 2>/dev/null | head -n 1)"
+          for f in "${app_exe:-$dir/<the app>.exe}" "$engine/python/python.exe" "$engine/bin/psmux.exe" "$engine/BUILD"; do
+            [ -f "$f" ] && continue
+            echo "::error::the installed app has no $f"
+            echo "--- $dir:"; ls -la "$dir" || true
+            echo "--- $LOCALAPPDATA/brindle:"; ls -la "$LOCALAPPDATA/brindle" || true
+            echo "--- $PROGRAMFILES/brindle:"; ls -la "$PROGRAMFILES/brindle" || true
+            exit 1
           done
           build="$(tr -d '\r\n' < "$engine/BUILD")"
           want="brindle $(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
@@ -1397,7 +1405,7 @@ jobs:
           got="$(cd "$RUNNER_TEMP/smoke-home" && "${clean[@]}" "$engine/python/python.exe" -I -B -X "brindle-build=$build" -m brindle --version | tr -d '\r')"
           [ "$got" = "$want" ] || { echo "::error::the installed engine's brindle --version printed '$got', wanted '$want'"; exit 1; }
           "${clean[@]}" "$engine/bin/psmux.exe" -V || { echo "::error::the installed engine's psmux doesn't run"; exit 1; }
-          BRINDLE_INSTALLED_EXE="$(cygpath -w "$dir/brindle.exe")" cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- \
+          BRINDLE_INSTALLED_EXE="$(cygpath -w "$app_exe")" cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- \
             --ignored --exact native_engine::tests::native_engine_installed_app_finds_its_bundled_engine
           echo "dir=$dir" >> "$GITHUB_OUTPUT"
           echo "Installed engine: $got (BUILD $build), $(du -sh "$engine" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
