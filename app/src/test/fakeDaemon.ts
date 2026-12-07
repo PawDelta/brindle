@@ -835,6 +835,10 @@ export class FakeDaemon {
   readonly sessionViews: string[] = [];
   readonly sockets: FakeSocket[] = [];
   /* Each visual's live text (seedLive), and the clients on it. */
+  /* Each plan's versions' frozen text, by number (planVersionRoute). */
+  private readonly frozenVersions = new Map<string, Map<number, Plan>>();
+  // A plan's version gate while a draft (which has none) is open on it.
+  private readonly draftGates = new Map<string, Plan["gate"]>();
   private readonly live = new Map<string, { doc: LoroDoc; presence: Map<string, EphemeralStore>; state: LiveDocState; writers: Set<string>; nextVersion: number; canFreeze: boolean; review?: { plan: Plan; gate: Plan["gate"]; me: string } }>();
   readonly liveSockets: FakeLiveSocket[] = [];
   /* Numbers lent to live windows (joinLive), and writers whose changes were refused for not
@@ -2664,6 +2668,12 @@ export class FakeDaemon {
     this.live.set(visual, { doc, presence: new Map(), state: { author: options.author ?? "Author", lock: null, version: null }, writers: new Set(), nextVersion: 1, canFreeze: options.canFreeze ?? true,
       // A seeded live doc has a Library draft: its gate says so (PlanGateDTO.live), as the daemon's does.
       review: options.plan ? { plan: structuredClone(options.plan), gate: options.plan.gate && { ...structuredClone(options.plan.gate), live: true }, me: options.me ?? "Author" } : undefined });
+    // A draft has no gate (plans._gate): a seeded draft's is its version's, for when that is asked again.
+    const seeded = this.live.get(visual)!.review;
+    if (seeded?.plan.gate && (seeded.plan.phase === "draft" || seeded.plan.phase === "paused")) {
+      this.draftGates.set(visual, seeded.plan.gate);
+      seeded.plan.gate = null;
+    }
     this.setLiveState(visual, {});
     return doc;
   }
@@ -2694,6 +2704,103 @@ export class FakeDaemon {
     return this.live.get(visual)!.state;
   }
 
+  /* A plan's drafts and versions, as the engine keeps them (docs/design/plan-versions.md): ask for
+     approval of the draft (it becomes the next version), approve the latest version (once its gate,
+     if any, is ready), build it, start a new draft from it (a building version pauses) and discard
+     that draft (a paused version resumes at once). Every reply names the plan and its revision. */
+  private planVersionRoute(id: string, review: { plan: Plan; gate: Plan["gate"] }, method: string, tail: string, body: Record<string, unknown>): Response | null {
+    const plan = review.plan;
+    const versions = plan.versions ?? [{ version: null, rev: plan.rev, state: "draft" as const, draft: true }];
+    const latest = versions.find((v) => !v.draft) ?? null;
+    const frozen = (this.frozenVersions.get(id) ?? new Map<number, Plan>());
+    this.frozenVersions.set(id, frozen);
+    // A plan seeded with a version out already: that version's text is the plan's as seeded.
+    if (latest?.version != null && !frozen.has(latest.version) && !versions[0].draft) frozen.set(latest.version, structuredClone(plan));
+    const reply = (next: Plan, more: Record<string, unknown> = {}, changed = true) => {
+      review.plan = next;
+      if (changed) this.setLiveState(id, {});
+      return json({ plan_id: id, rev: review.plan.rev, version: review.plan.version?.version ?? null, phase: review.plan.phase ?? "draft", changed, plan: review.plan, ...more });
+    };
+    // A step already taken (another window took it) stands: the plan as it is, nothing changed.
+    const already = (more: Record<string, unknown> = {}) => reply(plan, more, false);
+    // As plans.GATE_SHUT: a version's gate that keeps it from being approved or built.
+    const gateShut = !!plan.gate && ["waiting", "changes_requested", "conflict", "refused"].includes(plan.gate.state);
+    const draftOpen = !!versions[0]?.draft;
+    // A draft has no gate (plans._gate): the version's is kept aside until the next is asked, or the draft discarded.
+    const gates = this.draftGates;
+    const revs = () => Math.max(plan.rev, ...(plan.revisions ?? []).map((r) => r.rev));
+    if (method === "GET" && tail === "versions") return json({ plan_id: id, rev: plan.rev, versions });
+    const one = /^versions\/(\d+)$/.exec(tail);
+    if (method === "GET" && one) {
+      const n = Number(one[1]);
+      const text = frozen.get(n);
+      const summary = versions.find((v) => v.version === n);
+      if (!text || !summary) return error("not_found", "No such version", 404);
+      return json({ ...summary, plan_id: id, title: text.title, lede: text.lede, sections: text.sections, markdown: text.markdown, decisions: text.decisions, split: [], ask: text.ask ?? null });
+    }
+    if (method === "POST" && tail === "versions/ask") {
+      if (body.rev !== plan.rev) return error("stale", "The plan revision changed", 409);
+      if (plan.phase !== "draft" && plan.phase !== "paused" && plan.phase !== undefined) return error("no_draft", "There is no draft to ask about", 409);
+      const n = (latest?.version ?? 0) + 1;
+      frozen.set(n, structuredClone(plan));
+      const asked = { version: n, rev: plan.rev, state: "asking" as const, latest: true, draft: false };
+      const rest = versions.filter((v) => !v.draft).map((v) => ({ ...v, latest: false, state: v.state === "paused" ? v.state : "archived" as const }));
+      const paused = plan.paused ? { ...plan.paused, draft_rev: null, ways_out: ["build_next" as const] } : null;
+      const gate = gates.get(id) ?? plan.gate;
+      gates.delete(id);
+      return reply({ ...plan, gate, phase: "asking", version: asked, versions: [asked, ...rest], paused });
+    }
+    const step = /^versions\/(\d+)\/(approve|build)$/.exec(tail);
+    if (method === "POST" && step) {
+      const n = Number(step[1]);
+      if (!latest || latest.version !== n) return error("not_latest", "Only the latest version can be approved or built", 409);
+      if (step[2] === "approve") {
+        if (latest.state === "approved") return already({ approved: false });
+        if (latest.state !== "asking") return error("decided", `version ${n} is already ${latest.state}`, 409);
+        if (gateShut) return error("gate_closed", "The version still needs sign-offs", 409);
+        const approved = { ...latest, state: "approved" as const };
+        return reply({ ...plan, phase: "approved", version: approved, versions: versions.map((v) => (v === latest ? approved : v)) }, { approved: true });
+      }
+      if (latest.state === "building") return already({ started: false });
+      if (draftOpen) return error("draft_open", "A new draft is open: ask for approval of it, or discard it, first", 409);
+      if (latest.state !== "approved") return error("not_approved", "Approve this version before building it", 409);
+      if (gateShut) return error("gate_closed", "The version still needs sign-offs", 409);
+      const building = { ...latest, state: "building" as const };
+      return reply({ ...plan, state: "approved", phase: "building", version: building, paused: null,
+        versions: versions.map((v) => (v === latest ? building : v.state === "paused" ? { ...v, state: "archived" as const } : v)) }, { started: true });
+    }
+    if (tail === "draft" && method === "POST") {
+      if (draftOpen || plan.phase === undefined) return already({ draft_rev: plan.rev, paused: plan.phase === "paused", started: false });
+      if (plan.state !== "open" && plan.state !== "redirected" && plan.state !== "approved") return error("decided", "This plan is closed; a new draft can't be started on it", 409);
+      if (plan.gate) gates.set(id, plan.gate);
+      const rev = revs() + 1;
+      const revisions = [...(plan.revisions ?? []), { rev, author: "person", source: "draft" as const, at: rev }];
+      const draft = { version: null, rev, state: "draft" as const, draft: true };
+      if (plan.phase === "building" && latest) {
+        const held = { ...latest, state: "paused" as const };
+        return reply({ ...plan, gate: null, rev, revisions, state: "open", phase: "paused", version: held, versions: [draft, ...versions.map((v) => (v === latest ? held : v))],
+          paused: { draft_rev: rev, version: latest.version!, ways_out: ["build_next", "discard_draft"] } }, { paused: true, draft_rev: rev });
+      }
+      return reply({ ...plan, gate: null, rev, revisions, phase: "draft", versions: [draft, ...versions] }, { draft_rev: rev });
+    }
+    if (tail === "draft" && method === "DELETE") {
+      const open = versions.find((v) => v.draft);
+      if (!open) return error("no_draft", "There is no draft to discard", 409);
+      const rest = versions.filter((v) => !v.draft);
+      const gate = gates.get(id) ?? plan.gate;
+      gates.delete(id);
+      const back = latest ? frozen.get(latest.version!) : undefined;
+      const text = back ? { title: back.title, lede: back.lede, sections: back.sections, markdown: back.markdown, decisions: back.decisions } : {};
+      if (plan.phase === "paused" && latest) {
+        const resumed = { ...latest, state: "building" as const };
+        return reply({ ...plan, ...text, gate, rev: latest.rev, state: "approved", phase: "building", version: resumed, paused: null,
+          versions: rest.map((v) => (v === latest ? resumed : v)) }, { discarded: [open.rev], resumed: true });
+      }
+      return reply({ ...plan, ...text, gate, rev: latest?.rev ?? plan.rev, phase: latest ? (latest.state as NonNullable<Plan["phase"]>) : "draft", versions: rest }, { discarded: [open.rev] });
+    }
+    return null;
+  }
+
   /* The HTTP review and live version share one gate: reads cannot resurrect withdrawn sign-offs. */
   private liveReviewRoute(method: string, path: string, body: Record<string, unknown>): Response | null {
     if (method === "GET" && path === "/library/people") {
@@ -2708,6 +2815,11 @@ export class FakeDaemon {
     const result = () => route[1] === "plans" ? review.plan : { ...review.plan, me: review.me, author: live.state.author,
       can_comment: true, can_suggest: true, can_sign_off: true, signed_off: live.state.version?.signOffs.includes(review.me) ?? false };
     if ((method === "GET" && !route[3]) || (method === "POST" && route[3] === "sync")) return json(result());
+    // A version's text is frozen (plan_docs.require_draft): an edit, an accepted suggestion or a restore waits for a new draft.
+    const frozenText = review.plan.phase === "asking" || review.plan.phase === "approved" || review.plan.phase === "building";
+    if (route[1] === "plans" && method === "POST" && frozenText && (route[3] === "edit" || route[3] === "restore" || /^threads\/\d+\/accept$/.test(route[3] ?? "")))
+      return error("frozen", `This is version ${review.plan.version?.version}, frozen for approval; start a new draft to change it`, 409);
+    if (route[1] === "plans" && (route[3] === "draft" || route[3]?.startsWith("versions"))) return this.planVersionRoute(route[2], review, method, route[3], body);
     if (method !== "POST") return null;
     if (route[1] === "plans" && route[3] === "approval/withdraw") {
       if (!review.gate || body.rev !== review.plan.rev) return error("stale", "The plan revision changed", 409);

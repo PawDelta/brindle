@@ -172,7 +172,7 @@ def test_plan_board_links_dispatch_and_reads_recorded_checks(db, session, monkey
         identity.setattr("brindle.autopilot.root_of", lambda db_, aid: "other")
         asyncio.run(mcp_server.assign("developer", "foreign", plan_worker=f"{pid}:schema"))
     assert len(db.list_tasks()) == 4
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     first, second = board()
     assert len(started) == 2
     assert first["agent_id"] == db.get_task(first["task_id"]).agent_id
@@ -255,7 +255,8 @@ def test_approved_plan_goes_to_the_library(db, session, tmp_path, monkeypatch, b
              {"id": "w2", "title": "UI", "after": ["w1"]}]
     pid = mcp_server.propose_plan(PLAN, DECISIONS, split).split()[2]
     out = plans.decide(db, pid, 1, True, picks={"d1": "repo"},
-                       comments=[{"section": "s1", "text": "Keep it small."}], approval=PERSON_IN_APP)
+                       comments=[{"section": "s1", "text": "Keep it small."}], approval=PERSON_IN_APP,
+                       then_build=True)
     assert up.flush()
     [sent] = backend.docs                         # exactly one attempt, whatever the answer
     assert plans.get(db, pid)["state"] == "approved" and out["state"] == "approved"
@@ -548,7 +549,7 @@ def test_answered_plan_offer_is_not_asked_again_as_the_goal_grows(how, db, sessi
         assert offers() == []
     if how != "declined":
         pid = mcp_server.propose_plan(PLAN).split()[2]
-        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
 
     mcp_server.set_goal("Organization-wide presets and their admin screens", items(8))
     mcp_server.set_goal("Presets: admin screens and audit log", items(9))
@@ -610,8 +611,18 @@ def test_a_failed_verdict_leaves_nothing_behind_and_a_failed_push_loses_nothing(
         plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
 
     mcp_server.propose_plan(PLAN + "\n\nRevised.", DECISIONS, plan_id=pid)
-    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP)["state"] == "approved"
+    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["build the preset schema"]
+
+
+def test_an_empty_redirect_lands_and_says_nothing_was_written(db, session):
+    visual_offers.person_spoke(db, session[0], "Make a planning doc.")
+    pid = mcp_server.propose_plan(PLAN, DECISIONS).split()[2]
+    before = messages(db)
+
+    assert plans.decide(db, pid, 1, False, approval=PERSON_IN_APP)["state"] == "redirected"
+    [said] = messages(db)[len(before):]
+    assert plans.SENT_BACK_BLANK in said
 
 
 def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
@@ -658,13 +669,30 @@ def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
     assert plans.get(db, pid)["state"] == "open"
 
 
+def asked(db, pid, client=None, store=None):
+    """The person asks for approval of the plan's draft, if one is open: a draft is quiet (no
+    gate, no reviewer asked) until they do, and the reviewers named on it are asked now (through
+    ``client``/``store``, the test's Library). Returns the plan."""
+    from brindle.pro import shared_docs
+
+    p = plans.get(db, pid)
+    if p["state"] in ("open", "redirected") and plans.is_quiet(db, pid):
+        plans.ask_for_approval(db, pid, p["rev"], approval=PERSON_IN_APP)
+    if client is not None:
+        shared_docs.send_wanted_reviewers(db, pid, client=client, store=store)
+    return plans.get(db, pid)
+
+
 def _shared(db, pid, review, local_rev=1, remote_rev=1):
-    """A plan as a sync leaves it: linked to the Library, with its last review state."""
+    """A plan as a sync leaves it: linked to the Library, with its last review state, and
+    asked for approval (its review is under way)."""
     review = {"policy_reviewers": [], **review} if review else review   # the Library always sends the list
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, review) VALUES (?,'doc','me',?,?,?)"
                   " ON CONFLICT(plan_id) DO UPDATE SET remote_rev=excluded.remote_rev, local_rev=excluded.local_rev,"
                   " review=excluded.review", (pid, remote_rev, local_rev, json.dumps(review)))
+        c.execute("UPDATE plans SET library_doc_id='doc' WHERE id=?", (pid,))     # the share's link names it
+    asked(db, pid)
 
 
 def _signed_off(*subs, rev=1):
@@ -728,7 +756,8 @@ def test_required_reviewers_gate(db, session, library, monkeypatch, review, loca
         monkeypatch.setattr(holds, "app_connected", lambda: False)
         asyncio.run(mcp_server.assign("developer", "build it", **work(db)))
         assert started == [] and tasks.sweep(db) == 0 and started == []
-        assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)["state"] == "approved" and started == ["build it"]
+        assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
+        assert started == ["build it"]
         assert plans.gate(db, plans.get(db, pid))["state"] == "closed"
         return
     # Refused outright, even with no app connected: teammates sign off from their own machines.
@@ -762,7 +791,7 @@ def test_required_reviewers_request_changes_blocks_and_building_closes_the_revie
     _shared(db, pid, {"rev": 2, "reviewers": ONE, "sign_offs": _signed_off("a", rev=1)}, local_rev=2, remote_rev=2)
     assert plans.gate(db, plans.get(db, pid))["state"] == "waiting"
     _shared(db, pid, {"rev": 2, "reviewers": ONE, "sign_offs": _signed_off("a", rev=2)}, local_rev=2, remote_rev=2)
-    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP)["state"] == "approved"
+    assert plans.decide(db, pid, 2, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["queued before it was blocked"]
 
     assert plans.gate(db, plans.get(db, pid))["state"] == "closed"
@@ -1052,7 +1081,7 @@ def test_plan_is_ready_when_the_person_asks_and_the_first_proposal_fills_it(db, 
     assert mcp_server.propose_plan(PLAN).split()[2] == pid      # the same plan, now its first revision
     filled = plans.get(db, pid)
     assert (filled["state"], filled["rev"]) == ("open", 1) and filled["sections"]
-    assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)["state"] == "approved"
+    assert plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)["state"] == "approved"
     assert started == ["anything"]
 
 

@@ -337,6 +337,7 @@ class InboxItemDTO(_DTO):
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``
     visual_id: str | None = None   # a visual's open question: GET /v1/sessions/{root_id}/visuals
     visual_kind: Literal["plan", "visual"] | None = None
+    plan_version: int | None = None    # a plan_approved item's: the version ``from_person`` approved
     plan_offer: PlanOfferDTO | None = None
     url: str | None = None         # a pr_opened item's: the open PR on GitHub
     pr_head_sha: str | None = None  # a pr_failed item's: the head on GitHub
@@ -540,12 +541,13 @@ class PlanThreadDTO(_DTO):
 
 class PlanRevisionDTO(_DTO):
     """One revision of a plan: the supervisor's proposal, the person's edit
-    or accepted suggestion, or a teammate's text from the Library (``author``
-    is teammate:<sub>); ``changed``, the sections it changed."""
+    or accepted suggestion, a teammate's text from the Library (``author``
+    is teammate:<sub>), or a new draft opened from a version (``draft``, the
+    version's text unchanged); ``changed``, the sections it changed."""
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion", "restore"]
+    source: Literal["proposal", "edit", "suggestion", "restore", "draft"]
     changed: list[str] = []
     at: float
     title: str | None = None
@@ -643,7 +645,7 @@ class PlanUnconfirmedDTO(_DTO):
     the share, ``access_refused``, or the review can't be confirmed)."""
 
     reason: Literal["offline", "sign_in", "key_unavailable", "library_error", "other_account", "other_org",
-                    "access_refused"]
+                    "access_refused", "text_refused"]
     message: str
     approval_held: bool = False
     can_stop_sharing: bool = False
@@ -665,7 +667,7 @@ class PlanGateDTO(_DTO):
     ``live_restore``: with a live draft, the Library also takes a restore of
     an earlier revision into it."""
 
-    state: Literal["waiting", "changes_requested", "conflict", "ready", "closed"]
+    state: Literal["waiting", "changes_requested", "conflict", "refused", "ready", "closed"]
     reason: str | None = None
     required: int
     signed: int
@@ -703,9 +705,62 @@ class DesignTaskDTO(_DTO):
 class PlanDeliveryItemDTO(_DTO):
     client_id: str
     tail: str
-    state: Literal["waiting", "sending", "refused", "unconfirmed", "sent"]
+    state: Literal["waiting", "waiting_on_text", "sending", "refused", "unconfirmed", "sent"]
     body: dict[str, Any]
-    code: str | None = None
+    # Why it was refused or is unconfirmed. "firewall": the firewall in front of the Library
+    # refused its content (HTML or SVG markup) before the Library read it.
+    code: Literal["forbidden", "stale", "invalid", "firewall"] | None = None
+
+
+class PlanPausedDTO(_DTO):
+    """"Building paused" (plans.pause_notice): version ``version`` was building when a new
+    draft (now ``draft_rev``; None once the next version is asked) opened, so the plan's
+    queued work waits. ``ways_out``: build the next version (ask, approve, build), or discard
+    the draft so ``version`` resumes."""
+
+    version: int
+    draft_rev: int | None
+    ways_out: list[Literal["build_next", "discard_draft"]]
+
+
+class PlanDraftReviewerDTO(_DTO):
+    """A reviewer named on a shared plan's draft (plans.sharing): asked to sign off when the
+    person asks for approval, not before."""
+
+    sub: str
+    required: bool
+
+
+class PlanVersionSummaryDTO(_DTO):
+    """One entry of a plan's version list (a plan's ``versions``), newest first. The
+    open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
+    ``state``: every version but the latest reads ``archived``. ``latest``: the version that
+    approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>."""
+
+    version: int | None = None
+    rev: int
+    state: Literal["draft", "asking", "approved", "building", "paused", "archived"]
+    draft: bool = False
+    latest: bool = False
+    asked_by: str | None = None
+    asked_at: float | None = None
+    approved_by: str | None = None
+    approved_at: float | None = None
+    built_at: float | None = None
+
+
+class PlanVersionDTO(PlanVersionSummaryDTO):
+    """A version as the reader shows it, read-only (GET /v1/plans/{id}/versions/{n}): the
+    text frozen when it was asked for approval (``rev`` is that revision's number)."""
+
+    plan_id: str
+    lede: str
+    sections: list[PlanSectionDTO]
+    markdown: str
+    decisions: list[PlanDecisionDTO]
+    split: list[PlanWorkerDTO]
+    ask: str | None = None
+    title: str | None = None
 
 
 class PlanDTO(_DTO):
@@ -741,12 +796,56 @@ class PlanDTO(_DTO):
     # Its reference from Settings › Doc format's naming (DES-0042), shown beside the
     # title; null for a plan written without one (brindle.doc_templates).
     reference: str | None = None
-    # Set once the plan is shared for team review (brindle.pro.shared_docs).
+    # Whether the plan is shared (brindle.pro.shared_docs), its draft included, which has no gate.
+    shared: bool = False
+    # A shared draft's reviewers, asked to sign off once the person asks for approval.
+    draft_reviewers: list[PlanDraftReviewerDTO] = []
+    # A shared plan's Library has a live draft, draft or not (the gate's ``live``, which a draft lacks).
+    live: bool = False
+    # ... and takes a restore of a whole revision into it (the gate's ``live_restore``).
+    live_restore: bool = False
+    # The build gate of a shared plan's version out for approval or decided; None on a draft.
     gate: PlanGateDTO | None = None
     # The Team plan it was shared under has ended: a personal doc, with no gate, until it comes back.
     team_ended: bool = False
     # "Running alongside this plan": tasks assigned outside it while it was open, oldest first.
     alongside: list[PlanAlongsideDTO] = []
+    # Set while a new draft pauses the version that was building: the reader's banner.
+    paused: PlanPausedDTO | None = None
+    # Where the plan is (plans.phase): draft, or its latest version's state. ``version``: that
+    # latest version (None before the first ask); ``versions``: all of them, newest first, the
+    # open draft first (plan_docs._version_summaries). A version's text is read with GET .../versions/{n}.
+    phase: Literal["draft", "asking", "approved", "building", "paused"] = "draft"
+    version: PlanVersionSummaryDTO | None = None
+    versions: list[PlanVersionSummaryDTO] = []
+
+
+class PlanVersionActionDTO(_DTO):
+    """The reply to a version action (ask, approve, build, start or discard a draft):
+    ``plan_id`` and ``rev`` (the plan's current revision after the action) name what it
+    answers, so a reply that arrives after the reader moved on to another plan or revision
+    can be discarded. ``version``: the version it acted on (for a start or discard, the one
+    the draft follows; None on a plan with no version yet). ``phase``: the plan's phase now.
+    ``plan``: the plan as it is now."""
+
+    plan_id: str
+    rev: int
+    version: int | None = None
+    phase: Literal["draft", "asking", "approved", "building", "paused"]
+    # approve: this call approved it; build: this call started the build (False: already building);
+    # start: it opened the draft (False: one was open already).
+    changed: bool = True
+    # build: the earlier versions it archived. discard: the draft revisions kept as discarded history.
+    archived: list[int] = []
+    discarded: list[int] = []
+    # start: the draft's revision, and whether it paused a building version. discard: it resumed one.
+    draft_rev: int | None = None
+    paused: bool = False
+    resumed: bool = False
+    # discard of a shared plan's draft: the Library (an older one) has no way to take its live draft
+    # back, so the draft was discarded here only and stays open there for teammates.
+    library_draft_kept: bool = False
+    plan: PlanDTO
 
 
 class ShareTeamDTO(_DTO):

@@ -1341,7 +1341,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id"
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
+        " p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.state IN ('writing', 'open', 'redirected')"
@@ -1349,6 +1350,9 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
+             **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
+             # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
+             **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
@@ -1436,6 +1440,9 @@ def analysis_docs(db: DB, request: Request) -> Any:
     if include_drafts:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
+        # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
+        private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
+        docs = [d for d in docs if d.get("doc_id") not in private]
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
                  and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}

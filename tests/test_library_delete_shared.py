@@ -32,5 +32,5 @@ def test_deleting_a_shared_plans_doc_warns_then_unshares_the_plan_so_it_can_be_a
     routes_actions.delete_doc(db, {"id": DOC}, {"confirm": True})
     assert sent == [("DELETE", BASE)]
     assert sd.link(db, pid) is None
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert plans.get(db, pid)["state"] == "approved"

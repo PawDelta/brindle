@@ -10,6 +10,7 @@ import { Annotated, MarginNote } from "./PlanDesignDoc";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlansClient, SharedDesignClient, VisualsClient } from "./client";
+import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
 
 // Drafts survive unmounts within an app window. Give each test its own window's store.
 let store: ReturnType<typeof createAppStore>;
@@ -55,7 +56,7 @@ const options = [{ id: "a", label: "A table", pros: ["No new service"], cons: ["
 /* A plan on the design-doc spine: Architecture sits inside Proposed design, and the third
    decision names no section, so it goes to Open questions. The engine sends no split; one is
    here anyway, to show the reader never draws it. */
-const spine = (more: Partial<Plan> = {}): Plan => ({
+const spine = (more: Partial<Plan> = {}): Plan => (more.phase ? (p: Plan) => p : (p: Plan) => atPhase(p, "asking"))({
   id: visual.id, session: "boss", title: "Webhook delivery", rev: 1, state: "open", markdown: "…", lede: "Deliver signed events.", queued: 0, created_at: 1,
   sections: [
     { id: "context", title: "Context", markdown: "Teams poll today.\n\n- Polling misses short states." },
@@ -81,10 +82,11 @@ const spine = (more: Partial<Plan> = {}): Plan => ({
   ],
   ...more,
 });
-const writes = (plan: Plan): PlanDocClient => ({
+const writes = (plan: Plan) => ({
   commentPlan: async () => plan, replyPlan: async () => plan, resolvePlanThread: async () => plan, suggestPlan: async () => plan,
   acceptPlanSuggestion: async () => plan, rejectPlanSuggestion: async () => plan, editPlan: async () => plan, confirmPlan: async () => plan,
-});
+  ...versionSteps(() => plan),
+}) satisfies PlanDocClient;
 
 it.each([
   { reader: "author", state: "open" },
@@ -158,7 +160,9 @@ it.each([
 it("reads a spine plan as the planning doc: numbered sections, each decision in its section, and Approve waits for every pick", async () => {
   const plan = spine();
   const verdicts: unknown[] = [];
-  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; } };
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; },
+    approvePlanVersion: async (_id, version) => { verdicts.push({ approve: version }); return versionReply(plan); },
+    confirmPlan: async (_id, _rev, decision, option) => { verdicts.push({ [decision]: option }); return plan; } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   await screen.findByTestId("plan-left");
   const doc = screen.getByTestId("plan-doc");
@@ -173,7 +177,7 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
   expect([...inRegion("Open questions")].map((d) => d.dataset.decision)).toEqual(["reach"]);
 
   // The recommendation is not a pick: Approve stays off until every decision has the person's.
-  const approve = () => screen.getByTestId("plan-build") as HTMLButtonElement;
+  const approve = () => screen.getByTestId("plan-approve") as HTMLButtonElement;
   const card = (id: string) => doc.querySelector<HTMLElement>(`[data-testid=plan-decision][data-decision=${id}]`)!;
   expect(approve().disabled).toBe(true);
   expect(screen.getByTestId("footer-feedback").dataset.count).toBe("4"); // Two comments and two suggestions.
@@ -190,19 +194,20 @@ it("reads a spine plan as the planning doc: numbered sections, each decision in 
   expect(screen.getByTestId("footer-feedback").dataset.count).toBe("6"); // A pick with no recommendation also counts.
   expect(approve().disabled).toBe(false);
   await act(async () => fireEvent.click(approve()));
-  expect(verdicts).toEqual([expect.objectContaining({ approved: true, picks: { store: "b", loud: "a", reach: "a" } })]);
+  // Each pick reached the engine as it was made, before the version was approved.
+  expect(verdicts).toEqual([{ store: "b" }, { loud: "a" }, { reach: "a" }, { approve: 1 }]);
   expect(screen.queryByTestId("task-outbox")).toBeNull();
 });
 
-it("a Build the engine refuses for a reason other than a newer revision shows that reason", async () => {
+it("an Approve the engine refuses for a reason other than a newer revision shows that reason", async () => {
   const plan = spine({ decisions: [], threads: [],
     gate: { state: "ready", required: 0, signed: 0, waiting_on: [],
       reviewers: [{ sub: "sam", required: false, status: "waiting" }] } });
   const why = "Risks and what's hard to undo is required by the Design review template: fill it in before this is signed off";
-  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan,
-    decidePlan: async () => { throw new DaemonError("required_sections_missing", why, 409); } };
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async () => plan,
+    approvePlanVersion: async () => { throw new DaemonError("required_sections_missing", why, 409); } };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const approve = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
+  const approve = (await screen.findByTestId("plan-approve")) as HTMLButtonElement;
   expect(screen.getByTestId("plan-left").querySelector("[data-waiting]")).toBeNull();
   expect(approve.disabled).toBe(false);
   await act(async () => fireEvent.click(approve));
@@ -220,6 +225,7 @@ function pickEngine(more: Partial<Plan> = {}, library: Record<string, Record<str
   const state = { hold: false, release: () => held?.() };
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...writes(plan), plan: async () => plan, decidePlan: async (_id, verdict) => { verdicts.push(verdict); return plan; },
+    approvePlanVersion: async (_id, version) => { verdicts.push({ approve: version, picks: Object.fromEntries(plan.decisions.map((d) => [d.id, d.confirmed])) }); return versionReply(plan); },
     confirmPlan: async (_id, rev, decision, option) => {
       confirms.push([rev, decision, option]);
       const cast = Object.fromEntries(Object.entries(library[decision] ?? {}).map(([o, who]) => [o, who.filter((w) => w !== "u_author")]));
@@ -267,10 +273,11 @@ it("saves each pick as it is made, a change back included: reopened, the doc kee
 
   await act(async () => fireEvent.click(radios(card("loud"))[0]));
   await act(async () => fireEvent.click(radios(card("reach"))[1]));
-  const approve = screen.getByTestId("plan-build") as HTMLButtonElement;
+  const approve = screen.getByTestId("plan-approve") as HTMLButtonElement;
   expect(approve.disabled).toBe(false);
+  // Approve approves the version with the picks the engine keeps.
   await act(async () => fireEvent.click(approve));
-  expect(verdicts).toEqual([expect.objectContaining({ approved: true, picks: { store: "a", loud: "a", reach: "b" } })]);
+  expect(verdicts).toEqual([{ approve: 1, picks: { store: "a", loud: "a", reach: "b" } }]);
 });
 
 it("takes no second pick while one is being saved, so closing before the answer loses none it took", async () => {
@@ -299,7 +306,7 @@ it("an author's pick on a shared plan, still waiting on a reviewer, reaches a te
   const { client } = pickEngine({ gate: inReview }, library);
   const card = await openPlan(client);
   await act(async () => fireEvent.click(radios(card("store"))[1]));
-  expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
   cleanup();
 
   const { design } = teammateDoc(async () => {});
@@ -346,7 +353,7 @@ it.each([
     // Every pick made, Approve still waits on the reviewer's sign-off, and the sheet says who.
     return async () => {
       expect(within(screen.getByTestId("plan-left")).getByTestId("plan-signoffs")).toBeTruthy();
-      const approve = screen.getByTestId("plan-build") as HTMLButtonElement;
+      const approve = screen.getByTestId("plan-approve") as HTMLButtonElement;
       expect([approve.dataset.gate, approve.disabled]).toEqual(["waiting", true]);
     };
   }],
@@ -715,10 +722,10 @@ it("keeps a past revision on the page once the history menu closes, with Approve
   const pane = screen.getByTestId("plan-doc");
   expect(screen.getByTestId("plan-history-menu").hidden).toBe(true);
   const shown = within(pane).getByRole("region", { name: "Revision comparison" });
-  expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(within(shown).getByRole("button", { name: "Back to the latest" }));
   expect(within(pane).queryByRole("region", { name: "Revision comparison" })).toBeNull();
-  expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("keeps the older revision viewable and explains why an open Library draft blocks restore", async () => {
@@ -750,7 +757,7 @@ it("keeps the older revision viewable and explains why an open Library draft blo
 
 it("enables restore on a live draft when the Library offers live_restore", async () => {
   const plan = spine({
-    decisions: [], threads: [], rev: 2,
+    decisions: [], threads: [], rev: 2, phase: "draft",
     gate: { state: "waiting", reason: null, live: true, live_restore: true, required: 0, signed: 0, waiting_on: [] },
   });
   const restored: unknown[] = [];
@@ -777,7 +784,7 @@ it("enables restore on a live draft when the Library offers live_restore", async
 
 it("a Library editor who isn't the author can restore into a live draft that offers live_restore", async () => {
   const { design } = teammateDoc(async () => {});
-  const live: SharedDesign = { ...design, rev: 2, decisions: [], threads: [], can_edit: true,
+  const live: SharedDesign = { ...design, rev: 2, decisions: [], threads: [], can_edit: true, phase: "draft", version: null, versions: undefined,
     gate: { state: "waiting", reason: null, live: true, live_restore: true, required: 0, signed: 0, waiting_on: [] } };
   const restored: unknown[] = [];
   const client: SharedDesignClient = {

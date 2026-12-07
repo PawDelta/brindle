@@ -2496,10 +2496,13 @@ def _matches(glob: str, path: str) -> bool:
 
 def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: list[str] | None,
                  depends_on: list[str] | None, overlap: str | None,
-                 caller_id: str | None = None) -> str:
+                 caller_id: str | None = None, *, refused: str | None = None,
+                 behind: str | None = None, overlap_first: bool = False) -> str:
     """What ``assign``/``handoff`` would do, without doing it: the profile, the
     files each glob matches in ``ws``'s checked-out branch, overlaps with
-    active workers, and whether it would queue."""
+    active workers, and whether it would queue. ``refused``: the plan checks'
+    reply when they stop it; ``behind``: the plan it would queue behind, which
+    ``overlap_first`` (handoff) reports only if no overlap stops it first."""
     lines = ["Dry run: nothing started or queued.", f"profile: {profile}"]
     lines += [f"profile: {w}" for w in why]
     if files:
@@ -2524,6 +2527,9 @@ def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: lis
         lines.append(f"overlap: this task {warning} ({done} by the repo's overlap setting)")
     else:
         lines.append("overlap: none")
+    if refused:
+        lines.append(f"queue: refused: {refused.removeprefix('Not started: ')}")
+        return "\n".join(lines)
     try:
         unmet = unmet_dependencies(db, ws, depends_on, caller_id=caller_id)
     except agents.AgentError as e:
@@ -2532,6 +2538,10 @@ def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: lis
         if unmet:
             lines.append(f"queue: would queue until {', '.join(unmet)} merge"
                          f"{'s' if len(unmet) == 1 else ''}")
+            if behind:
+                lines.append(f"queue: would also queue {behind}")
+        elif behind and not (overlap_first and mode in ("block", "queue")):
+            lines.append(f"queue: would queue {behind}")
         elif mode == "block":
             lines.append("queue: would not start (overlap)")
         elif mode == "queue":

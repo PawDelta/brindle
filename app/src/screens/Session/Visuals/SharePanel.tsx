@@ -62,6 +62,10 @@ function ShareCheck() {
   return <svg className="ic sm" viewBox="0 0 16 16" aria-hidden><path d="M3.5 8.5l3 3 6-7" /></svg>;
 }
 const personLabel = (p: LibraryPerson) => displayName(p) || p.sub;
+/* Shared, draft or not: a draft has no gate (brindle.plans.sharing). */
+const isShared = (plan: Plan) => !!plan.shared || !!plan.gate;
+/* Who signs off: a gate's reviewer row, or one a draft names (no status: not asked yet). */
+type SignRow = { sub: string; required: boolean; status?: PlanGateRowDTO["status"] };
 const firstWord = (name: string) => name.split("@")[0].split(/[\s._-]+/)[0] || name;
 const scopeKey = (s: Scope) => `${s.kind}:${s.id}`;
 const list = (names: string[]) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
@@ -89,7 +93,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   /* Queued writes and write replies belong to the account that opened this panel. */
   isCurrent?(): boolean;
 }) {
-  const shared = !!plan.gate;
+  const shared = isShared(plan);
   const [access, setAccess] = useState<ShareAccess | null>(null);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [accessReadyFor, setAccessReadyFor] = useState<{ target: SharePeopleTarget; reload: number; shared: boolean } | null>(null);
@@ -190,7 +194,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     || !!access?.people.some((p) => p.state === "sharing" || p.state === "removing");
   useEffect(() => {
     // The transition to shared already refreshes access.
-    if (sending.current && !!previousPlan.current.gate === !!plan.gate) setReload((n) => n + 1);
+    if (sending.current && isShared(previousPlan.current) === isShared(plan)) setReload((n) => n + 1);
     previousPlan.current = plan;
   }, [plan]);
   // The rules a first share would meet, for the plan and revision they were asked for.
@@ -226,7 +230,10 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const query = typed.trim().toLowerCase();
   const results = members.filter((p) => `${personLabel(p)} ${p.email}`.toLowerCase().includes(query));
 
-  const gateRows = (plan.gate?.reviewers ?? []).filter((r): r is PlanGateRowDTO & { sub: string } => !!r.sub);
+  // A draft has no gate: who it names to sign off is asked once the person asks for approval.
+  const draft = !plan.gate && !!plan.shared;
+  const gateRows: SignRow[] = plan.gate ? (plan.gate.reviewers ?? []).filter((r): r is PlanGateRowDTO & { sub: string } => !!r.sub)
+    : plan.draft_reviewers ?? [];
   const reviewerOf = (sub: string) => gateRows.find((r) => r.sub === sub);
   const names = new Map(members.map((p) => [p.sub, displayName({ ...p, email: null })]));
   const nameFor = (sub: string, given?: string | null) => names.get(sub) || given || nameOf(sub);
@@ -337,6 +344,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     const r = reviewerOf(p.sub);
     const must = p.signOff ?? (r ? (r.required ? "required" : "optional") : null);
     if (!must) return null;
+    if (draft) return { text: `${must === "required" ? "Must" : "May"} approve · asked when you ask for approval`, tone: "" };
     if (r?.status === "signed_off") return { text: `Approved r${plan.rev}`, tone: "ok" };
     if (r?.status === "changes_requested") return { text: "Asked for changes", tone: "wait" };
     if (r?.status === "waived") return { text: "Approval waived", tone: "" };
@@ -345,7 +353,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
   const waiting = people.filter((p) => (p.signOff ?? (reviewerOf(p.sub)?.required ? "required" : null)) === "required");
   const unsigned = waiting.filter((p) => reviewerOf(p.sub)?.status !== "signed_off").map((p) => firstWord(p.name));
   const signed = waiting.filter((p) => reviewerOf(p.sub)?.status === "signed_off").map((p) => firstWord(p.name));
-  const buildNote = unsigned.length ? `Waiting for ${list(unsigned)} to approve.${signed.length ? ` ${list(signed)} already approved.` : ""}` : null;
+  const buildNote = draft ? null : unsigned.length ? `Waiting for ${list(unsigned)} to approve.${signed.length ? ` ${list(signed)} already approved.` : ""}` : null;
 
   // A refused write keeps its row, its error and Try again; `cancel` drops one that never landed.
   const status = (key: string, label: string, cancel?: () => void) => {
@@ -365,7 +373,7 @@ export function SharePanel({ plan, target, nameOf, writes, onBusy, visible, onCl
     const note = signNote(p);
     const r = reviewerOf(p.sub);
     const must = (p.signOff ?? (r?.required ? "required" : null)) === "required";
-    const state = busy[key]?.state ?? p.sent ?? (r?.status === "signed_off" ? "signed_off" : "waiting");
+    const state = busy[key]?.state ?? p.sent ?? (draft && must ? "not_asked" : r?.status === "signed_off" ? "signed_off" : "waiting");
     const level = p.access;
     // Added here but not yet in the Library (still being sent, or refused): nothing to change until the add lands.
     const pending = (!!added[p.sub] && !access?.people.some((a) => a.sub === p.sub)) || !!p.sent;

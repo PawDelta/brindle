@@ -8,7 +8,7 @@
    server's list carries none of this, so each design's detail is read once (loadRecords); the
    filter, the rows, the cards and the sidebar's counts all use these same functions. */
 
-import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
+import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage } from "../../routes";
 
@@ -59,6 +59,66 @@ function approved(record?: DesignRecord | null): boolean {
     && design.sign_offs?.some((signer) => signer.rev === design.rev)));
 }
 
+/* ---------- Plan versions ---------- */
+
+/* The plan a document belongs to: its source's ref when that is a plan id (v_…), else none. */
+const planOf = (doc: AnalysisDoc): string | null => (doc.source?.ref?.startsWith("v_") ? doc.source.ref : null);
+
+/* Whether a document is a plan, which has versions (a Draft before its first), as opposed to a
+   written analysis that has none. */
+export const isPlanDoc = (doc: AnalysisDoc, record?: DesignRecord | null): boolean =>
+  planOf(doc) !== null || !!doc.plan_repo || !!doc.draft || versionLine(doc, record).latest !== null;
+
+/* The newest version a design's own detail has reached, or undefined before its first. */
+function shownVersion(record?: DesignRecord | null): number | undefined {
+  const design = record?.design;
+  const nums = [design?.latest_version, ...(design?.versions ?? []).map((v) => v.version)].filter((n): n is number => typeof n === "number" && n > 0);
+  return nums.length ? Math.max(...nums) : undefined;
+}
+
+/* The newest version the server's list says a document has. */
+const listedVersion = (doc: AnalysisDoc) => (doc.latest_version && doc.latest_version > 0 ? doc.latest_version : undefined);
+
+export interface VersionLine {
+  /* The plan's latest version, or null while it is a Draft (no version asked for yet). */
+  latest: number | null;
+  /* The list says a newer version than the detail read has reached. */
+  newerPending: boolean;
+  /* Earlier versions, newest first: all Archived. */
+  archived: DesignVersion[];
+}
+
+/* Where a plan stands in its versions: the one row's "Version N" (or "Draft"), whether a newer one
+   hasn't arrived in the detail yet, and the earlier versions kept under it. */
+export function versionLine(doc: AnalysisDoc, record?: DesignRecord | null): VersionLine {
+  const shown = shownVersion(record);
+  const listed = listedVersion(doc);
+  const latest = shown ?? listed ?? null;
+  const newerPending = shown !== undefined && listed !== undefined && listed > shown;
+  const archived = (record?.design?.versions ?? [])
+    .filter((v) => latest !== null && v.version < latest && v.state !== "withdrawn")
+    .sort((a, b) => b.version - a.version);
+  return { latest, newerPending, archived };
+}
+
+/* The plan's documents collapsed to one, the one at its latest version (the newest when tied); a
+   document that is not a plan stays as it is. Order is kept. */
+export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecord> = new Map()): AnalysisDoc[] {
+  const version = (d: AnalysisDoc) => versionLine(d, records.get(d.id)).latest ?? 0;
+  const changed = (d: AnalysisDoc) => d.updated_at ?? d.created_at ?? 0;
+  const best = new Map<string, AnalysisDoc>();
+  for (const d of docs) {
+    const plan = planOf(d);
+    if (!plan) continue;
+    const kept = best.get(plan);
+    if (!kept || version(d) > version(kept) || (version(d) === version(kept) && changed(d) > changed(kept))) best.set(plan, d);
+  }
+  return docs.filter((d) => {
+    const plan = planOf(d);
+    return !plan || best.get(plan) === d;
+  });
+}
+
 export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage {
   const tasks = live(record?.tasks);
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
@@ -79,7 +139,7 @@ export function atStage(stage: LibraryStage, id: string, queue: Queue, record?: 
 /* The count of designs at each stage (and waiting on the person), over the documents given. */
 export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<string, DesignRecord>): Record<LibraryStage, number> {
   const counts: Record<LibraryStage, number> = { "needs-you": 0, drafting: 0, "in-review": 0, approved: 0, building: 0, shipped: 0 };
-  for (const d of docs) {
+  for (const d of latestRows(docs, records)) {
     counts[stageOf(d.id, queue, records.get(d.id))]++;
     if (needsYou(d.id, queue)) counts["needs-you"]++;
   }
@@ -343,7 +403,7 @@ export interface DocGroup {
    group is placed by its newest design; a design in Needs you is not repeated below, but its
    group says how many of its designs are above. */
 export function groupDocs(docs: AnalysisDoc[], by: GroupBy, queue: Queue, records: Map<string, DesignRecord>, folders: PlacedFolder[], repos?: Pick<RepoDTO, "name" | "repo_root">[] | null): DocGroup[] {
-  const sorted = newestFirst(docs);
+  const sorted = newestFirst(latestRows(docs, records));
   const need = sorted.filter((d) => needsYou(d.id, queue));
   const out: DocGroup[] = need.length ? [{ key: "needs-you", label: "Needs you", kind: "need", docs: need, above: 0 }] : [];
   const pinned = new Set(need.map((d) => d.id));

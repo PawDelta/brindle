@@ -10,6 +10,7 @@ from brindle import bus, identity_lock, workspaces
 from brindle.db import DB, Agent, Workspace
 from brindle.pro import status as org_status
 from brindle.service import inbox
+from test_plans import asked
 
 
 def _worker(**fields):
@@ -302,6 +303,7 @@ def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
                       " VALUES (?, 'doc', 'owner', ?, ?, ?) ON CONFLICT(plan_id) DO UPDATE"
                       " SET local_rev=excluded.local_rev, remote_rev=excluded.remote_rev, review=excluded.review",
                       (plan_id, rev, rev, json.dumps(review)))
+        asked(db, plan_id)
 
     def cards():
         return {i.kind for i in inbox.items(db, str(tmp_path), snapshot_rows=[])
@@ -310,7 +312,7 @@ def test_plan_notification_clears(db, tmp_path, inbox_plan, action):
     sync_review(1)
     if action == "held_approval":
         assert cards() == {"visual"}
-        plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP)
+        plans.decide(db, plan_id, 1, True, approval=PERSON_IN_APP, then_build=True)
         assert plans.gate(db, plans.get(db, plan_id))["approval_held"]
         assert cards() == set()
         review["sign_offs"] = [{"sub": "reviewer", "rev": 1, "at": 1}]
@@ -427,6 +429,7 @@ def test_team_plan_notification_clears_for_the_handled_objection(db, monkeypatch
     objection(11, 2, created_at=second - 30)
     assert cards() == {fresh, unrelated}
     feed(unrelated)
+    asked(db, plan_id)                      # r2 out for approval: a draft's review has no card
     assert cards() == {("doc", None), unrelated}
     plans.cancel(db, plan_id, 2, person=False, caller=root)
     assert cards() == {unrelated}

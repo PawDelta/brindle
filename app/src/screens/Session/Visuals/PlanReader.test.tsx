@@ -9,13 +9,17 @@ import { StoreContext } from "../../../store/useStore";
 import { Avatar } from "./PlanCards";
 import { changeBetween } from "./DocText";
 import { PlanReader, REVIEW_COLLAPSED_KEY } from "./PlanReader";
+import { savePlanDraft } from "./planDrafts";
 import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlanSharingClient, PlansClient, VisualsClient } from "./client";
+import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   localStorage.removeItem(REVIEW_COLLAPSED_KEY);
+  // An unsent comment outlives its reader, and its highlight would split the next test's text.
+  savePlanDraft({ app: null, doc: JSON.stringify([visual.id, null]) }, "comment", null);
 });
 
 it("shows the signed-in person's initials from their name, and the email's first letter when there is no name", () => {
@@ -117,11 +121,12 @@ const visuals: VisualsClient = {
   visuals: async () => [visual], answerVisual: async () => visual, dismissVisual: async () => visual,
   keepVisual: async () => visual, unkeepVisual: async () => visual, markVisualRead: async () => {},
 };
-/* The doc's writes, each answering with the plan `now` gives. */
-const docWrites = (now: () => Plan): PlanDocClient => ({
+/* The doc's writes and the version steps, each answering with the plan `now` gives. */
+const docWrites = (now: () => Plan) => ({
   commentPlan: async () => now(), replyPlan: async () => now(), resolvePlanThread: async () => now(), suggestPlan: async () => now(),
   acceptPlanSuggestion: async () => now(), rejectPlanSuggestion: async () => now(), editPlan: async () => now(), confirmPlan: async () => now(),
-});
+  ...versionSteps(now),
+}) satisfies PlanDocClient;
 
 it.each(["author", "shared"])("opens %s history through the reader and shows the selected changes in the document pane", async (reader) => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -140,6 +145,8 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
   const client = {
     ...visuals, ...docWrites(() => plan), plan: async () => { reads++; return { ...plan }; },
     decidePlan: async (_id: string, verdict: { rev: number }) => { verdicts.push(verdict.rev); return plan; },
+    // The author approves the version out for approval, the revision on screen.
+    approvePlanVersion: async () => { verdicts.push(plan.rev); return versionReply(plan); },
     planHistory: history, planRevisionChanges: revisionChanges,
     sharedDesign: async () => { reads++; return { ...plan, me: "me", author: "author", can_comment: true, can_suggest: true, can_sign_off: true, signed_off: false }; },
     writeSharedDesign: async (_id: string, _tail: string, body: Record<string, unknown>) => { verdicts.push(body.rev as number); return { ...plan, me: "me" }; }, libraryPeople: async () => ({ people: [] }),
@@ -158,7 +165,7 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
     ? <PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />
     : <SharedDesignReader client={client} docId={plan.id} onBack={() => {}} />, store));
   await screen.findByText("Latest passage.");
-  const verdictButton = () => screen.getByTestId(reader === "author" ? "plan-build" : "plan-sign-off") as HTMLButtonElement;
+  const verdictButton = () => screen.getByTestId(reader === "author" ? "plan-approve" : "plan-sign-off") as HTMLButtonElement;
   expect(verdictButton().disabled).toBe(false);
   expect(screen.getAllByRole("button")).toContain(verdictButton());
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);
@@ -199,17 +206,18 @@ it.each(["author", "shared"])("opens %s history through the reader and shows the
 });
 
 it("keeps an approved plan board live from recorded worker events and drops stale reads", async () => {
-  const plan: Plan = { id: visual.id, session: "boss", title: visual.title, rev: 1, state: "open", markdown: "## Goal\nPresets", lede: "Presets", sections: [], decisions: [], split: [
+  const plan: Plan = atPhase({ id: visual.id, session: "boss", title: visual.title, rev: 1, state: "open", markdown: "## Goal\nPresets", lede: "Presets", sections: [], decisions: [], split: [
     { id: "schema", title: "Schema", test: "pytest schema", task_id: "t_schema", state: "queued", test_state: "not run" },
     { id: "ui", title: "UI", test: "vitest presets", task_id: "t_ui", state: "queued", test_state: "not run" },
     { id: "docs", title: "Docs", state: "queued", test_state: "not run" },
-  ], queued: 2, created_at: 1 };
+  ], queued: 2, created_at: 1 }, "approved");
   const reads: ((p: Plan) => void)[] = [];
   let decided!: (p: Plan) => void;
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan),
     plan: () => new Promise<Plan>((resolve) => reads.push(resolve)),
-    decidePlan: () => new Promise<Plan>((resolve) => { decided = resolve; }),
+    decidePlan: async () => plan,
+    buildPlanVersion: () => new Promise((resolve) => { decided = (p) => resolve(versionReply(p)); }),
   };
   const store = createAppStore();
   const view = render(inTestStore(<><PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} /></>, store));
@@ -348,9 +356,10 @@ it.each(["summary", "context"])("asks brindle with @ in a %s comment at once, wi
   expect(thread.querySelector('[data-from-supervisor="true"]')).toBeTruthy();
   expect.soft(thread.querySelector('[data-from-supervisor="true"] [data-author="brindle"] [data-avatar="brindle"]')).toBeTruthy();
   expect(thread.querySelector('[data-state="supervisor-replying"]')).toBeNull();
-  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  // Nothing to send, and the plan can still be sent back.
+  expect(screen.getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
   expect(screen.queryByTestId("footer-feedback")).toBeNull();
-  expect((screen.getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(false);
   // brindle has spoken here, so the thread says it sees replies; one that asks it again goes as a question.
   expect(seesReplies()).toBeTruthy();
   await sendReply("Does that include workers on a teammate's machine?");
@@ -409,16 +418,17 @@ it("design doc reader", async () => {
   // An emoji leads each section: the engine's offsets count it as one character, the screen as two.
   const summary = "🚀 Workers run on a **machine** the customer controls.";
   const voter = "64680428-2b70-4a42-839b-1b1e05b51ca4";
-  let plan: Plan = { id: visual.id, session: "boss", title: "Cloud workers", rev: 1, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [], reference: "DES-0042",
+  let plan: Plan = atPhase({ id: visual.id, session: "boss", title: "Cloud workers", rev: 1, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [], reference: "DES-0042",
     teammate_names: { [voter]: "David Chen" },
     sections: [{ id: "summary", title: "Summary", markdown: summary }, { id: "api", title: "API sketch", markdown: 'POST 🚀 with a "token" in the body.' }],
     decisions: [{ id: "where", title: "Where cloud workers run", mine: "own", votes: { own: [`teammate:${voter}`, "teammate:unknown"] }, options: [{ id: "own", label: "A · Your own server" }, { id: "hosted", label: "B · PawDelta-hosted" }] }],
     threads: [{ id: 1, kind: "suggestion", rev: 1, author: "supervisor", text: "Tokens end up in logs.", status: "open", at: 1, before: '"token"', after: '"lease"',
-      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }] };
+      anchor: { kind: "text", section: "api", start: 14, end: 21, quote: '"token"', state: "current" } }] }, "draft");
   const calls: unknown[][] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => plan),
     plan: async () => plan, decidePlan: async (_id, verdict) => { calls.push(["verdict", verdict]); return plan; },
+    approvePlanVersion: async (_id, version) => { calls.push(["approve", version]); return versionReply(plan); },
     commentPlan: async (_id, rev, anchor, text) => {
       calls.push(["comment", rev, anchor, text]);
       const end = anchor.kind === "text" ? anchor.start + anchor.quote.length : undefined;
@@ -488,6 +498,8 @@ it("design doc reader", async () => {
   // The column collapses to a strip that keeps both counts; the choice outlives the reader.
   fireEvent.click(screen.getByTestId("plan-review-collapse"));
   expect(screen.queryByTestId("plan-review")).toBeNull();
+  // Asked for approval (elsewhere): reopened, the version is out, its text frozen.
+  plan = atPhase(plan, "asking");
   view.unmount();
   open();
   const strip = await screen.findByTestId("plan-review-strip");
@@ -503,7 +515,7 @@ it("design doc reader", async () => {
   expect(within(section()).getByTitle("A teammate").textContent).toBe("AT");
   expect(section().innerHTML).not.toContain(voter);
   expect(decision.getAttribute("data-next")).toBe("true");
-  const approve = () => within(screen.getByTestId("plan-verdict")).getByTestId("plan-build") as HTMLButtonElement;
+  const approve = () => within(screen.getByTestId("plan-verdict")).getByTestId("plan-approve") as HTMLButtonElement;
   expect(approve().disabled).toBe(true);
   expect(section().getAttribute("data-state")).toBe("undecided");
   fireEvent.click(screen.getByRole("tab", { name: /Decisions/ }));
@@ -512,12 +524,17 @@ it("design doc reader", async () => {
   expect(calls.pop()).toEqual(["confirm", 3, "where", "hosted"]);
   expect(approve().disabled).toBe(false);
   expect(section().getAttribute("data-state")).toBeNull();
+  // The picks went with each press; Approve approves the version out for approval, and only that.
   await act(async () => fireEvent.click(approve()));
-  expect(calls.pop()).toEqual(["verdict", expect.objectContaining({ approved: true, picks: { where: "hosted" } })]);
+  expect(calls.pop()).toEqual(["approve", 1]);
 });
 
-const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => ({ id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
-  sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more });
+/* A plan whose latest version is out for approval (phase asking), unless `more` says otherwise. */
+const doc = (rev: number, text: string, more: Partial<Plan> = {}): Plan => {
+  const plan: Plan = { id: visual.id, session: "boss", title: "Cloud workers", rev, state: "open", markdown: "…", lede: "", queued: 0, created_at: 1, split: [],
+    sections: [{ id: "summary", title: "Summary", markdown: text }], decisions: [], threads: [], ...more };
+  return more.phase ? plan : atPhase(plan, "asking");
+};
 
 it("shows resolved comments from an ordinary heading in its margin or in the Markdown review rail", async () => {
   let plan = doc(1, "Workers run on your machine.", { threads: [
@@ -577,7 +594,7 @@ it.each([
   };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   expect((await screen.findByTestId("plan-decided")).dataset.state).toBe(initial.state);
-  expect(screen.getByTestId("plan-verdict").querySelector("[data-testid=plan-build]")).toBeNull();
+  expect(screen.getByTestId("plan-verdict").querySelector("[data-testid=plan-build], [data-testid=plan-approve]")).toBeNull();
   expect(screen.queryByTestId("plan-closed")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "More" }));
   fireEvent.click(within(screen.getByTestId("plan-more-menu")).getByRole("button", { name: "Cancel planning" }));
@@ -626,7 +643,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const view = render(reader(visual));
   await act(async () => reads[0](base));
   const bar = () => within(screen.getByTestId("plan-verdict"));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // A read goes out (the session's row changed), then the person's reply.
   view.rerender(reader({ ...visual, answer: { option: "x", note: "", at: 5 } }));
   fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Reply" }));
@@ -636,7 +653,7 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const hosted = within(screen.getByRole("radiogroup", { name: "Where" })).getByRole("radio", { name: "B · Hosted" });
   fireEvent.click(hosted);
   expect([hosted.getAttribute("aria-disabled"), hosted.getAttribute("aria-checked")]).toEqual(["true", "false"]);
-  expect((bar().getByTestId("plan-build") as HTMLButtonElement).disabled).toBe(true);
+  expect((bar().getByTestId("plan-approve") as HTMLButtonElement).disabled).toBe(true);
   await act(async () => reply(replied));
   // The read sent before the reply came back lands after it, without the reply: it is dropped.
   await act(async () => reads[1](base));
@@ -673,21 +690,20 @@ it("design doc writes go one at a time, a read sent before one came back can't u
   const third = render(reader({ ...visual, rev: 3 }));
   const revised: Plan = { ...delivered(second), rev: 3, revisions: [...second.revisions!, { rev: 3, author: "supervisor" as const, source: "proposal", at: 30 }] };
   await act(async () => reads[reads.length - 1](revised));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
+  expect(bar().queryByTestId("footer-feedback")).toBeNull();
   // Another device wrote a reply this one never saw, older than the supervisor's latest revision:
   // still feedback to send here, until a delivery from elsewhere marks it sent.
   third.unmount();
   const elsewhere = (sent: boolean): Plan => ({ ...revised, threads: [{ ...revised.threads![0], replies: [{ id: 9, author: "person", text: "From my laptop.", at: 5, sent }] }] });
   const fresh = render(reader({ ...visual, rev: 3 }));
   await act(async () => reads[reads.length - 1](elsewhere(false)));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(false);
+  expect(bar().getByTestId("footer-feedback").dataset.count).toBe("1");
   fresh.rerender(reader({ ...visual, rev: 3, answer: { option: "x", note: "", at: 6 } }));
   await act(async () => reads[reads.length - 1](elsewhere(true)));
-  expect(bar().getByTestId<HTMLButtonElement>("plan-send-back").disabled).toBe(true);
   expect(bar().queryByTestId("footer-feedback")).toBeNull();
 });
 
-it("a design doc Request changes the engine refuses as nothing to send shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
+it("a design doc Send back the engine refuses shows the refusal, stops counting the reply it was delivered elsewhere, and keeps a newer one", async () => {
   const at = (replies: { id: number; at: number; sent: boolean }[]): Plan => doc(2, "Workers run on your machine.", {
     revisions: [{ rev: 1, author: "supervisor", source: "proposal", at: 10 }],
     threads: [{ id: 1, kind: "comment", rev: 1, author: "supervisor", text: "Is a rented VM fine?", status: "open", at: 11, anchor: { kind: "section", section: "summary", state: "current" },
@@ -698,22 +714,21 @@ it("a design doc Request changes the engine refuses as nothing to send shows the
     ...visuals, ...docWrites(() => plan), plan: async () => plan,
     decidePlan: async () => {
       plan = at([{ id: 2, at: 12, sent: true }]);
-      throw new DaemonError("invalid", "say what to change: a comment, a note or a different pick", 400);
+      throw new DaemonError("decided", "this revision is already decided", 409);
     },
     replyPlan: async () => (plan = at([{ id: 2, at: 12, sent: true }, { id: 3, at: 25, sent: false }])),
   };
   render(<PlanReader client={client} visual={{ ...visual, rev: 2 }} onBack={() => {}} onChanged={() => {}} />);
-  const request = () => screen.findByTestId<HTMLButtonElement>("plan-send-back");
-  expect((await request()).disabled).toBe(false);
-  await act(async () => fireEvent.click(await request()));
+  expect((await screen.findByTestId("footer-feedback")).dataset.count).toBe("1");
+  await act(async () => fireEvent.click(screen.getByTestId("plan-send-back")));
   // The refusal is shown, and the read that follows reports reply 2 delivered: nothing left to send.
   expect(screen.getByRole("alert")).toBeTruthy();
-  expect((await request()).disabled).toBe(true);
+  expect(screen.queryByTestId("footer-feedback")).toBeNull();
   // A reply written after that is still feedback to send.
   fireEvent.click(within(await screen.findByTestId("thread-1")).getByRole("button", { name: "Reply" }));
   fireEvent.change(within(screen.getByTestId("thread-1")).getByRole("textbox"), { target: { value: "reply 3" } });
   await act(async () => fireEvent.click(within(screen.getByTestId("thread-1")).getByRole("button", { name: "Send" })));
-  expect((await request()).disabled).toBe(false);
+  expect(screen.getByTestId("footer-feedback").dataset.count).toBe("1");
 });
 
 it("a design doc's build button follows the gate: reviewers listed, disabled with the reason, enabled when ready", async () => {
@@ -730,10 +745,11 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
       return (plan = { ...plan, gate: { ...plan.gate!, state: "ready", reason: null, signed: 2, waiting_on: [],
         reviewers: plan.gate!.reviewers!.map((r) => r.you ? { ...r, status: "signed_off" } : r) } });
     },
-    decidePlan: async (_id, verdict) => { decided.push(verdict.approved); return plan; } };
+    decidePlan: async (_id, verdict) => { decided.push(verdict.approved); return plan; },
+    approvePlanVersion: async () => { decided.push(true); return versionReply(plan); } };
   const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
   render(reader(visual));
-  const build = (await screen.findByTestId("plan-build")) as HTMLButtonElement;
+  const build = (await screen.findByTestId("plan-approve")) as HTMLButtonElement;
   expect(build.disabled).toBe(true);
   expect(build.title).not.toContain("u_a");
   // u_b approved, then changed a pick: the approval stands and the author's sheet says so on that row.
@@ -743,8 +759,8 @@ it("a design doc's build button follows the gate: reviewers listed, disabled wit
   expect(screen.getByTestId("share-person-u_c").dataset.signOff).toBe("optional");
   await act(async () => fireEvent.click(within(screen.getByTestId("share-person-u_a")).getByRole("button", { name: "Approve" })));
   expect(screen.getByTestId("share-person-u_a").dataset.state).toBe("signed_off");
-  expect(screen.getByTestId("plan-build").dataset.gate).toBe("ready");
-  await act(async () => fireEvent.click(screen.getByTestId("plan-build")));
+  expect(screen.getByTestId("plan-approve").dataset.gate).toBe("ready");
+  await act(async () => fireEvent.click(screen.getByTestId("plan-approve")));
   expect(decided).toEqual([true]);
 });
 
@@ -764,19 +780,25 @@ const offlineVerdict = (landed: boolean, design = false) => {
       : reject(new DaemonError("library_offline", "Couldn't reach brindle Pro.", 503)))) : Promise.resolve(plan),
     decidePlan: async (_id, verdict) => {
       sent.push({ rev: verdict.rev, approved: verdict.approved, note: verdict.note ?? "" });
+      if (sent.length === 1) throw new DaemonError("library_offline", "Couldn't reach brindle Pro.", 503);
+      return plan;
+    },
+    // Approve is its own step; one that landed leaves the version approved, ready to build.
+    approvePlanVersion: async () => {
+      sent.push({ rev: plan.rev, approved: true, note: "" });
       if (sent.length === 1) {
-        if (landed) plan = { ...plan, state: "approved" };
+        if (landed) plan = atPhase(plan, "approved");
         throw new DaemonError("library_offline", "Couldn't reach brindle Pro.", 503);
       }
-      return plan;
+      return versionReply(plan);
     } };
   return { sent, client, held, reads };
 };
 
-it("an approval the network stopped can be sent again through Build once the plan is read back", async () => {
+it("an approval the network stopped can be sent again through Approve once the plan is read back", async () => {
   const { sent, client, held, reads } = offlineVerdict(false);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const build = await screen.findByTestId("plan-build");
+  const build = await screen.findByTestId("plan-approve");
   reads.hold = true;
   await act(async () => fireEvent.click(build));
   const note = screen.getByTestId("library-network");
@@ -801,9 +823,9 @@ it("an approval the network stopped can be sent again through Build once the pla
 it("offers no Try again once the plan read back shows the stopped approval landed", async () => {
   const { sent, client } = offlineVerdict(true);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const build = await screen.findByTestId("plan-build");
+  const build = await screen.findByTestId("plan-approve");
   await act(async () => fireEvent.click(build));
-  await waitFor(() => expect(screen.queryByTestId("plan-build")).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("plan-approve")).toBeNull());
   const note = screen.queryByTestId("library-network");
   expect(note && within(note).queryByRole("button")).toBeFalsy();
   expect(sent).toHaveLength(1);
@@ -813,7 +835,7 @@ it("sends design doc feedback in one press without a popover and can send again 
   const { sent, client } = offlineVerdict(false, true);
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const footer = within(await screen.findByTestId("plan-verdict"));
-  const secondary = footer.getAllByRole("button").find((control) => control !== footer.getByTestId("plan-build"))!;
+  const secondary = footer.getByTestId("plan-send-back");
   await act(async () => fireEvent.click(secondary));
   expect(sent).toEqual([{ rev: 1, approved: false, note: "" }]);
   expect(screen.queryByRole("textbox", { name: "Note for the supervisor" })).toBeNull();
@@ -828,7 +850,7 @@ it("a plan being written offers no sign-off, the same plan can be signed once pr
   const reader = (v: VisualDTO) => <PlanReader client={client} visual={v} onBack={() => {}} onChanged={() => {}} />;
   const view = render(reader(visual));
   expect((await screen.findByTestId("plan-decided")).dataset.state).toBe("writing");
-  expect(screen.queryByTestId("plan-build")).toBeNull();
+  expect(screen.queryByTestId("plan-approve")).toBeNull();
 
   const hasReviewRail = () => screen.queryByTestId("review-rail") !== null;
   const draftHasReviewRail = hasReviewRail();
@@ -836,52 +858,51 @@ it("a plan being written offers no sign-off, the same plan can be signed once pr
     sections: [{ id: "context", title: "Context", markdown: "Workers run on your machine." }],
   });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
-  await screen.findByTestId("plan-build");
+  await screen.findByTestId("plan-approve");
   expect(screen.queryByTestId("plan-decided")).toBeNull();
   expect(draftHasReviewRail).toBe(hasReviewRail());
 
   plan = { ...plan, state: "superseded" };
   await act(async () => view.rerender(reader({ ...visual, rev: 3 })));
   await waitFor(() => expect(screen.getByTestId("plan-decided").dataset.state).toBe("superseded"));
-  expect(screen.queryByTestId("plan-build")).toBeNull();
+  expect(screen.queryByTestId("plan-approve")).toBeNull();
 
   plan = { ...plan, state: "closed" };
   await act(async () => view.rerender(reader({ ...visual, rev: 4 })));
   await waitFor(() => expect(screen.getByTestId("plan-decided").dataset.state).toBe("closed"));
   expect(screen.getByTestId("plan-status").dataset.presentation).toBe("closed");
   expect(screen.getByText("Workers run on your machine.")).toBeTruthy();
-  expect(screen.queryByTestId("plan-build")).toBeNull();
+  expect(screen.queryByTestId("plan-approve")).toBeNull();
   expect(screen.queryByTestId("plan-cancel")).toBeNull();
 });
 
 it("a design doc whose Team plan ended says so, once, and only then", async () => {
   const open = (plan: Plan) => render(<PlanReader client={{ ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async () => plan }} visual={visual} onBack={() => {}} onChanged={() => {}} />);
   const shared = open(doc(1, "Workers run on your machine."));
-  await screen.findByTestId("plan-build");
+  await screen.findByTestId("plan-approve");
   expect(screen.queryByTestId("plan-team-ended")).toBeNull();
   shared.unmount();
   open(doc(1, "Workers run on your machine.", { team_ended: true }));
   expect(await screen.findAllByTestId("plan-team-ended")).toHaveLength(1);
 });
 
-it("keeps the Build label when a build request is held and withdrawn", async () => {
+it("keeps the Approve label while an approval held before is queued, and withdrawn it waits on the gate again", async () => {
+  // Approve waits for the reviewers (the engine refuses it while the gate is shut); an approval an
+  // earlier build held shows queued until it is withdrawn.
   const gate = { state: "waiting" as const, required: 1, signed: 0, waiting_on: ["Maya"], can_hold_approval: true };
-  let plan = doc(1, "Ready for review", { gate, decisions: [] });
-  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...docWrites(() => plan), plan: async () => plan,
-    decidePlan: async (_id, verdict) => (plan = { ...plan, gate: { ...gate,
-      approval_held: verdict.approved ? { rev: plan.rev, waiting_on: ["Maya"] } : null } }),
-    withdrawPlanApproval: async () => (plan = { ...plan, gate }) };
+  let plan = doc(1, "Ready for review", { gate: { ...gate, approval_held: { rev: 1, waiting_on: ["Maya"] } }, decisions: [] });
+  const calls: string[] = [];
+  const client: PlansClient & PlanDocClient & VisualsClient = { ...visuals, ...docWrites(() => plan), ...versionSteps(() => plan, calls), plan: async () => plan,
+    decidePlan: async () => plan, withdrawPlanApproval: async () => (plan = { ...plan, gate }) };
   render(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />);
-  const approve = await screen.findByTestId("plan-build");
+  const approve = await screen.findByTestId("plan-approve");
   const label = approve.textContent;
-  const stage = screen.getByTestId("plan-status").firstElementChild!.textContent;
-  await act(async () => fireEvent.click(approve));
-  expect(approve.textContent).toBe(label);
   expect(approve.dataset.state).toBe("queued");
-  expect(screen.getByTestId("plan-status").firstElementChild!.textContent).toBe(stage);
   await act(async () => fireEvent.click(screen.getByRole("link", { name: "Withdraw" })));
   expect(approve.textContent).toBe(label);
-  expect(approve.dataset.state).toBe("ready");
+  expect(approve.dataset.state).toBe("blocked");
+  await act(async () => fireEvent.click(approve));
+  expect(calls).toEqual([]);
 });
 
 it("explains why a personal plan can't be shared, then opens Share when it has a Library link", async () => {
@@ -898,7 +919,7 @@ it("explains why a personal plan can't be shared, then opens Share when it has a
   };
   const store = createAppStore();
   render(inTestStore(<PlanReader client={client} visual={visual} onBack={() => {}} onChanged={() => {}} />, store));
-  await screen.findByTestId("plan-build");
+  await screen.findByTestId("plan-approve");
   await act(async () => {});
   await openShare();
   expect(screen.getByRole("dialog", { name: "Share" }).dataset.state).toBe("personal");
@@ -1039,15 +1060,18 @@ it("keeps an invite through an account refresh and settles it if the Share surfa
   await act(async () => finishInvite({ ...plan, invite: { sub: "sam", name: null, access: "comment", sign_off: null,
     op: "invite", state: "sharing", error: null, receipt: "invite-receipt", rev: plan.rev } }));
   expect(receipts).toEqual(["invite-receipt"]);
-  expect(screen.getByTestId("plan-build")).toHaveProperty("disabled", false);
+  expect(screen.getByTestId("plan-approve")).toHaveProperty("disabled", false);
 });
 
 it("a doc the Library can't confirm says why in plain words, with Sign in, and Stop sharing goes on to build", async () => {
   const said = "The engine's plain words for why.";
-  const plan = doc(1, "Workers run on your machine.", { gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [],
+  let plan = doc(1, "Workers run on your machine.", { gate: { state: "ready", reason: null, required: 0, signed: 0, waiting_on: [], reviewers: [],
     unconfirmed: { reason: "sign_in", message: said, approval_held: true, can_stop_sharing: true } } });
   const calls: string[] = [];
   const client = { ...visuals, ...docWrites(() => plan), plan: async () => plan, decidePlan: async (_id: string, verdict: { approved: boolean }) => { calls.push(`decide ${verdict.approved}`); return plan; },
+    // Unshared, the version is approved and then built, each its own step.
+    approvePlanVersion: async (_id: string, version: number) => { calls.push(`approve ${version}`); return versionReply(plan = atPhase(plan, "approved")); },
+    buildPlanVersion: async (_id: string, version: number) => { calls.push(`build ${version}`); return versionReply(plan = { ...atPhase(plan, "building"), state: "approved" }); },
     sharePlan: async () => plan, setPlanReviewers: async () => plan, syncPlan: async () => plan, signOffPlan: async () => plan, overridePlanPolicy: async () => plan, docScopes: async () => ({ scopes: [] }), libraryPeople: async () => ({ people: [] }),
     stopSharingPlan: async () => { calls.push("stop"); return plan; },
     accountLogin: async () => { calls.push("login"); return { job: "j1", kind: "account.login" }; } };
@@ -1058,7 +1082,7 @@ it("a doc the Library can't confirm says why in plain words, with Sign in, and S
   expect(why.textContent).toContain(said);
   await act(async () => fireEvent.click(within(why).getByRole("button", { name: "Sign in" })));
   await act(async () => fireEvent.click(within(why).getByRole("button", { name: "Stop sharing and build" })));
-  expect(calls).toEqual(["login", "stop", "decide true"]);
+  expect(calls).toEqual(["login", "stop", "approve 1", "build 1"]);
 });
 
 /* A design doc held by one org rule, "security", and a fake Library whose answers carry what was written. */
@@ -1141,7 +1165,7 @@ it("an admin can name themself as the only stand-in, and the rule waits until th
 });
 
 it("a design doc edit or comment begun on older text isn't sent over a newer revision's", async () => {
-  let now = doc(1, "Workers run on your machine.");
+  let now = doc(1, "Workers run on your machine.", { phase: "draft" });
   const calls: string[] = [];
   const client: PlansClient & PlanDocClient & VisualsClient = {
     ...visuals, ...docWrites(() => now), plan: async () => now, decidePlan: async () => now,
@@ -1164,7 +1188,7 @@ it("a design doc edit or comment begun on older text isn't sent over a newer rev
   fireEvent.click(screen.getByRole("button", { name: "Edit Summary" }));
   fireEvent.change(screen.getByLabelText("Text of Summary"), { target: { value: "Workers run on my machine." } });
   // The supervisor's revision 2 rewrites the section under both.
-  now = doc(2, "Workers run on a machine the customer controls.");
+  now = doc(2, "Workers run on a machine the customer controls.", { phase: "draft" });
   await act(async () => view.rerender(reader({ ...visual, rev: 2 })));
   expect(screen.getByTestId("plan-rev").textContent).toBe("rev 2");
   expect(screen.getByTestId("plan-edit-box").getAttribute("data-stale")).toBe("true");

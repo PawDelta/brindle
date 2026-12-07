@@ -79,7 +79,7 @@ def test_a_timed_out_first_add_still_searches_and_try_again_lands_on_the_one_doc
     assert owner["state"] == "sharing" and owner["error"]     # still on its way, saying why
     assert "private.example" not in owner["error"]
     library.slow_create = False
-    assert app.get(f"/v1/plans/{pid}").json()["gate"] is not None    # the panel now reads it as shared
+    assert app.get(f"/v1/plans/{pid}").json()["shared"]              # the panel now reads it as shared
     assert found(app, pid) == ["owner_1"]
 
     # Try again, straight away: the doc the timed-out create made is found, not refused and not made twice.
