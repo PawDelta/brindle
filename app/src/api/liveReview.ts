@@ -36,7 +36,7 @@ export function liveReviewGate(gate: Plan["gate"], state: LiveDocState | null): 
   const changesRequested = gate.state === "changes_requested";
   const ready = !changesRequested && !!state?.version && required.length >= gate.required && !waiting.length && !policies?.some((row) => row.status !== "signed_off" && row.status !== "waived");
   return { ...gate, reviewers, policies, signed: required.length - waiting.length,
-    state: changesRequested || gate.state === "closed" || gate.state === "conflict" ? gate.state : ready ? "ready" : "waiting",
+    state: changesRequested || gate.state === "closed" || gate.state === "conflict" || gate.state === "refused" ? gate.state : ready ? "ready" : "waiting",
     waiting_on: waiting.map((row) => row.sub ?? row.name ?? ""), reason: changesRequested ? gate.reason : ready ? null : state?.version ? "Waiting for approvals on this version" : "Freeze a version before approval",
     unconfirmed: gate.unconfirmed ? { ...gate.unconfirmed, approval_held: false } : gate.unconfirmed,
   };

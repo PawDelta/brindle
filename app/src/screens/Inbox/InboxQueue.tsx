@@ -28,7 +28,7 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, REVIEW_KINDS } from "./items";
+import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, ageOf, clearRow, hiddenByTriage, laterTimes, onTriage, putBack, recordDone, rowSig, rowsOf, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -71,7 +71,7 @@ export interface InboxQueueProps {
 }
 
 /* An agent's own wait: a square braid, its age orange past half an hour. */
-const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "visual", "proposed_checks", "sync_conflict"];
+const AGENT_KINDS = ["question", "waiting", "handover", "provider_switch", "provider_switch_back", "plan_offer", "idle_stopped", "failed", "review", "merge_failed", "plan", "plan_paused", "visual", "proposed_checks", "sync_conflict"];
 const STOPPED = ["question", "waiting"];
 /* A question asked through Claude's menu (its item carries `choices`): the card names no session. */
 const menuQuestion = (item: InboxItemDTO) => item.kind === "question" && !!item.choices?.length;
@@ -186,6 +186,8 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
         : [personName(item.from_person), "plan", decisionCount(item)])];
     case "shared_with_you":
       return [<><b>{personName(item.from_person)}</b> shared this plan with you</>];
+    case "plan_approved":
+      return [<><b>{personName(item.from_person)}</b> approved</>, <span data-plan-version={item.plan_version ?? undefined}>Version {item.plan_version}</span>];
     case "access_requested":
       return [<><b>{personName(item.from_person)}</b> asked to {item.access_role}</>];
     case "signoff_progress": {
@@ -695,8 +697,11 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
       return item.kind === "pr_failed" && ctx.review(item) ? btn("Review & open PR", ctx.review(item)) : null;
     }
     case "plan":
+    case "plan_paused":
+    case "plan_approved":
     case "visual":
-      return opensVisual(item) ? btn(isPlan(item) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
+      // Every plan card opens its reader, where Build is: no card builds on its own.
+      return opensVisual(item) ? btn(isPlan(item) || PLAN_CARD_KINDS.includes(item.kind) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
       return btn("Review", onToggle);
     case "plan_offer":

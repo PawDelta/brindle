@@ -328,8 +328,11 @@ function Grip({ height, onChange }: { height: number; onChange(next: number): vo
   };
   useEffect(() => {
     if (!dragging) return;
-    // The column the panel takes its share of: the grip's parent.
-    const column = self.current?.parentElement?.getBoundingClientRect();
+    // The column the panel takes its share of: the nearest ancestor with a box. The grip's own parent may be a
+    // `display: contents` wrapper (App.tsx), which has none.
+    let box = self.current?.parentElement;
+    while (box && box.getBoundingClientRect().height <= 0) box = box.parentElement;
+    const column = box?.getBoundingClientRect();
     const move = (e: MouseEvent) => {
       if (column && column.height > 0) onChange(((column.bottom - e.clientY) / column.height) * 100);
     };

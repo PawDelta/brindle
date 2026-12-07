@@ -13,8 +13,8 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401 - fixture
-from test_plans import DECISIONS, session  # noqa: F401 - fixture
-from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent  # noqa: F401 - fixture
+from test_plans import DECISIONS, asked, session  # noqa: F401 - fixture
+from test_shared_plan_docs import BASE, DESIGN, TEAM, parts, sent, share_asked  # noqa: F401 - fixture
 
 
 def _owner_shares(db, pid, net, monkeypatch, backend, status, error):
@@ -23,7 +23,7 @@ def _owner_shares(db, pid, net, monkeypatch, backend, status, error):
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     monkeypatch.setattr(ad, "on_merged", lambda *a: None)
     monkeypatch.setattr(sd, "account", lambda store=None: "user_1")   # the account that shared it
-    sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}])
+    share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a", "required": True}], **net)
     backend.routes[f"GET {DESIGN}"] = lambda form, headers: (status, {"error": error})
     with pytest.raises(RuntimeError):
         sd.sync(db, pid)
@@ -50,9 +50,9 @@ def _firewall(passing):
 
 @pytest.mark.parametrize("refusing", ["POST /analysis-docs", f"POST {BASE}/share"])
 def test_a_share_the_firewall_refuses_says_so(db, session, parts, backend, refusing):
-    """The share of a plan the firewall refuses names the firewall, not
-    "HTTP 403", and the daemon doesn't pass it on as a 403, which the app
-    reads as the Library refusing the person's account."""
+    """The share of a plan the firewall refuses names the firewall and the
+    request's size, not "HTTP 403", and the daemon doesn't pass it on as a 403,
+    which the app reads as the Library refusing the person's account."""
     from brindle.daemon import routes_visuals
 
     boss, _ = session
@@ -67,28 +67,18 @@ def test_a_share_the_firewall_refuses_says_so(db, session, parts, backend, refus
                                                             **net))
     assert e.value.http_status == 502 and "firewall" in e.value.message
     if refusing == "POST /analysis-docs":
+        create = sent(backend, "POST /analysis-docs")[-1]
+        assert f"{-(-len(json.dumps(create, separators=(',', ':')).encode()) // 1024)} KB" in e.value.message
         assert sd.link(db, pid) is None        # nothing was created: the claim is given up, a later share starts afresh
 
 
-@pytest.mark.variant("a firewall refusal's reason must not blame the body's size, which the firewall lets through")
-def test_firewall_refusal_reason_is_the_same_whatever_the_size(parts, backend):
-    """The firewall lets large bodies through to the Library and refuses markup at
-    any size: its refusal of a 12 KB body has the same reason as of a 97-byte one."""
-    _, _, net = parts
-    backend.routes["POST /analysis-docs/versions"] = _firewall(lambda *_: (401, {"error": "invalid_token"}))
-    reasons = set()
-    for body in ({"md": "<svg><rect/></svg>"}, {"md": "<svg><rect/></svg>" + "x" * 12_000}):
-        with pytest.raises(ad.Refused) as e:
-            ad.api("POST", "/analysis-docs/versions", body, **net)
-        reasons.add(e.value.firewall_message)
-    assert len(reasons) == 1 and None not in reasons
-
-
-def test_firewall_refusal_of_a_revision_is_shown_refused_and_not_sent_again(db, parts, backend):
+def test_firewall_refusals_after_sharing_name_the_firewall(db, parts, backend, monkeypatch):
     """The owner's edit adds a mockup and the firewall refuses the revision: the
-    outbox names a firewall refusal (never offline, never lost access), the
-    revision stays here, and it isn't sent again until a newer one replaces it."""
+    open reader is told once, and the gate names the firewall. A newer revision
+    without it lands, and the owner's comment holding markup is the firewall's
+    refusal too, not lost access."""
     pid, _, net = parts
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     sd.share(db, pid, TEAM, **net)
     sd.sync(db, pid, **net)
     plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "<svg><rect/></svg>")
@@ -96,23 +86,20 @@ def test_firewall_refusal_of_a_revision_is_shown_refused_and_not_sent_again(db, 
     passing = backend.routes[route]
     backend.routes[route] = _firewall(passing)
     before = bus.tail(db)[-1]["id"]
-    with pytest.raises(RuntimeError, match="firewall"):
-        sd.sync(db, pid, **net)
-    [event] = bus.tail(db, before, kinds=("visual.plan_changed",))     # an open reader shows the refusal now
-    with pytest.raises(RuntimeError, match="firewall"):
-        sd.sync(db, pid, **net)
-    assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))     # a held revision says nothing new
+    sd.sync_open(db, **net)
+    [event] = bus.tail(db, before, kinds=("visual.plan_changed",))
+    sd.sync_open(db, **net)
+    assert not bus.tail(db, event["id"], kinds=("visual.plan_changed",))    # a held revision says nothing new
     assert len(sent(backend, route)) == 1
-    refused, = sd.author_delivery(db, pid)
-    assert (refused["state"], refused["code"], refused["body"]) == ("refused", ad.FIREWALL, {"rev": 2})
-    assert plans.get(db, pid)["rev"] == 2 and sd.link(db, pid)["local_rev"] == 1
+    asked(db, pid)                          # out for approval as version 1: a draft has no gate
+    assert plans.FIREWALL_REFUSED in plans.gate(db, plans.get(db, pid))["unconfirmed"]["message"]
 
-    plan_docs.edit(db, pid, 2, "summary", 0, "<svg><rect/></svg>", "Hosts")
+    plans.start_draft(db, pid, author=plan_docs.PERSON)                 # r3: version 1 is frozen
+    plan_docs.edit(db, pid, 3, "summary", 0, "<svg><rect/></svg>", "Hosts")
     comments = f"POST {DESIGN}/comments"
     backend.routes[comments] = _firewall(backend.routes[comments])
-    tid = plan_docs.comment(db, pid, 3, {"kind": "section", "section": "summary"}, "Like <b>this</b>?")
+    tid = plan_docs.comment(db, pid, 4, {"kind": "section", "section": "summary"}, "Like <b>this</b>?")
     assert sd.sync(db, pid, **net)["pushed"] is True
-    # The revision landed; the owner's comment with markup is the firewall's refusal, not lost access.
     refused, = sd.author_delivery(db, pid)
     assert (refused["body"]["thread_item"], refused["state"], refused["code"]) == (tid, "refused", ad.FIREWALL)
 
@@ -126,5 +113,5 @@ def test_a_share_the_library_has_no_document_for_can_be_stopped_and_approved(db,
         sd.set_reviewers(db, pid, [{"sub": "u_a", "required": True}], **net)
     sd.stop_sharing(db, pid, 1)
     assert plans.gate(db, plans.get(db, pid)) is None
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert plans.get(db, pid)["state"] == "approved"

@@ -414,6 +414,11 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     return status, resp if isinstance(resp, dict) else {}
 
 
+def _request_bytes(body: dict | None) -> int | None:
+    """The size of ``body`` as :func:`_call` sends it; None without one."""
+    return None if body is None else len(json.dumps(mask_data(body), separators=(",", ":")).encode())
+
+
 # A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
 FIREWALL = "firewall"
 
@@ -423,39 +428,51 @@ def firewall_refused(status: int, resp: dict) -> bool:
     The Library always names its own refusals, so a 403 without a Library error
     code was refused before the Library read the request. The firewall lets
     large bodies through to the brindle API (measured 2026-12-04: the Library
-    itself answers 413), but refuses any body holding HTML or SVG markup."""
+    itself answers 413), but refuses a body holding HTML or SVG markup."""
     code = resp.get("error")
     return status == 403 and not (isinstance(code, str) and code)
 
 
-def why_refused(status: int, resp: dict) -> str:
-    """The reason for a non-200 answer that carries no Library error code."""
-    if firewall_refused(status, resp):
-        return ("pawdelta.com's firewall refused the request's content before the Library read it: it refuses "
-                "HTML or SVG markup in a request (HTTP 403)")
-    return f"HTTP {status}"
+def why_refused(status: int, resp: dict, body: dict | None = None) -> str:
+    """The reason for a non-200 answer that carries no Library error code. A
+    firewall's refusal says it was the content, with the HTTP status and the
+    request's size."""
+    if not firewall_refused(status, resp):
+        return f"HTTP {status}"
+    size = _request_bytes(body)
+    sent = "" if size is None else f", request size {-(-size // 1024)} KB"
+    return ("pawdelta.com's firewall refused the request's content before the Library read it: it refuses "
+            f"HTML or SVG markup in a request (HTTP 403{sent})")
 
 
 class Refused(RuntimeError):
     """The Library answered with a non-200 status. ``status`` and ``code`` let a
     route pass a 4xx on (a stale version stays a 409) instead of calling it a 502."""
 
-    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None):
+    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None,
+                 request_bytes: int | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.reason = reason            # the Library's own error_description, when it gave one
+        self.request_bytes = request_bytes
         self.firewall_message: str | None = None
 
+    @property
+    def facts(self) -> dict:
+        """What a route's error keeps of the refusal: nothing the answer or the request held."""
+        return {"status": self.status, "request_bytes": self.request_bytes}
+
     @classmethod
-    def from_response(cls, status: int, resp: dict) -> Refused:
+    def from_response(cls, status: int, resp: dict, body: dict | None = None, message: str | None = None) -> Refused:
         code = resp.get("error")
         code = code if isinstance(code, str) and code else None
         reason = resp.get("error_description")
-        error = cls(code or why_refused(status, resp), status, code,
-                    reason if isinstance(reason, str) and reason.strip() else None)
+        why = why_refused(status, resp, body)
+        error = cls(message or code or why, status, code,
+                    reason if isinstance(reason, str) and reason.strip() else None, _request_bytes(body))
         if firewall_refused(status, resp):
-            error.firewall_message = str(error)
+            error.firewall_message = why
         return error
 
 
@@ -467,7 +484,7 @@ def api(method: str, path: str, body: dict | None = None, *, client=None, store=
 
     status, resp = _call(method, path, body, client=client, store=store)
     if status != 200:
-        raise Refused.from_response(status, resp)
+        raise Refused.from_response(status, resp, body)
     if isinstance(resp, dict) and auth.BINARY_KEY in resp:
         return resp
     return resp if isinstance(resp, dict) else {}
