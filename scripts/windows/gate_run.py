@@ -49,6 +49,7 @@ from suite_triage import MASKED  # noqa: E402  (words the repo's rules refuse on
 
 REPORT = HERE / "gate-run.json"
 LOG = ROOT / ".gate-run.log"       # every line of every check, UTF-8; not committed
+FAILURES = ROOT / ".gate-run-failures.txt"    # each failing test as it fails (live_failures.py); not committed
 _log: list[Path] = []              # main names it: nothing is written for a caller that does not
 X64 = "cpython-3.12-windows-x86_64-none"      # as scripts/winvm_run.py installs the VM's copy
 ARM64 = "cpython-3.12-windows-aarch64-none"
@@ -184,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     added, why = interpreter(machine, env)
     env.update(added)
     env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = args.workers
+    # Failures are written down as they happen: the suite takes over an hour here.
+    FAILURES.unlink(missing_ok=True)
+    env["GATE_RUN_FAILURES"] = str(FAILURES)
+    env["PYTEST_ADDOPTS"] = " ".join(filter(None, [env.get("PYTEST_ADDOPTS"), "-p scripts.windows.live_failures"]))
     tools = {name: shutil.which(name) for name in TOOLS}
 
     report = {"ok": False, "shell": PureWindowsPath(shell_line("x").split(" /d /s /c ", 1)[0].strip('"')).name.lower(),
