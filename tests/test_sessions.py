@@ -190,8 +190,11 @@ def _the_app_daemon_pauses_on_its_way_out_and_the_next_start_resumes(db, root, m
     monkeypatch.setattr(upgrade, "on_stale_launch", upgrade.on_stale_launch)
     monkeypatch.setattr(debuglog.Uploader, "start", lambda self: None)
     # A sweep still at work in a thread when the app stops the daemon (a slow git on a busy machine).
+    # It ends only when the test lets it go: ``swept`` is set when the daemon outwaited it instead.
+    # Far longer than the way out takes on the slowest runner: at 5s a slow way out on Windows'
+    # runner read as waiting, once in many runs (a daemon that waits fails every run).
     held, swept = threading.Event(), threading.Event()
-    monkeypatch.setattr(lifecycle, "_upgrade_sweep", lambda: held.wait(5) or swept.set())
+    monkeypatch.setattr(lifecycle, "_upgrade_sweep", lambda: held.wait(60) or swept.set())
     monkeypatch.setattr(lifecycle, "_reset_window_sizes", lambda: None)
     hook_kept = threading.Event()
     monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: hook_kept.set())
