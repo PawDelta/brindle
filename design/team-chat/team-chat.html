@@ -117,6 +117,8 @@ button.svn:hover .mono { text-decoration: underline solid; color: var(--branch);
 .side-off { margin: 0 8px; padding: 8px 10px; border-radius: var(--r); background: var(--surface-2); font-size: 12px; color: var(--ink-2); }
 .nrow { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: var(--r); color: var(--ink-2); }
 .nrow:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); color: var(--ink); }
+.nrow.unread { color: var(--ink); font-weight: 600; }
+.nrow .un { flex: none; margin-left: auto; min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--surface-2); font: 600 11px/18px var(--mono); text-align: center; color: var(--ink); }
 .nrow[aria-current="true"] { background: var(--surface-2); color: var(--ink); font-weight: 500; }
 .nrow .hash { width: 20px; text-align: center; color: var(--ink-3); font-family: var(--mono); }
 .nrow svg { width: 16px; height: 16px; flex: none; }
@@ -201,6 +203,16 @@ button.svn:hover .mono { text-decoration: underline solid; color: var(--branch);
 .mb p + p { margin-top: 6px; }
 .mnote { margin-top: 3px; font-size: 12px; color: var(--ink-2); }
 .mnote::before { content: "↳ "; color: var(--ink-3); }
+.ibf { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.ibf button { padding: 3px 12px; border-radius: 999px; background: var(--surface-2); font-size: 13px; line-height: 22px; color: var(--ink-2); }
+.ibf button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--ink-2); color: var(--ink); font-weight: 600; }
+.ibf button b { font: 600 11px var(--mono); margin-left: 4px; }
+.lcard { display: flex; align-items: center; gap: 12px; max-width: 560px; margin-top: 6px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.lcard .lk { flex: none; font: 600 11px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
+.lcard .grow { min-width: 0; }
+.lcard b { display: block; font-size: 14px; }
+.lcard small { display: block; font-size: 12px; color: var(--ink-3); }
+.lcard .btn { flex: none; }
 .tsum { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-top: 6px; padding: 3px 8px; margin-left: -8px; border-radius: var(--r); font-size: 12px; color: var(--ink-2); }
 .tsum:hover { background: var(--surface-2); }
 .tsum b { font-weight: 500; color: var(--branch); }
@@ -263,10 +275,11 @@ input::placeholder, textarea::placeholder { color: var(--ink-3); }
 .iq-t { display: block; max-width: 100%; font: 500 14px/1.4 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
 button.iq-t:hover { text-decoration: underline; }
 .iq-item.done .iq-t { font-weight: 400; color: var(--ink-2); }
-.iq-item.done .iq-open, .iq-item.done .code { display: none; }
+.iq-item.done .iq-open, .iq-item.done .code, .iq-item.done .iq-x { display: none; }
 .iq-m { margin-top: 1px; font-size: 12px; color: var(--ink-3); }
 .iq-end { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .iq-age { font: 400 11px var(--mono); color: var(--ink-3); }
+.iq-item:not(.open):not(.done) > .iq-body { display: none; }
 .iq-body { padding: 8px 0 0 62px; font-size: 14px; color: var(--ink-2); }
 .iq-body .acts { margin-top: 8px; }
 .quote { padding-left: 10px; border-left: 2px solid var(--line-strong); color: var(--ink-2); max-width: 70ch; }
@@ -496,14 +509,17 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     </button>
     <div id="side-chat" style="display:flex;flex-direction:column;gap:14px">
       <div>
-        <div class="side-h">Channels</div>
+        <div class="side-h">Channels<button class="ibtn" data-act="chan-new" title="New channel" aria-label="New channel">+</button></div>
         <button class="nrow" data-go="channel" data-ch="search"><span class="hash">#</span><span class="grow">search</span></button>
-        <button class="nrow" data-go="billing" data-ch="billing"><span class="hash">#</span><span class="grow">billing</span></button>
+        <button class="nrow" data-go="billing" data-ch="billing"><span class="hash">#</span><span class="grow">billing</span><span class="un" aria-label="1 mention of you. A mention still shows on a muted channel.">1</span></button>
+        <button class="nrow unread" data-act="chan-made" data-arg="platform" title="Unread messages"><span class="hash">#</span><span class="grow">platform</span></button>
+        <button class="nrow unread" data-act="chan-made" data-arg="releases" title="Unread messages, 1 mention of you"><span class="hash">#</span><span class="grow">releases</span><span class="un" aria-label="1 mention">1</span></button>
+        <div id="chan-made"></div>
       </div>
       <div>
-        <div class="side-h">Direct<button class="ibtn" data-act="dm-new" title="New direct message" aria-label="New direct message">+</button></div>
+        <div class="side-h">Direct messages<button class="ibtn" data-act="dm-new" title="New direct message" aria-label="New direct message">+</button></div>
         <div id="dm-list">
-          <button class="nrow" data-go="dm" data-arg="maya"><span class="av xs">MR</span>Maya Reyes</button>
+          <button class="nrow unread" data-go="dm" data-arg="maya" title="2 unread messages"><span class="av xs">MR</span>Maya Reyes<span class="un" aria-label="2 unread">2</span></button>
           <button class="nrow" data-go="dm" data-arg="group"><span><span class="av xs">MR</span><span class="av xs">JP</span></span>Maya, Jon</button>
         </div>
       </div>
@@ -554,7 +570,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   <div class="chan-main">
     <header class="vh">
       <h1 title="Everyone here can read everything in this channel"><span class="dim mono">#</span>search</h1>
-      <span class="sub topic" title="This channel groups the 3 repositories under github.com/acme-search that the team works in: search, search-ui and search-infra. Everyone here can read everything in this channel.">github.com/acme-search · search, search-ui, search-infra</span>
+      <span class="sub topic" title="This channel has 3 repositories linked, all under github.com/acme-search: search, search-ui and search-infra. Everyone here can read everything in this channel.">github.com/acme-search · search, search-ui, search-infra</span>
       <nav>
         <button class="link" data-act="search" aria-expanded="false" aria-controls="chan-search">Search</button>
         <button class="link" data-go="active-work">Active work</button>
@@ -661,6 +677,23 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
           <button class="tsum" data-act="thread" data-arg="gen"><b>Generation numbers</b>· <span data-tc="gen">6 replies</span></button>
         </div>
       </div>
+      <div class="msg" id="m-plan" data-who="maya" data-screen="library-link">
+        <span class="av">MR</span>
+        <div class="mb">
+          <div class="mh"><b>Maya Reyes</b><time>10:53</time></div>
+          <p>The plan for retiring the v1 reader is ready for review.</p>
+          <div class="lcard"><span class="lk">Plan</span><div class="grow"><b>Retire the v1 segment reader</b><small>In review · revision 3 · 2 tasks · linked from the Library, so this is always the latest</small></div><button class="btn btn-secondary sm" data-go="backlog">Open in Library</button></div>
+        </div>
+      </div>
+      <div class="msg" id="m-file" data-who="jon" data-screen="attachment">
+        <span class="av">JP</span>
+        <div class="mb">
+          <div class="mh"><b>Jon Park</b><time>10:54</time></div>
+          <p>Last night's numbers, and the billing plan they affect.</p>
+          <div class="lcard"><span class="lk">File</span><div class="grow"><b class="mono">bench-2026-12-05.csv</b><small>48 KB · secrets masked · Slack gets a link, not the file</small></div><button class="btn btn-quiet sm" data-act="file-open">Download</button></div>
+          <div class="lcard"><span class="lk">Plan</span><div class="grow"><b>Invoice rounding rules</b><small id="lib-ask-note">You do not have access to this plan, so only its title is shown.</small></div><button class="btn btn-secondary sm" data-act="lib-ask">Ask for access</button></div>
+        </div>
+      </div>
       <div class="msg">
         <span class="av ext">ci</span>
         <div class="mb">
@@ -695,6 +728,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       <div class="picker" data-screen="picker" id="picker" role="listbox" aria-label="Mention" hidden></div>
       <div class="tellline" id="chan-line" hidden></div>
       <form data-form="channel" autocomplete="off">
+        <button type="button" class="ibtn" data-act="attach" title="Link a Library item or attach a file" aria-label="Link a Library item or attach a file">+</button>
         <input id="chan-input" type="text" placeholder="Message # search · type @ for a person or a session's supervisor" aria-label="Message # search">
         <button class="btn btn-secondary sm">Send</button>
       </form>
@@ -841,18 +875,23 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     <h1>Members</h1>
   </header>
   <div class="vb">
-    <p class="lede">Who is in this channel is an organization policy, like approval limits and review policies. An organization admin sets it in <button class="link u" data-go="settings" data-arg="org">Settings › Organization</button>: the repositories the channel groups, and the teams, roles and people in it. This page shows the result.</p>
-    <div class="acts"><button class="btn btn-secondary sm" data-go="settings" data-arg="org">Add people…</button><span class="dim">Opens Settings › Organization. Only an organization admin can change it.</span></div>
-    <div class="sec-h">3 repositories · <span class="mono">github.com/acme-search</span></div>
-    <p class="hint">By default a channel groups every repository under one root Git address (the host and the first part of the path, here <span class="mono">github.com/acme-search</span>) that the team works in, so people in different repositories of a project share one room. Every member can read everything in the channel.</p>
-    <div class="row"><div class="who"><span class="mono">acme-search/search</span><small>Grouped by default · 5 sessions · Maya, you</small></div></div>
-    <div class="row"><div class="who"><span class="mono">acme-search/search-ui</span><small>Grouped by default · no sessions yet · Jon works here</small></div></div>
-    <div class="row"><div class="who"><span class="mono">acme-search/search-infra</span><small>Grouped by default · also linked to # billing, since a repository can be in more than one channel · Priya works here</small></div></div>
-    <div class="sec-h">4 members</div>
+    <p class="lede">Anyone can create a channel and choose who is in it, and any member can add people. <b># search</b> is an open channel: everyone at Acme can find it and join.</p>
+    <form class="inline-form" data-form="member-add" autocomplete="off">
+      <select class="fld" aria-label="Who to add"><optgroup label="People"><option value="Lena Ortiz">Lena Ortiz</option><option value="Arun Mehta">Arun Mehta</option></optgroup><optgroup label="Teams"><option value="team Platform">team Platform · 3 people</option></optgroup></select>
+      <button class="btn btn-primary sm">Add to # search</button>
+      <button type="button" class="btn btn-quiet sm" data-act="chan-leave">Leave # search</button>
+    </form>
+    <p class="hint">Adding someone lets them read this channel's messages and history. They see a supervisor's work and its transcript here only when that supervisor's owner is also in this channel.</p>
+    <div class="sec-h">3 linked repositories</div>
+    <p class="hint">Linking a repository shows its sessions under Active work. brindle suggested this channel, with these three linked, when people first worked under <span class="mono">github.com/acme-search</span>. Any member can link a repository they have access to.</p>
+    <div class="row"><div class="who"><span class="mono">acme-search/search</span><small>Linked · 5 sessions · Maya, you</small></div></div>
+    <div class="row"><div class="who"><span class="mono">acme-search/search-ui</span><small>Linked · no sessions yet · Jon works here</small></div></div>
+    <div class="row"><div class="who"><span class="mono">acme-search/search-infra</span><small>Linked · also linked to # billing, since a repository can be in more than one channel · Priya works here</small></div></div>
+    <div class="sec-h"><span id="member-count">4</span> members</div>
     <div id="member-list">
       <div class="row"><span class="av">MR</span><div class="who"><button class="pn" data-act="person" data-arg="maya">Maya Reyes</button> <span class="dim mono">@maya</span><small>has sessions here</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="maya">Message</button></div>
       <div class="row"><span class="av you">DL</span><div class="who">David Lerner <span class="dim mono">@david</span><small>you · have sessions here</small></div></div>
-      <div class="row"><span class="av">JP</span><div class="who"><button class="pn" data-act="person" data-arg="jon">Jon Park</button> <span class="dim mono">@jon</span><small>added by an admin</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="jon">Message</button></div>
+      <div class="row"><span class="av">JP</span><div class="who"><button class="pn" data-act="person" data-arg="jon">Jon Park</button> <span class="dim mono">@jon</span><small>added by Maya</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="jon">Message</button></div>
       <div class="row"><span class="av">PS</span><div class="who"><button class="pn" data-act="person" data-arg="priya">Priya Shah</button> <span class="dim mono">@priya</span><small>in the team Search · usually writes from Slack</small></div><button class="btn btn-secondary sm" data-act="dm-start" data-arg="priya">Message</button></div>
     </div>
     <div class="sec-h">Former</div>
@@ -864,10 +903,24 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 <section class="view" data-view="inbox" data-screen="inbox">
   <div class="vb">
     <h1 class="page-t">Inbox</h1>
-    <p class="lede">What is waiting on you, then what is new from the team. Newest first.</p>
+    <p class="lede">What is waiting on you, then what is new from the team. In each part, messages from people come first, then the newest.</p>
+    <nav class="ibf" id="ib-filter" aria-label="Show only"></nav>
+    <p class="note" id="ib-hint">New here? Messages from people arrive under <b>Channels</b> and <b>Direct messages</b> in the sidebar, where a bold name means unread. Anything that needs you also lands on this page. Each row opens with <b>Show</b>. <button class="link u" data-act="ib-hint">Got it</button></p>
 
-    <div class="sec-h">Waiting on you</div>
+    <div class="sec-h">Waiting on you · <span id="ib-wait-n"></span> <span style="text-transform:none;letter-spacing:0;font-weight:400">· the number on Inbox in the sidebar</span></div>
     <div id="ib-wait">
+      <div class="iq-item need" data-ib="jon">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av">JP</span>
+          <div><button class="iq-t" data-act="focus" data-arg="m-jon">Jon sent a message to @david</button>
+            <div class="iq-m"># search · pass it to one of your supervisors, or answer it yourself</div></div>
+          <div class="iq-end"><span class="iq-age">43m</span></div>
+        </div>
+        <div class="iq-body">
+          <p class="quote">@david can the rewrite keep the old doc ids? The billing export joins on them.</p>
+          <div class="acts" data-route="jon"></div>
+        </div>
+      </div>
       <div class="iq-item need" data-ib="perm">
         <div class="iq-r">
           <span class="iq-u"></span><span class="av sv" data-sv="migrate" data-f="av"></span>
@@ -911,22 +964,18 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         </div>
         <div class="iq-body" id="ib-a2a-res" hidden></div>
       </div>
-      <div class="iq-item need" data-ib="jon">
-        <div class="iq-r">
-          <span class="iq-u"></span><span class="av">JP</span>
-          <div><button class="iq-t" data-act="focus" data-arg="m-jon">Jon sent a message to @david</button>
-            <div class="iq-m"># search · pass it to one of your supervisors, or answer it yourself</div></div>
-          <div class="iq-end"><span class="iq-age">43m</span></div>
-        </div>
-        <div class="iq-body">
-          <p class="quote">@david can the rewrite keep the old doc ids? The billing export joins on them.</p>
-          <div class="acts" data-route="jon"></div>
-        </div>
-      </div>
     </div>
 
-    <div class="sec-h">From the team</div>
+    <div class="sec-h">New from the team · <span id="ib-team-n"></span></div>
     <div id="ib-team">
+      <div class="iq-item new" data-ib="dm">
+        <div class="iq-r">
+          <span class="iq-u"></span><span class="av">MR</span>
+          <div><button class="iq-t" data-go="dm" data-arg="maya">Maya Reyes · 2 new direct messages</button>
+            <div class="iq-m">Direct message · “I told your index supervisor about the version byte.”</div></div>
+          <div class="iq-end"><span class="iq-age">12m</span><button class="btn btn-quiet sm iq-open" data-go="dm" data-arg="maya">Open</button></div>
+        </div>
+      </div>
       <div class="iq-item new" data-ib="thread">
         <div class="iq-r">
           <span class="iq-u"></span><span class="av">MR</span>
@@ -1101,14 +1150,11 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         <p class="ferr" id="chat-off-note" hidden>Team chat is off for everyone. The three settings below depend on it and are unavailable until it is on again.</p>
       </div>
       <div class="set" data-dep data-screen="channel-policy">
-        <div class="set-h"><div><h3>Channels</h3><p>One rule per channel: the repositories it groups and who is in it. Saved as one list, like review policies. A person can be in several channels, and so can a repository. A rule can name teams, roles and people on the Team and Enterprise plans.</p></div></div>
+        <div class="set-h"><div><h3>Channels</h3><p>Anyone in the organization can create a channel and choose its members, and any member of a channel can add people. These are the limits an organization admin can set.</p></div></div>
         <div class="set-b">
-          <div id="chan-pol"></div>
-          <form class="inline-form" data-form="chan-pol" autocomplete="off">
-            <select class="fld" aria-label="Channel"><option value="search"># search</option><option value="billing"># billing</option></select>
-            <select class="fld" aria-label="Who"><optgroup label="Teams"><option>team Search</option><option>team Billing</option><option>team Platform</option></optgroup><optgroup label="Roles"><option>role Reviewer</option><option>role Organization admin</option></optgroup><optgroup label="People"><option>Jon Park</option><option>Priya Shah</option><option>Maya Reyes</option></optgroup></select>
-            <button class="btn btn-primary sm">Add to the channel</button>
-          </form>
+          <div class="row"><div class="who">Who can create channels<small>Everyone, unless you narrow it.</small></div><select class="fld" aria-label="Who can create channels" style="flex:none"><option>Everyone</option><option>Organization admins only</option></select></div>
+          <div class="row"><div class="who">Private channels<small>Invite-only channels that are not listed.</small></div><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Private channels"></button></div>
+          <p class="hint" style="margin-top:8px">Being in a channel does not by itself expose anyone's supervisor. A session and its transcript show in a channel only when its owner is a member and its repository is linked there.</p>
         </div>
       </div>
       <div class="set" data-dep>
@@ -1322,10 +1368,31 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   const scrollEnd = () => { chanLog.scrollTop = chanLog.scrollHeight; stick = true; };
   chanLog.addEventListener('scroll', () => { stick = chanLog.scrollHeight - chanLog.scrollTop - chanLog.clientHeight < 48; });
   window.addEventListener('resize', () => { if (view === 'channel' && stick) scrollEnd(); });
+  const IBK = { perm: 'yours', bench: 'agents', rule: 'agents', a2a: 'agents', jon: 'people', thread: 'people', mention: 'people', dm: 'people' };
+  let ibShow = 'all';
+  function renderIbFilter() {
+    const items = $$('[data-view="inbox"] .iq-item'), open = items.filter((i) => !i.classList.contains('done'));
+    const n = (k) => open.filter((i) => k === 'all' || IBK[i.dataset.ib] === k).length;
+    $('#ib-filter').innerHTML = [['all', 'All'], ['people', 'From people'], ['yours', 'From your supervisors'], ['agents', 'From other agents and brindle']].map((x) =>
+      '<button data-act="ib-filter" data-arg="' + x[0] + '" aria-pressed="' + (ibShow === x[0]) + '">' + x[1] + '<b>' + n(x[0]) + '</b></button>').join('');
+    items.forEach((i) => { i.hidden = ibShow !== 'all' && IBK[i.dataset.ib] !== ibShow; });
+    $('#ib-wait-n').textContent = String($$('#ib-wait .iq-item').filter((i) => !i.hidden).length);
+    $('#ib-team-n').textContent = String($$('#ib-team .iq-item').filter((i) => !i.hidden).length);
+    $$('[data-view="inbox"] .iq-item').forEach((i) => {
+      if (!$('.iq-body', i) || $('.iq-x', i)) return;
+      $('.iq-end', i).insertAdjacentHTML('beforeend', '<button class="btn btn-quiet sm iq-x" data-act="ib-open" aria-expanded="false">Show</button>');
+    });
+    ['ib-wait', 'ib-team', 'ib-threads'].forEach((id) => {
+      const box = $('#' + id), any = id === 'ib-threads' ? (ibShow === 'all' || ibShow === 'people') : $$('.iq-item', box).some((i) => !i.hidden);
+      box.hidden = !any; if (box.previousElementSibling) box.previousElementSibling.hidden = !any;
+    });
+  }
+  function clearUnread(n) { if (n.classList.contains('unread')) n.removeAttribute('title'); n.classList.remove('unread'); const u = $('.un', n); if (u) u.remove(); }
   function go(v, arg) {
     if (!chatOn && CHAT.indexOf(v) >= 0) { v = 'settings'; arg = 'org'; }
     if (v === 'transcript' && view !== 'transcript') back = { v: view, arg: viewArg };
     view = v; viewArg = arg || '';
+    $$('.side .nrow[data-go]').forEach((n) => { if (n.dataset.go === v && (n.dataset.arg || '') === viewArg && (n.classList.contains('unread') || $('.un', n))) clearUnread(n); });
     app.classList.remove('nav-open');
     hidePop();
     $$('.view').forEach((el) => el.classList.toggle('on', el.dataset.view === v));
@@ -1370,6 +1437,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       item._home.insertBefore(item, item._next && item._next.parentNode === item._home ? item._next : null);
     }
     if (key in need) need[key] = done ? 0 : 1;
+    setTimeout(renderIbFilter, 0);
     $('#ib-done-h').hidden = !$('#ib-done').children.length;
     const n = Object.keys(need).reduce((a, k) => a + need[k], 0);
     $$('[data-count]').forEach((b) => { b.textContent = n; b.hidden = n === 0; if (b.hasAttribute('aria-label')) b.setAttribute('aria-label', n + ' needing you'); });
@@ -1506,13 +1574,6 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     });
   }
 
-  /* Channel membership is an organization policy (Settings › Organization), like approval limits and review policies. */
-  const CHPOL = { search: { root: 'github.com/acme-search', repos: '3 repositories', who: ['everyone with a session in its repositories', 'team Search', 'Jon Park'] },
-    billing: { root: 'github.com/acme-billing', repos: '2 repositories, and acme-search/search-infra linked by hand', who: ['everyone with a session in its repositories', 'team Billing'] } };
-  function renderChanPol() {
-    $('#chan-pol').innerHTML = Object.keys(CHPOL).map((k) => { const c = CHPOL[k];
-      return '<div class="row"><div class="who"><b class="mono"># ' + k + '</b> · <span class="mono">' + c.root + '</span><small>' + c.repos + '</small><small>In it: ' + c.who.map((w, i) => esc(w) + (i ? ' <button class="link u" data-act="chan-pol-rm" data-arg="' + k + ':' + i + '">remove</button>' : '')).join(' · ') + '</small></div></div>'; }).join('');
-  }
 
   /* Direct conversations */
   const DM = {
@@ -1814,11 +1875,16 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   pickers.thread = makePicker($('#thread-input'), $('#thread-picker'), $('#thread-line'), 'full');
   pickers.dm = makePicker($('#dm-input'), $('#dm-picker'), null, 'dm');
 
+  let lenaIn = false;
   function sendChannel(text, extra) {
     const x = extract(text), ids = (extra || []).concat(x.ids.filter((i) => (extra || []).indexOf(i) < 0)), id = 'm-s' + (++seq), notes = [];
     if (ids.length) notes.push(receipt(ids));
     if (/@here\b/.test(x.text)) notes.push('@here · notified all ' + MEMBERS + ' members of # search · supervisors are not notified');
     post(chanLog, msgHTML('david', fmt(x.text), { chips: ids, notes: notes, id: id, tools: true }));
+    if (/(^|\s)@lena(?![a-z])/i.test(text) && !lenaIn) {
+      const el = document.getElementById(id), mb = el && $('.mb', el);
+      if (mb) mb.insertAdjacentHTML('beforeend', '<div class="mnote" data-nm>Lena Ortiz is not in # search, so she was not notified and cannot read this. <button class="link u" data-act="invite">Add her to # search</button></div>');
+    }
     stick = true;
     return id;
   }
@@ -1950,7 +2016,22 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       i.value = '';
     }
   };
-  F['chan-pol'] = (f) => { const sel = f.querySelectorAll('select'), c = CHPOL[sel[0].value], w = sel[1].value; if (c.who.indexOf(w) < 0) c.who.push(w); renderChanPol(); };
+  F['chan-new'] = (f) => {
+    const i = $('input[type=text]', f), name = i.value.trim().toLowerCase().replace(/^#\s*/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    if (!name) return warn(f, 'Give the channel a name. Nothing was created.');
+    const priv = $('select', f).value === 'private', n = $$('input[type=checkbox]:checked', f).length;
+    $('#chan-made').insertAdjacentHTML('beforeend', '<button class="nrow" data-act="chan-made" data-arg="' + esc(name) + '"><span class="hash">' + (priv ? '🔒' : '#') + '</span><span class="grow">' + esc(name) + '</span></button>');
+    hidePop();
+    toast('<b># ' + esc(name) + '</b> is created: ' + (priv ? 'private, invite only' : 'open to everyone at Acme') + ', with you and ' + n + (n === 1 ? ' other person' : ' other people') + '. No admin was needed.');
+  };
+  F['member-add'] = (f) => {
+    const sel = $('select', f), o = sel.options[sel.selectedIndex]; if (!o) return;
+    const who = o.value, team = who.indexOf('team ') === 0;
+    $('#member-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av">' + esc(who.replace(/^team /, '').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase()) + '</span><div class="who">' + esc(who) + '<small>' + (team ? '3 people · ' : '') + 'added by you just now · can read this channel from now on</small></div></div>');
+    const c = $('#member-count'); c.textContent = String(Number(c.textContent) + (team ? 3 : 1));
+    o.remove();
+    if (!sel.options.length) { sel.disabled = true; $('button', f).disabled = true; }
+  };
   document.addEventListener('submit', (e) => { e.preventDefault(); const k = e.target.dataset.form, fn = Object.prototype.hasOwnProperty.call(F, k) ? F[k] : null; if (typeof fn === 'function') fn(e.target); });
   document.addEventListener('change', (e) => {
     const t = e.target;
@@ -1982,6 +2063,34 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     },
     reveal: (id) => { const el = $('#' + id); el.hidden = !el.hidden; if (!el.hidden) { const i = $('input', el); if (i) i.focus(); } },
     mute: (ch) => { muted[ch] = !muted[ch]; renderMute(); },
+    invite: () => {
+      lenaIn = true;
+      $$('[data-nm]').forEach((n) => { n.textContent = 'You added Lena Ortiz to # search. She was notified of this message and can read the channel.'; });
+      const o = $$('[data-form="member-add"] option').filter((x) => x.value === 'Lena Ortiz')[0];
+      if (o) { o.remove(); $('#member-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av">LO</span><div class="who">Lena Ortiz<small>added by you just now, from a mention</small></div></div>'); const c = $('#member-count'); c.textContent = String(Number(c.textContent) + 1); }
+    },
+    'ib-open': (a, el) => { const it = el.closest('.iq-item'), on = it.classList.toggle('open'); el.setAttribute('aria-expanded', String(on)); el.textContent = on ? 'Hide' : 'Show'; },
+    'ib-hint': () => { $('#ib-hint').hidden = true; },
+    'ib-filter': (k) => { ibShow = Object.prototype.hasOwnProperty.call({ all: 1, people: 1, yours: 1, agents: 1 }, k) ? k : 'all'; renderIbFilter(); },
+    attach: (a, el) => showPop(el, '<b>Add to your message</b>' +
+      [['geo', 'Plan · Geo filter on the query path'], ['syn', 'Plan · Synonyms for product names']].map((x) => '<button class="nrow" data-act="attach-lib" data-arg="' + x[0] + '">' + x[1] + '</button>').join('') +
+      '<button class="nrow" data-act="attach-file">Attach a file…</button><p class="hint" style="margin-top:6px">A Library item is linked, not copied: one copy, always the latest.</p>'),
+    'attach-lib': (k) => {
+      const it = { geo: ['Geo filter on the query path', 'In review · revision 2 · 3 tasks'], syn: ['Synonyms for product names', 'Drafting · revision 1'] }[k]; if (!it) return;
+      hidePop();
+      post($('#log-channel'), '<div class="msg" data-who="david"><span class="av you">DL</span><div class="mb"><div class="mh"><b>David Lerner</b><time>' + now() + '</time></div><p>Sharing this plan.</p>' +
+        '<div class="lcard"><span class="lk">Plan</span><div class="grow"><b>' + esc(it[0]) + '</b><small>' + esc(it[1]) + ' · linked from the Library, so this is always the latest</small></div><button class="btn btn-secondary sm" data-go="backlog">Open in Library</button></div></div></div>');
+    },
+    'attach-file': () => { hidePop(); toast('Mock-up: choosing a file is not drawn. The file is stored by brindle and shown in the message as a card, like the one Jon sent at 10:54.'); },
+    'file-open': () => toast('Mock-up: the download is not drawn.'),
+    'lib-ask': (a, el) => { $('#lib-ask-note').textContent = 'You asked Jon for access at ' + now() + '. Only its title is shown until he answers.'; el.disabled = true; el.textContent = 'Asked'; },
+    'chan-new': (a, el) => showPop(el, '<b>New channel</b><form data-form="chan-new" autocomplete="off" style="display:flex;flex-direction:column;gap:8px;margin-top:8px">' +
+      '<input class="fld" type="text" placeholder="Name, for example ranking" aria-label="Channel name">' +
+      '<select class="fld" aria-label="Who can find it" style="width:100%"><option value="open">Open · anyone can join</option><option value="private">Private · invite only</option></select>' +
+      ['maya', 'jon', 'priya'].map((id) => '<label class="ck"><input type="checkbox" value="' + id + '">' + P[id].name + '</label>').join('') +
+      '<button class="btn btn-primary sm">Create</button><p class="hint">Anyone can create a channel and choose who is in it. Repositories can be linked afterwards.</p></form>'),
+    'chan-made': (name, el) => { if (el) clearUnread(el); toast('<b># ' + esc(name) + '</b> exists in this mock-up only as a row. Its room is not drawn. Opening a conversation clears its unread mark.'); },
+    'chan-leave': () => toast('Mock-up: leaving is not drawn. You would stop seeing <b># search</b>; it is open, so you could join again.'),
     search: () => {
       if (view !== 'channel') go('channel');
       const bar = $('#chan-search'); bar.hidden = !bar.hidden;
@@ -2053,7 +2162,6 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       if (view === 'a2a') go('a2a');
     },
     out: (how) => { out = how; renderOut(); },
-    'chan-pol-rm': (arg) => { const a = arg.split(':'); CHPOL[a[0]].who.splice(+a[1], 1); renderChanPol(); },
     show: (arg) => {
       const bk = arg.slice(0, 2) === 'bk', id = arg.slice(3);
       go(bk ? 'backlog' : 'active-work');
@@ -2064,13 +2172,13 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     bk: (arg) => {
       const i = arg.indexOf(':'), how = arg.slice(0, i), id = arg.slice(i + 1), b = BK.find((x) => x.id === id), free = BK.filter((x) => x.stage === b.stage), at = free.indexOf(b);
       if (how === 'up' || how === 'down') { const o = free[at + (how === 'up' ? -1 : 1)]; if (o) bkMove(id, o.id, how === 'down'); return; }
-      if (how === 'take' || how === 'accept') { b.by = 'david'; b.stage = 'building'; b.note = how === 'accept' ? 'Accepted by you · ' + P[b.from].first + ' was told' : 'Taken by you'; b.from = b.form = null; bkDone.take = 1; }
+      if (how === 'take' || how === 'accept') { b.by = 'david'; b.stage = 'building'; b.note = how === 'accept' ? 'Accepted by you · you own this plan now · ' + P[b.from].first + ' was told' : 'Taken by you · you own this plan now'; b.from = b.form = null; bkDone.take = 1; }
       if (how === 'ask' || how === 'reject') b.form = how;
       if (how === 'cancel') b.form = null;
       if (how === 'ask-send' && !$('[data-bk="' + id + '"] select').value) return;
       if (how === 'ask-send') { b.to = $('[data-bk="' + id + '"] select').value; b.form = null; b.note = ''; bkDone.ask = 1; }
       if (how === 'del') { b.note = 'You deleted your request to ' + P[b.to].first + ' · ' + P[b.to].first + ' was told'; b.to = null; }
-      if (how === 'they-acc') { b.by = b.to; b.stage = 'building'; b.note = 'Accepted by ' + P[b.to].first + ' · you were told'; b.to = null; bkDone.ans = 1; }
+      if (how === 'they-acc') { b.by = b.to; b.stage = 'building'; b.note = 'Accepted by ' + P[b.to].first + ', who owns it now · you were told'; b.to = null; bkDone.ans = 1; }
       if (how === 'they-rej') { b.note = 'Rejected by ' + P[b.to].first + ': “I am out next week. Try someone else.” · you were told'; b.to = null; bkDone.ans = 1; }
       if (how === 'reject-send') { const why = $('[data-bk="' + id + '"] input').value.trim(); b.note = 'Rejected by you · ' + P[b.from].first + ' was told' + (why ? ' why: “' + why + '”' : ', with no reason given'); b.from = b.form = null; bkDone.rej = 1; }
       renderBacklog();
@@ -2097,7 +2205,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     ['move', 'The nightly check matters most this week. In Approved, drag it to the top, or use its arrows.'],
     ['ask', 'The billing plan suits Jon. Use “Ask a teammate” on it and send the request to him.'],
     ['ans', 'Jon answers. Use a “Mock-up” button on that card to see his answer come back. If he accepts, the card moves to Building.'],
-    ['take', 'Take the plan at the top of Approved yourself. It starts as a session of yours and moves to Building.']];
+    ['take', 'Take the plan at the top of Approved yourself. You become its owner, it starts as a session of yours and moves to Building. Its author stays on record.']];
   function bkMove(id, beforeId, after) {
     const b = BK.find((x) => x.id === id), o = BK.find((x) => x.id === beforeId);
     $('#bk-log').hidden = false;
@@ -2166,7 +2274,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
   $('#search-input').addEventListener('input', renderSearch);
   $('#search-scope').addEventListener('change', renderSearch);
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#pcard, [data-act="person"], [data-act="dm-new"]')) hidePop();
+    if (!e.target.closest('#pcard, [data-act="person"], [data-act="dm-new"], [data-act="chan-new"], [data-act="attach"]')) hidePop();
     if (e.target === layer) return closeLayer();
     const t = e.target.closest('[data-go], [data-act], button.svn');
     if (!t) return;
@@ -2194,7 +2302,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     if (m.closest('#log-channel')) m.insertAdjacentHTML('beforeend', hovHTML(!!m.dataset.routeKey));
   });
   $$('[data-paused]').forEach((p) => { p.innerHTML = bell(true) + (p.hasAttribute('data-label') ? 'Paused' : ''); });
-  renderAW(); renderThreads(); renderChanPol(); renderDM('maya'); renderSession('index'); renderTranscript('cache');
+  renderAW(); renderThreads(); renderIbFilter(); renderDM('maya'); renderSession('index'); renderTranscript('cache');
   renderPerm(); renderRoute(); renderRule(); renderMute(); renderSlack(); renderA2A(); paint();
   go('channel');
   /* A hash such as #light,thread opens a state directly, for review screenshots. */
