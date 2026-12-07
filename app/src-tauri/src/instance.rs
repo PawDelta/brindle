@@ -228,14 +228,15 @@ pub fn wait_for_relaunch(pid: u32) -> Option<u64> {
 /// learns of that death later (more slowly while it registers a bundle the
 /// update just replaced), and until it does a plain `open` resolves to the
 /// dying instance, sends it a reopen and launches nothing: the app quits with
-/// no successor. So it then asks `listed(pid)`, `pause` between asks, until
-/// LaunchServices no longer lists the old instance, for up to `let_go` on
-/// `now`; past that it opens anyway, the instance being gone. The elapsed
-/// milliseconds, or None when the old instance wasn't seen to exit.
+/// no successor. So it then asks `listed(pid, left)`, `pause` between asks,
+/// until LaunchServices no longer lists the old instance, for up to `let_go`
+/// on `now`; each ask must answer within `left`, what remains of it. Past that
+/// it opens anyway, the instance being gone. The elapsed milliseconds, or None
+/// when the old instance wasn't seen to exit.
 pub fn wait_for_relaunch_with(
     pid: u32,
     exited: impl FnOnce(u32) -> bool,
-    mut listed: impl FnMut(u32) -> bool,
+    mut listed: impl FnMut(u32, Duration) -> bool,
     now: impl Fn() -> Instant,
     mut pause: impl FnMut(),
     let_go: Duration,
@@ -245,24 +246,39 @@ pub fn wait_for_relaunch_with(
         return None;
     }
     let exited_at = now();
-    while listed(pid) && now().duration_since(exited_at) < let_go {
+    loop {
+        let left = let_go.saturating_sub(now().duration_since(exited_at));
+        if left.is_zero() || !listed(pid, left) {
+            break;
+        }
         pause();
     }
     Some(now().duration_since(started).as_millis() as u64)
 }
 
 /// Whether LaunchServices still lists the app process `pid` (`lsappinfo find
-/// pid=<pid>` names its ASN). An ask that fails counts as not listed: the open
-/// goes ahead, as it did before this check.
+/// pid=<pid>` names its ASN), answered within `within` (`answers_within`).
 #[cfg(target_os = "macos")]
-fn launch_services_lists(pid: u32) -> bool {
-    Command::new("/usr/bin/lsappinfo")
-        .arg("find")
-        .arg(format!("pid={pid}"))
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
+fn launch_services_lists(pid: u32, within: Duration) -> bool {
+    let mut ask = Command::new("/usr/bin/lsappinfo");
+    ask.arg("find").arg(format!("pid={pid}"));
+    answers_within(ask, within)
+}
+
+/// Whether `ask` succeeds and prints something within `within`. One that
+/// fails, or doesn't finish by then (it is stopped), counts as no: the open
+/// isn't held up by the ask, and goes ahead as it did before it.
+#[cfg(target_os = "macos")]
+fn answers_within(mut ask: Command, within: Duration) -> bool {
+    let spawned = ask.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return false };
+    let limit = libc::timespec { tv_sec: within.as_secs() as libc::time_t, tv_nsec: within.subsec_nanos() as libc::c_long };
+    if !wait_for_exit_with_limit(child.id(), &limit) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    }
+    child.wait_with_output().is_ok_and(|out| out.status.success() && out.stdout.iter().any(|byte| !byte.is_ascii_whitespace()))
 }
 
 /// Wait on an exiting process with the caller's bound. Daemon handover uses
@@ -399,32 +415,48 @@ mod tests {
             clock.set(clock.get() + Duration::from_millis(40));
             true
         };
-        // Listed for three asks after the exit: the open waits for the fourth.
-        let asks = Cell::new(0);
-        let listed = |pid| {
+        // Listed for three asks after the exit: the open waits for the fourth. Each ask
+        // must answer within what is left of the bound, so a stalled one can't hold the open.
+        let asks = std::cell::RefCell::new(Vec::new());
+        let listed = |pid, left: Duration| {
             assert_eq!(pid, 4242);
-            asks.set(asks.get() + 1);
-            asks.get() <= 3
+            asks.borrow_mut().push(left.as_millis());
+            asks.borrow().len() <= 3
         };
         let mut asks_at_open = None;
         let code = start(
             &argv,
             |pid| wait_for_relaunch_with(pid, exited, listed, now, pause, Duration::from_secs(5)),
             |cmd| {
-                asks_at_open = Some(asks.get());
+                asks_at_open = Some(asks.borrow().clone());
                 let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
                 assert_eq!(args, ["/Applications/brindle.app", "--args", RELAUNCH_WAIT_FLAG, "340"]);
                 0
             },
             || panic!("the helper started the app"),
         );
-        assert_eq!((code, asks_at_open), (Some(0), Some(4)));
+        assert_eq!((code, asks_at_open), (Some(0), Some(vec![5000, 4900, 4800, 4700])));
 
         // LaunchServices never letting go: the bound runs out and the open goes ahead.
         clock.set(Duration::ZERO);
-        assert_eq!(wait_for_relaunch_with(4242, |_| true, |_| true, now, pause, Duration::from_secs(5)), Some(5000));
+        assert_eq!(wait_for_relaunch_with(4242, |_| true, |_, _| true, now, pause, Duration::from_secs(5)), Some(5000));
         // The old instance not seen to exit: LaunchServices isn't asked, and nothing opens.
-        assert_eq!(wait_for_relaunch_with(4242, |_| false, |_| panic!("asked before the exit"), now, pause, Duration::from_secs(5)), None);
+        assert_eq!(wait_for_relaunch_with(4242, |_| false, |_, _| panic!("asked before the exit"), now, pause, Duration::from_secs(5)), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_ask_of_launch_services_counts_only_an_answer_in_time() {
+        let ask = |program: &str, args: &[&str]| {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        };
+        // An ASN printed: listed. Nothing printed: not listed.
+        assert!(answers_within(ask("/bin/echo", &["ASN:0x0-0x99c59bc-\"brindle\":"]), Duration::from_secs(5)));
+        assert!(!answers_within(ask("/usr/bin/true", &[]), Duration::from_secs(5)));
+        // An ask that never finishes is stopped at its bound and counts as not listed, so the open goes ahead.
+        assert!(!answers_within(ask("/usr/bin/tail", &["-f", "/dev/null"]), Duration::ZERO));
     }
 
     #[cfg(target_os = "macos")]
