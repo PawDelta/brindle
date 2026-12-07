@@ -18,7 +18,6 @@ works it out (read from its own code, release 2.1.337):
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import os
 import re
@@ -91,11 +90,20 @@ def _string_hash(text: str) -> str:
             return digits
 
 
-def project_names(start: str) -> list[str]:
-    """The names Claude Code may give the folder of the sessions started in ``start``."""
+def dashed_name(start: str) -> str:
+    """Claude Code's name for a folder of its own about the folder ``start``
+    (its scratchpads', and its cache's, where its MCP logs are): every other
+    character a dash, and when that runs past 200 characters its first 200
+    then ``-`` and a hash of ``start``."""
     dashed = re.sub(r"[^A-Za-z0-9]", "-", start)
     if len(dashed) > MAX_NAME:
         dashed = f"{dashed[:MAX_NAME]}-{_string_hash(start)}"
+    return dashed
+
+
+def project_names(start: str) -> list[str]:
+    """The names Claude Code may give the folder of the sessions started in ``start``."""
+    dashed = dashed_name(start)
     if sys.platform == "win32":
         return [hashlib.sha256(dashed.lower().encode()).hexdigest()[:16], dashed]
     return [dashed]
@@ -113,14 +121,27 @@ def scratchpads(starts: Iterable[str], sessions: Iterable[str]) -> list[str]:
     """The scratchpads in ``base()``, in each layout, of every session started
     in one of ``starts`` and of each session in ``sessions`` (the short
     layout names no project): real folders, none a link. Empty when ``base()``
-    is not this person's."""
+    is not this person's.
+
+    Looked at through ``paths.extended``: a long project name (200 characters
+    and its hash) puts a scratchpad past Windows' 260-character limit, where
+    Claude Code (Node) still makes it, and Python reaches it only that way.
+    Each is given as written, without that prefix."""
+    from brindle import paths
+
     root = base()
     if root is None:
         return []    # none, or someone else's folder made to look like this person's
     found = []
     for start in dict.fromkeys(s for s in starts if s):
         for name in project_names(start):
-            found += sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, name)), "*", "scratchpad")))
+            project = os.path.join(root, name)
+            try:
+                inside = os.listdir(paths.extended(project))
+            except OSError:
+                continue
+            found += [os.path.join(project, s, "scratchpad") for s in sorted(inside) if not s.startswith(".")]
     for session in dict.fromkeys(s for s in sessions if s):
         found.append(os.path.join(root, SHORT, session_folder(session), "scratchpad"))
-    return [p for p in dict.fromkeys(found) if os.path.isdir(p) and not os.path.islink(p)]
+    return [p for p in dict.fromkeys(found)
+            if os.path.isdir(paths.extended(p)) and not os.path.islink(paths.extended(p))]

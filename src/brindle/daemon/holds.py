@@ -177,6 +177,12 @@ class Holds:
             self._purge()
             return list(dict.fromkeys(h.agent_id for h in self._holds.values()))
 
+    def order(self) -> list[str]:
+        """Every live hold's request id, in the order they were registered."""
+        with self._changed:
+            self._purge()
+            return list(self._holds)
+
     def drop_agent(self, agent_id: str) -> None:
         """The agent was closed: none of its holds can be answered any more."""
         with self._changed:

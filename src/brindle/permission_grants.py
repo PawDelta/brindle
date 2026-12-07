@@ -1266,7 +1266,9 @@ def _policy(req: Request, repo_root: str) -> Decision:
 
 def pending_asks(db, repo_root: str | None = None) -> list[PendingAsk]:
     """Every request a hook holds for a person now (across ``repo_root``'s
-    sessions, or every repo's), oldest first."""
+    sessions, or every repo's), oldest first. Requests recorded at the same
+    time (Windows' clock moves in 15.6 ms ticks) go in the order their holds
+    came, not grouped by agent."""
     from brindle import autopilot
     from brindle.daemon.holds import HOLDS
     from brindle.service import inbox
@@ -1288,7 +1290,8 @@ def pending_asks(db, repo_root: str | None = None) -> list[PendingAsk]:
                                   generalize(p.request), float(p.row["created_at"]), _policy(p.request, ws.repo_root),
                                   worker=agent.profile,
                                   escalation=(hold.routed_note(HOLDS.clock()) if hold else None) or ""))
-    return sorted(out, key=lambda a: a.created_at)
+    came = {request_id: n for n, request_id in enumerate(HOLDS.order())}
+    return sorted(out, key=lambda a: (a.created_at, came.get(a.request_id, len(came))))
 
 
 def group_key(repo_root: str, kind: str, pattern: str) -> str:

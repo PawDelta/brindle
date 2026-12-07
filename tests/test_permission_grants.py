@@ -429,8 +429,10 @@ LONG_NAME = LONG_START.replace("/", "-")[:200] + "-1lpf2c"
 ])
 def test_scratchpads_in_each_claude_code_layout(db, ws, tmp_path, monkeypatch, start, folders):
     """The asking session's scratchpad is granted in each layout Claude Code
-    uses; another session's short-layout scratchpad is not."""
-    from brindle import claude_scratch
+    uses; another session's short-layout scratchpad is not. A long start
+    folder's scratchpad lies past Windows' 260-character limit, where Claude
+    Code (Node) still makes it."""
+    from brindle import claude_scratch, paths
 
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "tmp"))
     base = tmp_path / "tmp" / claude_scratch.folder_name()
@@ -438,7 +440,7 @@ def test_scratchpads_in_each_claude_code_layout(db, ws, tmp_path, monkeypatch, s
     db.update_agent("w1", session_ref="6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b")
     pads = [base / project / session / "scratchpad" for project, session in folders]
     for pad in [*pads, base / "s" / "439138468556" / "scratchpad"]:    # another session's
-        pad.mkdir(parents=True)
+        Path(paths.extended(pad)).mkdir(parents=True)
     req = replace(bash(ws, "true"), cwd=start or ws.path, worktree=start or ws.path, agent="w1")
     assert sorted(grants.scratchpads(req)) == sorted(map(str, pads))
 
@@ -478,6 +480,7 @@ def test_allow_all_grants_within_each_policy_and_unblock_narrows_the_deny_that_b
     worker(db, ws, "w1"), worker(db, ws, "w2")
     hooks = [Hook(db, "w1", bash(ws, "git push origin fix:main")), Hook(db, "w2", bash(ws, "terraform apply prod")),
              Hook(db, "w2", bash(ws, "terraform apply dev")), Hook(db, "w1", bash(ws, "git push origin fix:main fix:staging"))]
+    db.conn.execute("UPDATE permission_requests SET created_at=1")     # one tick of Windows' 15.6 ms clock
     permissions.add_rule("bash", "terraform apply prod", "deny")      # added while it waited: now blocked
     planned = grants.plan_to_json(grants.plan_allow_all(grants.pending_asks(db, ws.repo_root)))
     assert [(g["kind"], g["scope"]["pattern"], g["mode"], g["minutes"]) for g in planned["grants"]] == [
