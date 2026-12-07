@@ -228,18 +228,34 @@ def verify_signed(token: str, *, typ: str, token_use: str, what: str = "entitlem
     return claims
 
 
+# The issuer the backend signs entitlements with. It kept it when brindle moved to
+# getbrindle.io (pawdelta-web backend/pro_api/config.py issuer(): BRINDLE_PUBLIC_BASE_URL,
+# https://pawdelta.com in production, + /api/brindle/v1), so an entitlement fetched from
+# the new address (auth.DEFAULT_BASE_URL) names the old one.
+PRODUCTION_ISSUER = "https://pawdelta.com/api/brindle/v1"
+_API_ISSUERS = {"https://getbrindle.io/api/v1": PRODUCTION_ISSUER}
+
+
+def issuer_for(base: str) -> str:
+    """The issuer an entitlement fetched from the API at ``base`` must carry:
+    the base itself, except for the production backend's new address."""
+    base = base.rstrip("/")
+    return _API_ISSUERS.get(base, base)
+
+
 def verify(token: str, *, issuer: str | None, now: float | None = None,
            grace: float = DEFAULT_GRACE) -> Entitlement:
     """Verify ``token`` offline and return its entitlement, or raise
     :class:`LicenseError`. ``issuer`` is the base URL it must come from
-    (``None`` skips that check); ``grace=0`` disables the offline grace."""
+    (``None`` skips that check; see :func:`issuer_for`); ``grace=0``
+    disables the offline grace."""
     now = time.time() if now is None else now
     claims = verify_signed(token, typ=TYP, token_use=TOKEN_USE)
     missing = [c for c in _REQUIRED if c not in claims]
     if missing:
         raise LicenseError(f"entitlement is missing claims: {', '.join(missing)}")
     kid = claims["kid"]
-    if issuer is not None and claims["iss"] != issuer.rstrip("/"):
+    if issuer is not None and claims["iss"] != issuer_for(issuer):
         raise LicenseError("entitlement is from a different issuer")
     feats = claims["features"]
     if not (all(isinstance(claims[c], str) and claims[c] for c in ("sub", "org_id", "plan", "status"))

@@ -37,7 +37,8 @@ def test_approve_when_signed(db, session, outage, event):
             plan_docs.comment(db, line.pid, 1, {"kind": "section", "section": "s1"}, "Revise this.",
                               author=plan_docs.TEAMMATE + "Maya")
         elif event == "revise":
-            plan_docs.edit(db, line.pid, 1, "s1", 0, "", "New text")
+            plans.start_draft(db, line.pid, author=plan_docs.PERSON)     # version 1 is frozen
+            plan_docs.edit(db, line.pid, 2, "s1", 0, "", "New text")
         elif event == "withdraw":
             response = app.post(path + "/approval/withdraw", json={"rev": 1})
             assert response.status_code == 200
@@ -67,12 +68,13 @@ def test_stale_withdrawal_preserves_new_revision_approval(db, outage):
     path = f"/v1/plans/{line.pid}"
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         assert app.post(path + "/decide", json={"rev": 1, "approved": True}).json()["gate"]["approval_held"]
-        plan_docs.edit(db, line.pid, 1, "s1", 0, "", "Revised. ")
+        plans.start_draft(db, line.pid, author=plan_docs.PERSON)         # r2: version 1 is frozen
+        plan_docs.edit(db, line.pid, 2, "s1", 0, "", "Revised. ")
         line.view["rev"] = 2
-        _shared(db, line.pid, line.view, local_rev=2, remote_rev=2)
-        assert app.post(path + "/decide", json={"rev": 2, "approved": True}).json()["gate"]["approval_held"]
+        _shared(db, line.pid, line.view, local_rev=3, remote_rev=2)       # asked for approval as version 2
+        assert app.post(path + "/decide", json={"rev": 3, "approved": True}).json()["gate"]["approval_held"]
         assert app.post(path + "/approval/withdraw", json={"rev": 1}).status_code == 409
-        assert app.get(path).json()["gate"]["approval_held"]["rev"] == 2
+        assert app.get(path).json()["gate"]["approval_held"]["rev"] == 3
 
 
 def test_stale_import_cannot_reopen_objection_after_new_revision_approval(db, parts, monkeypatch):

@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
-from test_plans import AUTH, TOKEN, session  # noqa: F401
+from test_plans import AUTH, TOKEN, asked, session  # noqa: F401
 from test_share_grants_access import AccessLibrary
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, parts, sent  # noqa: F401
 
@@ -146,7 +146,7 @@ def test_first_person_shares_the_plan_at_their_access_level(panel, backend, acce
     assert not before["shared"] and before["people"] == []
     added = add_person(app, pid,{"sub": "ann", "access": access})
     assert added.status_code == 202, added.json()
-    assert app.get(f"/v1/plans/{pid}").json()["gate"] is not None     # adding the first person shared it
+    assert app.get(f"/v1/plans/{pid}").json()["shared"]               # adding the first person shared it
     assert sent(backend, f"POST {BASE}/share") == [{"scope": {"kind": "user", "id": "ann"}, "access": access,
                                                     "sign_off": "none"}]
     assert not sent(backend, f"PUT {DESIGN}/permissions")       # never the whole map
@@ -156,8 +156,9 @@ def test_first_person_shares_the_plan_at_their_access_level(panel, backend, acce
     assert person(app, pid, "ann") == {"sub": "ann", "name": None, "access": access, "sign_off": None}
 
 
-def test_sign_off_is_kept_apart_from_access(panel, backend):
+def test_sign_off_is_kept_apart_from_access(db, panel, backend):
     pid, library, app = panel
+    asked(db, pid)                  # out for approval: a sign-off asked here reaches the Library at once
     assert add_person(app, pid,{"sub": "ann", "access": "edit", "sign_off": True}).status_code == 202
     assert sent(backend, f"POST {BASE}/share")[-1] == {"scope": {"kind": "user", "id": "ann"}, "access": "edit",
                                                       "sign_off": "required"}       # one transaction, never read before sign-off

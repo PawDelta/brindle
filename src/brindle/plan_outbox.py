@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from brindle import airgap, config
 from brindle.db import DB
-from brindle.pro.analysis_docs import FIREWALL, Refused
+from brindle.pro.analysis_docs import FIREWALL, Refused, firewall_refused
 from brindle.redact import mask, mask_data
 from brindle.service.errors import ServiceError, network_error
 
@@ -199,7 +199,7 @@ def deliver(db, owner, doc, send, load, *, item=None, legacy=False, observed=Non
                     raise
                 reason = {403: "forbidden", 404: "forbidden", 409: "stale"}.get(exc.status, "invalid")
                 state = "unconfirmed" if row["attempted"] else "refused"
-                if exc.status == 403 and not exc.code:
+                if firewall_refused(exc.status, {"error": exc.code}):
                     # The firewall refused its content before the Library read it: never saved, and
                     # it would be refused again. Kept, with its text, for the person to see.
                     reason, state = FIREWALL, "refused"

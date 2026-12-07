@@ -112,12 +112,14 @@ export function SupervisorReplying() {
   );
 }
 
-export function Thread({ thread: t, where, busy, can, limits, actions, onShow, active, judge, supervisorReplying }: {
+export function Thread({ thread: t, where, busy, can, accepts = true, limits, actions, onShow, active, judge, supervisorReplying }: {
   thread: PlanThreadDTO;
   where: string;
   busy: boolean;
   /* Whether a suggestion can still be accepted (the plan is open). */
   can: boolean;
+  /* False on a frozen version: its text changes only in a new draft, so Accept isn't offered. */
+  accepts?: boolean;
   limits?: ThreadLimits;
   actions: ThreadActions;
   onShow(): void;
@@ -186,7 +188,7 @@ export function Thread({ thread: t, where, busy, can, limits, actions, onShow, a
         </form>
       )}
       <div className="mt-0.5 flex items-center gap-3.5">
-        {open && suggestion && canJudge && <button type="button" className={`${act} font-medium !text-pass`} disabled={busy || !can || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
+        {open && suggestion && canJudge && accepts && <button type="button" className={`${act} font-medium !text-pass`} disabled={busy || !can || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
         {open && suggestion && canJudge && <button type="button" className={act} disabled={busy} onClick={() => void actions.reject(t.id)}>Reject</button>}
         {canReply && <button type="button" className={act} onClick={() => setReplying((r) => !r)}>Reply</button>}
         {open && suggestion && !canJudge && <span className="text-xs text-ink-3">{`${judge ?? "The author"} accepts or rejects`}</span>}
@@ -252,7 +254,9 @@ export function DraftCard({ draft, number, stale, busy, text, onText, onSend, on
 
 const TABS: [ReviewTab, string][] = [["comments", "Comments"], ["decisions", "Decisions"], ["tasks", "Tasks"]];
 
-export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, onShow, shared, onCollapse, active, judge, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
+export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, draftStale, busy, draftText, onDraftText, onDraftSend, onDraftCancel, draftChange, actions, limits, accepts, onShow, shared, onCollapse, active, judge, workItems, work, canLink, inlineThreads, resolvedInMargin }: {
+  /* False on a frozen version (Thread). */
+  accepts?: boolean;
   plan: Plan;
   /* The design's items in the tracker, with what can be done to them (WorkPanel); replaces `workItems`. */
   work?: Work;
@@ -296,7 +300,7 @@ export function Review({ plan, tab, onTab, todo, decided, onJump, where, draft, 
   const counts: Record<ReviewTab, string | null> = { comments: String(open.length), decisions: todo.length ? `${decided}/${todo.length}` : null, tasks: null };
   const nextNumber = Math.max(0, ...threads.map((t) => t.id)) + 1;
   const { repliesReach } = useContext(Mentions);
-  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
+  const thread = (t: PlanThreadDTO) => <Thread key={t.id} thread={t} where={where(t)} busy={busy} can={plan.state === "open"} accepts={accepts} limits={limits} actions={actions} onShow={() => onShow(t)} active={active === t.id} judge={judge} supervisorReplying={isSupervisorReplying(t, plan, repliesReach)} />;
   let body: ReactNode;
   if (tab === "tasks") {
     body = (

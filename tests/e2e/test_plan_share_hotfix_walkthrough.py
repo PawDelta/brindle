@@ -439,8 +439,9 @@ def test_plan_share_hotfix_walkthrough(team):
     shared = ok(owner.app.post(f"/v1/plans/{pid}/share",
                                json={"scope": TEAM, "reviewers": [{"sub": MEMBER, "required": True}]}), "2")
     [doc] = [d["id"] for d in lib.docs.values() if d["author"] == OWNER]
-    assert lib.docs[doc]["reviewers"] == [{"sub": MEMBER, "required": True}], "step 2: reviewer not on the Library"
-    assert shared["id"] == pid and shared["gate"]["state"] == "waiting", f"step 2: {shared.get('gate')}"
+    # It is a draft: nobody is asked to review it and nothing gates it until approval is asked for.
+    assert lib.docs[doc]["reviewers"] == [], f"step 2: a draft asked its reviewer: {lib.docs[doc]['reviewers']}"
+    assert shared["id"] == pid and shared["gate"] is None, f"step 2: {shared.get('gate')}"
     assert ok(owner.app.get(f"/v1/plans/{pid}"), "2")["id"] == pid
     listed = ok(owner.app.get("/v1/analysis-docs", params={"drafts": "true"}), "2")["docs"]
     assert doc in [d["doc_id"] for d in listed], f"step 2: the owner's shared plan left their Library: {listed}"
@@ -458,6 +459,10 @@ def test_plan_share_hotfix_walkthrough(team):
                                                      "before": "Workers run", "after": "Workers always run"}), "2")
     ok(owner.app.post(f"/v1/plans/{pid}/sync", json={}), "2")
     assert lib.docs[doc]["rev"] == 2, "step 2: the owner's edit didn't reach the Library"
+    # The owner asks for approval: the draft is Version 1, and only now is the member asked.
+    asked = ok(owner.app.post(f"/v1/plans/{pid}/versions/ask", json={"rev": 2}), "2")
+    assert lib.docs[doc]["reviewers"] == [{"sub": MEMBER, "required": True}], "step 2: reviewer not on the Library"
+    assert asked["version"] == 1 and asked["plan"]["gate"]["state"] == "waiting", f"step 2: {asked['plan'].get('gate')}"
 
     # 3. The member opens it from the Library list (All plans / In review) and from the Inbox: one
     #    doc, one revision, and Approve available.
@@ -534,6 +539,7 @@ def test_plan_share_hotfix_walkthrough(team):
     member = at(team.member)
     ok(member.app.post(f"/v1/plans/{mine}/confirm", json={"rev": 1, "decision": "d1", "option": "org"}), "7")
     ok(member.app.put(f"/v1/plans/{mine}/reviewers/{OWNER}", json={"required": True}), "7")
+    ok(member.app.post(f"/v1/plans/{mine}/versions/ask", json={"rev": 1}), "7")
     ok(member.app.post(f"/v1/plans/{mine}/sync", json={}), "7")
     owner = at(team.owner)
     listed = {d["doc_id"]: d for d in ok(owner.app.get("/v1/analysis-docs", params={"drafts": "true"}), "7")["docs"]}

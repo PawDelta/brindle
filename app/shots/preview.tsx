@@ -96,6 +96,8 @@ const SCENES: Record<string, Route> = {
   "plan-link": { screen: "plan-link", link: { kind: "plan", token: "dsl_" + "Ab3_-".repeat(8) + "xyz", org: null, team: null, plan: null }, from: { screen: "inbox" } },
   "doc-link": { screen: "doc-link", link: { kind: "doc", doc: "d_cloud", org: null }, from: { screen: "inbox" } },
   "library-kept": { screen: "knowledge", view: "kept" },
+  // A personal plan, a draft, open over its session: e2e/flows.e2e.ts takes it through its versions.
+  "plan-versions": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42", sheet: { kind: "visual", id: "v_versions" } },
   "library-decisions": { screen: "knowledge", view: "decisions" },
   "knowledge-map": { screen: "knowledge", view: "map" },
   "knowledge-record": { screen: "knowledge" },
@@ -241,6 +243,17 @@ if (scene.startsWith("sidebar-foot-")) {
   const claude = daemon.data.usage.providers.find((p) => p.provider === "claude")!;
   claude.windows.find((w) => w.minutes === 10080)!.used = busy ? 88 : 41;
   daemon.data.providers = freshProviders({ claude: { path: "/bin/claude", version: "2" } });
+}
+if (scene === "plan-versions") {
+  // Not shared, so it has no gate: asked for approval, approved, built, then a new draft holds it.
+  const at = Math.floor(Date.now() / 1000);
+  const summary = "Presets per org, read at login.";
+  daemon.visualRows.push({ id: "v_versions", session: "sup-42", title: "Org presets", by: "supervisor", kind: "plan", rev: 1, kept: false, unread: false, created_at: at });
+  daemon.seedLive("v_versions", { summary }, { me: "person", author: "person", plan: {
+    id: "v_versions", session: "sup-42", title: "Org presets", rev: 1, state: "open", markdown: "", lede: "", queued: 1, created_at: at, split: [], decisions: [], threads: [],
+    sections: [{ id: "summary", title: "Summary", markdown: summary }],
+    phase: "draft", version: null, versions: [{ version: null, rev: 1, state: "draft", draft: true }],
+  } });
 }
 if (scene === "library-kept") {
   daemon.keptVisualRows = [{ id: "k_1", title: "Release flow", from_session_name: "Ship it", repo: REPO, answer: null, kept_at: Date.now() / 1000 }];

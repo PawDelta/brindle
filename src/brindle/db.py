@@ -1283,7 +1283,8 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
-    approval_notice TEXT           -- author inbox notice retained after a cancelled share is removed
+    approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
+    library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
@@ -1317,7 +1318,36 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     ask TEXT,
     changed TEXT NOT NULL,         -- JSON: the section ids this revision changed
     created_at REAL NOT NULL,
+    discarded_at REAL,             -- a discarded draft's revision: kept as history, never a version
     PRIMARY KEY (plan_id, rev)
+);
+-- A plan's frozen versions (docs/design/plan-versions.md): "Ask for approval"
+-- freezes the draft revision as Version N. Approval is per version.
+CREATE TABLE IF NOT EXISTS plan_versions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- 1, 2, ...: the person's numbering
+    rev INTEGER NOT NULL,          -- the plan_revisions row frozen as this version
+    state TEXT NOT NULL,           -- asking | approved | building | paused | archived
+    asked_by TEXT NOT NULL,        -- person | teammate:<sub>
+    asked_at REAL NOT NULL,
+    approved_at REAL,
+    built_at REAL,
+    paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
+    archived_at REAL,
+    library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    PRIMARY KEY (plan_id, version)
+);
+-- A plan's private save to its one Library document (plans.library_doc_id; shared_docs.save_private):
+-- which revision the document holds. A plan whose latest version (its draft before the first) isn't
+-- local_rev owes a save, which the background pass (shared_docs.sync_open) makes. With the person's
+-- library on this Mac nothing is owed: the local library keeps the plan (plans._to_library).
+CREATE TABLE IF NOT EXISTS plan_library_saves (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,           -- the account whose Library holds the document
+    local_rev INTEGER,             -- the plan revision the document holds; NULL: none yet
+    remote_rev INTEGER,            -- the Library revision holding it; NULL: unknown (read the head)
+    claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
+    refused_at REAL                -- the Library refused the last save: the pass waits before the next
 );
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
@@ -1441,8 +1471,21 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     access_refused TEXT,           -- the Library refused this account access; NULL once it next gives a whole answer
     review_asked INTEGER NOT NULL DEFAULT 0,  -- 1 once any review state seen here had required reviewers or org rules
     names_pending TEXT,             -- set when an unavailable directory left names to resolve
-    firewall_rev INTEGER            -- the local revision the firewall in front of the Library refused (its
-                                    -- content, before the Library read it): not sent again; NULL once one lands
+    -- The Library refused a revision's text for good (a 4xx that is no stale head, org rule or sign-in):
+    -- its HTTP status, its error code if it gave one, the local revision refused and the body's size in
+    -- bytes. The background pass posts it again only from text_next_attempt. A new revision (plan_docs.
+    -- insert_revision), an explicit sync or the Library taking the text clears them (shared_docs).
+    text_refused INTEGER,
+    text_refused_code TEXT,
+    text_refused_rev INTEGER,
+    text_refused_size INTEGER,
+    text_next_attempt REAL,
+    -- JSON [{sub, required}]: reviewers the person named while the plan was a draft, which is
+    -- quiet (plans.is_quiet). Asked when they ask for approval; until then the gate waits on them.
+    reviewers_wanted TEXT,
+    -- JSON {"wanted": reviewers_wanted as it was} when a draft started on a version: discarding
+    -- the draft puts it back, so nobody named only on that draft is asked (plans.discard_draft).
+    reviewers_at_draft TEXT
 );
 -- Which Library revision holds each local revision of a shared plan, as the share's
 -- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
@@ -2840,13 +2883,19 @@ class DB:
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
-                          ("names_pending", "TEXT"), ("firewall_rev", "INTEGER")):
+                          ("names_pending", "TEXT"), ("text_refused", "INTEGER"), ("text_refused_code", "TEXT"),
+                          ("text_refused_rev", "INTEGER"), ("text_refused_size", "INTEGER"),
+                          ("text_next_attempt", "REAL")):
             if col not in share_cols:
                 self.conn.execute(f"ALTER TABLE plan_shares ADD COLUMN {col} {kind}")
         if "review_asked" not in share_cols:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN review_asked INTEGER NOT NULL DEFAULT 0")
             # What these shares saw before it was kept is unknown: nothing may be assumed unreviewed.
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
+        self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
+        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
@@ -6653,3 +6702,92 @@ class DB:
                 "ON CONFLICT(agent_id) DO UPDATE SET reported_usd=excluded.reported_usd, updated_at=excluded.updated_at",
                 (agent_id, reported_usd, time.time())
             )
+
+    # -- plan drafts and versions (docs/design/plan-versions.md) --------------------------
+
+    def migrate_plan_versions(self) -> None:
+        """Create plan_versions and the new plans / plan_revisions columns, and give every
+        existing plan its versions: an approved plan one ``building`` version at its approved
+        revision (decision.rev), an open plan whose shared copy is frozen one ``asking``
+        version at that revision, every other open plan a draft and no version.
+
+        plans.library_doc_id marks the move as made: it is added in the same transaction
+        as the versions, so it runs once, and wholly or not at all."""
+        def has(c: sqlite3.Connection, table: str, col: str) -> bool:
+            return col in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+        if has(self.conn, "plans", "library_doc_id"):
+            return
+        with self.tx() as c:
+            if has(c, "plans", "library_doc_id"):
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plans ADD COLUMN library_doc_id TEXT")
+            if not has(c, "plan_revisions", "discarded_at"):
+                c.execute("ALTER TABLE plan_revisions ADD COLUMN discarded_at REAL")
+            c.execute("UPDATE plans SET library_doc_id=(SELECT doc_id FROM plan_shares WHERE plan_id=plans.id)")
+            insert = ("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                      " approved_at, built_at, library_rev) VALUES (?,1,?,?,?,?,?,?,?)")
+            for p in c.execute("SELECT id, rev, decision, updated_at FROM plans WHERE state='approved'").fetchall():
+                decision = json.loads(p["decision"] or "{}")
+                at = decision.get("at", p["updated_at"])     # one approval was asking, approving and building
+                c.execute(insert, (p["id"], decision.get("rev", p["rev"]), "building", "person", at, at, at, None))
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.doc_id, s.review FROM plans p"
+                    " JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')").fetchall():
+                draft = json.loads(p["review"] or "{}").get("draft")
+                frozen = draft.get("frozen") if isinstance(draft, dict) else None
+                if type(frozen) is not int:
+                    continue
+                local = c.execute("SELECT MAX(local_rev) FROM plan_share_revs WHERE plan_id=? AND doc_id=?"
+                                  " AND remote_rev=?", (p["id"], p["doc_id"], frozen)).fetchone()[0]
+                asked = c.execute("SELECT actor, at FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                                  (p["id"], f"freeze:{frozen}")).fetchone()
+                by, at = (asked["actor"], asked["at"]) if asked else ("person", p["updated_at"])
+                c.execute(insert, (p["id"], p["rev"] if local is None else local, "asking", by, at, None, None,
+                                   frozen))
+
+    def migrate_reviewed_drafts(self) -> None:
+        """Add plan_shares.reviewers_wanted (reviewers named while the plan is a quiet draft,
+        asked when the person asks for approval) and give every open plan that is shared, in
+        review (reviewers listed, or review_asked) and has no version yet version 1, ``asking``,
+        at its current revision: a draft is quiet, and a review already under way must not
+        silently drop its pending sign-offs. The new column marks the move as made."""
+        if "reviewers_wanted" in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            return
+        with self.tx() as c:
+            if "reviewers_wanted" in {r["name"] for r in c.execute("PRAGMA table_info(plan_shares)")}:
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_wanted TEXT")
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.local_rev, s.remote_rev, s.review, s.review_asked"
+                    " FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')"
+                    " AND s.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id)"
+                    ).fetchall():
+                reviewers = json.loads(p["review"] or "{}").get("reviewers")
+                if not p["review_asked"] and not (isinstance(reviewers, list) and reviewers):
+                    continue
+                c.execute("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                          " library_rev) VALUES (?,1,?,'asking','person',?,?)",
+                          (p["id"], p["rev"], p["updated_at"], p["remote_rev"] if p["local_rev"] == p["rev"] else None))
+
+    def plan_versions(self, plan_id: str) -> list[dict]:
+        """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
+        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
+            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
+
+    def latest_plan_version(self, plan_id: str) -> dict | None:
+        """The plan's newest version (a plan_versions row as plan_versions gives it), or
+        None before the first ask."""
+        versions = self.plan_versions(plan_id)
+        return versions[-1] if versions else None
+
+    def next_plan_rev(self, c: sqlite3.Connection, plan_id: str) -> int:
+        """The number of the plan's next revision: MAX(rev)+1 over plan_revisions, discarded
+        revisions included, so a draft opened after a discard never reuses a number. A plan
+        from before revisions were kept has its current one only on its plans row, so that
+        counts too."""
+        return c.execute(
+            "SELECT 1 + MAX(COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=?), 0),"
+            " COALESCE((SELECT rev FROM plans WHERE id=?), 0))", (plan_id, plan_id)).fetchone()[0]

@@ -298,7 +298,7 @@ def test_revoked_reader_gets_own_receipt_without_document(app, lib):
     assert [r["client_id"] for r in response.json()["error"]["refused_changes"]] == ["comment", "vote"]
 
 
-def test_firewall_refusal_of_a_suggestion_is_kept_refused_not_retried(app, lib, db):
+def test_firewall_refusal_of_a_suggestion_is_kept_refused(app, lib, db):
     """The firewall in front of the Library refuses a body holding markup with its own
     403 page (no Library code): a refusal of its content, not of the reader's access,
     and never saved, so it isn't sent again and its text stays in the outbox."""

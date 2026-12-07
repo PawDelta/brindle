@@ -227,3 +227,29 @@ test("a kept Library visual opens large, and zooms by the host's wheel and pinch
   await expect(page.getByTestId("kept-k_1")).toBeVisible();
   await expect(reader).toHaveCount(0);
 });
+
+test("a plan's versions: a draft is asked for approval, approved and built, and a new draft pauses it until discarded", async ({ page }) => {
+  await open(page, "plan-versions");
+  const shown = page.getByTestId("plan-version");
+  await expect(shown).toHaveAttribute("data-state", "draft");
+  await expect(page.getByTestId("plan-build")).toHaveCount(0);
+  await page.getByTestId("plan-ask").click();
+  await expect(shown).toHaveAttribute("data-state", "asking");
+  await expect(shown).toHaveAttribute("data-version", "1");
+  await expect(page.getByTestId("plan-build")).toHaveCount(0);
+  // Approve and Build are two presses.
+  await page.getByTestId("plan-approve").click();
+  await expect(shown).toHaveAttribute("data-state", "approved");
+  await page.getByTestId("plan-build").click();
+  await expect(shown).toHaveAttribute("data-state", "building");
+  // Changing a building version starts a new draft from it (where Editing was), which holds it.
+  await page.getByTestId("plan-start-draft").click();
+  const paused = page.getByTestId("plan-paused");
+  await expect(paused).toHaveAttribute("data-version", "1");
+  await expect(shown).toHaveAttribute("data-state", "draft");
+  // Discarding the draft resumes Version 1 at once.
+  await paused.getByTestId("plan-discard-draft").click();
+  await expect(paused).toHaveCount(0);
+  await expect(shown).toHaveAttribute("data-state", "building");
+  await expect(shown).toHaveAttribute("data-version", "1");
+});

@@ -8,17 +8,11 @@ const DismissSent = createContext<(id: string) => void>(() => {});
 
 const FIREWALL_REFUSAL = "pawdelta.com's firewall refused this change's content before the Library read it: it refuses HTML or SVG markup.";
 
-// The queue can't tell why a change is waiting (offline, or held behind a refused revision), so it doesn't say.
+// The queue can't tell why a change is waiting (offline, or held behind a refused one), so it doesn't say.
 export function QueueCount({ items = [] }: { items?: PlanChange[] }) {
   const count = items.filter(item => item.state === "waiting" || item.state === "sending").length;
-  const refused = items.find(item => item.tail === "/revisions" && item.state === "refused" && item.code === "firewall");
   const label = `${count} waiting to send`;
-  return <>
-    {refused && <span data-state="refused" data-code={refused.code} title={FIREWALL_REFUSAL} className="truncate text-xs text-ink-2">
-      Revision {String(refused.body.rev)} not sent · the firewall refused its markup
-    </span>}
-    {count ? <span data-queue-count={count} title={label} className="truncate text-xs text-ink-3">{label}</span> : null}
-  </>;
+  return count ? <span data-queue-count={count} title={label} className="truncate text-xs text-ink-3">{label}</span> : null;
 }
 
 export function UnattachedSentNotes() {
@@ -65,7 +59,8 @@ export function DeliveryStatus({ item }: { item: PlanChange }) {
   return <span data-state={item.state} onAnimationEnd={item.state === "sent" ? () => dismiss(item.client_id) : undefined}
     className={`inline-flex items-center gap-1 text-xs text-ink-3 ${item.state === "sent" ? "plan-delivery-sent" : ""}`}>
     <span aria-hidden className="size-2 rounded-full border border-current" />
-    {item.state === "sent" ? "Sent" : "Waiting to send"}
+    {item.state === "sent" ? "Sent" : item.state === "waiting_on_text"
+      ? "Waiting for the Library to take this revision's text" : "Waiting to send"}
   </span>;
 }
 
