@@ -11,7 +11,8 @@
 //! `install_cli` links the engine's brindle into a directory on the person's
 //! PATH, so `brindle` in a terminal is the app's too.
 
-// Windows starts its engine in WSL (see `wsl`): only install_cli is used there.
+// Windows finds its engine (beside the app's exe, see `native_engine`) or WSL's
+// (see `wsl`) elsewhere: only install_cli and can_install_engine are used there.
 #![cfg_attr(windows, allow(dead_code))]
 
 use std::ffi::OsStr;
@@ -62,9 +63,15 @@ fn app_executable() -> Result<PathBuf, String> {
         .map_err(|e| format!("couldn't find this brindle app's own executable: {e}"))
 }
 
-/// Whether a separate engine install can help this app start.
+/// Whether a separate engine install can help this app start. A Windows app
+/// carries its engine beside its executable, not where macOS's goes.
 pub fn can_install_engine() -> bool {
-    PATH_FALLBACK && matches!(app_executable().and_then(|exe| bundled_engine_at(&exe)), Ok(None))
+    let Ok(exe) = app_executable() else { return false };
+    #[cfg(windows)]
+    if !crate::native_engine::may_install(&exe, crate::native_engine::mode()) {
+        return false;
+    }
+    PATH_FALLBACK && matches!(bundled_engine_at(&exe), Ok(None))
 }
 
 /// The engine this app carries, or None (a dev build, a Linux build): only an

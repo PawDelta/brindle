@@ -171,6 +171,33 @@ The new link replaces an old one with a single rename. A known nit: brindle's
 `--help` names itself `python -m brindle`, since click takes the name from
 how it was started.
 
+## Windows
+
+The Windows installer carries an engine too, built by
+`scripts/build_engine_windows.py` (the beforeBuildCommand of
+`app/src-tauri/tauri.windows.conf.json`, which also bundles `engine` as a
+resource) and installed as `engine\` beside `brindle.exe`:
+
+```
+engine\
+  python\         python-build-standalone CPython 3.12 (x86_64, install_only_stripped),
+                  with the engine's uv.lock-pinned dependencies and the engine
+                  itself in Lib\site-packages
+  bin\psmux.exe   psmux 3.4.0 (tmux's place on Windows), from its release zip
+  licenses\       Python's and psmux's, for the third-party notices
+  .stamp, BUILD   as on macOS
+```
+
+There is no launcher: the app runs `python\python.exe -I -B -X
+brindle-build=<BUILD> -m brindle` with `engine\bin` first on PATH
+(`native_engine::start_command`). An app with `engine\python\python.exe`
+beside it uses that engine whenever it runs natively (`native_engine::find`),
+and its first run never offers the install (`native_engine::may_install`).
+When the release is signed, the build signs each of the engine's .exe, .dll
+and .pyd files that has no valid signature with the job's signCommand, and
+the release job checks them all with `signtool verify /pa` on the installed
+copy, after silently installing the installer and running its engine.
+
 ## Size
 
 | | on disk | download |

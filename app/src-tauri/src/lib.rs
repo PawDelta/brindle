@@ -14,9 +14,10 @@
 //! `install_cli` links that brindle onto PATH). App updates come from the
 //! updater plugin (see `updates`). When there is no daemon to find or start, the first run's
 //! setup checks what brindle needs and installs it (see `setup`). On Windows
-//! the engine runs natively (see `native_engine`) or inside WSL, the app its
-//! thin client (see `wsl`); either way its panes come over the daemon's
-//! WebSocket (see `pty_bridge`).
+//! the engine runs natively, the one the app carries beside its exe when it
+//! has one (see `native_engine`), or inside WSL when that is configured, the
+//! app its thin client (see `wsl`); either way its panes come over the
+//! daemon's WebSocket (see `pty_bridge`).
 //!
 //! `brindle --version` prints the app's version and exits without a window;
 //! `brindle --headless-check` connects to the daemon (starting one) and exits

@@ -261,8 +261,17 @@ pub fn hide_console(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Whether the first run may install brindle for the app at `exe` in `mode`:
+/// never natively for an app that carries its engine, which `find` always
+/// prefers (a second brindle beside it would never run, and can't fix it).
+/// In WSL the install is the distribution's own.
+pub fn may_install(exe: &Path, mode: Mode) -> bool {
+    mode == Mode::Wsl || bundled_engine_at(exe).is_none()
+}
+
 /// The first run's install without WSL: uv, psmux (which runs the agents'
 /// panes) and brindle, as `setup::INSTALL_SCRIPT` installs them elsewhere.
+/// Never for an app that carries its engine (`may_install`).
 /// A psmux already here is kept, whatever its version.
 /// x64 Python on ARM64 too: loro and cryptography have no ARM64 wheels.
 pub const INSTALL_SCRIPT: &str = r#"
@@ -490,6 +499,32 @@ mod tests {
         );
         let env = cmd.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v).unwrap();
         assert_eq!(std::env::split_paths(env).next(), Some(engine.join("bin")));
+    }
+
+    #[test]
+    fn native_engine_first_run_never_installs_beside_a_bundled_engine() {
+        let root = scratch("may-install");
+        let exe = root.join("brindle.exe");
+        touch(&exe);
+        assert!(may_install(&exe, Mode::Native));
+        touch(&python(&root.join("engine")));
+        assert!(!may_install(&exe, Mode::Native));
+        assert!(may_install(&exe, Mode::Wsl));
+    }
+
+    /// The app as the release job's smoke test installed it (app-release.yml,
+    /// `windows`): it finds the engine it carries, can start its daemon, and
+    /// offers no install.
+    #[test]
+    #[ignore = "needs an installed app: BRINDLE_INSTALLED_EXE (app-release.yml runs it)"]
+    fn native_engine_installed_app_finds_its_bundled_engine() {
+        let exe = PathBuf::from(std::env::var_os("BRINDLE_INSTALLED_EXE").expect("BRINDLE_INSTALLED_EXE"));
+        let engine = exe.parent().unwrap().join("engine");
+        let program = find(&exe, None, OsStr::new("")).expect("no brindle found for the installed app");
+        assert_eq!(program, Program::Bundled(engine.clone()));
+        let cmd = start_command(&program, OsStr::new("")).unwrap();
+        assert_eq!(cmd.get_program(), python(&engine));
+        assert!(!may_install(&exe, Mode::Native));
     }
 
     #[test]

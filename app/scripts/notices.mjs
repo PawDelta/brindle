@@ -7,9 +7,10 @@
    - the npm packages the front end ships (package-lock.json's non-dev ones),
    - the Rust crates the shell links (`cargo metadata`'s normal dependencies,
      for TAURI_ENV_TARGET_TRIPLE when Tauri sets it),
-   - when src-tauri/engine/ exists (macOS: scripts/build_engine.sh), the
-     engine's Python packages (their *.dist-info) and the Python, tmux,
-     libevent and utf8proc it carries (engine/licenses/).
+   - when src-tauri/engine/ exists (macOS: scripts/build_engine.sh; Windows:
+     ../scripts/build_engine_windows.py), the engine's Python packages (their
+     *.dist-info) and what else it carries (engine/licenses/: Python, and
+     tmux, libevent and utf8proc on macOS, psmux on Windows).
    Tauri's beforeBuildCommand runs it before every bundle. */
 
 import { execFileSync } from "node:child_process";
@@ -82,9 +83,10 @@ function cargoEntries(metadata) {
 
 /** @param {string} engine @returns {Entry[]} */
 function engineEntries(engine) {
+  // macOS's lib/python3.x/site-packages, else Windows' Lib/site-packages.
   const lib = join(engine, "python/lib");
   const pylib = existsSync(lib) ? readdirSync(lib).find((d) => /^python3\.\d+$/.test(d)) : undefined;
-  const site = pylib ? join(lib, pylib, "site-packages") : "";
+  const site = pylib ? join(lib, pylib, "site-packages") : join(engine, "python/Lib/site-packages");
   const python = (site && existsSync(site) ? readdirSync(site) : [])
     .filter((d) => d.endsWith(".dist-info"))
     .map((d) => {

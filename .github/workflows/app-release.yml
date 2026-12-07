@@ -25,16 +25,25 @@
 # them to the same downloads. They need no OS signing; they carry no updater
 # bundle yet (latest.json lists the Macs only).
 #
-# The `windows` job builds the Windows app (the WSL thin client: the engine
-# runs inside WSL, see app/src-tauri/src/wsl.rs) as an NSIS installer, after
-# running the WSL client's tests on Windows. When the Azure Artifact Signing
+# The `windows` job builds the Windows app as an NSIS installer that carries
+# its own engine, as the Mac app does: scripts/build_engine_windows.py (the
+# beforeBuildCommand of app/src-tauri/tauri.windows.conf.json) packs CPython,
+# brindle at the tagged commit with its locked dependencies, and psmux into
+# engine\ beside brindle.exe, where the app runs it natively
+# (app/src-tauri/src/native_engine.rs); WSL is used only when configured
+# (app/src-tauri/src/wsl.rs). Before anything is published the installer is
+# silently installed on the runner, the installed engine's
+# `python -m brindle --version` and psmux must run, and the installed app must
+# find that engine as its own (Bundled). When the Azure Artifact Signing
 # secrets are set (AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
 # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE; the
 # login is azure/login through GitHub's OIDC, no client secret), Tauri's
 # signCommand (signtool with the Azure dlib) signs the app exe and the
-# installer, signtool verify /pa must accept both, and a pushed tag publishes
-# the installer to the same downloads (brindle_x64-setup.exe). Without them the
-# installer is unsigned and only kept as a workflow artifact, never published.
+# installer, the engine build signs each of the engine's .exe, .dll and .pyd
+# files that has no valid signature with that same command, signtool verify
+# /pa must accept all of them, and a pushed tag publishes the installer to the
+# same downloads (brindle_x64-setup.exe). Without them the installer is
+# unsigned and only kept as a workflow artifact, never published.
 #
 # Nothing here makes a GitHub Release: publish.yml (PyPI) runs on published
 # releases, and app tags stay out of it.
@@ -1148,7 +1157,8 @@ jobs:
     runs-on: windows-latest
     # Only a pushed app-v* tag runs in the environment that holds the secrets.
     environment: ${{ github.event_name == 'push' && 'desktop-release' || '' }}
-    timeout-minutes: 60
+    # The engine's build, its signing and the installer's smoke test included.
+    timeout-minutes: 75
     permissions:
       contents: read
       id-token: write   # the downloads bucket's role, and Azure signing without a client secret, through GitHub's OIDC
@@ -1198,18 +1208,23 @@ jobs:
             app/src-tauri/target
             !app/src-tauri/target/release/bundle
             !app/src-tauri/target/*/release/bundle
+            !app/src-tauri/target/release/engine
+            !app/src-tauri/target/debug/engine
           key: cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
           restore-keys: |
             cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-
       - name: Install
         run: bash app/scripts/retry.sh npm --prefix app ci
+      # build_engine_windows.py runs under uv and builds brindle's wheel with it.
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
 
       # Whether the Azure Artifact Signing secrets are set (AZURE_CLIENT_ID and
-      # AZURE_SIGNING_PROFILE decide). If so, it writes a Windows config overlay
-      # (tauri.windows.conf.json) with a signCommand (signtool with the Azure
-      # dlib, which Tauri runs for the app exe and the installer) and the next
-      # step logs in to Azure through GitHub's OIDC; otherwise the build is
-      # unsigned.
+      # AZURE_SIGNING_PROFILE decide). If so, it merges a signCommand (signtool
+      # with the Azure dlib, which Tauri runs for the app exe and the
+      # installer, and the engine build for the engine's files) into the
+      # Windows config overlay (tauri.windows.conf.json), keeping the engine's
+      # beforeBuildCommand and resources there, and the next step logs in to
+      # Azure through GitHub's OIDC; otherwise the build is unsigned.
       - name: Signing setup
         id: signing
         env:
@@ -1238,11 +1253,13 @@ jobs:
             echo "SIGNTOOL=$(cygpath -w "$signtool")" >> "$GITHUB_ENV"
             # Tauri merges tauri.windows.conf.json over tauri.conf.json, so the
             # build's own invocation is the same signed or not. The dlib reads
-            # the credential azure/login leaves (az CLI).
+            # the credential azure/login leaves (az CLI). Merged into the
+            # overlay, never written over it: it builds and bundles the engine.
             jq -n --arg tool "$(cygpath -m "$signtool")" --arg dlib "$dlib" --arg meta "$(cygpath -w "$metadata")" \
-              '{bundle: {windows: {signCommand: {cmd: $tool, args: [
+              '{cmd: $tool, args: [
                 "sign", "/v", "/fd", "SHA256", "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256",
-                "/dlib", $dlib, "/dmdf", $meta, "%1"]}}}}' > app/src-tauri/tauri.windows.conf.json
+                "/dlib", $dlib, "/dmdf", $meta, "%1"]}' \
+              | uv run --no-project --python 3.12 scripts/build_engine_windows.py sign-config
           else
             echo "::warning::AZURE_CLIENT_ID / AZURE_SIGNING_PROFILE not set: building unsigned; nothing will be published"
           fi
@@ -1259,22 +1276,61 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       # No updater bundle (latest.json lists the Macs only). Signed when the
-      # signing setup wrote tauri.windows.conf.json, else unsigned.
+      # signing setup merged a signCommand into tauri.windows.conf.json, else
+      # unsigned. Its beforeBuildCommand builds the engine (and signs its
+      # files with that signCommand) first.
       # Tried twice: Tauri downloads NSIS on a first build.
       - name: Build (NSIS installer)
         run: bash app/scripts/retry.sh -n 2 npm --prefix app run tauri -- build --ci --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
+      # What a downloader gets, checked before anything is published: the
+      # installer, installed silently on this runner, puts the engine beside
+      # the app; that engine's Python runs brindle (the version this commit's
+      # pyproject.toml says) with nothing of the runner's environment, its
+      # psmux runs, and the installed app finds the engine as its own
+      # (native_engine::find: Bundled), so its first run never installs one.
+      - name: Smoke test the installer
+        id: smoke
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
+          [ -f "$setup" ] || { echo "::error::no $setup to install"; exit 1; }
+          dir="$RUNNER_TEMP/installed"
+          # NSIS: /S silent, /D= the folder (last, unquoted).
+          powershell -NoProfile -NonInteractive -Command "\$ErrorActionPreference = 'Stop'; \$p = Start-Process -FilePath '$(cygpath -w "$setup")' -ArgumentList '/S','/D=$(cygpath -w "$dir")' -Wait -PassThru; exit \$p.ExitCode" \
+            || { echo "::error::the installer failed"; exit 1; }
+          engine="$dir/engine"
+          for f in "$dir/brindle.exe" "$engine/python/python.exe" "$engine/bin/psmux.exe" "$engine/BUILD"; do
+            [ -f "$f" ] || { echo "::error::the installed app has no $f"; exit 1; }
+          done
+          build="$(tr -d '\r\n' < "$engine/BUILD")"
+          want="brindle $(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
+          home="$(cygpath -w "$RUNNER_TEMP/smoke-home")"
+          mkdir -p "$RUNNER_TEMP/smoke-home"
+          clean=(env -i SYSTEMROOT="${SYSTEMROOT:-C:\\Windows}" USERPROFILE="$home" TEMP="$home" TMP="$home" LOCALAPPDATA="$home" APPDATA="$home")
+          got="$(cd "$RUNNER_TEMP/smoke-home" && "${clean[@]}" "$engine/python/python.exe" -I -B -X "brindle-build=$build" -m brindle --version | tr -d '\r')"
+          [ "$got" = "$want" ] || { echo "::error::the installed engine's brindle --version printed '$got', wanted '$want'"; exit 1; }
+          "${clean[@]}" "$engine/bin/psmux.exe" -V || { echo "::error::the installed engine's psmux doesn't run"; exit 1; }
+          BRINDLE_INSTALLED_EXE="$(cygpath -w "$dir/brindle.exe")" cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- \
+            --ignored --exact native_engine::tests::native_engine_installed_app_finds_its_bundled_engine
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "Installed engine: $got (BUILD $build), $(du -sh "$engine" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+
       # What a downloader's Windows will decide, checked on what is about to be
-      # published: the installer and the app exe it installs must both carry a
-      # valid Authenticode signature (signtool verify /pa). Otherwise the job
-      # fails and nothing is published. The app exe is checked as extracted
-      # from the installer: target/release's copy is not what ships (Tauri
-      # patches it per bundle type and restores it afterwards, unsigned).
+      # published: the installer, the app exe it installs and every .exe, .dll
+      # and .pyd of the engine it installs must carry a valid Authenticode
+      # signature (signtool verify /pa). Otherwise the job fails and nothing is
+      # published. The app exe is checked as extracted from the installer:
+      # target/release's copy is not what ships (Tauri patches it per bundle
+      # type and restores it afterwards, unsigned); the engine as the smoke
+      # test installed it.
       - name: Verify signatures
         id: verify
         if: steps.signing.outputs.signed == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          INSTALLED: ${{ steps.smoke.outputs.dir }}
         run: |
           setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
           [ -f "$setup" ] || { echo "::error::no $setup to verify"; exit 1; }
@@ -1286,6 +1342,14 @@ jobs:
             # Git Bash would turn /pa and /v into paths: no conversion for signtool's flags.
             MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /v "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
           done
+          [ -d "$INSTALLED/engine" ] || { echo "::error::no installed engine to verify"; exit 1; }
+          count=0
+          while IFS= read -r -d '' f; do
+            MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /q "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
+            count=$((count + 1))
+          done < <(find "$INSTALLED/engine" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.pyd' \) -print0)
+          [ "$count" -gt 0 ] || { echo "::error::no signed files found in the installed engine"; exit 1; }
+          echo "The engine's $count executables and libraries verify." >> "$GITHUB_STEP_SUMMARY"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
       # No later step needs the Azure session.
