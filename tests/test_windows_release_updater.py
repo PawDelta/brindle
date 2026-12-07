@@ -1,6 +1,7 @@
 """The desktop app's latest.json (scripts/desktop_manifest.py, which the
-release workflow's macos-publish job runs): both Macs and Windows when the
-Windows job published its signed updater bundle, the Macs alone otherwise.
+release workflow's macos-publish job runs): both Macs and each Windows
+architecture (x64, arm64) whose job published its signed updater bundle; one
+that didn't is left out alone, never taking the others with it.
 And a staff build's (release-publish, --stage-windows): the Mac and the
 installer the Windows job handed over, by the staff key, or the Mac alone."""
 import base64
@@ -37,8 +38,15 @@ def signature(kid: bytes) -> str:
                "trusted comment: timestamp:1\tfile:x", base64.b64encode(bytes(64)).decode())
 
 
-def release(tmp_path, *, windows_kid=PRODUCTION, published=True):
-    """The Mac builds' files, and the Windows job's hand-over when windows_kid is set."""
+def hand_over(windows, arch, version, name, kid, **status):
+    """One Windows build's hand-over (its matrix leg's artifact, merged into `windows`)."""
+    windows.mkdir(exist_ok=True)
+    (windows / dm.windows_status(arch)).write_text(json.dumps({"version": version, **status}))
+    (windows / f"{dm.windows_installer(name, arch)}.sig").write_text(signature(kid))
+
+
+def release(tmp_path, *, windows_kid=PRODUCTION, published=True, arm64_kid=None, arm64_published=True):
+    """The Mac builds' files, and each Windows build's hand-over when its kid is set."""
     mac = tmp_path / "desktop" / VERSION
     mac.mkdir(parents=True)
     for arch in dm.MAC_ARCHES:
@@ -46,9 +54,9 @@ def release(tmp_path, *, windows_kid=PRODUCTION, published=True):
         (mac / f"{dm.mac_bundle(VERSION, arch)}.sig").write_text(signature(PRODUCTION))
     windows = tmp_path / "windows"
     if windows_kid is not None:
-        windows.mkdir()
-        (windows / dm.WINDOWS_STATUS).write_text(json.dumps({"version": VERSION, "published": published}))
-        (windows / f"{dm.windows_installer(VERSION)}.sig").write_text(signature(windows_kid))
+        hand_over(windows, "x86_64", VERSION, VERSION, windows_kid, published=published)
+    if arm64_kid is not None:
+        hand_over(windows, "aarch64", VERSION, VERSION, arm64_kid, published=arm64_published)
     return mac, windows
 
 
@@ -60,15 +68,24 @@ def run(tmp_path, mac, windows):
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
-def test_latest_json_names_both_macs_and_the_windows_installer(tmp_path):
-    code, manifest = run(tmp_path, *release(tmp_path))
+def test_latest_json_names_both_macs_and_both_windows_installers_x64_and_arm64(tmp_path):
+    code, manifest = run(tmp_path, *release(tmp_path, arm64_kid=PRODUCTION))
     assert code == 0
     assert manifest["version"] == VERSION
     assert manifest["platforms"] == {
         "darwin-aarch64": {"signature": signature(PRODUCTION), "url": f"{BASE}/brindle_0.4.0_aarch64.app.tar.gz"},
         "darwin-x86_64": {"signature": signature(PRODUCTION), "url": f"{BASE}/brindle_0.4.0_x86_64.app.tar.gz"},
         "windows-x86_64": {"signature": signature(PRODUCTION), "url": f"{BASE}/brindle_0.4.0_x64-setup.exe"},
+        "windows-aarch64": {"signature": signature(PRODUCTION), "url": f"{BASE}/brindle_0.4.0_arm64-setup.exe"},
     }
+
+
+@pytest.mark.variant("one Windows build left out must not take the other with it (all-or-nothing Windows)")
+def test_an_unusable_arm64_windows_build_leaves_x64_and_the_macs(tmp_path):
+    # The ARM64 leg built but was signed with a key the installed apps don't trust; x64 handed over fine.
+    code, manifest = run(tmp_path, *release(tmp_path, arm64_kid=OTHER))
+    assert code == 0
+    assert set(manifest["platforms"]) == {"darwin-aarch64", "darwin-x86_64", "windows-x86_64"}
 
 
 @pytest.mark.parametrize("windows", [
@@ -99,12 +116,9 @@ def staff_release(tmp_path, *, windows_kid=STAFF, signed=True, installer=True):
     (mac / f"{dm.mac_bundle(STAFF_NAME, 'aarch64')}.sig").write_text(signature(STAFF))
     windows = tmp_path / "windows"
     if windows_kid is not None:
-        windows.mkdir()
-        status = {"version": STAFF_VERSION, "published": False, "signed": signed}
-        (windows / dm.WINDOWS_STATUS).write_text(json.dumps(status))
+        hand_over(windows, "x86_64", STAFF_VERSION, STAFF_NAME, windows_kid, published=False, signed=signed)
         if installer:
             (windows / dm.windows_installer(STAFF_NAME)).write_bytes(b"installer")
-        (windows / f"{dm.windows_installer(STAFF_NAME)}.sig").write_text(signature(windows_kid))
     return mac, windows
 
 

@@ -21,7 +21,8 @@
 //! person's "Update now" (`app_update_now`) downloads and installs it, then
 //! restarts the app into it, and "Later" (`app_update_later`) sets the offer
 //! aside until the next look. On Windows the update is the NSIS installer
-//! itself (`windows-x86_64` in the manifest): installing it ends the app and
+//! itself (`windows-x86_64` or `windows-aarch64` in the manifest, by the
+//! app's own architecture): installing it ends the app and
 //! the installer, in passive mode, restarts it (`updater_builder`). The app
 //! never restarts unasked. Restarting
 //! keeps agents' work in tmux. A launchd daemon survives the app's exit;

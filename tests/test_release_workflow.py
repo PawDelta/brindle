@@ -76,6 +76,42 @@ def test_windows_staff_build_has_the_macs_gates_and_refuses_the_production_key(t
     assert json.loads((src / "tauri.windows.conf.json").read_text())["version"] == version
 
 
+@pytest.mark.variant("the Windows architecture matrix is workflow YAML, outside Python coverage")
+def test_windows_builds_x64_and_arm64_natively_and_a_failed_arm64_leg_drops_only_itself():
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.safe_load((root / ".github/workflows/app-release.yml").read_text())["jobs"]
+    win = jobs["windows"]
+    # Tags, release candidates and manual runs build both; a staff build x64 only.
+    assert win["strategy"]["matrix"]["arch"] == (
+        "${{ fromJSON(needs.staff-identity.result == 'success' && '[\"x86_64\"]' || '[\"x86_64\",\"aarch64\"]') }}")
+    # One leg's failure never cancels the other's.
+    assert win["strategy"]["fail-fast"] is False
+    # ARM64 on the ARM64 runner, so its installer is smoke-tested where it runs, not cross-compiled.
+    assert win["runs-on"] == "${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-latest' }}"
+    assert win["env"]["TARGET"] == "${{ matrix.arch }}-pc-windows-msvc"
+    # A matrix job's outputs are one leg's: nothing may decide on them.
+    assert "outputs" not in win
+    steps = {step.get("name", step.get("uses")): step for step in win["steps"]}
+    assert 'rustup set default-host "$TARGET"' in steps["Rust toolchain"]["run"]
+    assert "${{ matrix.arch }}" in steps["actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"]["with"]["key"]
+    assert 'check-arch --target "$TARGET"' in steps["Binary architecture"]["run"]
+    # Every installer path is this leg's; nothing in the job still names x64 alone.
+    assert "}_x64-setup.exe" not in yaml.safe_dump(win)   # ${VERSION}_x64-setup.exe, ${NAME}_x64-...
+    assert '_${SETUP_ARCH}-setup.exe' in steps["Smoke test the installer"]["run"]
+    uploads = [s["with"]["name"] for s in win["steps"] if s.get("uses", "").startswith("actions/upload-artifact")]
+    assert uploads and all(name.startswith("brindle-desktop-windows-${{ matrix.arch }}-") for name in uploads)
+    assert "windows-$ARCH.status.json" in steps["Updater entry (for latest.json)"]["run"]
+    # The manifest writers take each leg's hand-over, never gated on the matrix's overall result.
+    for name in ("macos-publish", "release-publish"):
+        fetch = [s for s in jobs[name]["steps"]
+                 if s.get("uses", "").startswith("actions/download-artifact")
+                 and "windows" in s["with"].get("pattern", s["with"].get("name", ""))]
+        assert len(fetch) == 1, name
+        assert fetch[0]["with"]["pattern"].startswith("brindle-desktop-windows-*-updater-"), name
+        assert fetch[0]["with"]["merge-multiple"] is True and fetch[0]["continue-on-error"] is True, name
+        assert "needs.windows" not in yaml.safe_dump(jobs[name]), name
+
+
 @pytest.mark.variant("release workflow and shell build assets are outside Python coverage")
 def test_intel_builds_on_apple_silicon():
     root = Path(__file__).resolve().parents[1]

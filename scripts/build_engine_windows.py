@@ -5,11 +5,12 @@ see tauri.windows.conf.json, which runs this before every Windows `tauri
 build`), as app/scripts/build_engine.sh builds the Mac app's, with
 app/src-tauri/engine/BUILD naming it:
 
-  python\         python-build-standalone's CPython 3.12 (x86_64,
-                  install_only_stripped), with brindle and its uv.lock-pinned
-                  dependencies installed into its Lib\site-packages
+  python\         python-build-standalone's CPython 3.12 (install_only_stripped),
+                  with brindle and its uv.lock-pinned dependencies installed
+                  into its Lib\site-packages: x86_64 for both architectures
+                  for now (ARCHES says why)
   bin\psmux.exe   psmux, which runs the agents' panes on Windows (tmux's place),
-                  from its GitHub release zip
+                  from its GitHub release zip, of the app's architecture
   BUILD           this build's id (its inputs' hash): the app runs the engine
                   as python\python.exe -I -B -X brindle-build=<BUILD> -m brindle
                   (native_engine::start_command), so it knows a daemon of this
@@ -50,11 +51,19 @@ signing setup merges one in with `sign-config`), every .exe, .dll and .pyd of
 the engine without a valid Authenticode signature is signed with that same
 command, and each must then verify, or the build fails.
 
+Architecture: the app's, as Tauri passes it to its beforeBuildCommand
+(TAURI_ENV_TARGET_TRIPLE: x86_64-pc-windows-msvc or aarch64-pc-windows-msvc),
+or --target; x86_64 when neither says. ARCHES has each one's pins, and the
+build refuses a python.exe or psmux.exe of another machine than its pin's.
+
 Usage:
-  python scripts/build_engine_windows.py [--force]
+  python scripts/build_engine_windows.py [--force] [--target TRIPLE]
   python scripts/build_engine_windows.py sign-config < sign-command.json
       merges {"bundle": {"windows": {"signCommand": <stdin's JSON>}}} into
       tauri.windows.conf.json, keeping what is there
+  python scripts/build_engine_windows.py check-arch --target TRIPLE FILE...
+      fails unless every FILE is a Windows executable of TRIPLE's machine
+      (the release job's check of the app exe it built)
 """
 from __future__ import annotations
 
@@ -82,7 +91,8 @@ OUT = APP / "src-tauri" / "engine"
 CONF = APP / "src-tauri" / "tauri.windows.conf.json"
 # This checkout's own, as build_engine.sh's: the build deletes and recreates its staging here.
 WORK = APP / "src-tauri" / "target" / "engine-build"
-TARGET = "x86_64-pc-windows-msvc"
+X86_64 = "x86_64-pc-windows-msvc"
+AARCH64 = "aarch64-pc-windows-msvc"
 # What the engine's wheel is built from: everything else in the repo is the app's.
 ENGINE_PATHS = ("src", "pyproject.toml", "uv.lock", "README.md", "LICENSE", "SCHEDULE-A")
 # Seconds a download may go without data before it fails (the release job's
@@ -96,6 +106,8 @@ class Download:
     version: str
     url: str
     sha256: str
+    # A download whose program the engine runs: its machine ("x86_64" or "aarch64").
+    machine: str = ""
 
     @property
     def file(self) -> str:
@@ -104,19 +116,55 @@ class Download:
 
 PY_VERSION = "3.12.15"
 PY_RELEASE = "20261003"
-PYTHON = Download(
-    "python", f"{PY_VERSION}+{PY_RELEASE}",
-    "https://github.com/astral-sh/python-build-standalone/releases/download/"
-    f"{PY_RELEASE}/cpython-{PY_VERSION}+{PY_RELEASE}-{TARGET}-install_only_stripped.tar.gz",
-    "6fba7f2ae506facf41d457ea8293c7497910a675c69a4e954875169410a50402",
-)
+
+
+def _python(target: str, sha256: str) -> Download:
+    return Download(
+        "python", f"{PY_VERSION}+{PY_RELEASE}",
+        "https://github.com/astral-sh/python-build-standalone/releases/download/"
+        f"{PY_RELEASE}/cpython-{PY_VERSION}+{PY_RELEASE}-{target}-install_only_stripped.tar.gz",
+        sha256, target.split("-", 1)[0],
+    )
+
+
+PYTHON_X86_64 = _python(X86_64, "6fba7f2ae506facf41d457ea8293c7497910a675c69a4e954875169410a50402")
+# Pinned for the day the ARM64 engine can be native (ARCHES): no build uses it yet.
+PYTHON_AARCH64 = _python(AARCH64, "b39c6c3aac8a88ae42fd4f2ca5a832d1e78b55506f33f0498de4dd6fc38b5162")
 PSMUX_VERSION = "3.4.0"
-PSMUX = Download(
-    "psmux", PSMUX_VERSION,
-    f"https://github.com/psmux/psmux/releases/download/v{PSMUX_VERSION}/psmux-v{PSMUX_VERSION}-windows-x64.zip",
-    "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721",
-)
-DOWNLOADS = (PYTHON, PSMUX)
+
+
+def _psmux(name: str, machine: str, sha256: str) -> Download:
+    return Download(
+        "psmux", PSMUX_VERSION,
+        f"https://github.com/psmux/psmux/releases/download/v{PSMUX_VERSION}/psmux-v{PSMUX_VERSION}-windows-{name}.zip",
+        sha256, machine,
+    )
+
+
+PSMUX_X64 = _psmux("x64", "x86_64", "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721")
+PSMUX_ARM64 = _psmux("arm64", "aarch64", "b123398e3b37408032bc268b4da6e7a6eab5b56461e0c3414914513a57a7a5cf")
+
+
+@dataclass(frozen=True)
+class Arch:
+    """What the engine of an app built for `target` is made of."""
+    target: str
+    python: Download
+    psmux: Download
+
+
+ARCHES = {
+    X86_64: Arch(X86_64, PYTHON_X86_64, PSMUX_X64),
+    # The ARM64 app: its own shell and psmux are native, but the engine's
+    # Python stays x86_64, which Windows on ARM runs under emulation, as
+    # scripts/install.ps1 and native_engine::INSTALL_SCRIPT install it there:
+    # loro (uv.lock: 1.17.1) has no win_arm64 wheel in any release, nor has
+    # cryptography 50.0.1, and the release job builds nothing from source.
+    # Once every locked dependency has one, PYTHON_AARCH64 here makes it native.
+    AARCH64: Arch(AARCH64, PYTHON_X86_64, PSMUX_ARM64),
+}
+# Each PE file's COFF machine (its header's Machine field), by its name here.
+PE_MACHINES = {0x8664: "x86_64", 0xAA64: "aarch64", 0x014C: "x86"}
 
 # psmux.exe statically links the Rust crates its Cargo.lock names; MIT and
 # Apache-2.0 want each one's copyright and license text to ship with the binary.
@@ -198,7 +246,7 @@ def sha256_of(path: Path) -> str:
 
 
 def _open_url(url: str):
-    """One of DOWNLOADS' pinned https URLs."""
+    """One of the pinned https URLs (ARCHES', the psmux lock's, the crates')."""
     return urllib.request.urlopen(url, timeout=DOWNLOAD_PATIENCE)
 
 
@@ -565,11 +613,40 @@ def place_build(stage: Path, out: Path, tag: str) -> Path:
     return engine
 
 
-def stamp_for(engine_tree: str, sign: dict | None) -> str:
+def arch_for(target: str | None) -> Arch:
+    """The pins of the app's architecture: `target` (a Rust target triple), or
+    x86_64 when it is empty."""
+    arch = ARCHES.get(target or X86_64)
+    if arch is None:
+        raise BuildError(f"unsupported target {target} (only {', '.join(ARCHES)})")
+    return arch
+
+
+def pe_machine(path: Path) -> str:
+    """The machine a Windows executable or DLL is for, as PE_MACHINES names it."""
+    with path.open("rb") as f:
+        head = f.read(64)
+        if len(head) < 64 or head[:2] != b"MZ":
+            raise BuildError(f"{path.name} is not a Windows executable")
+        f.seek(int.from_bytes(head[60:64], "little"))
+        pe = f.read(6)
+    if len(pe) < 6 or pe[:4] != b"PE\0\0":
+        raise BuildError(f"{path.name} is not a Windows executable")
+    code = int.from_bytes(pe[4:6], "little")
+    return PE_MACHINES.get(code, f"0x{code:04x}")
+
+
+def check_machine(path: Path, want: str) -> None:
+    got = pe_machine(path)
+    if got != want:
+        raise BuildError(f"{path.name} is built for {got}, not {want}")
+
+
+def stamp_for(engine_tree: str, sign: dict | None, arch: Arch) -> str:
     """The build's inputs: a build with the same ones does nothing."""
     signer = hashlib.sha256(json.dumps(sign, sort_keys=True).encode()).hexdigest()[:16] if sign else "none"
     script = sha256_of(Path(__file__))[:16]
-    return (f"python={PYTHON.version} psmux={PSMUX.version} target={TARGET} brindle={engine_tree} "
+    return (f"python={arch.python.file} psmux={arch.psmux.file} target={arch.target} brindle={engine_tree} "
             f"sign={signer} build={script}")
 
 
@@ -607,12 +684,10 @@ def check_runs(engine: Path, build: str, want: str) -> None:
     run([str(engine / "bin" / "psmux.exe"), "-V"], cwd=home, env=clean_env(home), capture=True)
 
 
-def build(force: bool) -> None:
+def build(force: bool, target: str | None = None) -> None:
     if sys.platform != "win32":
         raise BuildError("builds the Windows engine; run it on Windows")
-    target = os.environ.get("TAURI_ENV_TARGET_TRIPLE", "")
-    if target not in ("", TARGET):
-        raise BuildError(f"unsupported target {target} (only {TARGET})")
+    arch = arch_for(target or os.environ.get("TAURI_ENV_TARGET_TRIPLE"))
     uv = shutil.which("uv")
     if not uv:
         raise BuildError("needs uv (https://docs.astral.sh/uv) to build brindle's wheel")
@@ -623,16 +698,16 @@ def build(force: bool) -> None:
     listing = run(["git", "-C", str(src), "ls-tree", commit, "--", *ENGINE_PATHS], capture=True)
     engine_tree = hashlib.sha256(listing.encode()).hexdigest()[:16]
     sign = sign_command_in(CONF)
-    stamp = stamp_for(engine_tree, sign)
+    stamp = stamp_for(engine_tree, sign, arch)
     current = built_engine(OUT)
     stamp_file = current / ".stamp" if current else None
     if not force and stamp_file and stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == stamp:
-        say(f"{current} is up to date (brindle {commit[:10]})")
+        say(f"{current} is up to date (brindle {commit[:10]}, {arch.target})")
         return
 
     downloads = WORK / "downloads"
-    python_archive = fetch(PYTHON, downloads)
-    psmux_zip = fetch(PSMUX, downloads)
+    python_archive = fetch(arch.python, downloads)
+    psmux_zip = fetch(arch.psmux, downloads)
 
     stage = WORK / "stage"
     shutil.rmtree(stage, ignore_errors=True)
@@ -644,6 +719,9 @@ def build(force: bool) -> None:
     with zipfile.ZipFile(psmux_zip) as z:
         (stage / "bin" / "psmux.exe").write_bytes(z.read("psmux.exe"))
         (stage / "licenses" / "psmux.txt").write_bytes(z.read("LICENSE"))
+    # Each program of the machine its pin says (an x86_64 Python in the ARM64 engine, for now).
+    check_machine(python, arch.python.machine)
+    check_machine(stage / "bin" / "psmux.exe", arch.psmux.machine)
     shutil.copyfile(stage / "python" / "LICENSE.txt", stage / "licenses" / "python.txt")
     say("fetching the license texts of the crates psmux.exe links")
     say(f"{add_psmux_crate_licenses(stage / 'licenses', downloads)} crate license files")
@@ -691,20 +769,30 @@ def build(force: bool) -> None:
     check_runs(engine, tag, want)
     (engine / ".stamp").write_text(stamp, encoding="utf-8")
     size = sum(p.stat().st_size for p in engine.rglob("*") if p.is_file()) >> 20
-    say(f"{engine}: brindle {want} ({commit[:10]}), Python {PY_VERSION}, psmux {PSMUX_VERSION}, {size} MiB, BUILD {tag}")
+    say(f"{engine}: brindle {want} ({commit[:10]}), {arch.target}, Python {PY_VERSION} ({arch.python.machine}), "
+        f"psmux {PSMUX_VERSION} ({arch.psmux.machine}), {size} MiB, BUILD {tag}")
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", nargs="?", choices=["build", "sign-config"], default="build")
+    parser.add_argument("command", nargs="?", choices=["build", "sign-config", "check-arch"], default="build")
+    parser.add_argument("files", nargs="*", type=Path, help="check-arch: the executables to check")
     parser.add_argument("--force", action="store_true", help="rebuild even when the engine is up to date")
+    parser.add_argument("--target", help="the app's Rust target triple (default: TAURI_ENV_TARGET_TRIPLE, else x86_64)")
     parser.add_argument("--conf", type=Path, default=CONF, help=argparse.SUPPRESS)
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
         if args.command == "sign-config":
             write_sign_config(args.conf, json.loads(sys.stdin.read()))
+        elif args.command == "check-arch":
+            machine = arch_for(args.target).target.split("-", 1)[0]
+            if not args.files:
+                raise BuildError("check-arch: no files to check")
+            for file in args.files:
+                check_machine(file, machine)
+                say(f"{file}: {machine}")
         else:
-            build(args.force)
+            build(args.force, args.target)
     except (BuildError, json.JSONDecodeError) as e:
         say(str(e))
         return 1

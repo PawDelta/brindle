@@ -257,6 +257,35 @@ def test_crate_licence_expressions_pass_when_a_permissive_way_through_them_exist
     assert [(e, bew.spdx_allowed(bew.parse_spdx(e))) for e, _ in table] == table
 
 
+def _pe(path, machine):
+    """A file with a PE header for `machine` (IMAGE_FILE_MACHINE_*), as far as pe_machine reads."""
+    path.write_bytes(b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little"))
+    return path
+
+
+def test_arm64_engine_takes_arm64_psmux_and_x86_64_python_and_is_never_the_cached_x64_build():
+    x64, arm64 = bew.arch_for("x86_64-pc-windows-msvc"), bew.arch_for("aarch64-pc-windows-msvc")
+    assert bew.arch_for("") == bew.arch_for(None) == x64   # no target: as before, x86_64
+    assert (x64.python.machine, x64.psmux.machine) == ("x86_64", "x86_64")
+    # Native psmux, x86_64 Python (emulated) until every locked dependency has a win_arm64 wheel.
+    assert (arm64.python.machine, arm64.psmux.machine) == ("x86_64", "aarch64")
+    assert arm64.psmux.sha256 != x64.psmux.sha256
+    # One architecture's engine left in engine\ is rebuilt for the other, never bundled as it.
+    assert bew.stamp_for("tree", None, arm64) != bew.stamp_for("tree", None, x64)
+    with pytest.raises(bew.BuildError, match="i686-pc-windows-msvc"):
+        bew.arch_for("i686-pc-windows-msvc")
+
+
+def test_arm64_check_arch_refuses_an_executable_of_another_machine(tmp_path):
+    arm64, x64 = _pe(tmp_path / "arm64.exe", 0xAA64), _pe(tmp_path / "x64.exe", 0x8664)
+    (tmp_path / "text.exe").write_text("not a program")
+    target = ["check-arch", "--target", "aarch64-pc-windows-msvc"]
+    assert bew.main([*target, str(arm64)]) == 0
+    assert bew.main([*target, str(arm64), str(x64)]) == 1
+    assert bew.main([*target, str(tmp_path / "text.exe")]) == 1
+    assert bew.main(["check-arch", str(x64)]) == 0   # no target: x86_64
+
+
 def test_crate_licence_lock_with_a_source_other_than_crates_io_is_refused():
     git = ('[[package]]\nname = "forked"\nversion = "1.0.0"\n'
            'source = "git+https://example.invalid/forked#abc"\n')

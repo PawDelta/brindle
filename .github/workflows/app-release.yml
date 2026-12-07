@@ -14,13 +14,15 @@
 # latest.json (the updater's manifest) has one writer: `macos-publish`, which
 # waits for the `windows` job as well as both Macs, and builds it with
 # scripts/desktop_manifest.py (tests/test_windows_release_updater.py). It names
-# darwin-aarch64 and darwin-x86_64 always, and windows-x86_64 only when the
-# windows job succeeded and handed over its updater signature
-# (brindle-desktop-windows-updater-<version>, uploaded only after that job had
-# published the installer). A Windows build that failed, is unsigned, didn't
-# publish or was signed with another key leaves a Mac-only manifest; it never
-# stops the Macs' publish. The order of uploads: the windows job's versioned
-# installer and its .sig (then, for a final release, brindle_x64-setup.exe);
+# darwin-aarch64 and darwin-x86_64 always, and windows-x86_64 and
+# windows-aarch64 each only when that architecture's windows build handed
+# over its updater signature (brindle-desktop-windows-<arch>-updater-<version>,
+# uploaded only after that build had published the installer). A Windows
+# build that failed, is unsigned, didn't publish or was signed with another
+# key is left out alone: it never drops the other Windows build and never
+# stops the Macs' publish. The order of uploads: each windows build's versioned
+# installer and its .sig (then, for a final release, brindle_x64-setup.exe or
+# brindle_arm64-setup.exe);
 # then macos-publish's versioned Mac files, the stable DMG names (final
 # release only), and last the manifest (latest.json, or rc/<version>/latest.json
 # then rc/latest.json), so it never names a bundle that isn't there yet.
@@ -39,7 +41,9 @@
 # them to the same downloads. They need no OS signing; they carry no updater
 # bundle yet (latest.json lists the Macs and Windows only).
 #
-# The `windows` job builds the Windows app as an NSIS installer that carries
+# The `windows` job builds the Windows app as an NSIS installer per
+# architecture (x64 on windows-latest, ARM64 natively on windows-11-arm; a
+# staff build x64 only), each carrying
 # its own engine, as the Mac app does: scripts/build_engine_windows.py (the
 # beforeBuildCommand of app/src-tauri/tauri.windows.conf.json) packs CPython,
 # brindle at the tagged commit with its locked dependencies, and psmux into
@@ -56,7 +60,10 @@
 # installer, the engine build signs each of the engine's .exe, .dll and .pyd
 # files that has no valid signature with that same command, signtool verify
 # /pa must accept all of them, and a pushed tag publishes the installer to the
-# same downloads (brindle_x64-setup.exe). Without them the installer is
+# same downloads (brindle_x64-setup.exe, brindle_arm64-setup.exe). The ARM64
+# installer's app and psmux are native ARM64 and its engine's Python is
+# x86_64, run under emulation, until every locked dependency has a win_arm64
+# wheel (loro has none: the windows job's comment). Without them the installer is
 # unsigned and only kept as a workflow artifact, never published. With
 # TAURI_SIGNING_PRIVATE_KEY set (the production key's rules are the macos
 # job's: tauri.conf.json's plugins.updater.pubkey, and TAURI_UPDATER_PUBKEY,
@@ -728,16 +735,19 @@ jobs:
           path: ${{ runner.temp }}/desktop
           merge-multiple: true
 
-      # The windows job's updater signature and status, uploaded only once it
-      # had published the installer, outside the Mac files' directory (never
-      # re-uploaded from here). Missing (Windows failed, unsigned, a dispatch),
-      # the manifest names the Macs alone; a failed download never stops them.
+      # Each windows build's updater signature and status (one artifact per
+      # architecture), uploaded only once that build had published its
+      # installer, outside the Mac files' directory (never re-uploaded from
+      # here). Whichever is missing (that build failed, unsigned, a dispatch),
+      # the manifest leaves out that one alone; a failed download never stops
+      # the Macs. Not gated on needs.windows.result: a matrix job's is failure
+      # when either architecture failed, which would drop the other one too.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.windows.result == 'success' && needs.windows.outputs.updater == 'true'
         continue-on-error: true
         with:
-          name: brindle-desktop-windows-updater-${{ steps.version.outputs.version }}
+          pattern: brindle-desktop-windows-*-updater-${{ steps.version.outputs.version }}
           path: ${{ runner.temp }}/windows
+          merge-multiple: true
 
       # Signed, notarized and with an updater bundle only if both builds are.
       # The manifest itself: scripts/desktop_manifest.py.
@@ -948,13 +958,14 @@ jobs:
       # The windows job's hand-over: the signed installer, its updater
       # signature and status, uploaded only once its Authenticode signature
       # verified. Missing (Windows failed or is unsigned), the manifest names
-      # the Mac alone; a failed download never stops it.
+      # the Mac alone; a failed download never stops it. A staff build is x64
+      # only; the pattern is the tag's, by architecture.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.windows.result == 'success' && needs.windows.outputs.updater == 'true'
         continue-on-error: true
         with:
-          name: brindle-desktop-windows-updater-${{ needs.staff-identity.outputs.name }}
+          pattern: brindle-desktop-windows-*-updater-${{ needs.staff-identity.outputs.name }}
           path: ${{ runner.temp }}/windows
+          merge-multiple: true
 
       - name: Verify (latest.json, build.json)
         id: collect
@@ -1242,7 +1253,29 @@ jobs:
       !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success')
       || (github.event_name == 'workflow_dispatch' && !inputs.nightly)
       || needs.staff-identity.result == 'success')
-    runs-on: windows-latest
+    # One build per architecture, as the macos job's: x64, and for a tag, a
+    # release candidate or a manual run ARM64 too (a staff build is x64 only).
+    # Each publishes its own installer and hands over its own updater
+    # signature; one that fails never cancels the other (fail-fast off) and
+    # never stops the Macs, and latest.json leaves out only the one that
+    # handed nothing over (scripts/desktop_manifest.py).
+    name: windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.staff-identity.result == 'success' && '["x86_64"]' || '["x86_64","aarch64"]') }}
+    # Each built natively on its own machine, so each installer is smoke-tested
+    # where it runs: x64 on windows-latest, ARM64 on GitHub's Windows 11 ARM64
+    # runner (windows-11-arm, free for public repositories), not cross-compiled
+    # on x64, where its installer could not be run.
+    #
+    # The ARM64 build is a native ARM64 app shell and psmux with the x86_64
+    # engine Python, which Windows on ARM runs under emulation: loro (uv.lock
+    # 1.17.1) has no win_arm64 wheel in any release, nor has cryptography
+    # 50.0.1, and nothing is built from source here. scripts/build_engine_windows.py
+    # (ARCHES) makes that choice per architecture; it goes native there once
+    # every locked dependency has a win_arm64 wheel.
+    runs-on: ${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-latest' }}
     # The macos job's environments: a pushed app-v* tag runs in the one that
     # holds the production secrets, a main push in the staff one.
     environment: ${{ github.event_name == 'push' && (github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release') || '' }}
@@ -1251,16 +1284,21 @@ jobs:
     permissions:
       contents: read
       id-token: write   # the downloads bucket's role, and Azure signing without a client secret, through GitHub's OIDC
-    # 'true' once its updater signature is handed over
-    # (brindle-desktop-windows-updater-<name>): for a tag once the installer
-    # is published, and macos-publish names it in latest.json; for a staff
-    # build with the signed installer itself, which release-publish uploads
-    # before it names it in release/'s latest.json.
-    outputs:
-      updater: ${{ steps.updater.outputs.ready }}
+    # No job outputs: a matrix job's are one leg's, whichever wrote last. Each
+    # leg's updater signature is handed over as its own artifact
+    # (brindle-desktop-windows-<arch>-updater-<name>), uploaded only once it is
+    # usable: for a tag once the installer is published, and macos-publish
+    # names it in latest.json; for a staff build with the signed installer
+    # itself, which release-publish uploads before it names it in release/'s
+    # latest.json.
     env:
       # Set for a release-branch (staff) build only: the version it is built with.
       RELEASE_VERSION: ${{ needs.staff-identity.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      # The app's Rust target, which Tauri passes to build_engine_windows.py (TAURI_ENV_TARGET_TRIPLE).
+      TARGET: ${{ matrix.arch }}-pc-windows-msvc
+      # Tauri's architecture in the NSIS installer's name: brindle_<version>_<x64|arm64>-setup.exe.
+      SETUP_ARCH: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
     defaults:
       run:
         shell: bash
@@ -1294,11 +1332,17 @@ jobs:
           cache-dependency-path: app/package-lock.json
       # GitHub's macOS, Ubuntu and Windows images ship rustup (this workflow
       # keeps to GitHub's own actions and setup-uv, so no toolchain action).
+      # Its default host is set to the build's target first, so `stable` is
+      # that architecture's own toolchain and the app is built natively (the
+      # Build step passes no --target, so target/release/ is this architecture's).
       - name: Rust toolchain
         run: |
+          rustup set default-host "$TARGET"
           bash app/scripts/retry.sh rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           rustc --version
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          [ "$host" = "$TARGET" ] || { echo "::error::rustc's host is $host, not $TARGET"; exit 1; }
       # The rustc version keys the cache: a new stable toolchain recompiles everything.
       - name: Rust version
         id: rustc
@@ -1314,9 +1358,10 @@ jobs:
             !app/src-tauri/target/*/release/bundle
             !app/src-tauri/target/release/engine
             !app/src-tauri/target/debug/engine
-          key: cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+          # Per architecture: each leg's target/ is its own machine's.
+          key: cargo-${{ runner.os }}-${{ matrix.arch }}-host-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock') }}
           restore-keys: |
-            cargo-${{ runner.os }}-host-rustc-${{ steps.rustc.outputs.version }}-
+            cargo-${{ runner.os }}-${{ matrix.arch }}-host-rustc-${{ steps.rustc.outputs.version }}-
       - name: Install
         run: bash app/scripts/retry.sh npm --prefix app ci
       # build_engine_windows.py runs under uv and builds brindle's wheel with it.
@@ -1347,6 +1392,10 @@ jobs:
               exit 1
             fi
             signed=true
+            # The x64 signtool and the dlib's x64 build on both runners: the dlib
+            # package ships bin/x64 and bin/x86 only, and signtool must be of the
+            # dlib's machine (on the ARM64 runner both run under emulation, with
+            # the x64 .NET runtime the next steps install).
             signtool="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path '*/x64/signtool.exe' | sort -V | tail -n 1)"
             zip="$RUNNER_TEMP/signing-client.zip"
             powershell -NoProfile -Command "\$ErrorActionPreference = 'Stop'; Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Trusted.Signing.Client/$DLIB_VERSION' -OutFile '$(cygpath -w "$zip")'; Expand-Archive -Force -Path '$(cygpath -w "$zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/signing-client")'"
@@ -1368,6 +1417,16 @@ jobs:
             echo "::warning::AZURE_CLIENT_ID / AZURE_SIGNING_PROFILE not set: building unsigned; nothing will be published"
           fi
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
+
+      # The signing dlib is .NET 8 code, loaded into the x64 signtool: on the
+      # ARM64 runner it needs an x64 .NET 8 runtime, which that image's own
+      # (ARM64) .NET is not. windows-latest (x64) has one already.
+      - name: x64 .NET runtime (signing on ARM64)
+        if: matrix.arch == 'aarch64' && steps.signing.outputs.signed == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+          architecture: x64
 
       # GitHub's OIDC token against the app registration's federated
       # credential: no client secret. The dlib picks up the az CLI session.
@@ -1426,8 +1485,14 @@ jobs:
       - name: Build (NSIS installer)
         run: bash app/scripts/retry.sh -n 2 npm --prefix app run tauri -- build --ci --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
+      # The app exe Tauri built is of this leg's machine, whatever toolchain
+      # the image had (never an x64 app in the arm64 installer). The engine's
+      # build checks its own python.exe and psmux.exe against their pins.
+      - name: Binary architecture
+        run: uv run --no-project --python 3.12 scripts/build_engine_windows.py check-arch --target "$TARGET" app/src-tauri/target/release/brindle-desktop.exe
+
       # The Windows updater bundle is the installer itself: with the updater
-      # key it is signed for the updater (brindle_<v>_x64-setup.exe.sig beside
+      # key it is signed for the updater (brindle_<v>_<arch>-setup.exe.sig beside
       # it, bound to the version, as createUpdaterArtifacts would make it),
       # here, after the build has put its Authenticode signature on it, so the
       # updater's signature covers the file as published. The key reaches
@@ -1439,7 +1504,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
+          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_${SETUP_ARCH}-setup.exe
           [ -f "$setup" ] || { echo "::error::no $setup to sign for the updater"; exit 1; }
           rm -f "$setup.sig"
           app/node_modules/.bin/tauri signer sign --app-version "$VERSION" "$setup"
@@ -1456,7 +1521,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
+          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_${SETUP_ARCH}-setup.exe
           [ -f "$setup" ] || { echo "::error::no $setup to install"; exit 1; }
           dir="$RUNNER_TEMP/installed"
           # NSIS: /S silent, /D= the folder (last, unquoted).
@@ -1505,7 +1570,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           INSTALLED: ${{ steps.smoke.outputs.dir }}
         run: |
-          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_x64-setup.exe
+          setup=app/src-tauri/target/release/bundle/nsis/brindle_${VERSION}_${SETUP_ARCH}-setup.exe
           [ -f "$setup" ] || { echo "::error::no $setup to verify"; exit 1; }
           inside="$RUNNER_TEMP/setup-contents"
           7z x -y -o"$(cygpath -w "$inside")" "$(cygpath -w "$setup")" > /dev/null
@@ -1580,18 +1645,18 @@ jobs:
           bundle=app/src-tauri/target/release/bundle
           out="$RUNNER_TEMP/desktop/$NAME"
           mkdir -p "$out"
-          setup="$bundle/nsis/brindle_${VERSION}_x64-setup.exe"
-          cp "$setup" "$out/brindle_${NAME}_x64-setup.exe"
+          setup="$bundle/nsis/brindle_${VERSION}_${SETUP_ARCH}-setup.exe"
+          cp "$setup" "$out/brindle_${NAME}_${SETUP_ARCH}-setup.exe"
           if [ "$UPDATER" = true ]; then
             [ -s "$setup.sig" ] || { echo "::error::no updater signature $setup.sig"; exit 1; }
-            cp "$setup.sig" "$out/brindle_${NAME}_x64-setup.exe.sig"
+            cp "$setup.sig" "$out/brindle_${NAME}_${SETUP_ARCH}-setup.exe.sig"
           fi
           echo "dir=$RUNNER_TEMP/desktop" >> "$GITHUB_OUTPUT"
           ls -lR "$RUNNER_TEMP/desktop"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: brindle-desktop-windows-${{ steps.verify.outputs.verified == 'true' && 'signed' || 'unsigned' }}-${{ steps.version.outputs.name }}
+          name: brindle-desktop-windows-${{ matrix.arch }}-${{ steps.verify.outputs.verified == 'true' && 'signed' || 'unsigned' }}-${{ steps.version.outputs.name }}
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
@@ -1660,17 +1725,19 @@ jobs:
         run: |
           dest="s3://$BUCKET/$S3_PREFIX"
           # The versioned files first (immutable: the installer, the updater
-          # bundle latest.json names, and its .sig), then the stable name the
-          # site links to (not for a release candidate: rc/<version>/ only).
-          # latest.json is macos-publish's to write, after this job.
+          # bundle latest.json names, and its .sig; this architecture's only,
+          # beside the other leg's), then this architecture's stable name the
+          # site links to, brindle_x64-setup.exe or brindle_arm64-setup.exe
+          # (not for a release candidate: rc/<version>/ only). latest.json is
+          # macos-publish's to write, after this job.
           aws s3 cp --recursive "$DIR/$VERSION" "$dest/$DEST_PATH" \
             --cache-control "public, max-age=31536000, immutable"
           if [ "$RC" = true ]; then
-            echo "Published brindle desktop $VERSION (release candidate, Windows) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
+            echo "Published brindle desktop $VERSION (release candidate, Windows $SETUP_ARCH) to $SITE_DOWNLOADS/$DEST_PATH/" >> "$GITHUB_STEP_SUMMARY"
           else
-            aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_x64-setup.exe" "$dest/brindle_x64-setup.exe" \
+            aws s3 cp "$DIR/$VERSION/brindle_${VERSION}_${SETUP_ARCH}-setup.exe" "$dest/brindle_${SETUP_ARCH}-setup.exe" \
               --cache-control no-cache --content-type application/vnd.microsoft.portable-executable
-            echo "Published brindle desktop $VERSION (Windows) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
+            echo "Published brindle desktop $VERSION (Windows $SETUP_ARCH) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "published=true" >> "$GITHUB_OUTPUT"
 
@@ -1680,8 +1747,9 @@ jobs:
       # build, which publishes nothing here, to release-publish once its
       # Authenticode signature verified, with the installer itself: that job
       # uploads it before the manifest that names it (desktop_manifest.py
-      # --stage-windows). Either names the installer only when this job
-      # succeeded with it (job output updater).
+      # --stage-windows). Either names the installer only when this leg
+      # handed it over (its own artifact and windows-<arch>.status.json, so
+      # the other leg's failure never hides it).
       - name: Updater entry (for latest.json)
         id: updater
         if: >-
@@ -1696,17 +1764,17 @@ jobs:
         run: |
           out="$RUNNER_TEMP/windows-updater"
           mkdir -p "$out"
-          setup="$DIR/$NAME/brindle_${NAME}_x64-setup.exe"
+          setup="$DIR/$NAME/brindle_${NAME}_${SETUP_ARCH}-setup.exe"
           cp "$setup.sig" "$out/"
           [ "$PUBLISHED" = true ] || cp "$setup" "$out/"
           jq -n --arg version "$VERSION" --argjson published "$PUBLISHED" --argjson signed "$SIGNED" \
-            '{version: $version, published: $published, signed: $signed}' > "$out/windows.status.json"
+            '{version: $version, published: $published, signed: $signed}' > "$out/windows-$ARCH.status.json"
           { echo "dir=$out"; echo "ready=true"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.updater.outputs.ready == 'true'
         with:
-          name: brindle-desktop-windows-updater-${{ steps.version.outputs.name }}
+          name: brindle-desktop-windows-${{ matrix.arch }}-updater-${{ steps.version.outputs.name }}
           path: ${{ steps.updater.outputs.dir }}
           if-no-files-found: error
 

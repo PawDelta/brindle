@@ -718,13 +718,21 @@ What a Linux machine needs to run the app:
 
 ### Windows
 
-The same tag runs the workflow's `windows` job, which builds the NSIS installer
-(`brindle_<version>_x64-setup.exe`). With the Azure Artifact Signing secrets
+The same tag runs the workflow's `windows` job, which builds an NSIS installer
+per architecture: `brindle_<version>_x64-setup.exe` on `windows-latest` and
+`brindle_<version>_arm64-setup.exe` natively on `windows-11-arm` (staff
+builds: x64 only). The ARM64 installer's app and psmux are native ARM64; its
+engine's Python is x86_64, run under Windows' emulation, because loro has no
+`win_arm64` wheel (`scripts/build_engine_windows.py`, `ARCHES`). Each
+architecture is published, and named in `latest.json` (`windows-x86_64`,
+`windows-aarch64`), on its own: one that fails leaves the other and the Macs.
+With the Azure Artifact Signing secrets
 set (table below; `azure/login` through GitHub's OIDC, no client secret)
 Tauri's `signCommand` (signtool with the Azure dlib) signs the app exe and the installer, and `signtool verify
 /pa` must accept both or the job fails. Under the same gate as the other
 platforms (a pushed tag, the bucket set) the signed installer is published as
-`<version>/brindle_<version>_x64-setup.exe` and `brindle_x64-setup.exe`
+`<version>/brindle_<version>_<x64|arm64>-setup.exe` and
+`brindle_x64-setup.exe` / `brindle_arm64-setup.exe`
 (a release candidate only under `rc/<version>/`). Without the secrets the
 installer is unsigned and kept as a workflow artifact only, nothing is
 published, and it shows a SmartScreen warning.
