@@ -144,6 +144,8 @@ def test_a_new_draft_on_a_version_out_for_sign_off_keeps_the_version_and_its_sig
     assert plans.gate(db, plans.get(db, pid))["state"] == "ready"
 
 
+@pytest.mark.variant("regression 2026-12-06: a version frozen after text was typed in the Library's draft was "
+                     "recorded over the previous version's text and could not be approved or built")
 def test_a_version_frozen_after_text_was_typed_in_the_library_draft_is_that_text_and_can_be_built(db, library, backend):  # noqa: F811
     pid, lib, net = library(newer=True)
     asking(db, pid, lib, net, [{"sub": "u_a"}])

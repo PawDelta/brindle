@@ -1995,6 +1995,7 @@ def test_approving_a_shared_draft_through_the_app_asks_its_reviewers_then_approv
     assert plans.get(db, pid)["state"] == "approved"
 
 
+@pytest.mark.variant("a reviewer ask the Library refuses on every pass must not stop the rest of the plan's sync")
 def test_a_reviewer_ask_the_library_keeps_refusing_never_stops_the_plans_sync(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))

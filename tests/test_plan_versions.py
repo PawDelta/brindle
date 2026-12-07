@@ -225,6 +225,7 @@ def test_the_supervisor_asks_for_approval_and_only_the_person_approves_and_build
     assert db.latest_plan_version(plan)["state"] == plans.V_ASKING
 
 
+@pytest.mark.variant("an ask and the sync that observes the same Library freeze must record one version, not two")
 def test_an_ask_and_its_own_sync_landing_one_library_freeze_make_one_version(db, plan, clock, monkeypatch):
     from brindle import plan_docs
     from brindle.pro import live_docs
