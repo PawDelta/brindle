@@ -13,7 +13,8 @@
 //! quit. Nor `open -n` while this instance lives: that second instance gets a
 //! Dock tile of its own and keeps it. Instead a short-lived headless helper
 //! (this executable with `--reopen-after-exit-of <pid> <bundle>`, never
-//! reaching any app set-up) waits for this one to exit (`wait_for_exit`), runs
+//! reaching any app set-up) waits for this one to exit (`wait_for_exit`) and
+//! for LaunchServices to stop listing it (`wait_for_relaunch_with`), runs
 //! `open <bundle>` with the wait duration as an app argument, and exits.
 //! `--after-exit-of <pid>` is still honoured for relaunches started by older apps.
 
@@ -23,6 +24,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Runtime};
 
@@ -38,6 +40,12 @@ const LOCK: &str = "app.lock";
 /// How long `wait_for_exit` waits at most: an instance that doesn't exit by then is dealt with by `claim`.
 #[cfg(target_os = "macos")]
 const EXIT_WAIT: libc::timespec = libc::timespec { tv_sec: 30, tv_nsec: 0 };
+/// How long the relaunch helper waits, past the old instance's exit, for LaunchServices to stop listing it.
+#[cfg(target_os = "macos")]
+const LS_LET_GO: Duration = Duration::from_secs(5);
+/// The gap between two asks of LaunchServices whether it still lists the old instance.
+#[cfg(target_os = "macos")]
+const LS_ASK_GAP: Duration = Duration::from_millis(25);
 
 /// The .app bundle whose `Contents/MacOS/<exe>` is `exe`, or None outside a bundle (a dev build).
 pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
@@ -208,10 +216,53 @@ pub fn wait_for_exit(pid: u32) -> bool {
     wait_for_exit_with_limit(pid, &EXIT_WAIT)
 }
 
+/// The relaunch helper's wait (`reopen_after_exit`): the old instance's exit,
+/// then LaunchServices letting it go (`wait_for_relaunch_with`).
 #[cfg(target_os = "macos")]
 pub fn wait_for_relaunch(pid: u32) -> Option<u64> {
-    let started = std::time::Instant::now();
-    wait_for_exit(pid).then(|| started.elapsed().as_millis() as u64)
+    wait_for_relaunch_with(pid, wait_for_exit, launch_services_lists, Instant::now, || std::thread::park_timeout(LS_ASK_GAP), LS_LET_GO)
+}
+
+/// The relaunch helper's wait, its clock and probes passed in: `exited(pid)`
+/// waits for the old instance's exit as the kernel reports it. LaunchServices
+/// learns of that death later (more slowly while it registers a bundle the
+/// update just replaced), and until it does a plain `open` resolves to the
+/// dying instance, sends it a reopen and launches nothing: the app quits with
+/// no successor. So it then asks `listed(pid)`, `pause` between asks, until
+/// LaunchServices no longer lists the old instance, for up to `let_go` on
+/// `now`; past that it opens anyway, the instance being gone. The elapsed
+/// milliseconds, or None when the old instance wasn't seen to exit.
+pub fn wait_for_relaunch_with(
+    pid: u32,
+    exited: impl FnOnce(u32) -> bool,
+    mut listed: impl FnMut(u32) -> bool,
+    now: impl Fn() -> Instant,
+    mut pause: impl FnMut(),
+    let_go: Duration,
+) -> Option<u64> {
+    let started = now();
+    if !exited(pid) {
+        return None;
+    }
+    let exited_at = now();
+    while listed(pid) && now().duration_since(exited_at) < let_go {
+        pause();
+    }
+    Some(now().duration_since(started).as_millis() as u64)
+}
+
+/// Whether LaunchServices still lists the app process `pid` (`lsappinfo find
+/// pid=<pid>` names its ASN). An ask that fails counts as not listed: the open
+/// goes ahead, as it did before this check.
+#[cfg(target_os = "macos")]
+fn launch_services_lists(pid: u32) -> bool {
+    Command::new("/usr/bin/lsappinfo")
+        .arg("find")
+        .arg(format!("pid={pid}"))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
 }
 
 /// Wait on an exiting process with the caller's bound. Daemon handover uses
@@ -328,6 +379,52 @@ mod tests {
             assert!(code.is_none() && started);
             assert!(relaunch_wait_ms(&argv).is_none());
         }
+    }
+
+    #[test]
+    fn the_relaunch_opens_only_once_launch_services_has_let_the_old_instance_go() {
+        // 2026-12-07 12:34: the kernel reported the old instance's exit while LaunchServices
+        // still listed it, so the helper's `open` went to the dying instance and nothing reopened.
+        use std::cell::Cell;
+        let argv: Vec<String> = ["/Applications/brindle.app/Contents/MacOS/brindle-desktop", REOPEN_FLAG, "4242", "/Applications/brindle.app"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let base = Instant::now();
+        let clock = Cell::new(Duration::ZERO);
+        let now = || base + clock.get();
+        let pause = || clock.set(clock.get() + Duration::from_millis(100));
+        let exited = |pid| {
+            assert_eq!(pid, 4242);
+            clock.set(clock.get() + Duration::from_millis(40));
+            true
+        };
+        // Listed for three asks after the exit: the open waits for the fourth.
+        let asks = Cell::new(0);
+        let listed = |pid| {
+            assert_eq!(pid, 4242);
+            asks.set(asks.get() + 1);
+            asks.get() <= 3
+        };
+        let mut asks_at_open = None;
+        let code = start(
+            &argv,
+            |pid| wait_for_relaunch_with(pid, exited, listed, now, pause, Duration::from_secs(5)),
+            |cmd| {
+                asks_at_open = Some(asks.get());
+                let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap().to_string()).collect();
+                assert_eq!(args, ["/Applications/brindle.app", "--args", RELAUNCH_WAIT_FLAG, "340"]);
+                0
+            },
+            || panic!("the helper started the app"),
+        );
+        assert_eq!((code, asks_at_open), (Some(0), Some(4)));
+
+        // LaunchServices never letting go: the bound runs out and the open goes ahead.
+        clock.set(Duration::ZERO);
+        assert_eq!(wait_for_relaunch_with(4242, |_| true, |_| true, now, pause, Duration::from_secs(5)), Some(5000));
+        // The old instance not seen to exit: LaunchServices isn't asked, and nothing opens.
+        assert_eq!(wait_for_relaunch_with(4242, |_| false, |_| panic!("asked before the exit"), now, pause, Duration::from_secs(5)), None);
     }
 
     #[cfg(target_os = "macos")]
