@@ -110,7 +110,8 @@ export const KIND_SHORT: Record<string, string> = {
    a plan whose build is paused by a new draft (plans.paused_inbox_items): its reader (PlanReader)
    has the steps (Ask for approval, Approve, Build, Discard draft), so no card builds on its own.
    A teammate's approval of the person's version (plans.approval_inbox_items) opens the reader too. */
-export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || (["plan", "plan_paused", "plan_approved"].includes(item.kind) && !!item.visual_id);
+export const PLAN_CARD_KINDS = ["plan", "plan_paused", "plan_approved"];
+export const opensVisual = (item: InboxItemDTO): boolean => item.kind === "visual" || (PLAN_CARD_KINDS.includes(item.kind) && !!item.visual_id);
 
 /* What is being asked, in a line the person can decide on. */
 export function describeItem(item: InboxItemDTO): string {
@@ -250,7 +251,7 @@ export const itemKey = (item: InboxItemDTO) => {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
-  if (item.request_id && (isPlan(item) || ["plan_offer", "plan_paused", "plan_approved"].includes(item.kind))) {
+  if (item.request_id && (isPlan(item) || item.kind === "plan_offer" || PLAN_CARD_KINDS.includes(item.kind))) {
     id = JSON.stringify([id, item.request_id]);
   }
   return `${item.kind}:${id}:${item.workspace_id ?? ""}`;

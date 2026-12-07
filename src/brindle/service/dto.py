@@ -722,7 +722,7 @@ class PlanDraftReviewerDTO(_DTO):
 
 
 class PlanVersionSummaryDTO(_DTO):
-    """One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The
+    """One entry of a plan's version list (a plan's ``versions``), newest first. The
     open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
     ``state``: every version but the latest reads ``archived``. ``latest``: the version that
     approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>."""
@@ -737,15 +737,6 @@ class PlanVersionSummaryDTO(_DTO):
     approved_by: str | None = None
     approved_at: float | None = None
     built_at: float | None = None
-
-
-class PlanVersionsDTO(_DTO):
-    """GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.
-    ``rev``: the plan's current revision as read, so a late reply can be discarded."""
-
-    plan_id: str
-    rev: int
-    versions: list[PlanVersionSummaryDTO]
 
 
 class PlanVersionDTO(PlanVersionSummaryDTO):
@@ -813,7 +804,7 @@ class PlanDTO(_DTO):
     paused: PlanPausedDTO | None = None
     # Where the plan is (plans.phase): draft, or its latest version's state. ``version``: that
     # latest version (None before the first ask); ``versions``: all of them, newest first, the
-    # open draft first (plan_docs.versions_dto). A version's text is read with GET .../versions/{n}.
+    # open draft first (plan_docs._version_summaries). A version's text is read with GET .../versions/{n}.
     phase: Literal["draft", "asking", "approved", "building", "paused"] = "draft"
     version: PlanVersionSummaryDTO | None = None
     versions: list[PlanVersionSummaryDTO] = []

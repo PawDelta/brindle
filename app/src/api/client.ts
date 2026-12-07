@@ -39,7 +39,6 @@ import type {
   PlanVersionActionDTO,
   PlanVersionDTO,
   PlanVersionSummaryDTO,
-  PlanVersionsDTO,
   PreflightItemDTO,
   ProfileDTO,
   ProviderConnectionDTO,
@@ -539,7 +538,6 @@ export type SharedDesign = Omit<SharedDesignDTO, "outbox"> & { outbox?: PlanDeli
 /* A plan's versions (brindle/plan_docs.py): the list newest first with the open draft first, one
    version read-only, and the reply to an action on one (ask, approve, build, start or discard a draft). */
 export type PlanVersionSummary = PlanVersionSummaryDTO;
-export type PlanVersions = PlanVersionsDTO;
 export type PlanVersion = PlanVersionDTO;
 export type PlanVersionAction = Omit<PlanVersionActionDTO, "plan"> & { plan: Plan };
 
@@ -2500,10 +2498,6 @@ export class DaemonClient {
      on from can be dropped, and with the plan as it is now. Asking, approving and building are the
      person's, from the app: a 409 names why not (stale, no_draft, not_latest, not_approved,
      draft_open, gate_closed). */
-  planVersions(id: string) {
-    return this.get<PlanVersions>(`/plans/${encodeURIComponent(id)}/versions`);
-  }
-
   /* One version read-only: its frozen text, state, who asked, who approved and when it built. */
   planVersion(id: string, version: number) {
     return this.get<PlanVersion>(`/plans/${encodeURIComponent(id)}/versions/${version}`);

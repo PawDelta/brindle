@@ -1427,7 +1427,7 @@ def test_a_plan_that_isnt_shared_still_files_its_approval_record(db, parts, back
     uploads = []
     monkeypatch.setattr(ad, "on_merged", lambda *a: uploads.append(a))
     if order == "save-then-approve":
-        assert plans.save_to_library(db, pid) == DOC
+        assert sd.save_private(db, pid) == DOC
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
     sd.sync_open(db, **kw)
     # The approval is recorded in the plan's one document: no second document is made for it.

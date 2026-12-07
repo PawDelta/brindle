@@ -70,7 +70,8 @@ import logging
 import re
 import threading
 import time
-from contextlib import nullcontext
+from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from typing import Any, Protocol
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -347,6 +348,17 @@ def send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> b
     return True
 
 
+def try_send_wanted_reviewers(db: DB, plan_id: str, *, client=None, store=None) -> bool:
+    """send_wanted_reviewers for a caller that carries on without it: the quiet is over, and
+    a failure (the Library unreachable) is logged, not raised: the gate waits on the
+    reviewers meanwhile, and the background pass (sync_open) asks them."""
+    try:
+        return send_wanted_reviewers(db, plan_id, client=client, store=store)
+    except Exception:  # noqa: BLE001 - asked later
+        log.info("brindle: couldn't ask plan %s's reviewers yet", plan_id, exc_info=True)
+        return False
+
+
 _no_decision_section: set[str] = set()   # Library base URLs that refused Decision.section (422) this session
 license._clear_hooks.append(_no_decision_section.clear)
 _no_draft_route: set[str] = set()   # Library base URLs without POST /design/draft (an older server) this session
@@ -574,6 +586,32 @@ def _older_server(status: int, resp: dict) -> bool:
     return status == 405 or (status == 404 and not resp.get("error"))
 
 
+@contextmanager
+def _draft_opening(db: DB, plan_id: str):
+    """What open_draft and discard_library_draft start from: yields ``(plan, share row)`` while
+    holding the plan's opening lock (one opening or discard per plan at a time), or None when
+    the plan has nothing at the Library to open or discard (not shared, no live draft there, or
+    its team lapsed)."""
+    p = plan_docs._plan(db, plan_id)
+    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
+    if row is None or lapse_stands(row, p) or not isinstance(json.loads(row["review"] or "{}").get("draft"), dict):
+        yield None
+        return
+    with _opening_lock:
+        gate = _opening.setdefault(p["id"], threading.Lock())
+    with gate:
+        yield p, row
+
+
+def _set_draft_frozen(c, plan_id: str, frozen: int | None) -> None:
+    """Record, in ``c``'s transaction, the Library revision the plan's live draft is frozen at
+    (None: open for editing)."""
+    share_ = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    review = json.loads(share_["review"] or "{}")
+    review["draft"] = {"frozen": frozen}
+    c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
+
+
 def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | None = None) -> str | None:
     """A new draft started on a shared plan whose latest version is out for sign-off at the
     Library (plans.start_draft): its live draft opens for editing again. ``"draft"``: the
@@ -584,13 +622,10 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
     there, or its draft is open already). A failed call raises (the Library's refusal, or the
     network's): nothing is known opened, so the caller starts nothing. One opening per plan at
     a time: a second waits for the first, then finds the draft open."""
-    p = plan_docs._plan(db, plan_id)
-    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
-    if row is None or lapse_stands(row, p) or not isinstance(json.loads(row["review"] or "{}").get("draft"), dict):
-        return None
-    with _opening_lock:
-        gate = _opening.setdefault(p["id"], threading.Lock())
-    with gate:
+    with _draft_opening(db, plan_id) as got:
+        if got is None:
+            return None
+        p, row = got
         client, store = ad._session(client, store)
         doc_id = row["doc_id"]
         draft = review_policies.ask(db, p, "GET", _path(doc_id, "/draft"), document=False, client=client, store=store)
@@ -611,11 +646,7 @@ def open_draft(db: DB, plan_id: str, *, client=None, store=None, now: float | No
                 view = review_policies.checked(db, p, (status, got), body, document=False)
                 with db.tx() as c:
                     # The version is still a version, sign-offs and all: no reopen is recorded for it.
-                    share_ = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-                    review = json.loads(share_["review"] or "{}")
-                    review["draft"] = {"frozen": None}
-                    c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?",
-                              (json.dumps(review, sort_keys=True), p["id"]))
+                    _set_draft_frozen(c, p["id"], None)
                     if isinstance(view, dict) and type(view.get("rev")) is int:
                         _remember(db, p["id"], view, connection=c)
                 return "draft"
@@ -641,13 +672,10 @@ def discard_library_draft(db: DB, plan_id: str, *, client=None, store=None) -> s
     there, or its draft is frozen already). A failed call raises (the Library's refusal, or the
     network's): nothing is known discarded, so the caller discards nothing. One opening or
     discard per plan at a time."""
-    p = plan_docs._plan(db, plan_id)
-    row = db.conn.execute("SELECT * FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone()
-    if row is None or lapse_stands(row, p) or not isinstance(json.loads(row["review"] or "{}").get("draft"), dict):
-        return None
-    with _opening_lock:
-        gate = _opening.setdefault(p["id"], threading.Lock())
-    with gate:
+    with _draft_opening(db, plan_id) as got:
+        if got is None:
+            return None
+        p, row = got
         client, store = ad._session(client, store)
         if _server_key(client) in _no_discard_route:
             return KEPT_THERE
@@ -670,10 +698,7 @@ def discard_library_draft(db: DB, plan_id: str, *, client=None, store=None) -> s
             frozen = latest["library_rev"] if latest is not None else None
         with db.tx() as c:
             # Its version is out for sign-off again, as it was before the draft: nothing is withdrawn.
-            share_ = c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
-            review = json.loads(share_["review"] or "{}")
-            review["draft"] = {"frozen": frozen}
-            c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), p["id"]))
+            _set_draft_frozen(c, p["id"], frozen)
             if type(view.get("rev")) is int:
                 _remember(db, p["id"], view, connection=c)
         return DISCARDED
@@ -1574,6 +1599,12 @@ def _require_share_head(c, plan_id: str, share_: dict) -> None:
         raise ServiceError("stale", "A newer plan review arrived during sync.", 409)
 
 
+def _written_past(db: DB, plan_id: str, local_rev: int) -> bool:
+    """Whether the plan has a stored revision past ``local_rev``, the one the Library holds."""
+    return db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
+                           (plan_id, local_rev)).fetchone() is not None
+
+
 def _unwritten_draft(db: DB, p: dict, share_: dict) -> bool:
     """Whether the plan's revision past the one the Library holds is only a new draft nobody has
     written in here (plans.start_draft: the next revision number over its version's own text,
@@ -1581,8 +1612,7 @@ def _unwritten_draft(db: DB, p: dict, share_: dict) -> bool:
     draft was written, is the draft's text."""
     return (db.conn.execute("SELECT 1 FROM plan_history_events WHERE plan_id=? AND event_key=?",
                             (p["id"], f"{plan_docs.DRAFT}:{p['rev']}")).fetchone() is not None
-            and db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
-                                (p["id"], share_["local_rev"])).fetchone() is None)
+            and not _written_past(db, p["id"], share_["local_rev"]))
 
 
 def _import(db: DB, p: dict, share_: dict, view: dict) -> dict:
@@ -1867,7 +1897,7 @@ def record_restore(db: DB, c, plan_id: str, share: dict, view: dict, rev: int) -
 def clear_refusal(c, plan_id: str) -> None:
     """Forget, in ``c``'s transaction, that the Library refused this plan's text."""
     c.execute("UPDATE plan_shares SET text_refused=NULL, text_refused_code=NULL, text_refused_rev=NULL,"
-              " text_refused_size=NULL, text_next_attempt=NULL WHERE plan_id=? AND text_refused IS NOT NULL", (plan_id,))
+              " text_next_attempt=NULL WHERE plan_id=? AND text_refused IS NOT NULL", (plan_id,))
 
 
 def _refused_for_good(status: int, resp: dict) -> bool:
@@ -1889,8 +1919,8 @@ def _note_refused(db: DB, plan_id: str, head: _Head, rev: int, status: int, resp
         was = c.execute("SELECT text_refused, text_refused_code, text_refused_rev FROM plan_shares WHERE plan_id=?",
                         (plan_id,)).fetchone()
         c.execute("UPDATE plan_shares SET text_refused=?, text_refused_code=?, text_refused_rev=?,"
-                  " text_refused_size=?, text_next_attempt=? WHERE plan_id=?",
-                  (status, code, rev, size, head.now + REFUSED_WAIT, plan_id))
+                  " text_next_attempt=? WHERE plan_id=?",
+                  (status, code, rev, head.now + REFUSED_WAIT, plan_id))
     if was is None or tuple(was) != (status, code, rev):
         plan_docs._changed(db, head.p, head.p["rev"])
 
@@ -2216,8 +2246,7 @@ def _carry_over(db: DB, p: dict, share_: dict, view: dict, replica: DraftReplica
     the revision read here, in one transaction. Returns 1 if it ran."""
     if replica is None or p["state"] != "open" or share_["local_rev"] == p["rev"]:
         return 0
-    if db.conn.execute("SELECT 1 FROM plan_revisions WHERE plan_id=? AND rev>?",
-                       (p["id"], share_["local_rev"])).fetchone() is None:
+    if not _written_past(db, p["id"], share_["local_rev"]):
         return 0        # a new draft nobody has written in yet (plans.start_draft): its version's own text
     ours = plan_docs.revision(db, p["id"])
     new = _readable(view, ours)
@@ -2374,10 +2403,8 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     asked_by = (plan_docs.TEAMMATE + author if isinstance(author, str) and author and author != names_share["owner"]
                 else plan_docs.PERSON)
     if plans.record_library_freeze(db, p["id"], asked_by) == "asked":
-        try:            # the quiet is over: the reviewers named on the draft are asked now
-            send_wanted_reviewers(db, p["id"], client=client, store=store)
-        except Exception:  # noqa: BLE001 - the gate waits on them, and the background pass asks them
-            log.info("brindle: couldn't ask plan %s's reviewers yet", p["id"], exc_info=True)
+        # the quiet is over: the reviewers named on the draft are asked now
+        try_send_wanted_reviewers(db, p["id"], client=client, store=store)
     plans.settle_held_approval(db, p["id"], signoffs_only=True)
     return {**link(db, p["id"]), "pulled": imported + typed + changes, "pushed": pushed,
             **({"access": access} if access is not None else {})}
@@ -2415,8 +2442,7 @@ def sign_off(db: DB, plan_id: str, rev: Any, *, version: Any = None, client=None
         answer = review_policies.ask(db, p, "POST", _path(share_["doc_id"], "/sign-offs"),
                                      {"rev": share_["remote_rev"]}, document=False, client=client, store=store)
     except ad.Refused as e:
-        if e.status == 409 and e.code == NOT_A_VERSION:
-            _newer_version(db, p, client, store)
+        stale_if_not_a_version(e, lambda: _rev_after_sync(db, p, client, store))
         raise
     if _remember(db, p["id"], answer):
         plan_docs._changed(db, p, p["rev"])
@@ -2424,17 +2450,23 @@ def sign_off(db: DB, plan_id: str, rev: Any, *, version: Any = None, client=None
     return link(db, p["id"])
 
 
-def _newer_version(db: DB, p: dict, client, store) -> None:
-    """The Library refused a sign-off as ``not_a_version``: what was signed isn't its latest
-    version, so a newer one is out for sign-off. Bring it in (a sync that fails leaves that to
-    the next one: the refusal says nothing more), then refuse as stale, naming the revision
-    to read now."""
+def stale_if_not_a_version(e: ad.Refused, rev_now: Callable[[], Any]) -> None:
+    """If the Library refused a sign-off as ``not_a_version`` (what was signed isn't its latest
+    version, so a newer one is out for sign-off), refuse as stale, naming the revision to read
+    now (``rev_now()``). Any other refusal returns, for the caller to raise."""
+    if e.status == 409 and e.code == NOT_A_VERSION:
+        raise ServiceError("stale", "A newer version of this plan is out for sign-off; read it again.", 409,
+                           rev=rev_now())
+
+
+def _rev_after_sync(db: DB, p: dict, client, store) -> int:
+    """Bring in the newer version a ``not_a_version`` refusal names (a sync that fails leaves that
+    to the next one: the refusal says nothing more), and give the plan's revision to read now."""
     try:
         sync(db, p["id"], client=client, store=store)
     except Exception:  # noqa: BLE001 - unknown: the stale answer still stands, and a later sync brings it in
         log.info("brindle: couldn't sync plan %s after the Library named a newer version", p["id"], exc_info=True)
-    raise ServiceError("stale", "A newer version of this plan is out for sign-off; read it again.", 409,
-                       rev=plan_docs._plan(db, p["id"])["rev"])
+    return plan_docs._plan(db, p["id"])["rev"]
 
 
 # -- when the Library can't confirm a review ------------------------------------------------
@@ -2698,10 +2730,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     done = 0
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                                " WHERE s.doc_id IS NOT NULL AND p.state IN ('open','redirected')").fetchall():
-        try:
-            send_wanted_reviewers(db, row["plan_id"], client=client, store=store)
-        except Exception:  # noqa: BLE001 - still owed: the next pass asks again, and the sync goes on without it
-            log.info("brindle: couldn't ask shared plan %s's reviewers yet", row["plan_id"], exc_info=True)
+        try_send_wanted_reviewers(db, row["plan_id"], client=client, store=store)    # still owed: the next pass asks again
         try:
             sync(db, row["plan_id"], client=client, store=store, now=now, background=True)
             done += 1

@@ -562,16 +562,6 @@ def plan_discard_draft(db: DB, params: dict, body: dict) -> Any:
 
 
 @_json
-def plan_versions(db: DB, request: Request) -> Any:
-    from brindle import plan_docs
-    from brindle.service.dto import PlanVersionsDTO
-
-    p = plan_docs._plan(db, request.path_params["id"])
-    return PlanVersionsDTO(plan_id=p["id"], rev=p["rev"],
-                           versions=plan_docs.versions_dto(db, p["id"])).to_json()
-
-
-@_json
 def plan_version(db: DB, request: Request) -> Any:
     from brindle import plan_docs
 
@@ -1458,7 +1448,6 @@ ROUTES = [
     Route("/v1/visuals/{id}/snapshot", _endpoint(snapshot), methods=["POST"]),
     Route("/v1/plans/{id}", plan),
     Route("/v1/plans/{id}/decide", _PersonPlanAction(_decide_plan), methods=["POST"], name="decide_plan"),
-    Route("/v1/plans/{id}/versions", plan_versions),
     Route("/v1/plans/{id}/versions/ask", _endpoint(plan_ask_for_approval), methods=["POST"]),
     Route("/v1/plans/{id}/versions/{n:int}", plan_version),
     Route("/v1/plans/{id}/versions/{n:int}/approve", _endpoint(plan_approve_version), methods=["POST"]),

@@ -62,7 +62,7 @@ def test_approve_version_route_approves_without_building(app, db, pid):
     assert (got["plan_id"], got["rev"], got["version"], got["phase"], got["changed"]) == (
         pid, 1, 1, "approved", True)
     assert plans.get(db, pid)["state"] == "open"           # approving releases nothing: Build does
-    [summary] = app.get(f"/v1/plans/{pid}/versions").json()["versions"]
+    [summary] = app.get(f"/v1/plans/{pid}").json()["versions"]
     assert (summary["state"], summary["approved_by"]) == ("approved", "person")
     # A second approval (another window) stands and is not made twice.
     assert app.post(f"/v1/plans/{pid}/versions/1/approve", json={}).json()["changed"] is False
@@ -100,8 +100,8 @@ def test_start_draft_route_pauses_and_discard_draft_resumes_the_building_version
     assert (got["draft_rev"], got["paused"], got["changed"]) == (2, True, True)
     assert got["plan"]["paused"]["version"] == 1
     # The version list has the open draft first, then version 1 (still the latest).
-    listed = app.get(f"/v1/plans/{pid}/versions").json()
-    assert (listed["plan_id"], listed["rev"]) == (pid, 2)
+    listed = app.get(f"/v1/plans/{pid}").json()
+    assert (listed["id"], listed["rev"]) == (pid, 2)
     assert [(v["version"], v["state"], v["draft"]) for v in listed["versions"]] == [
         (None, "draft", True), (1, "paused", False)]
     # A second start (another window) is that draft, not another one.
@@ -124,7 +124,7 @@ def test_reads_give_a_version_its_frozen_text_and_every_earlier_one_reads_archiv
     plans.approve_version(db, pid, asked, approval=PERSON_IN_APP)
     plans.build(db, pid, asked, approval=PERSON_IN_APP)
 
-    listed = app.get(f"/v1/plans/{pid}/versions").json()["versions"]
+    listed = app.get(f"/v1/plans/{pid}").json()["versions"]
     assert [(v["version"], v["state"], v["latest"]) for v in listed] == [(2, "building", True), (1, "archived", False)]
     one = app.get(f"/v1/plans/{pid}/versions/1")
     assert one.status_code == 200

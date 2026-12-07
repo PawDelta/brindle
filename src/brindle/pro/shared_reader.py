@@ -546,23 +546,21 @@ def sign_off(doc_id: str, rev: Any, *, client=None, store=None) -> dict:
     try:
         return _ask(doc_id, "POST", "/sign-offs", {"rev": _rev(rev)}, client, store)
     except ad.Refused as e:
-        if e.status == 409 and e.code == sd.NOT_A_VERSION:
-            _newer_version(doc_id, client, store)
+        sd.stale_if_not_a_version(e, lambda: _rev_now(doc_id, client, store))
         raise
 
 
-def _newer_version(doc_id: str, client, store) -> None:
-    """A newer version of ``doc_id`` is out for sign-off: read the design for its revision (a read
-    that fails names none: the stale answer still stands), then refuse as stale."""
+def _rev_now(doc_id: str, client, store) -> int | None:
+    """A newer version of ``doc_id`` is out for sign-off: the design's revision to read now (a read
+    that fails names none: the stale answer still stands)."""
     client, store = ad._session(client, store)
     try:
         now = ad.api("GET", sd._path(doc_id), client=client, store=store).get("rev")
     except Exception:  # noqa: BLE001 - unknown: the reader reads the design again anyway
         logging.getLogger(__name__).info("brindle: couldn't read design %s after the Library named a newer version",
                                          doc_id, exc_info=True)
-        now = None
-    raise ServiceError("stale", "A newer version of this plan is out for sign-off; read it again.", 409,
-                       rev=now if type(now) is int else None)
+        return None
+    return now if type(now) is int else None
 
 
 def asked_thread(design: dict, text: str) -> int | None:

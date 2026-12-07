@@ -168,15 +168,15 @@ export function DocPresence({ client, visual, isAuthor, name, onState, onCapabil
   const newDraft = onNewDraft && (() => { setRefused(null); onNewDraft(); });
   // Who is here, by first name: "You, Dana and Maya".
   const here = ["You", ...new Set(peers.map((p) => personName(p.name).split(" ")[0]))];
-  const strip = state?.lock === "sign_off" && state.version
-    ? <LockStrip version={state.version} author={author} writers={state.version.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} />
-    : state?.lock === "sign_off"
-      ? <LockStrip version={{ id: 0, writers: [], signOffs: [], snapshot: "" }} author={author} writers={[]} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} />
-      : state?.lock === "author_offline"
-        ? <OfflineStrip author={author} />
-        : mode === "editing" || isAuthor || refused
-          ? <LiveStrip isAuthor={isAuthor} author={author} here={here} reviewers={reviewers} editing={mode === "editing"} connected={connected} refused={refused} onFreeze={freeze} />
-          : null;
+  // A lock whose version hasn't come in yet reads as an empty one.
+  const lockedVersion = state?.version ?? { id: 0, writers: [], signOffs: [], snapshot: "" };
+  const strip = state?.lock === "sign_off"
+    ? <LockStrip version={lockedVersion} author={author} writers={lockedVersion.writers} isAuthor={isAuthor} connected={connected} refused={refused} onReopen={reopen} onNewDraft={newDraft} onHistory={onHistory} />
+    : state?.lock === "author_offline"
+      ? <OfflineStrip author={author} />
+      : mode === "editing" || isAuthor || refused
+        ? <LiveStrip isAuthor={isAuthor} author={author} here={here} reviewers={reviewers} editing={mode === "editing"} connected={connected} refused={refused} onFreeze={freeze} />
+        : null;
   return (
     <>
       <ul aria-label="Others in this plan" className="m-0 flex list-none p-0" title={peers.length ? `${peers.map((p) => p.name).join(", ")} ${peers.length === 1 ? "is" : "are"} in this plan` : undefined}>

@@ -187,7 +187,7 @@ def test_draft_is_quiet_no_reviewer_told_and_no_gate(db, plan, clock, told):
 
     assert plans.is_quiet(db, plan)
     assert plans.phase(db, plan) == plans.P_DRAFT
-    assert plans.version_gate(db, plan, 1) is None
+    assert plans._version_row(db.conn, plan, 1) is None      # no version yet, so no version gate
     assert plans.gate(db, plans.get(db, plan)) is None
     assert told["asked"] == []
 
@@ -304,7 +304,7 @@ def test_no_approval_carries_to_a_later_version(db, plan, clock):
     revise(db, clock, 2, "Presets per team.")
     v2 = plans.ask_for_approval(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())["version"]
 
-    assert plans.version_gate(db, plan, v2)["signed"] == 0
+    assert plans._gate(db.conn, plans._row(db, plan), plans._version_row(db.conn, plan, v2))["signed"] == 0
     with pytest.raises(ServiceError) as refused:
         plans.build(db, plan, v2, approval=PERSON_IN_APP, now=clock.tick())
     assert refused.value.code == "not_approved"
@@ -479,7 +479,8 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
                                                           for d in (doc, "another_doc")])
 
     def progress():
-        return [i.doc for i in inbox._team_items(db, author)]
+        told = {i.doc for i in plans.approval_inbox_items(db, None, author)}
+        return [i.doc for i in inbox._team_items(db, author, told)]
 
     lib.sign_offs.append({"rev": 2, "sub": author, "at": 8.0})      # the author's own approval
     shared_docs.sync(db, pid, **net)
@@ -501,20 +502,20 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
 
 
 def test_plan_flow_end_to_end_keeps_one_library_row(db, plan, clock, library):
-    first = plans.save_to_library(db, plan, now=clock.now)      # a draft is saved, private
+    first = shared_docs.save_private(db, plan, now=clock.now)      # a draft is saved, private
     building(db, clock)
     plans.start_draft(db, plan, author="person", now=clock.tick())
     revise(db, clock, 2, "Presets per team.")
     v2 = plans.ask_for_approval(db, plan, 2, approval=PERSON_IN_APP, now=clock.tick())["version"]
     plans.approve_version(db, plan, v2, approval=PERSON_IN_APP, now=clock.tick())
     plans.build(db, plan, v2, approval=PERSON_IN_APP, now=clock.tick())
-    last = plans.save_to_library(db, plan, now=clock.tick())
+    last = shared_docs.save_private(db, plan, now=clock.tick())
 
     assert first == last and list(library.docs) == [first]
     assert library.docs[first]["scope"]["kind"] == "user"
     from brindle import plan_docs
 
-    listed = plan_docs.versions_dto(db, plan)
+    listed = plan_docs._version_summaries(plans.get(db, plan), db.plan_versions(plan))
     assert [(v["version"], v["state"], v.get("latest", False)) for v in listed] == [
         (2, plans.V_BUILDING, True), (1, plans.V_ARCHIVED, False)]
     assert plan_docs.version_dto(db, plan, 1)["markdown"] == "## Goal\n\nPresets per org."

@@ -8318,7 +8318,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -13044,7 +13044,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -13830,7 +13830,7 @@
       "type": "object"
     },
     "PlanVersionSummaryDTO": {
-      "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+      "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
       "properties": {
         "approved_at": {
           "anyOf": [
@@ -13936,144 +13936,6 @@
         "state"
       ],
       "title": "PlanVersionSummaryDTO",
-      "type": "object"
-    },
-    "PlanVersionsDTO": {
-      "$defs": {
-        "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
-          "properties": {
-            "approved_at": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Approved At"
-            },
-            "approved_by": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Approved By"
-            },
-            "asked_at": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Asked At"
-            },
-            "asked_by": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Asked By"
-            },
-            "built_at": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Built At"
-            },
-            "draft": {
-              "default": false,
-              "title": "Draft",
-              "type": "boolean"
-            },
-            "latest": {
-              "default": false,
-              "title": "Latest",
-              "type": "boolean"
-            },
-            "rev": {
-              "title": "Rev",
-              "type": "integer"
-            },
-            "state": {
-              "enum": [
-                "draft",
-                "asking",
-                "approved",
-                "building",
-                "paused",
-                "archived"
-              ],
-              "title": "State",
-              "type": "string"
-            },
-            "version": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Version"
-            }
-          },
-          "required": [
-            "rev",
-            "state"
-          ],
-          "title": "PlanVersionSummaryDTO",
-          "type": "object"
-        }
-      },
-      "description": "GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.\n``rev``: the plan's current revision as read, so a late reply can be discarded.",
-      "properties": {
-        "plan_id": {
-          "title": "Plan Id",
-          "type": "string"
-        },
-        "rev": {
-          "title": "Rev",
-          "type": "integer"
-        },
-        "versions": {
-          "items": {
-            "$ref": "#/$defs/PlanVersionSummaryDTO"
-          },
-          "title": "Versions",
-          "type": "array"
-        }
-      },
-      "required": [
-        "plan_id",
-        "rev",
-        "versions"
-      ],
-      "title": "PlanVersionsDTO",
       "type": "object"
     },
     "PlanWorkerDTO": {
@@ -18309,7 +18171,7 @@
           "type": "object"
         },
         "PlanVersionSummaryDTO": {
-          "description": "One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
+          "description": "One entry of a plan's version list (a plan's ``versions``), newest first. The\nopen draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.\n``state``: every version but the latest reads ``archived``. ``latest``: the version that\napproves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.",
           "properties": {
             "approved_at": {
               "anyOf": [
@@ -20571,10 +20433,6 @@
     {
       "method": "POST",
       "path": "/v1/plans/{id}/threads/{tid:int}/resolve"
-    },
-    {
-      "method": "GET",
-      "path": "/v1/plans/{id}/versions"
     },
     {
       "method": "POST",

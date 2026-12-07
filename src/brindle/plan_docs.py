@@ -1478,7 +1478,7 @@ def _version_summaries(p: dict, versions: list[dict]) -> list[dict]:
 def version_dto(db: DB, plan_id: str, version: Any) -> dict:
     """Version ``version`` as the reader shows it, read-only: its frozen revision's text,
     its state (``archived`` for every version but the latest), who asked, who approved and
-    when it built. The reader's version picker lists them (versions_dto)."""
+    when it built. The reader's version picker lists them (the plan's ``versions``)."""
     from brindle.service.dto import PlanVersionDTO
 
     p = _plan(db, plan_id)
@@ -1494,12 +1494,3 @@ def version_dto(db: DB, plan_id: str, version: Any) -> dict:
                           sections=r["sections"],
                           markdown=r["markdown"], decisions=r["decisions"], split=[], ask=r["ask"],
                           title=r.get("title")).to_json()
-
-
-def versions_dto(db: DB, plan_id: str) -> list[dict]:
-    """Every version of the plan, newest first, the latest marked ``latest``, and the open
-    draft (if any) first as ``{"draft": True, "rev"}``."""
-    from brindle.service.dto import PlanVersionSummaryDTO
-
-    p = _plan(db, plan_id)
-    return [PlanVersionSummaryDTO(**e).to_json() for e in _version_summaries(p, db.plan_versions(p["id"]))]

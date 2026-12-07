@@ -93,7 +93,6 @@ export interface ApiSchema {
   PlanVersionActionDTO: PlanVersionActionDTO;
   PlanVersionDTO: PlanVersionDTO;
   PlanVersionSummaryDTO: PlanVersionSummaryDTO;
-  PlanVersionsDTO: PlanVersionsDTO;
   PlanWorkerDTO: PlanWorkerDTO;
   PrStateDTO: PrStateDTO;
   PreflightActionDTO: PreflightActionDTO;
@@ -1543,7 +1542,7 @@ export interface PlanVerdictDTO {
   rev: number;
 }
 /**
- * One entry of a plan's version list (brindle.plan_docs.versions_dto), newest first. The
+ * One entry of a plan's version list (a plan's ``versions``), newest first. The
  * open draft is the first entry, ``draft`` true with no ``version`` and ``state`` ``draft``.
  * ``state``: every version but the latest reads ``archived``. ``latest``: the version that
  * approves and builds. ``asked_by`` / ``approved_by``: the person or teammate:<sub>.
@@ -1634,18 +1633,6 @@ export interface PlanVersionDTO {
   state: "draft" | "asking" | "approved" | "building" | "paused" | "archived";
   title?: string | null;
   version?: number | null;
-}
-/**
- * GET /v1/plans/{id}/versions: the plan's versions, newest first, the open draft first.
- * ``rev``: the plan's current revision as read, so a late reply can be discarded.
- *
- * This interface was referenced by `ApiSchema`'s JSON-Schema
- * via the `definition` "PlanVersionsDTO".
- */
-export interface PlanVersionsDTO {
-  plan_id: string;
-  rev: number;
-  versions: PlanVersionSummaryDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

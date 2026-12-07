@@ -28,7 +28,7 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, REVIEW_KINDS } from "./items";
+import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, ageOf, clearRow, hiddenByTriage, laterTimes, onTriage, putBack, recordDone, rowSig, rowsOf, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -701,7 +701,7 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
     case "plan_approved":
     case "visual":
       // Every plan card opens its reader, where Build is: no card builds on its own.
-      return opensVisual(item) ? btn(isPlan(item) || item.kind === "plan_paused" || item.kind === "plan_approved" ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
+      return opensVisual(item) ? btn(isPlan(item) || PLAN_CARD_KINDS.includes(item.kind) ? "Open plan" : "Open visual", ctx.goTo(item)) : btn("Open session", ctx.goTo(item));
     case "proposed_checks":
       return btn("Review", onToggle);
     case "plan_offer":

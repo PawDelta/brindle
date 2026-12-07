@@ -2092,17 +2092,14 @@ def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any = None, as
     source, or the session's supervisor (plan_docs.SUPERVISOR), whose ask takes none: asking
     releases nothing, and approving and building stay the person's (may_release). The
     version records who asked."""
-    from brindle import approval_sources, plan_docs
+    from brindle import plan_docs
 
     visuals.require_enabled()
     if asked_by == plan_docs.SUPERVISOR:
         if approval is not None:
             raise ServiceError("invalid", "the supervisor's ask for approval takes no approval source", 400)
     elif asked_by == plan_docs.PERSON:
-        if not isinstance(approval, approval_sources.Approval):
-            approval = None
-        if not approval_sources.may_release(approval_sources.Release(plan_id, approval)):
-            raise ServiceError("forbidden", "only the person asks for approval of a plan, from the app", 403)
+        _person_only(plan_id, approval, "asks for approval of a plan")
     else:
         raise ServiceError("invalid", "approval is asked for by the person or the supervisor", 400)
     p = _row(db, plan_id)
@@ -2128,23 +2125,12 @@ def ask_for_approval(db: DB, plan_id: str, rev: Any, *, approval: Any = None, as
                   (at, p["id"]))
         # The draft is this version now: who was named on it is its to ask, nothing to discard.
         c.execute("UPDATE plan_shares SET reviewers_at_draft=NULL WHERE plan_id=?", (p["id"],))
-    _ask_wanted_reviewers(db, p["id"])
-    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
-    return {"version": version, "rev": rev}
-
-
-def _ask_wanted_reviewers(db: DB, plan_id: str) -> None:
-    """The quiet is over: ask the reviewers named on the draft. Unreachable now, the gate
-    waits on them and the background pass asks them."""
-    if db.conn.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND reviewers_wanted IS NOT NULL",
-                       (plan_id,)).fetchone() is None:
-        return
+    # The quiet is over: ask the reviewers named on the draft (unreachable now, the gate waits on them).
     from brindle.pro import shared_docs
 
-    try:
-        shared_docs.send_wanted_reviewers(db, plan_id)
-    except Exception:  # noqa: BLE001 - asked later: the gate waits on them meanwhile
-        log.info("brindle: couldn't ask plan %s's reviewers yet", plan_id, exc_info=True)
+    shared_docs.try_send_wanted_reviewers(db, p["id"])
+    bus.publish_agent(db, "visual.plan_changed", p["root_id"], visual=p["id"], rev=rev)
+    return {"version": version, "rev": rev}
 
 
 def record_library_freeze(db: DB, plan_id: str, asked_by: str, *, now: float | None = None) -> str | None:
@@ -2333,15 +2319,6 @@ def _latest_of(c, p: dict, n: int) -> dict:
     return v
 
 
-def version_gate(db: DB, plan_id: str, version: int) -> dict | None:
-    """The build gate of Version ``version`` (as gate() answers, scoped to that version's
-    revision and sign-offs), or None for a draft or an unshared plan's version, which the
-    person's own approval opens."""
-    p = _row(db, plan_id)
-    v = _version_row(db.conn, p["id"], version) if isinstance(version, int) else None
-    return None if v is None else _gate(db.conn, p, v)
-
-
 def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | None = None,
           reply: ApprovalReply | None = None, expected_hold: str | None = None) -> dict:
     """The person's Build on Version ``version``: only the latest version, only once it is
@@ -2471,13 +2448,19 @@ def _library_draft(db: DB, p: dict, at: float) -> None:
     unknown, so nothing is started."""
     from brindle.pro import shared_docs
 
+    _in_library("open a new draft of this plan", lambda: shared_docs.open_draft(db, p["id"], now=at))
+
+
+def _in_library(couldnt: str, call: Callable[[], Any]) -> Any:
+    """Make a shared plan's Library call, which a ServiceError leaves as it is and any other
+    failure (refused or unreachable) turns into ``library_refused`` saying the Library
+    couldn't ``couldnt``: the call is unknown, so the caller changes nothing here."""
     try:
-        shared_docs.open_draft(db, p["id"], now=at)
+        return call()
     except ServiceError:
         raise
-    except Exception as e:  # noqa: BLE001 - refused or unreachable: nothing was opened
-        raise ServiceError("library_refused", f"The Library couldn't open a new draft of this plan: "
-                                              f"{redact.mask(str(e))}", 503) from e
+    except Exception as e:  # noqa: BLE001 - refused or unreachable
+        raise ServiceError("library_refused", f"The Library couldn't {couldnt}: {redact.mask(str(e))}", 503) from e
 
 
 # The ways out of "Building paused": build the next version, or discard the draft.
@@ -2556,7 +2539,7 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     out: list = []
     plan: dict = {}
     for r in db.conn.execute(
-            "SELECT e.plan_id, e.actor, v.version, p.root_id, MIN(e.at) AS at FROM plan_history_events e"
+            "SELECT e.plan_id, e.actor, v.version, p.root_id, s.doc_id, MIN(e.at) AS at FROM plan_history_events e"
             " JOIN plan_shares s ON s.plan_id=e.plan_id JOIN plans p ON p.id=e.plan_id"
             " JOIN plan_versions v ON v.plan_id=e.plan_id AND v.library_rev=e.version"
             " WHERE s.owner=? AND e.kind='sign_off' AND e.actor LIKE ?"
@@ -2575,7 +2558,8 @@ def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
             kind=APPROVED_KIND, reason=f"{names.get(sub) or 'A teammate'} approved Version {r['version']}",
             detail=title, from_person=PersonDTO(sub=sub, name=names.get(sub)),
             plan_version=r["version"], request_id=f"{r['version']}:{sub}", visual_id=r["plan_id"],
-            visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
+            doc=r["doc_id"], visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id,
+            root_id=root.id))
     return out
 
 
@@ -2585,13 +2569,9 @@ def discard_draft(db: DB, plan_id: str, *, approval: Any, now: float | None = No
     latest version's, and a paused version resumes building with no new approval.
     Refused (``no_draft``) when no draft is open: after a discard already made (another
     window), or once the next version was asked."""
-    from brindle import approval_sources, plan_docs
+    from brindle import plan_docs
 
-    visuals.require_enabled()
-    if not isinstance(approval, approval_sources.Approval):
-        approval = None
-    if not approval_sources.may_release(approval_sources.Release(plan_id, approval)):
-        raise ServiceError("forbidden", "only the person discards a plan's draft, from the app", 403)
+    _person_only(plan_id, approval, "discards a plan's draft")
     p = _row(db, plan_id)
     visuals._unlocked(p["root_id"])
     at = time.time() if now is None else now
@@ -2648,22 +2628,5 @@ def _library_discard(db: DB, p: dict) -> bool:
     that the discard was made here only. A failed call is unknown, so nothing is discarded."""
     from brindle.pro import shared_docs
 
-    try:
-        return shared_docs.discard_library_draft(db, p["id"]) == shared_docs.KEPT_THERE
-    except ServiceError:
-        raise
-    except Exception as e:  # noqa: BLE001 - refused or unreachable: nothing was discarded there
-        raise ServiceError("library_refused", f"The Library couldn't discard this plan's draft, so nothing was "
-                                              f"discarded: {redact.mask(str(e))}", 503) from e
-
-
-def save_to_library(db: DB, plan_id: str, *, now: float | None = None) -> str | None:
-    """Save the plan's latest version (its draft before the first) to its one Library
-    document (plans.library_doc_id), private (scope user) until it is shared: the same
-    document a share then opens to teammates. Returns the doc id, or None while the
-    Library can't be reached (the save is owed and made by a later pass:
-    shared_docs.sync_open). Nothing waits on it: no gate or approval asks the Library
-    for a plan's private save."""
-    from brindle.pro import shared_docs
-
-    return shared_docs.save_private(db, plan_id, now=now)
+    return _in_library("discard this plan's draft, so nothing was discarded",
+                       lambda: shared_docs.discard_library_draft(db, p["id"]) == shared_docs.KEPT_THERE)

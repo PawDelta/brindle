@@ -1,5 +1,5 @@
 """Every plan is saved to its one Library document, private until shared
-(docs/design/plan-versions.md, P8): plans.save_to_library, the background pass
+(docs/design/plan-versions.md, P8): shared_docs.save_private, the background pass
 that makes owed saves (shared_docs.sync_open), and a share opening that same
 document."""
 
@@ -126,7 +126,7 @@ def test_the_pass_saves_every_plan_private_at_its_latest_version(db, session, li
 
 def test_a_share_opens_the_same_document_the_plan_was_saved_to(db, session, library):
     pid = new_plan(db, "v_00000000000a", "Presets per org.")
-    saved = plans.save_to_library(db, pid, now=NOW)
+    saved = shared_docs.save_private(db, pid, now=NOW)
 
     shared_docs.share(db, pid, {"kind": "group", "id": "t_1"}, now=NOW)
 
@@ -144,7 +144,7 @@ def test_the_library_list_shows_a_saved_open_plan_once_as_its_draft(db, session,
     app = TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"})
     saved = new_plan(db, "v_00000000000a", "Presets per org.")
     plans.ask_for_approval(db, saved, 1, approval=PERSON_IN_APP, now=NOW)          # its version 1
-    private = plans.save_to_library(db, saved, now=NOW)
+    private = shared_docs.save_private(db, saved, now=NOW)
     gone = new_plan(db, "v_00000000000b", "Cache for an hour.")                    # saved, then gone from the Library
     with db.tx() as c:
         c.execute("UPDATE plans SET library_doc_id='missing' WHERE id=?", (gone,))
@@ -180,7 +180,7 @@ def test_a_plan_stays_local_while_the_library_is_down_and_the_next_pass_saves_it
     else:
         library.account = None
 
-    assert plans.save_to_library(db, pid, now=NOW) is None
+    assert shared_docs.save_private(db, pid, now=NOW) is None
     # A plan with no reviewers is never held by its save: ask, approve and build all go through.
     v = plans.ask_for_approval(db, pid, 1, approval=PERSON_IN_APP, now=NOW)["version"]
     plans.approve_version(db, pid, v, approval=PERSON_IN_APP, now=NOW)
