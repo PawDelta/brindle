@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 r"""build_engine_windows.py: build the engine the Windows app carries, into
-app/src-tauri/engine/ (installed beside brindle.exe as engine\, see
-tauri.windows.conf.json, which runs this before every Windows `tauri build`),
-as app/scripts/build_engine.sh builds the Mac app's:
+app/src-tauri/engine/<BUILD>/ (installed beside brindle.exe as engine\<BUILD>\,
+see tauri.windows.conf.json, which runs this before every Windows `tauri
+build`), as app/scripts/build_engine.sh builds the Mac app's, with
+app/src-tauri/engine/BUILD naming it:
 
   python\         python-build-standalone's CPython 3.12 (x86_64,
                   install_only_stripped), with brindle and its uv.lock-pinned
@@ -20,16 +21,28 @@ as app/scripts/build_engine.sh builds the Mac app's:
                   for the app's third-party notices (app/scripts/notices.mjs);
                   the Python packages keep theirs in their *.dist-info
 
-The app takes the engine for its own when engine\python\python.exe is there
-(native_engine::bundled_engine_at), puts engine\bin first on the daemon's PATH
-(so the engine finds this psmux), and never offers the first run's install.
+The app takes engine\<the BUILD engine\BUILD names>\ for its own when its
+python\python.exe is there (native_engine::bundled_engine_at), puts its bin
+first on the daemon's PATH (so the engine finds this psmux), and never offers
+the first run's install.
+
+Why a folder per build: an app update (Tauri's NSIS installer, /UPDATE) stops
+only brindle.exe and writes the new version's files over the old install,
+never deleting the old version's. The daemon (python.exe, --idle-exit) and the
+agents' psmux servers outlive the app, and Windows won't overwrite a running
+file. So each build's files are where no earlier build's are: the update writes
+a new folder beside the one still running and overwrites only engine\BUILD,
+which nothing keeps open. The new app then has the old build's daemon pause
+its sessions and starts its own, which resumes them; an old build's folder is
+removed once nothing runs from it (native_engine::sweep).
 
 brindle comes from this same checkout (BRINDLE_SRC, default the repo's root) at
 BRINDLE_REF (default HEAD, so uncommitted engine changes aren't in it): only the
 engine's own paths, exported with `git archive`. The build is keyed on those
 paths' trees, not the commit. Downloads are pinned by sha256 (a download that
 doesn't match is refused) and cached, in app/src-tauri/target/engine-build/. A
-second run with the same inputs does nothing (engine\.stamp); --force rebuilds.
+second run with the same inputs does nothing (engine\<BUILD>\.stamp); --force
+rebuilds.
 
 Signing: Tauri signs the app's exe and its installer, not the resources. When
 tauri.windows.conf.json has a bundle.windows.signCommand (the release job's
@@ -508,6 +521,50 @@ def build_id(stamp: str) -> str:
     return hashlib.sha256(stamp.encode()).hexdigest()[:16]
 
 
+# The file beside the build folders naming the app's own (native_engine::bundled_engine_at).
+POINTER = "BUILD"
+BUILD_NAME = re.compile(r"[0-9a-f]{1,64}")
+
+
+def built_engine(out: Path) -> Path | None:
+    """The build folder `out`'s pointer names, if it names one that is there."""
+    try:
+        tag = (out / POINTER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return out / tag if BUILD_NAME.fullmatch(tag) and (out / tag).is_dir() else None
+
+
+def place_build(stage: Path, out: Path, tag: str) -> Path:
+    """Make the engine staged in `stage` the one in `out`: moved to out/<tag>,
+    which the pointer out/BUILD then names (replaced in one step), and nothing
+    else left in `out`, so the bundle carries this build alone. Every path it
+    installs is in its own build's folder but the pointer: an update never
+    writes over a file of the build still running. Returns out/<tag>."""
+    if not BUILD_NAME.fullmatch(tag):
+        raise BuildError(f"{tag!r} is no build id")
+    out.mkdir(parents=True, exist_ok=True)
+    engine = out / tag
+    shutil.rmtree(engine, ignore_errors=True)
+    shutil.move(str(stage), str(engine))
+    fd, tmp = tempfile.mkstemp(prefix=POINTER, suffix=".tmp", dir=out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tag + "\n")
+        os.replace(tmp, out / POINTER)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    for path in out.iterdir():
+        if path.name in (tag, POINTER):
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    return engine
+
+
 def stamp_for(engine_tree: str, sign: dict | None) -> str:
     """The build's inputs: a build with the same ones does nothing."""
     signer = hashlib.sha256(json.dumps(sign, sort_keys=True).encode()).hexdigest()[:16] if sign else "none"
@@ -567,9 +624,10 @@ def build(force: bool) -> None:
     engine_tree = hashlib.sha256(listing.encode()).hexdigest()[:16]
     sign = sign_command_in(CONF)
     stamp = stamp_for(engine_tree, sign)
-    stamp_file = OUT / ".stamp"
-    if not force and stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == stamp:
-        say(f"{OUT} is up to date (brindle {commit[:10]})")
+    current = built_engine(OUT)
+    stamp_file = current / ".stamp" if current else None
+    if not force and stamp_file and stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == stamp:
+        say(f"{current} is up to date (brindle {commit[:10]})")
         return
 
     downloads = WORK / "downloads"
@@ -628,13 +686,12 @@ def build(force: bool) -> None:
         raise BuildError("the staged engine has no " + ", ".join(missing))
     check_runs(stage, tag, want)
 
-    shutil.rmtree(OUT, ignore_errors=True)
-    shutil.move(str(stage), str(OUT))
+    engine = place_build(stage, OUT, tag)
     # Again where it is bundled from: nothing in it may name the staging directory.
-    check_runs(OUT, tag, want)
-    stamp_file.write_text(stamp, encoding="utf-8")
-    size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file()) >> 20
-    say(f"{OUT}: brindle {want} ({commit[:10]}), Python {PY_VERSION}, psmux {PSMUX_VERSION}, {size} MiB, BUILD {tag}")
+    check_runs(engine, tag, want)
+    (engine / ".stamp").write_text(stamp, encoding="utf-8")
+    size = sum(p.stat().st_size for p in engine.rglob("*") if p.is_file()) >> 20
+    say(f"{engine}: brindle {want} ({commit[:10]}), Python {PY_VERSION}, psmux {PSMUX_VERSION}, {size} MiB, BUILD {tag}")
 
 
 def main(argv: Iterable[str] | None = None) -> int:

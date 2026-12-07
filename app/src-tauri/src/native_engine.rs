@@ -16,6 +16,15 @@
 //! process with its pid began when it says (lifecycle._is_daemon): the token
 //! is sent to nothing else.
 //!
+//! The engine the app carries is in a folder of its build, `engine\<BUILD>`,
+//! which `engine\BUILD` names (scripts/build_engine_windows.py): an update
+//! writes the new build's folder beside the old one, whose daemon and psmux
+//! servers still run (Windows won't overwrite a running file). The new app
+//! tells the old build's daemon by where its program is (`judge`) and has it
+//! stop, which pauses its sessions, then starts its own build's, which
+//! resumes them (`ensure_in`), as macOS moves to a new build's daemon. An old
+//! build's folder is removed once nothing runs from it (`sweep`).
+//!
 //! What decides is compiled everywhere, so its tests run on any OS; what asks
 //! Windows is Windows-only.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -81,11 +90,58 @@ fn python(engine: &Path) -> PathBuf {
     engine.join("python").join("python.exe")
 }
 
+/// The file in the engines folder naming the build the app carries.
+const POINTER: &str = "BUILD";
+
+/// Whether `name` is a build's (its BUILD's text: hex, as `engine::require_build` checks it).
+fn is_build_name(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// The engine carried by the app whose executable is `exe`, when there is one:
-/// the installer puts an app's resources beside its executable.
+/// the installer puts an app's resources beside its executable, its engine in
+/// `engine\<BUILD>` with `engine\BUILD` naming that build. An older build's
+/// folder beside it, or the flat `engine\python` of an app from before, is
+/// never this app's.
 pub fn bundled_engine_at(exe: &Path) -> Option<PathBuf> {
-    let engine = exe.parent()?.join("engine");
-    python(&engine).is_file().then_some(engine)
+    let engines = exe.parent()?.join("engine");
+    let build = std::fs::read_to_string(engines.join(POINTER)).ok()?;
+    let build = OsStr::new(build.trim());
+    let engine = engines.join(build);
+    (is_build_name(build) && python(&engine).is_file()).then_some(engine)
+}
+
+/// Whether `path` is `dir` or inside it, as Windows compares paths (ignoring
+/// ASCII case): for a process's program, which Windows may spell otherwise.
+fn within(path: &Path, dir: &Path) -> bool {
+    let mut parts = path.components();
+    dir.components().all(|d| parts.next().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(d.as_os_str())))
+}
+
+/// Whose a running daemon is, to an app whose engine is `own`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Running {
+    /// This app's engine's: used.
+    Own,
+    /// Another build's of this app's engines folder (from before an update):
+    /// asked to stop, and this build's started in its place.
+    OtherBuild,
+    /// Another install's, or one whose program can't be told: used, as before
+    /// there were builds; nothing is stopped that can't be told to be this app's.
+    Other,
+}
+
+/// Whose the daemon running `image` (its program, None when it can't be
+/// read) is, to an app whose engine is `own` (`engine\<BUILD>`).
+pub fn judge(own: &Path, image: Option<&Path>) -> Running {
+    let Some(image) = image else { return Running::Other };
+    if within(image, own) {
+        return Running::Own;
+    }
+    match own.parent() {
+        Some(engines) if within(image, engines) => Running::OtherBuild,
+        _ => Running::Other,
+    }
 }
 
 /// The brindle the app at `exe` starts: the engine it carries, else
@@ -189,36 +245,80 @@ impl Starting {
 /// How often a start looks for the daemon's port.
 const LOOK: Duration = Duration::from_millis(100);
 
+/// What an older build's daemon answered when asked to stop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    /// It stops, pausing its sessions on the way out.
+    Sent,
+    /// It can't be asked (one from before `/v1/engine/stop`): it is used as it is.
+    Refused,
+    /// The request didn't get through; asked again next time.
+    Failed(String),
+}
+
+/// The stop asked of an older build's daemon, by its token.
+struct Asked {
+    token: String,
+    refused: bool,
+    since: Instant,
+}
+
+/// What `ensure_in` keeps between calls: the start under way, and the older
+/// build's daemon asked to stop, so neither is done twice.
+#[derive(Default)]
+pub struct Pending {
+    starting: Option<Starting>,
+    asked: Option<Asked>,
+}
+
+impl Pending {
+    pub const fn new() -> Pending {
+        Pending { starting: None, asked: None }
+    }
+}
+
+/// The daemon `info`, unless it is pausing on its way out: it still listens,
+/// and can't serve this app (the webview asks again).
+fn usable(home: &Path, info: DaemonInfo) -> Result<DaemonInfo, String> {
+    if pausing(home, info.pid) {
+        return Err(format!("{ENGINE_STARTING}: the previous daemon (pid {}) is pausing", info.pid));
+    }
+    Ok(info)
+}
+
 /// The daemon running in `home`, started by `start` first if none runs. One
 /// that doesn't listen within `patience` stays in `pending` and is waited on
 /// by the next call, never started again: that isn't a failure (ENGINE_STARTING).
+/// One `judge` finds an older build's is asked to stop (`stop`, once), and
+/// this build's started once it has gone (`replace`).
 pub fn ensure_in(
     home: &Path,
-    pending: &Mutex<Option<Starting>>,
+    pending: &Mutex<Pending>,
     began_of: BeganOf,
+    judge: impl FnOnce(&DaemonInfo) -> Running,
+    stop: impl FnOnce(&DaemonInfo) -> Stop,
     start: impl FnOnce() -> Result<Starting, String>,
     patience: Duration,
 ) -> Result<DaemonInfo, String> {
-    // A daemon pausing on its way out still listens, and can't serve this app: the webview asks again.
-    let usable = |info: DaemonInfo| {
-        if pausing(home, info.pid) {
-            return Err(format!("{ENGINE_STARTING}: the previous daemon (pid {}) is pausing", info.pid));
-        }
-        Ok(info)
-    };
     let mut pending = pending.lock().map_err(|e| e.to_string())?;
-    let starting = match pending.take() {
+    let starting = match pending.starting.take() {
         Some(starting) => starting,
         None => match running_in(home, began_of) {
-            Some(info) => return usable(info),
-            None => start()?,
+            Some(info) if judge(&info) == Running::OtherBuild => {
+                return replace(home, &mut pending, info, began_of, stop)
+            }
+            Some(info) => return usable(home, info),
+            None => {
+                pending.asked = None;
+                start()?
+            }
         },
     };
     set_step(home, Some((StartStep::Starting { pid: starting.pid }, starting.since)));
     let waiting = Instant::now();
     loop {
         if let Some(info) = running_in(home, began_of).filter(listens) {
-            return usable(info);
+            return usable(home, info);
         }
         match starting.exited.recv_timeout(LOOK) {
             Err(mpsc::RecvTimeoutError::Timeout) if waiting.elapsed() <= patience => {}
@@ -228,13 +328,13 @@ pub fn ensure_in(
                     starting.pid,
                     starting.since.elapsed().as_secs()
                 );
-                *pending = Some(starting);
+                pending.starting = Some(starting);
                 return Err(why);
             }
             ended => {
                 // One started by someone else in the meantime makes this one exit: that one is used.
                 if let Some(info) = running_in(home, began_of) {
-                    return usable(info);
+                    return usable(home, info);
                 }
                 let tail = log_tail(&home.join(START_LOG));
                 if lacks_daemon(&tail) {
@@ -244,6 +344,152 @@ pub fn ensure_in(
                 return Err(format!("`brindle daemon` exited ({status}): {tail}"));
             }
         }
+    }
+}
+
+/// `info`'s daemon is an older build's of this app (from before an update):
+/// ask it to stop, once (a second call while it goes asks nothing again). It
+/// pauses its sessions on its way out (lifecycle.pause_for_exit), and leaves
+/// their psmux servers running; until it has gone the answer is
+/// ENGINE_STARTING (the webview asks again), and the call that finds it gone
+/// starts this build's daemon, which resumes them. One that refuses the
+/// request (from before `/v1/engine/stop`) is used as it is.
+fn replace(
+    home: &Path,
+    pending: &mut Pending,
+    info: DaemonInfo,
+    began_of: BeganOf,
+    stop: impl FnOnce(&DaemonInfo) -> Stop,
+) -> Result<DaemonInfo, String> {
+    let asked = pending.asked.as_ref().filter(|asked| asked.token == info.token);
+    let since = match asked {
+        Some(asked) if asked.refused => return usable(home, info),
+        Some(asked) => asked.since,
+        // Already on its way out: nothing to ask.
+        None if pausing(home, info.pid) => Instant::now(),
+        None => {
+            // Read again right before asking: only the daemon that runs now is told to stop.
+            if !still_running_in(home, &info, began_of) {
+                return Err(format!("{ENGINE_STARTING}: the previous daemon (pid {}) has changed", info.pid));
+            }
+            let refused = match stop(&info) {
+                Stop::Sent => false,
+                Stop::Refused => true,
+                Stop::Failed(why) => {
+                    return Err(format!(
+                        "{ENGINE_STARTING}: couldn't ask the previous build's daemon (pid {}) to stop: {why}",
+                        info.pid
+                    ))
+                }
+            };
+            let since = Instant::now();
+            pending.asked = Some(Asked { token: info.token.clone(), refused, since });
+            if refused {
+                return usable(home, info);
+            }
+            since
+        }
+    };
+    set_step(home, Some((StartStep::Stopping { pid: info.pid }, since)));
+    Err(format!("{ENGINE_STARTING}: the previous build's daemon (pid {}) is pausing its sessions", info.pid))
+}
+
+/// What the sweep may remove of an app from before builds had folders: its flat engine's parts.
+const FLAT_DIRS: [&str; 3] = ["python", "bin", "licenses"];
+const FLAT_FILES: [&str; 1] = [".stamp"];
+/// What a candidate is renamed to before it is removed (`sweep`): a removal cut short is finished later.
+const SWEEPING: &str = ".sweep-";
+
+/// Whether `meta` is of a plain file or directory: no symlink, and on
+/// Windows no junction or other reparse point, which would lead the sweep
+/// out of the engines folder.
+fn plain(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    !meta.file_type().is_symlink()
+}
+
+/// What in `engines` (an app's engines folder) the sweep may remove for an
+/// app of build `own`: each other build's folder, the flat engine's parts and
+/// a removal cut short, each a plain file or directory right in `engines`.
+/// Nothing else there, nor anything a link leads to, is ever touched.
+fn sweep_candidates(engines: &Path, own: &OsStr) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(engines) else { return Vec::new() };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            let (Some(name), Ok(meta)) = (path.file_name(), std::fs::symlink_metadata(path)) else { return false };
+            let text = name.to_string_lossy();
+            plain(&meta)
+                && if meta.is_dir() {
+                    (is_build_name(name) && !name.eq_ignore_ascii_case(own))
+                        || FLAT_DIRS.contains(&text.as_ref())
+                        || text.starts_with(SWEEPING)
+                } else {
+                    FLAT_FILES.contains(&text.as_ref()) || text.starts_with(SWEEPING)
+                }
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Remove the older builds' engines beside `own` (this app's `engine\<BUILD>`)
+/// that nothing runs from, and return what it removed. `images`: the
+/// program of every running process it can read, or None when they can't
+/// be listed. Each candidate (`sweep_candidates`) is kept while any program
+/// is inside it, and all are kept when the list can't be had (unknown is
+/// left). The list is read again right before each one is acted on, then the
+/// candidate is renamed out of the way (`rename`), which Windows refuses
+/// while anything in it is in use, and only a renamed one is removed
+/// (`remove`): nothing can start from it any more, so a removal cut short
+/// breaks nothing running, and the next sweep finishes it.
+pub fn sweep(
+    own: &Path,
+    images: impl Fn() -> Option<Vec<PathBuf>>,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+    remove: impl Fn(&Path) -> std::io::Result<()>,
+) -> Vec<PathBuf> {
+    let (Some(engines), Some(own_name)) = (own.parent(), own.file_name()) else { return Vec::new() };
+    let candidates = sweep_candidates(engines, own_name);
+    let used = |images: &[PathBuf], path: &Path| images.iter().any(|image| within(image, path));
+    let Some(first) = (!candidates.is_empty()).then(&images).flatten() else { return Vec::new() };
+    let mut removed = Vec::new();
+    for path in candidates.into_iter().filter(|path| !used(&first, path)) {
+        let Some(now) = images() else { break };
+        if used(&now, &path) {
+            continue;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let doomed = if name.starts_with(SWEEPING) {
+            path.clone()
+        } else {
+            let to = engines.join(format!("{SWEEPING}{name}-{}", std::process::id()));
+            if rename(&path, &to).is_err() {
+                continue;
+            }
+            to
+        };
+        if remove(&doomed).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
+}
+
+/// Remove `path`, never through a link: a directory with all in it, or a file.
+pub fn remove_plain(path: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.is_dir() && plain(&meta) {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
     }
 }
 
@@ -325,11 +571,17 @@ pub fn with_winget_links(path: OsString, local_app_data: Option<&OsStr>) -> Resu
 
 #[cfg(windows)]
 mod run {
-    use std::sync::OnceLock;
+    use std::os::windows::ffi::OsStringExt;
+    use std::sync::{Once, OnceLock};
 
-    use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows::core::{HRESULT, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, FILETIME, STILL_ACTIVE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
     use windows::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     use super::*;
@@ -339,8 +591,63 @@ mod run {
     /// so its requests, its panes and its attachments all go to one engine.
     static SETTLED: OnceLock<Mode> = OnceLock::new();
 
-    /// The start under way, if any.
-    static PENDING: Mutex<Option<Starting>> = Mutex::new(None);
+    /// The start under way and the older build's daemon asked to stop, if any.
+    static PENDING: Mutex<Pending> = Mutex::new(Pending::new());
+
+    /// The older builds' engines are swept once per run of the app.
+    static SWEPT: Once = Once::new();
+
+    /// The program the process `pid` runs, when it can be read.
+    fn image_of(pid: u32) -> Option<PathBuf> {
+        let mut name = vec![0u16; 32768];
+        let mut len = name.len() as u32;
+        // SAFETY: the handle is this function's own and closed once; the call fills the buffer it is given, up to `len`.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let asked = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut len);
+            let _ = CloseHandle(process);
+            asked.ok()?;
+        }
+        Some(PathBuf::from(OsString::from_wide(&name[..len as usize])))
+    }
+
+    /// The programs of the running processes that can be read (one of another
+    /// user's, or a protected one, is left out: the sweep's rename stands in
+    /// for those), or None when the processes can't all be listed.
+    fn images() -> Option<Vec<PathBuf>> {
+        let mut pids = Vec::new();
+        // SAFETY: the snapshot handle is this function's own and closed once; each call fills the entry it is given.
+        let complete = unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut next = Process32FirstW(snapshot, &mut entry);
+            let complete = loop {
+                match next {
+                    Ok(()) => pids.push(entry.th32ProcessID),
+                    Err(e) => break e.code() == HRESULT::from_win32(ERROR_NO_MORE_FILES.0),
+                }
+                next = Process32NextW(snapshot, &mut entry);
+            };
+            let _ = CloseHandle(snapshot);
+            complete
+        };
+        complete.then(|| pids.into_iter().filter_map(image_of).collect())
+    }
+
+    /// Ask the daemon `info` to stop as `brindle daemon stop` does on Windows.
+    fn ask_to_stop(info: &DaemonInfo) -> Stop {
+        match crate::daemon::post_status(info, "/v1/engine/stop") {
+            Ok(202) => Stop::Sent,
+            Ok(404) => Stop::Refused,
+            Ok(status) => Stop::Failed(format!("HTTP {status}")),
+            Err(e) => Stop::Failed(e.to_string()),
+        }
+    }
+
+    /// This app's own engine, when it carries one.
+    fn own_engine() -> Option<PathBuf> {
+        bundled_engine_at(&std::env::current_exe().ok()?)
+    }
 
     fn found(path: &OsStr) -> Option<Program> {
         find(&std::env::current_exe().ok()?, std::env::var_os("BRINDLE_BIN").as_deref(), path)
@@ -385,10 +692,18 @@ mod run {
 
     fn ensure_native() -> Result<DaemonInfo, String> {
         let home = brindle_home();
-        let got = ensure_in(&home, &PENDING, &began, || start(&home), START_TIMEOUT);
+        let own = own_engine();
+        // Only a daemon running from this app's own engines folder is ever asked to stop.
+        let judged = |info: &DaemonInfo| own.as_deref().map_or(Running::Other, |own| judge(own, image_of(info.pid).as_deref()));
+        let got = ensure_in(&home, &PENDING, &began, judged, ask_to_stop, || start(&home), START_TIMEOUT);
         // A daemon still starting is waited on again: its step stands till then.
         if !matches!(&got, Err(why) if why.starts_with(ENGINE_STARTING)) {
             set_step(&home, None);
+        }
+        if let (Ok(_), Some(own)) = (&got, own) {
+            SWEPT.call_once(|| {
+                std::thread::spawn(move || sweep(&own, images, |from, to| std::fs::rename(from, to), remove_plain));
+            });
         }
         got
     }
@@ -432,6 +747,18 @@ mod tests {
     fn touch(file: &Path) {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, "").unwrap();
+    }
+
+    /// The engine of build `build` in the engines folder `engines`, as the
+    /// installer lays it out (python.exe; no BUILD inside), and the pointer
+    /// naming it when `current`.
+    fn install_build(engines: &Path, build: &str, current: bool) -> PathBuf {
+        let engine = engines.join(build);
+        touch(&python(&engine));
+        if current {
+            std::fs::write(engines.join(POINTER), format!("{build}\n")).unwrap();
+        }
+        engine
     }
 
     /// daemon.json as a Windows daemon writes it (lifecycle.prepare).
@@ -485,8 +812,7 @@ mod tests {
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["daemon", "--idle-exit"]);
 
         // With an engine beside the app, that engine's, its bin first on PATH; never one with no build.
-        let engine = root.join("app").join("engine");
-        touch(&python(&engine));
+        let engine = install_build(&root.join("app").join("engine"), "00b2c3", true);
         let bundled = find(&exe, Some(OsStr::new("mine.exe")), &path).unwrap();
         assert_eq!(bundled, Program::Bundled(engine.clone()));
         assert!(start_command(&bundled, &path).unwrap_err().contains("incomplete"));
@@ -507,7 +833,7 @@ mod tests {
         let exe = root.join("brindle.exe");
         touch(&exe);
         assert!(may_install(&exe, Mode::Native));
-        touch(&python(&root.join("engine")));
+        install_build(&root.join("engine"), "0a1b", true);
         assert!(!may_install(&exe, Mode::Native));
         assert!(may_install(&exe, Mode::Wsl));
     }
@@ -519,7 +845,8 @@ mod tests {
     #[ignore = "needs an installed app: BRINDLE_INSTALLED_EXE (app-release.yml runs it)"]
     fn native_engine_installed_app_finds_its_bundled_engine() {
         let exe = PathBuf::from(std::env::var_os("BRINDLE_INSTALLED_EXE").expect("BRINDLE_INSTALLED_EXE"));
-        let engine = exe.parent().unwrap().join("engine");
+        let engines = exe.parent().unwrap().join("engine");
+        let engine = engines.join(std::fs::read_to_string(engines.join(POINTER)).unwrap().trim());
         let program = find(&exe, None, OsStr::new("")).expect("no brindle found for the installed app");
         assert_eq!(program, Program::Bundled(engine.clone()));
         let cmd = start_command(&program, OsStr::new("")).unwrap();
@@ -558,31 +885,201 @@ mod tests {
     #[test]
     fn native_engine_waits_on_one_start_until_the_daemon_listens() {
         let home = scratch("ensure");
-        let pending = Mutex::new(None);
+        let pending = Mutex::new(Pending::new());
         let began = |pid: u32| (pid == 42).then_some(5);
         let never = || -> Result<Starting, String> { panic!("a second daemon was started") };
+        let ensure = |start: &dyn Fn() -> Result<Starting, String>| {
+            ensure_in(&home, &pending, &began, |_| Running::Own, |_| panic!("asked to stop"), start, Duration::ZERO)
+        };
 
         // Not listening yet: still starting, not failed, and the next call waits on the same one.
         let (starting, _ended) = fake_start();
-        let got = ensure_in(&home, &pending, &began, || Ok(starting), Duration::ZERO);
+        let starting = std::cell::Cell::new(Some(starting));
+        let got = ensure(&|| Ok(starting.take().unwrap()));
         assert!(got.unwrap_err().starts_with(ENGINE_STARTING));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         write_info(&home, listener.local_addr().unwrap().port(), "tok", 42, 5);
-        assert_eq!(ensure_in(&home, &pending, &began, never, Duration::ZERO).unwrap().token, "tok");
-        assert!(pending.lock().unwrap().is_none());
+        assert_eq!(ensure(&never).unwrap().token, "tok");
+        assert!(pending.lock().unwrap().starting.is_none());
         // It runs: found, not started. Pausing on its way out, it is waited on instead.
-        assert!(ensure_in(&home, &pending, &began, never, Duration::ZERO).is_ok());
+        assert!(ensure(&never).is_ok());
         std::fs::write(home.join("daemon-pausing"), "42").unwrap();
-        assert!(ensure_in(&home, &pending, &began, never, Duration::ZERO).unwrap_err().starts_with(ENGINE_STARTING));
+        assert!(ensure(&never).unwrap_err().starts_with(ENGINE_STARTING));
 
         // One that exits has failed, with what it said; the next call starts another.
         std::fs::remove_file(home.join("daemon.json")).unwrap();
         std::fs::write(home.join(START_LOG), "no psmux\n").unwrap();
         let (starting, ended) = fake_start();
         ended.send("exit code: 1".into()).unwrap();
-        let why = ensure_in(&home, &pending, &began, || Ok(starting), Duration::ZERO).unwrap_err();
+        let starting = std::cell::Cell::new(Some(starting));
+        let why = ensure(&|| Ok(starting.take().unwrap())).unwrap_err();
         assert!(why.contains("exit code: 1") && why.contains("no psmux"), "{why}");
-        assert!(pending.lock().unwrap().is_none());
+        assert!(pending.lock().unwrap().starting.is_none());
         set_step(&home, None);
+    }
+
+    #[test]
+    fn native_engine_update_while_running_the_app_runs_its_own_builds_engine() {
+        let root = scratch("own-build");
+        let exe = root.join("brindle.exe");
+        touch(&exe);
+        let engines = root.join("engine");
+        // The previous version's folder and an app from before builds had folders, left by the update.
+        install_build(&engines, "00aa", false);
+        touch(&python(&engines));
+        assert_eq!(bundled_engine_at(&exe), None, "no pointer: no engine of this app's");
+        let own = install_build(&engines, "00bb", true);
+        assert_eq!(bundled_engine_at(&exe), Some(own));
+        // A pointer that names no build, or a build that isn't there, is no engine.
+        for pointer in ["../00aa", "", "00cc"] {
+            std::fs::write(engines.join(POINTER), pointer).unwrap();
+            assert_eq!(bundled_engine_at(&exe), None, "{pointer:?}");
+        }
+    }
+
+    #[test]
+    fn native_engine_update_while_running_tells_its_own_daemon_from_an_older_builds() {
+        let engines = Path::new("C:/Users/me/AppData/Local/brindle/engine");
+        let own = engines.join("00bb");
+        let table = [
+            (Some(own.join("python/python.exe")), Running::Own),
+            // Windows may spell the path in another case.
+            (Some(PathBuf::from("c:/users/ME/AppData/Local/brindle/ENGINE/00BB/python/python.exe")), Running::Own),
+            (Some(engines.join("00aa/python/python.exe")), Running::OtherBuild),
+            (Some(engines.join("python/python.exe")), Running::OtherBuild),
+            (Some(engines.join("00bbc/python/python.exe")), Running::OtherBuild),
+            (Some(PathBuf::from("C:/Users/me/.local/bin/brindle.exe")), Running::Other),
+            (None, Running::Other),
+        ];
+        for (image, want) in table {
+            assert_eq!(judge(&own, image.as_deref()), want, "{image:?}");
+        }
+    }
+
+    #[test]
+    fn native_engine_update_while_running_an_older_builds_daemon_is_asked_to_stop_once_then_replaced() {
+        let home = scratch("replace");
+        let pending = Mutex::new(Pending::new());
+        let began = |pid: u32| match pid {
+            42 => Some(5),
+            43 => Some(6),
+            _ => None,
+        };
+        let judge = |info: &DaemonInfo| if info.pid == 42 { Running::OtherBuild } else { Running::Own };
+        let never = || -> Result<Starting, String> { panic!("started while the old daemon runs") };
+        let ask_again = |_: &DaemonInfo| -> Stop { panic!("asked to stop again") };
+        let old = TcpListener::bind("127.0.0.1:0").unwrap();
+        write_info(&home, old.local_addr().unwrap().port(), "old", 42, 5);
+
+        // daemon.json changes between finding the old daemon and asking it: nothing is asked.
+        let changed = |info: &DaemonInfo| {
+            write_info(&home, old.local_addr().unwrap().port(), "restarted", 42, 5);
+            judge(info)
+        };
+        let why = ensure_in(&home, &pending, &began, changed, ask_again, never, Duration::ZERO).unwrap_err();
+        assert!(why.starts_with(ENGINE_STARTING), "{why}");
+
+        // Asked once; while it runs, and then while it pauses its sessions, not again and nothing started.
+        let asked = std::cell::Cell::new(0);
+        let stop = |info: &DaemonInfo| {
+            assert_eq!(info.token, "restarted");
+            asked.set(asked.get() + 1);
+            Stop::Sent
+        };
+        assert!(ensure_in(&home, &pending, &began, judge, stop, never, Duration::ZERO).is_err());
+        assert_eq!(asked.get(), 1);
+        assert!(ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).is_err());
+        std::fs::write(home.join("daemon-pausing"), "42").unwrap();
+        let why = ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap_err();
+        assert!(why.starts_with(ENGINE_STARTING), "{why}");
+
+        // Gone: this build's daemon is started, and used once it listens.
+        std::fs::remove_file(home.join("daemon.json")).unwrap();
+        std::fs::remove_file(home.join("daemon-pausing")).unwrap();
+        let (starting, _ended) = fake_start();
+        assert!(ensure_in(&home, &pending, &began, judge, ask_again, || Ok(starting), Duration::ZERO).is_err());
+        let new = TcpListener::bind("127.0.0.1:0").unwrap();
+        write_info(&home, new.local_addr().unwrap().port(), "new", 43, 6);
+        let info = ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap();
+        assert_eq!(info.token, "new");
+
+        // One that can't be asked (from before /v1/engine/stop) is used as it is, and not asked again.
+        write_info(&home, old.local_addr().unwrap().port(), "older", 42, 5);
+        let refuse = |_: &DaemonInfo| Stop::Refused;
+        assert_eq!(ensure_in(&home, &pending, &began, judge, refuse, never, Duration::ZERO).unwrap().token, "older");
+        assert_eq!(ensure_in(&home, &pending, &began, judge, ask_again, never, Duration::ZERO).unwrap().token, "older");
+        set_step(&home, None);
+    }
+
+    /// An engines folder after a few updates: this app's build, an older one,
+    /// one whose psmux server still runs, the flat engine of an app from
+    /// before, a removal cut short, the pointer and something else.
+    fn updated_engines(name: &str) -> (PathBuf, PathBuf) {
+        let engines = scratch(name).join("engine");
+        let own = install_build(&engines, "00cc", true);
+        install_build(&engines, "00aa", false);
+        touch(&engines.join("00bb").join("bin").join("psmux.exe"));
+        touch(&python(&engines));
+        touch(&engines.join("bin").join("psmux.exe"));
+        touch(&engines.join("licenses").join("python.txt"));
+        touch(&engines.join(".stamp"));
+        touch(&engines.join(".sweep-0099-7").join("python").join("python.dll"));
+        touch(&engines.join("notes").join("keep.txt"));
+        (engines, own)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn native_engine_update_while_running_old_builds_are_swept_once_nothing_runs_from_them() {
+        let (engines, own) = updated_engines("sweep");
+        let running = vec![python(&own), engines.join("00BB").join("bin").join("psmux.exe")];
+        let removed = sweep(&own, || Some(running.clone()), |a, b| std::fs::rename(a, b), remove_plain);
+        assert_eq!(removed.len(), 6, "{removed:?}");
+        assert_eq!(names(&engines), ["00bb", "00cc", "BUILD", "notes"]);
+
+        // The processes can't be listed: unknown, all kept.
+        let (engines, own) = updated_engines("sweep-unknown");
+        let before = names(&engines);
+        assert!(sweep(&own, || None, |_, _| panic!("renamed"), |_| panic!("removed")).is_empty());
+        assert_eq!(names(&engines), before);
+
+        // A process starts in 00aa after the first look, or 00aa can't be renamed (in use): it stays.
+        let (engines, own) = updated_engines("sweep-recheck");
+        let looks = std::cell::Cell::new(0);
+        let late = || {
+            looks.set(looks.get() + 1);
+            Some(if looks.get() == 1 { vec![] } else { vec![python(&engines.join("00aa"))] })
+        };
+        let removed = sweep(&own, late, |a, b| std::fs::rename(a, b), remove_plain);
+        assert!(engines.join("00aa").is_dir() && !removed.contains(&engines.join("00aa")));
+        let (engines, own) = updated_engines("sweep-in-use");
+        let in_use = |from: &Path, to: &Path| {
+            if from.ends_with("00bb") {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            std::fs::rename(from, to)
+        };
+        let removed = sweep(&own, || Some(vec![]), in_use, remove_plain);
+        assert!(engines.join("00bb").is_dir() && !removed.contains(&engines.join("00bb")));
+    }
+
+    /// A link in the engines folder named like a build leads elsewhere: neither it nor what it leads to is touched.
+    #[cfg(unix)]
+    #[test]
+    fn native_engine_update_while_running_the_sweep_never_follows_a_link_out_of_its_folder() {
+        let (engines, own) = updated_engines("sweep-link");
+        let elsewhere = engines.parent().unwrap().join("elsewhere");
+        touch(&elsewhere.join("precious.txt"));
+        std::os::unix::fs::symlink(&elsewhere, engines.join("00dd")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("precious.txt"), engines.join(".sweep-link")).unwrap();
+        sweep(&own, || Some(vec![]), |a, b| std::fs::rename(a, b), remove_plain);
+        assert!(elsewhere.join("precious.txt").is_file());
+        assert!(names(&engines).contains(&"00dd".to_string()) && names(&engines).contains(&".sweep-link".to_string()));
     }
 }

@@ -111,6 +111,37 @@ def test_pruning_keeps_a_complete_engine_and_a_gap_is_named(tmp_path):
     assert bew.missing_parts(tmp_path) == ["bin/psmux.exe"]
 
 
+def test_update_while_running_each_build_lands_in_its_own_folder_and_only_the_pointer_is_shared(tmp_path):
+    """What the installer writes for two builds: an update to B writes no path
+    of A's (the running daemon's and psmux's files) but the pointer."""
+    out = tmp_path / "engine"
+
+    def staged(name):
+        stage = tmp_path / name
+        for rel in bew.PARTS:
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            (stage / rel).write_text(name)
+        return stage
+
+    def installed():
+        return {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+
+    (out / "python").mkdir(parents=True)   # the flat engine of a build from before
+    (out / "python" / "python.exe").write_text("flat")
+    a = bew.place_build(staged("a"), out, "aaaa")
+    assert bew.built_engine(out) == a == out / "aaaa" and bew.missing_parts(a) == []
+    files_a = installed()
+    b = bew.place_build(staged("b"), out, "bbbb")
+    assert bew.built_engine(out) == b and (b / "BUILD").read_text() == "b"
+    files_b = installed()
+    # The bundle carries the new build alone, and the two share the pointer only.
+    assert sorted(p.name for p in out.iterdir()) == ["BUILD", "bbbb"]
+    assert files_a & files_b == {"BUILD"}
+    assert all(f.startswith("bbbb/") for f in files_b - {"BUILD"})
+    with pytest.raises(bew.BuildError):
+        bew.place_build(staged("c"), out, "../c")
+
+
 def _crate(name, version, license=None, files=None, authors=()):
     """A published .crate (a gzipped tar) as crates.io serves one, and its url, lock entry and sha256."""
     manifest = ["[package]", f'name = "{name}"', f'version = "{version}"', f"authors = {json.dumps(list(authors))}"]

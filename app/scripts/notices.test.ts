@@ -47,15 +47,16 @@ it("lists what the bundle ships, not dev-only packages or brindle, with each lic
   expect(out).toContain("typer 0.27.2 (python):\n\ntyper's license\n");
 });
 
-it("reads the Windows engine's packages from python/Lib/site-packages", () => {
+it("reads the Windows engine's packages from python/Lib/site-packages in the folder engine/BUILD names", () => {
   const app = mkdtempSync(join(tmpdir(), "notices-win-"));
   const file = (path: string, text: string) => {
     mkdirSync(dirname(join(app, path)), { recursive: true });
     writeFileSync(join(app, path), text);
   };
   file("package-lock.json", JSON.stringify({ packages: {} }));
-  file("src-tauri/engine/python/Lib/site-packages/loro-1.5.0.dist-info/METADATA", "Name: loro\nVersion: 1.5.0\nLicense: MIT\n");
-  file("src-tauri/engine/licenses/psmux.txt", "psmux's MIT text");
+  file("src-tauri/engine/BUILD", "00b2c3\n");
+  file("src-tauri/engine/00b2c3/python/Lib/site-packages/loro-1.5.0.dist-info/METADATA", "Name: loro\nVersion: 1.5.0\nLicense: MIT\n");
+  file("src-tauri/engine/00b2c3/licenses/psmux.txt", "psmux's MIT text");
 
   const out = render("Notices", collect(app, { packages: [], resolve: { root: "shell", nodes: [] } }));
   expect(out).toContain("loro 1.5.0 (python): MIT");

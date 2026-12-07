@@ -10,7 +10,8 @@
    - when src-tauri/engine/ exists (macOS: scripts/build_engine.sh; Windows:
      ../scripts/build_engine_windows.py), the engine's Python packages (their
      *.dist-info) and what else it carries (engine/licenses/: Python, and
-     tmux, libevent and utf8proc on macOS, psmux on Windows).
+     tmux, libevent and utf8proc on macOS, psmux on Windows, where the engine
+     is in engine/<BUILD>/).
    Tauri's beforeBuildCommand runs it before every bundle. */
 
 import { execFileSync } from "node:child_process";
@@ -133,10 +134,21 @@ export function render(title, entries) {
   ].join("\n");
 }
 
+/**
+ * The engine in `dir`: Windows keeps it in a folder named after its build,
+ * which `dir`/BUILD names (build_engine_windows.py); macOS's is `dir` itself.
+ * @param {string} dir @returns {string}
+ */
+function engineIn(dir) {
+  const pointer = join(dir, "BUILD");
+  const build = existsSync(pointer) ? readFileSync(pointer, "utf8").trim() : "";
+  return /^[0-9a-f]{1,64}$/i.test(build) && existsSync(join(dir, build, "python")) ? join(dir, build) : dir;
+}
+
 /** @param {string} app @param {any} metadata */
 export function collect(app, metadata) {
   const engine = join(app, "src-tauri/engine");
-  return [...npmEntries(app), ...cargoEntries(metadata), ...(existsSync(engine) ? engineEntries(engine) : [])];
+  return [...npmEntries(app), ...cargoEntries(metadata), ...(existsSync(engine) ? engineEntries(engineIn(engine)) : [])];
 }
 
 function main() {
