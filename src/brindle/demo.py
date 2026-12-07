@@ -25,8 +25,13 @@ from brindle.config import brindle_home
 if TYPE_CHECKING:
     from brindle.db import DB, Workspace
 
+# The Python the demo's checks run with. On Windows ``python3`` (and often
+# ``python``) on PATH is the Microsoft Store's stub (exit 9009), not a Python:
+# uv, which brindle's Windows installer puts on PATH, finds the one it installed.
+PYTHON = "uv run python" if pidctl.WINDOWS else "python3"
+
 FILES = {
-    "README.md": "# brindle demo\n\nA small text toolkit. Run the tests with `python3 -m unittest -q`.\n",
+    "README.md": f"# brindle demo\n\nA small text toolkit. Run the tests with `{PYTHON} -m unittest -q`.\n",
     "textkit/__init__.py": "",
     "textkit/slug.py": '''def slugify(text: str) -> str:
     """Lowercase ``text``, turn runs of anything but letters and digits into
@@ -72,7 +77,7 @@ class WrapTest(unittest.TestCase):
     ".gitignore": "__pycache__/\n",
 }
 
-GOALS = """# Finish the textkit helpers
+GOALS = f"""# Finish the textkit helpers
 
 This is brindle's demo. Show the person how brindle works: assign each milestone
 to its own worker at the same time (weight "light"), let brindle review and
@@ -81,10 +86,10 @@ relative to the repo root: each worker has its own worktree. Narrate briefly
 as you go.
 
 ## slugify works
-check: python3 -m unittest tests.test_slug -q
+check: {PYTHON} -m unittest tests.test_slug -q
 
 ## wrap works
-check: python3 -m unittest tests.test_wrap -q
+check: {PYTHON} -m unittest tests.test_wrap -q
 """
 
 
@@ -104,7 +109,7 @@ def _config(local: bool, provider: str | None = None) -> dict:
         # milestones land, each branch still has the other's failing stub, and
         # the demo is about two branches merging on their own. The milestone
         # checks are what verify the behaviour.
-        "checks": ["python3 -m compileall -q textkit tests"],
+        "checks": [f"{PYTHON} -m compileall -q textkit tests"],
         "max_agents": 2,
         "fetch": False,
         # The demo shows the whole loop, so approved branches merge on their own.

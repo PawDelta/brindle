@@ -31,6 +31,9 @@ dependencies = [
     "cryptography>=42,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "wsproto>=1.2",
     "loro>=1.17,<2",
+    # Windows has no IANA time zone database of its own: zoneinfo reads this
+    # one, else a `/usage` reset "at 3pm (UTC)" would be read in local time.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.urls]
