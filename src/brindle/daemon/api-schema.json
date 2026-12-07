@@ -20131,6 +20131,10 @@
     },
     {
       "method": "POST",
+      "path": "/v1/engine/stop"
+    },
+    {
+      "method": "POST",
       "path": "/v1/engine/upgrade"
     },
     {

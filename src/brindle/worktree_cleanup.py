@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import config, disk, git
+from brindle import claude_scratch, config, disk, git, paths, private_file
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ def save_patch(path: str, label: str, now: float | None = None) -> tuple[Path | 
     must then stay."""
     now = time.time() if now is None else now
     day = config.brindle_home() / PATCHES_DIR / time.strftime("%Y-%m-%d", time.localtime(now))
-    day.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(day)     # the patch carries untracked files too
     stem = f"{_label(label)}-{time.strftime('%H%M%S', time.localtime(now))}"
     dest = day / f"{stem}.patch"
     n = 1
@@ -252,17 +252,10 @@ def sweep_workspaces(db, now: float) -> list[str]:
 
 
 def _tmp_base() -> str | None:
-    """``<tmp>/claude-<uid>``, where Claude Code keeps its sessions'
-    scratchpads, when it is this person's; None otherwise."""
-    if not hasattr(os, "getuid"):
-        return None
-    base = os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", f"claude-{os.getuid()}")
-    try:
-        if os.stat(base).st_uid != os.getuid():
-            return None
-    except OSError:
-        return None
-    return os.path.realpath(base)
+    """The folder where Claude Code keeps its sessions' scratchpads
+    (claude_scratch.base), resolved, when it is this person's; None otherwise."""
+    base = claude_scratch.base()
+    return None if base is None else os.path.realpath(base)
 
 
 def scratchpad_of(path: str, base: str | None) -> tuple[str, str] | None:
@@ -279,10 +272,11 @@ def scratchpad_of(path: str, base: str | None) -> tuple[str, str] | None:
     return parts[0], parts[1]
 
 
-def _archived_session(session: str) -> bool:
+def _archived_session(session: str, short: bool = False) -> bool:
     """Whether brindle archived an agent of Claude Code session ``session``
     (``history.archive``): its workspace was removed, and its agents
-    stopped, with it."""
+    stopped, with it. ``short``: ``session`` is the session's folder in the
+    short scratchpad layout, which every archived line is then asked for."""
     import json
 
     from brindle import history
@@ -291,18 +285,18 @@ def _archived_session(session: str) -> bool:
         files = sorted(history.archive_dir().glob("*.jsonl"))
     except OSError:
         return False
-    needle = json.dumps(session)
+    needle = None if short else json.dumps(session)
     for f in files:
         try:
             with open(f, encoding="utf-8") as lines:
                 for line in lines:
-                    if needle not in line:
+                    if needle is not None and needle not in line:
                         continue
                     try:
                         entry = json.loads(line)
                     except ValueError:
                         continue
-                    if any(isinstance(a, dict) and a.get("session_ref") == session
+                    if any(isinstance(a, dict) and _is_session(a.get("session_ref"), session, short)
                            for a in entry.get("agents") or []):
                         return True
         except (OSError, UnicodeDecodeError):
@@ -310,15 +304,24 @@ def _archived_session(session: str) -> bool:
     return False
 
 
-def session_ended(db, session: str) -> bool:
+def _is_session(ref, session: str, short: bool) -> bool:
+    """Whether an agent's ``session_ref`` is ``session``: its id, or (``short``)
+    its folder in the short scratchpad layout."""
+    if not isinstance(ref, str) or not ref:
+        return False
+    return claude_scratch.session_folder(ref) == session if short else ref == session
+
+
+def session_ended(db, session: str, short: bool = False) -> bool:
     """Whether the Claude Code session ``session`` is known to be brindle's
     and over: its agents' rows are all finished, none running; or, its rows
     gone, brindle archived them with their removed workspace. A session
-    brindle has no record of is never over."""
-    mine = [a for a in db.list_agents() if a.session_ref == session]
+    brindle has no record of is never over. ``short``: ``session`` is the
+    session's folder in the short scratchpad layout, not its id."""
+    mine = [a for a in db.list_agents() if _is_session(a.session_ref, session, short)]
     if mine:
         return _all_finished(mine) and not _alive(db, mine)
-    return _archived_session(session)
+    return _archived_session(session, short)
 
 
 def _subagent_tree(db, root: str, path: str) -> bool:
@@ -353,7 +356,8 @@ def _loose_done(db, root: str, wt: dict, base: str | None, now: float) -> _Loose
         return None
     pad = scratchpad_of(path, base)
     if pad is not None:
-        return _Loose(root, path, head, branch, "its session ended") if session_ended(db, pad[1]) else None
+        over = session_ended(db, pad[1], short=pad[0] == claude_scratch.SHORT)
+        return _Loose(root, path, head, branch, "its session ended") if over else None
     if not _subagent_tree(db, root, path) or not head:
         return None
     default = git.default_branch(root)
@@ -367,9 +371,9 @@ def _loose_done(db, root: str, wt: dict, base: str | None, now: float) -> _Loose
 
 
 def _worktree_at(root: str, path: str) -> dict | None:
-    real = os.path.realpath(path)
+    real = paths.key(os.path.realpath(path))
     return next((wt for wt in git.list_worktrees(root)[1:]
-                 if os.path.realpath(wt.get("worktree", "")) == real), None)
+                 if paths.key(os.path.realpath(wt.get("worktree", ""))) == real), None)
 
 
 def _loose_changed(db, judged: _Loose, base: str | None, now: float, saved: str | None = None) -> str | None:

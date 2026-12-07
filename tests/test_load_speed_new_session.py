@@ -235,6 +235,7 @@ def test_start_answers_once_the_session_row_exists_and_launches_behind_it(db, re
         try:
             if fails:
                 raise agents.AgentError("claude isn't installed")
+            spawn.read(["git", "--version"])        # Busy, were the answered request's deadline still on it
             own.update_agent(agent.id, tmux_window="%1", tmux_server="brindle-x")
         finally:
             done.set()
@@ -245,7 +246,10 @@ def test_start_answers_once_the_session_row_exists_and_launches_behind_it(db, re
     monkeypatch.setattr(svc, "preflight", lambda *a: [])
     monkeypatch.setattr(agents, "_launch", launch)
     monkeypatch.setattr(svc, "cull_detached", lambda root=None: None)
-    got = routes_actions.start_session(db, {}, {"repo": str(repo)})
+    git.run(["remote", "remove", "origin"], repo)       # its fetch is an action, which lifts the deadline
+    with spawn.deadline(30) as request:
+        got = routes_actions.start_session(db, {}, {"repo": str(repo)})
+    request.stop("the request ended")       # as the Deadlines middleware does once it has answered
     assert holding.wait(5) and not done.is_set()      # answered before the launch finished
     assert db.get_agent(got["id"]).status == "starting"
     assert not bus.tail(db, kinds=("agent.pane_registered",), root_id=got["id"])

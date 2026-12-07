@@ -37,7 +37,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, scratch, spawn, tmux, workspaces
+from brindle import (agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, safe_dir, scratch,
+                     spawn, tmux, workspaces)
 from brindle import session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
@@ -951,36 +952,36 @@ BUSY = ("starting", "processing", "waiting")
 MAX_EDIT_BYTES = 1 << 20       # a file the review sheet can edit inline
 
 
-def _edit_dir(ws: Workspace, rel: str, made: list[str] | None = None) -> tuple[str, int, str]:
-    """``rel`` normalized, an open descriptor of its directory, and the
-    file's own name in it: a relative path with no ``..`` and nothing in
-    .git, its directories opened one at a time from the worktree without
-    following a symlink, so nothing swapped in later can redirect a write.
-    With ``made``, missing directories are created and their paths appended."""
+def _edit_dir(ws: Workspace, rel: str, made: list[str] | None = None) -> tuple[str, safe_dir.Dir, str]:
+    """``rel`` normalized, its directory opened, and the file's own name in
+    it: a relative path with no ``..`` and nothing in .git, its directories
+    opened one at a time from the worktree without following a link
+    (:mod:`brindle.safe_dir`), so nothing swapped in later can redirect a
+    write. With ``made``, missing directories are created and their paths
+    appended."""
     parts = PurePosixPath(rel).parts
     if (not parts or PurePosixPath(rel).is_absolute() or "\\" in rel
             or any(p == ".." or p.lower() == ".git" for p in parts)):
         raise ServiceError("invalid", f"{rel!r} isn't a path inside the worktree")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(ws.path, os.O_RDONLY | os.O_DIRECTORY)
+    folder = safe_dir.open_root(ws.path)
     try:
         for i, part in enumerate(parts[:-1]):
             try:
-                child = os.open(part, flags, dir_fd=fd)
+                child = folder.child(part)
             except FileNotFoundError:
                 if made is None:
                     raise
-                os.mkdir(part, 0o755, dir_fd=fd)
+                folder.mkdir(part, 0o755)
                 made.append("/".join(parts[:i + 1]))
-                child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
+                child = folder.child(part)
+            folder.close()
+            folder = child
     except OSError as e:
-        os.close(fd)
+        folder.close()
         if isinstance(e, FileNotFoundError):
             raise ServiceError("not_found", f"no file {rel} in {ws.id}", 404) from None
         raise ServiceError("invalid", f"{rel!r} isn't a file inside the worktree") from None
-    return "/".join(parts), fd, parts[-1]
+    return "/".join(parts), folder, parts[-1]
 
 
 def _unmake(ws: Workspace, made: list[str]) -> None:
@@ -988,22 +989,22 @@ def _unmake(ws: Workspace, made: list[str]) -> None:
     through its parent opened as it opens them (so never outside)."""
     for path in reversed(made):
         with contextlib.suppress(OSError, ServiceError):
-            _, fd, leaf = _edit_dir(ws, path)
+            _, folder, leaf = _edit_dir(ws, path)
             try:
-                os.rmdir(leaf, dir_fd=fd)
+                folder.rmdir(leaf)
             finally:
-                os.close(fd)
+                folder.close()
 
 
-def read_edit_target(ws: Workspace, rel: str) -> tuple[str, int, str, bytes, int]:
+def read_edit_target(ws: Workspace, rel: str) -> tuple[str, safe_dir.Dir, str, bytes, int]:
     """``rel`` checked as :func:`_edit_dir` does and read: its normalized
-    name, an open descriptor of its directory (the caller closes it), the
-    file's own name there, its bytes and its permission bits. Only a regular
-    text file of at most MAX_EDIT_BYTES is editable."""
-    name, dir_fd, leaf = _edit_dir(ws, rel)
+    name, its directory opened (the caller closes it), the file's own name
+    there, its bytes and its permission bits. Only a regular text file of
+    at most MAX_EDIT_BYTES is editable."""
+    name, folder, leaf = _edit_dir(ws, rel)
     try:
         try:
-            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            fd = folder.open(leaf, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         except FileNotFoundError:
             raise ServiceError("not_found", f"no file {rel} in {ws.id}", 404) from None
         except OSError:     # a symlink (ELOOP)
@@ -1022,26 +1023,27 @@ def read_edit_target(ws: Workspace, rel: str) -> tuple[str, int, str, bytes, int
         if "\0" in text:
             raise ServiceError("binary", f"{rel} isn't UTF-8 text; edit it in an editor", 415)
     except BaseException:
-        os.close(dir_fd)
+        folder.close()
         raise
-    return name, dir_fd, leaf, data, stat.S_IMODE(st.st_mode)
+    return name, folder, leaf, data, stat.S_IMODE(st.st_mode)
 
 
-def _replace(dir_fd: int, leaf: str, data: bytes, mode: int) -> None:
+def _replace(folder: safe_dir.Dir, leaf: str, data: bytes, mode: int) -> None:
     """Put ``data`` at ``leaf`` by writing a temp file beside it and renaming
     it over, so the file there stays whole until the rename."""
     tmp = f".{leaf}.brindle-edit-{secrets.token_hex(4)}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+    fd = folder.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as fh:
-            os.fchmod(fh.fileno(), mode)
+            if hasattr(os, "fchmod"):     # Windows keeps no permission bits to carry over
+                os.fchmod(fh.fileno(), mode)
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, leaf, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        folder.replace(tmp, leaf)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
-            os.unlink(tmp, dir_fd=dir_fd)
+            folder.unlink(tmp)
         raise
 
 
@@ -1070,17 +1072,20 @@ def commit_edit(ws: Workspace, rel: str, data: bytes | None, base: str | None,
     before: bytes | None = None
     try:
         if base is None:
-            name, dir_fd, leaf = _edit_dir(ws, rel, made)
+            name, folder, leaf = _edit_dir(ws, rel, made)
             mode = 0o644
             try:
-                os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False)
+                folder.lstat(leaf)
             except FileNotFoundError:
                 pass
+            except OSError:
+                folder.close()
+                raise ServiceError("invalid", f"{rel!r} isn't a file inside the worktree") from None
             else:
-                os.close(dir_fd)
+                folder.close()
                 raise ServiceError("stale", f"{rel} already exists; reload it", 409)
         else:
-            name, dir_fd, leaf, before, mode = read_edit_target(ws, rel)
+            name, folder, leaf, before, mode = read_edit_target(ws, rel)
     except BaseException:
         _unmake(ws, made)
         raise
@@ -1089,10 +1094,13 @@ def commit_edit(ws: Workspace, rel: str, data: bytes | None, base: str | None,
             raise ServiceError("stale", f"{rel} has changed since the diff was shown; reload it", 409)
         # The first write: from here the edit runs to its end (commit or rollback), client or not.
         spawn.begin_write()
-        if data is None:
-            os.unlink(leaf, dir_fd=dir_fd)
-        else:
-            _replace(dir_fd, leaf, data, mode)
+        try:
+            if data is None:
+                folder.unlink(leaf)
+            else:
+                _replace(folder, leaf, data, mode)
+        except safe_dir.LinkError:     # Windows: its folder no longer really is where it was
+            raise ServiceError("invalid", f"{rel!r} isn't a file inside the worktree") from None
         commit = None
         # Literal: a name like ':(glob)*' is that file, not a pattern matching other work.
         lit = ["--literal-pathspecs"]
@@ -1102,7 +1110,8 @@ def commit_edit(ws: Workspace, rel: str, data: bytes | None, base: str | None,
         tracked = bool(entries)
         try:
             # git reads the path itself: a directory swapped for a symlink meanwhile would commit what it points at.
-            if os.path.realpath(os.path.join(ws.path, name)) != os.path.join(os.path.realpath(ws.path), name):
+            real = os.path.normcase(os.path.realpath(os.path.join(ws.path, name)))
+            if real != os.path.normcase(os.path.join(os.path.realpath(ws.path), *name.split("/"))):
                 raise ServiceError("invalid", f"{rel!r} isn't a file inside the worktree")
             # An untracked file deleted changes nothing on the branch.
             if tracked or data is not None:
@@ -1125,15 +1134,15 @@ def commit_edit(ws: Workspace, rel: str, data: bytes | None, base: str | None,
             finally:
                 if before is None:
                     with contextlib.suppress(FileNotFoundError):
-                        os.unlink(leaf, dir_fd=dir_fd)
+                        folder.unlink(leaf)
                 else:
-                    _replace(dir_fd, leaf, before, mode)
+                    _replace(folder, leaf, before, mode)
             raise
     except BaseException:
-        os.close(dir_fd)
+        folder.close()
         _unmake(ws, made)
         raise
-    os.close(dir_fd)
+    folder.close()
     return name, commit
 
 
@@ -1743,6 +1752,9 @@ def patch_config(db: DB, params: dict, body: Body) -> Any:
         default = False if key == "coordinator" else getattr(defaults, key)
         if not _fits(value, default):
             raise ServiceError("invalid", f"{key} must be a {type(default).__name__}")
+    refusal = autopilot.check_refusals([c for c in values.get("checks") or [] if isinstance(c, str)])
+    if refusal:
+        raise ServiceError("invalid", refusal)
     for key, value in values.items():
         if scope == "user":
             path = config.set_user(key, value)
@@ -3653,14 +3665,14 @@ def terminal_input(db: DB, params: dict, body: Body) -> Any:
 
 
 def shell_terminal(db: DB, params: dict, body: Body) -> Any:
-    """The person's login shell (``$SHELL -l``) in ``cwd``, a new terminal each
+    """The person's own shell (``terminal.shell_command``) in ``cwd``, a new terminal each
     call. ``cwd`` must be an attached repo's root or one of brindle's
     worktrees of it. Not an agent: no hooks, no agent row."""
     cwd = os.path.realpath(_get(body, "cwd", required=True))
     allowed = {os.path.realpath(p) for w in db.find_workspaces() for p in (w.path, w.repo_root)}
     if cwd not in allowed:
         raise ServiceError("invalid", f"{cwd} isn't an attached repo or one of its worktrees")
-    return terminal.open_action(terminal.SHELL_KIND, [os.environ.get("SHELL") or "/bin/sh", "-l"], cwd=cwd, reuse=False)
+    return terminal.open_action(terminal.SHELL_KIND, terminal.shell_command(), cwd=cwd, reuse=False)
 
 
 def close_terminal(db: DB, params: dict, body: Body) -> Any:

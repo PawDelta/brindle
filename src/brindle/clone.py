@@ -69,7 +69,7 @@ def clone(url: str, dest: Path, on_line: Callable[[str], None]) -> str:
 
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}      # no prompt to hang on: fail with git's message
     # Someone who connected GitHub to brindle signs in to github.com with that, not git's keychain helper.
-    proc = spawn.start(["git", *git.connected_github_config(), "clone", "--progress", "--", url, str(dest)],
+    proc = spawn.start(["git", *git.long_paths_config(), *git.connected_github_config(), "clone", "--progress", "--", url, str(dest)],
                        stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
     lines: list[str] = []

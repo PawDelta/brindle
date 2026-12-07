@@ -51,7 +51,7 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-from brindle import config, git
+from brindle import config, git, paths
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +189,8 @@ def regenerable(path: str | Path) -> list[Path]:
 
 
 def _inside(child: str, parent: str) -> bool:
+    if paths.windows():   # one folder, any case, a trailing backslash or not
+        child, parent = os.path.normcase(child).rstrip(os.sep), os.path.normcase(parent).rstrip(os.sep)
     return child == parent or child.startswith(parent + os.sep)
 
 
@@ -270,7 +272,8 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     what that removal ends), nor do those of them the app's terminal view
     shows (a ``tmux.VIEW_PREFIX`` session), unless someone is attached to
     the session it kills. ``why``: gets the ``procs.Refused`` process that made it
-    unknown, if that is why (see ``_cwds``)."""
+    unknown, if that is why (see ``_cwds``). On Windows, last, whether
+    anything holds the folder itself (``_held``)."""
     from brindle import tmux, workspaces
 
     real = os.path.realpath(path)
@@ -307,7 +310,28 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
                     return True
     except tmux.TmuxTimeout:
         return True
-    return False
+    return _held(real, [c for pid, c in cwds.items() if pid in excused])
+
+
+def _held(real: str, excused_in: list[str]) -> bool:
+    """The last check on Windows (``wincwd.held``): whether something holds
+    the folder ``real`` itself, which the folder listing may have missed (a
+    process of another user, an open handle); unknown counts as held. Not
+    asked while a process the removal ends has that very folder as its
+    own: its hold would answer. Never asked elsewhere."""
+    from brindle import wincwd
+
+    api = wincwd.API   # set on Windows only
+    if api is None or any(_inside(c, real) and _inside(real, c) for c in excused_in):
+        return False
+    try:
+        held = api.held(real)
+    except OSError as e:
+        log.warning("brindle: can't tell whether something holds %s, so it is kept: %s", real, e)
+        return True
+    if held:
+        log.info("brindle: something holds %s open, so it is kept", real)
+    return held
 
 
 @dataclass
@@ -373,6 +397,11 @@ def _owned(repo_root: str, path: str) -> bool:
     return any(_inside(real, os.path.realpath(r)) for r in roots)
 
 
+def _real_key(path: str) -> str:
+    """What two spellings of one worktree share once links are resolved."""
+    return paths.key(os.path.realpath(path))
+
+
 def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
           only: str | None = None) -> list[Tree]:
     """``repo_root``'s linked worktrees on a branch (not the pool's), classified;
@@ -382,7 +411,7 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
     default = git.default_branch(repo_root)
     rows: dict[str, list] = {}
     for ws in db.find_workspaces(repo_root):
-        rows.setdefault(os.path.realpath(ws.path), []).append(ws)
+        rows.setdefault(_real_key(ws.path), []).append(ws)
     out = []
     cwds: list[str] | None | bool = False   # taken once, at the first worktree that needs it
     known: dict[str, frozenset[str]] = {}   # per base: its ancestor branches, one git call each
@@ -390,10 +419,10 @@ def trees(db, repo_root: str, now: float | None = None, *, sizes: bool = True,
         path, ref = wt.get("worktree", ""), wt.get("branch", "")
         if not path or not ref.startswith("refs/heads/") or not os.path.isdir(path):
             continue
-        if only is not None and os.path.realpath(path) != os.path.realpath(only):
+        if only is not None and _real_key(path) != _real_key(only):
             continue
         branch = ref.removeprefix("refs/heads/")
-        here = rows.get(os.path.realpath(path), [])
+        here = rows.get(_real_key(path), [])
         base = next((w.base_branch for w in here if w.base_branch), None) or default
         if branch.startswith(POOL_PREFIX) or branch in (base, default):
             continue
@@ -437,7 +466,11 @@ def _repos(db, here: str | None) -> list[str]:
     (a repo whose workspace rows are all gone still has worktrees on disk)."""
     roots = {ws.repo_root for ws in db.find_workspaces()} | ({here} if here else set())
     roots |= {r[0] for r in db.conn.execute("SELECT DISTINCT repo_root FROM history")}
-    return sorted(r for r in roots if r and os.path.isdir(os.path.join(r, ".git")))
+    # One repo once, however each source spells its folder (paths.key).
+    by_key: dict[str, str] = {}
+    for r in sorted(r for r in roots if r):
+        by_key.setdefault(paths.key(r), r)
+    return sorted(r for r in by_key.values() if os.path.isdir(os.path.join(r, ".git")))
 
 
 def all_trees(db, here: str | None = None, now: float | None = None, *, sizes: bool = True) -> list[Tree]:
@@ -486,6 +519,8 @@ def remove_tree(db, path: str, *, states: tuple[str, ...] = (MERGED, ABANDONED),
             except workspaces.WorkspaceError as e:
                 raise CantClean(f"kept {path}: {e}") from e
     if os.path.isdir(path):
+        if live_in(db, path):   # read afresh: ``trees`` walked the whole tree for its size since it looked
+            raise CantClean(f"kept {path}: a process is in it now (or that can't be told)")
         git.remove_worktree(root, path)   # never forced: git refuses a dirty one too
     git.run(["worktree", "prune"], root, check=False)
     kept = None
@@ -734,6 +769,12 @@ RECORDS = "archived records past retention"
 TRANSCRIPTS = "archived transcripts past retention"
 
 
+def _own_regular(st: os.stat_result) -> bool:
+    """A regular file of this user's with no other name. Windows has no uids:
+    brindle's home there is in the user's own profile."""
+    return stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+
+
 def _own_file(p: Path) -> os.stat_result | None:
     """``p``'s lstat when it is a regular file of this user's with no other
     name (not a symlink, nor a hard link to the database, say), else None."""
@@ -741,8 +782,7 @@ def _own_file(p: Path) -> os.stat_result | None:
         st = p.lstat()
     except OSError:
         return None
-    ok = stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
-    return st if ok else None
+    return st if _own_regular(st) else None
 
 
 def _backups() -> list[Path]:
@@ -860,7 +900,8 @@ def _replace(dest: Path, write, mode: int = 0o600) -> None:
     fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.")
     try:
         with os.fdopen(fd, "wb") as out:
-            os.fchmod(out.fileno(), mode)
+            if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
+                os.fchmod(out.fileno(), mode)
             write(out)
         os.replace(tmp, dest)
     except BaseException:
@@ -874,10 +915,13 @@ def rotate(log_file: Path) -> None:
     appending to it carries on in the same file. Only a regular file of
     brindle's own with no other name: a symlink or hard link (to the
     database, say) raises OSError and is left alone."""
-    fd = os.open(log_file, os.O_RDWR | os.O_NOFOLLOW)
+    if not hasattr(os, "O_NOFOLLOW") and not _own_file(log_file):
+        raise OSError(f"{log_file} isn't a log file of brindle's own")
+    # O_BINARY: the copy is byte for byte on Windows too.
+    fd = os.open(log_file, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid():
+        if not _own_regular(st):
             raise OSError(f"{log_file} isn't a log file of brindle's own")
         with os.fdopen(os.dup(fd), "rb") as src:
             _replace(log_file.with_name(log_file.name + ".1"), lambda out: shutil.copyfileobj(src, out),

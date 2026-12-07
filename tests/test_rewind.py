@@ -181,6 +181,26 @@ def test_rewind_keeps_the_profile_by_default_and_the_brief_quotes_the_turns(db, 
     assert "From the person rewinding you" not in brief
 
 
+def test_a_rewind_git_cannot_finish_keeps_the_worker_to_rewind_again(db, repo, ws, spawned, monkeypatch):
+    """scripts/windows/suite-triage.json, rewind-and-pinned-checks-with-a-file-open:
+    git reset --hard can't replace a file another process holds open. The
+    worker was already marked rewound and dismissed, so no rewind could follow."""
+    two_turns(db, repo, ws)
+    real = rewind.restore
+
+    def held(ws_, sha):
+        raise git.GitError("git reset -q --hard: error: unable to unlink old 'app.py': Permission denied")
+
+    monkeypatch.setattr(rewind, "restore", held)
+    with pytest.raises(rewind.RewindError):
+        rewind.rewind(db, "w1", 1)
+    old = db.get_agent("w1")
+    assert old.status == "paused" and not old.dismissed_at and spawned == []
+    monkeypatch.setattr(rewind, "restore", real)
+    rewind.rewind(db, "w1", 1)
+    assert db.get_agent("w1").status == "rewound" and read(ws, "app.py") == "print('turn 1')\n"
+
+
 def test_rewind_refuses_what_it_cannot_do(db, repo, ws, spawned):
     worker(db, ws)
     with pytest.raises(rewind.RewindError, match="no turn snapshots"):

@@ -28,7 +28,8 @@ import sys
 import threading
 import time
 
-from brindle import autopilot, build_caches, guardrails, permissions, providers, rule_checks, secrets, spawn, workspaces
+from brindle import (autopilot, build_caches, guardrails, permissions, pidctl, providers, rule_checks, secrets, spawn,
+                     workspaces)
 from brindle.config import CONFIG_DIR, CONFIG_FILE, LOCAL_CONFIG_FILE, brindle_home, load_repo_config, user_config_path
 from brindle.jobs import JobLifecycle
 from brindle.profiles import ProfileError, load_profile
@@ -996,7 +997,7 @@ def _observe_wrapper_record(state_path: str) -> tuple[bool, WrapperStatus | None
     try:
         # Non-blocking, so a FIFO or device at the path can't stall recovery
         # inside its transaction; only a regular file is a record.
-        fd = os.open(state_path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(state_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))   # Windows has no FIFOs to stall on
     except FileNotFoundError:
         return False, None
     except OSError:
@@ -1133,7 +1134,7 @@ def _wrapper_gone(job: Job) -> bool:
     if current_boot != job.boot_id:
         return not any(value.endswith("-boot") for value in (current_boot, job.boot_id))
     try:
-        os.kill(job.pid, 0)
+        pidctl.probe(job.pid)
     except ProcessLookupError:
         return True
     except PermissionError:

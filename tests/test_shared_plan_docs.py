@@ -8,6 +8,7 @@ import dataclasses
 import functools
 import json
 import time
+from types import SimpleNamespace
 
 import loro
 import pytest
@@ -332,6 +333,7 @@ def test_ask_the_supervisor_routes_to_the_teammates_session(db, parts, monkeypat
 ])
 def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, failed):
     from brindle import agents, antigravity, codex_hook, mcp_server, opencode, preflight, provider_homes, providers
+    from brindle import providers_install
     from brindle.pro import doc_questions as dq
     from brindle.service import sessions
 
@@ -344,6 +346,8 @@ def test_ask_the_supervisor_without_a_session(db, parts, monkeypatch, provider, 
     monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
     monkeypatch.setattr(preflight, "turned_off", lambda *a: None)
     monkeypatch.setattr(provider_homes, "decide", lambda *a: "my-provider-home")
+    # Windows reads Claude Code's version before a launch: no CLI is run.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     if provider == "codex":
         monkeypatch.setattr(providers, "_codex_layers", lambda cwd: [])
         monkeypatch.setattr(codex_hook, "hook_command", lambda: "brindle _hook codex-permission-request")
@@ -1351,7 +1355,7 @@ def test_acceptances_replay_in_order_on_the_text_each_was_made_on(db, parts, bac
 
 
 @pytest.mark.variant("from review: a write the Library committed before a 500 was pulled as a teammate's and resent")
-def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(db, parts, backend):
+def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(db, parts, backend, monkeypatch):
     pid, lib, net = parts
     sd.share(db, pid, TEAM, **net)
     mine = plan_docs.comment(db, pid, 1, {"kind": "section", "section": "summary"}, "Which ones?")
@@ -1363,6 +1367,8 @@ def test_a_comment_the_library_committed_before_a_server_error_stays_one_thread(
 
     assert delivery() == "waiting"
     lib.answer_status = 200
+    now = time.time()   # a sent item shows for 3 s of the module's clock, which a slow runner outlasted
+    monkeypatch.setattr(sd, "time", SimpleNamespace(time=lambda: now))
     sd.sync(db, pid, **net)
     assert delivery() == "sent"
     assert len(lib.threads) == 1 and len(sent(backend, f"POST {DESIGN}/comments")) == 1

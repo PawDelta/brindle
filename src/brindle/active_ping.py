@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import datetime as _dt
 import errno
-import fcntl
 import hashlib
 import http.client
 import json
@@ -29,7 +28,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from brindle import airgap, config, telemetry_region
+from brindle import airgap, config, filelock, telemetry_region
 
 # The telemetry contract (pawdelta-web docs/telemetry.md) sets this, the
 # server's and the app's together; a change shows the notice again.
@@ -210,7 +209,14 @@ def _now() -> float:
     return time.time()
 
 
-class _Waiter:
+_WINDOWS = sys.platform == "win32"
+
+
+def _waiter_name() -> str:
+    return f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(8)}"
+
+
+class _FifoWaiter:
     """A waiting send's own wake-up, which any process can deliver: a FIFO
     of its own in _waiters_dir (the waiter keeps both its ends open, so it
     blocks until a byte comes; one left by a process that ended has no
@@ -224,16 +230,19 @@ class _Waiter:
     selector's (kqueue, epoll), which takes any descriptor, however high."""
 
     def __init__(self) -> None:
+        if not hasattr(os, "mkfifo"):
+            raise OSError("this system has no FIFOs")
         folder = _waiters_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        name = f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(4)}"
+        name = _waiter_name()
         hidden, self.path = folder / f".{name}", folder / name
         os.mkfifo(hidden, 0o600)
         opened: list[int] = []
         self._selector: selectors.BaseSelector | None = None
         try:
-            opened.append(os.open(hidden, os.O_RDONLY | os.O_NONBLOCK))
-            opened.append(os.open(hidden, os.O_WRONLY | os.O_NONBLOCK))
+            nonblocking = getattr(os, "O_NONBLOCK", 0)      # always there once mkfifo is
+            opened.append(os.open(hidden, os.O_RDONLY | nonblocking))
+            opened.append(os.open(hidden, os.O_WRONLY | nonblocking))
             self._read, self._write = opened
             self._selector = selectors.DefaultSelector()
             self._selector.register(self._read, selectors.EVENT_READ)
@@ -246,15 +255,17 @@ class _Waiter:
                 os.close(fd)
             raise
 
-    def wait(self, seconds: float) -> None:
-        """Until a wake comes (every byte waiting is taken) or ``seconds`` pass."""
+    def wait(self, seconds: float) -> bool:
+        """Until a wake comes (True; every byte waiting is taken) or ``seconds`` pass."""
         assert self._selector is not None
-        if self._selector.select(max(0.0, seconds)):
-            try:
-                while os.read(self._read, 4096):
-                    pass
-            except BlockingIOError:
+        if not self._selector.select(max(0.0, seconds)):
+            return False
+        try:
+            while os.read(self._read, 4096):
                 pass
+        except BlockingIOError:
+            pass
+        return True
 
     def close(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -264,14 +275,56 @@ class _Waiter:
         os.close(self._read)
 
 
+class _EventWaiter:
+    """The waiter on Windows, which has no FIFOs: a named event of its own
+    (wake_event: auto-resetting; only this user can open it, set it or
+    wait on it), its name an empty private file in _waiters_dir.
+    _wake_waiting_sends sets the event of each name it finds there; a name
+    whose event is gone (the kernel frees it when its process ends) is
+    removed.
+
+    The event is made first and the file only then: a wake never finds a
+    name without its event and takes it for a stale one."""
+
+    def __init__(self) -> None:
+        from brindle import private_file, wake_event
+
+        folder = _waiters_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = _waiter_name()
+        self.path = folder / name
+        self._event = wake_event.create(name)
+        try:
+            os.close(private_file.create(self.path))
+        except BaseException:
+            wake_event.close(self._event)
+            raise
+
+    def wait(self, seconds: float) -> bool:
+        """Until a wake comes (True; the event resets) or ``seconds`` pass."""
+        from brindle import wake_event
+
+        return wake_event.wait(self._event, seconds)
+
+    def close(self) -> None:
+        from brindle import wake_event
+
+        self.path.unlink(missing_ok=True)
+        wake_event.close(self._event)
+
+
+# This system's waiter: on POSIX a FIFO, on Windows a named event.
+_Waiter = _EventWaiter if _WINDOWS else _FifoWaiter
+
+
 class _Unwoken:
     """A wait no wake reaches (a waiter couldn't be set up): it ends on time."""
 
     def __init__(self) -> None:
         self._never = threading.Event()
 
-    def wait(self, seconds: float) -> None:
-        self._never.wait(max(0.0, seconds))
+    def wait(self, seconds: float) -> bool:
+        return self._never.wait(max(0.0, seconds))
 
     def close(self) -> None:
         pass
@@ -297,8 +350,8 @@ def _wait_for(ready, until: float) -> None:
     first checked, so a notice recorded (in this process or another) between
     a check and the wait wakes the wait at once: it can't go unseen."""
     try:
-        waiter: _Waiter | _Unwoken = _Waiter()
-    except OSError:     # no FIFO here: the wait still ends on time, unwoken
+        waiter: _FifoWaiter | _EventWaiter | _Unwoken = _Waiter()
+    except OSError:     # no waiter could be made: the wait still ends on time, unwoken
         waiter = _Unwoken()
     _waiting.waiter = waiter
     try:
@@ -351,7 +404,7 @@ def _locked(path: Path, *, blocking: bool = False, until: float | None = None, s
             # monotonic), which a disable or a slow repo read holding it can't push back.
             _flock_until(fd, until)
         else:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            filelock.acquire(fd, blocking=blocking)
         guards = int(path in (_state_path(), _dispatch_path(), _forget_dispatch_path()))
         _held.depth = getattr(_held, "depth", 0) + 1
         _held.guards = getattr(_held, "guards", 0) + guards
@@ -373,33 +426,8 @@ def _flock_until(fd: int, until: float) -> None:
     The wait is a thread's of its own, on a descriptor of its own that
     shares ``fd``'s open file (so the lock it takes is ``fd``'s); a lock it
     gets after the caller gave up is let go at once."""
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return
-    except BlockingIOError:
-        pass
-    mine = os.dup(fd)
-    got, guard, late = threading.Event(), threading.Lock(), []
-
-    def take() -> None:
-        try:
-            fcntl.flock(mine, fcntl.LOCK_EX)
-            with guard:
-                if late:
-                    fcntl.flock(mine, fcntl.LOCK_UN)
-                else:
-                    got.set()
-        finally:
-            os.close(mine)
-
-    threading.Thread(target=take, daemon=True, name="brindle-lock-wait").start()
-    if got.wait(max(0.0, until - time.monotonic())):
-        return
-    with guard:
-        if got.is_set():
-            return
-        late.append(True)
-    raise TimeoutError("past the request's deadline, waiting for a lock")
+    if not filelock.acquire_within(fd, max(0.0, until - time.monotonic())):
+        raise TimeoutError("past the request's deadline, waiting for a lock")
 
 
 def _dispatch_path() -> Path:
@@ -940,7 +968,7 @@ def _kept_airgaps():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         kept = config._read_json(path)
         before = dict(kept)
         yield kept
@@ -1331,7 +1359,7 @@ def _note_person_seen(version: str | None = None, *, account: str | None = None)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            filelock.acquire(fd)
             kept = _person()
             if account is None:
                 if (_policy(kept.get("policy_version")) or "") < version:
@@ -2586,14 +2614,11 @@ def _app_view_attached(agent) -> bool:
     """Whether a desktop terminal view is attached to the supervisor's pane."""
     from brindle import tmux
 
-    pane = os.environ.get("TMUX_PANE") or agent.tmux_window
+    # psmux's TMUX_PANE is the same in every session: own_pane packs it with its session's.
+    pane = tmux.DIALECT.own_pane() or agent.tmux_window
     if not pane.startswith("%"):
         return False
-    clients = tmux._tmux("list-clients", "-F", "#{pane_id}\t#{session_name}",
-                         check=False, server=agent.tmux_server)
-    return clients.returncode == 0 and any(
-        line.startswith(f"{pane}\t{tmux.VIEW_PREFIX}") for line in clients.stdout.splitlines()
-    )
+    return tmux.DIALECT.app_view_on(pane, server=agent.tmux_server)
 
 
 @dataclass(frozen=True)
@@ -2606,6 +2631,7 @@ class _PromptActivity:
 
 def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
     """Discard pending CLI activity under the same state lock as its writes."""
+    from brindle import paths
     from brindle.db import DB
 
     if not config.db_path().exists():
@@ -2616,8 +2642,9 @@ def _discard_supervisor_prompts(repo_root: str | None = None) -> None:
         else:
             conn.execute(
                 "DELETE FROM agent_marks WHERE kind=? AND agent_id IN "
-                "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id WHERE w.repo_root=? OR w.path=?)",
-                (_SUPERVISOR_PROMPT, repo_root, repo_root),
+                "(SELECT a.id FROM agents a JOIN workspaces w ON w.id=a.workspace_id"
+                f" WHERE {paths.sql_same('w.repo_root')} OR {paths.sql_same('w.path')})",
+                (_SUPERVISOR_PROMPT, paths.sql_arg(repo_root), paths.sql_arg(repo_root)),
             )
 
 
@@ -2684,15 +2711,21 @@ def note_supervisor_prompt(db, agent) -> None:
         pass
 
 
+_CONNECTING = frozenset({errno.EINPROGRESS, getattr(errno, "WSAEWOULDBLOCK", errno.EINPROGRESS)})
+PROBE_WAIT = 0.05     # seconds a probe of the daemon's TCP port waits for a loopback handshake
+
+
 def _daemon_listening() -> bool:
     from brindle import procs
     from brindle.daemon import lifecycle
 
+    unix = getattr(socket, "AF_UNIX", None)     # Windows' Python has none
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.setblocking(False)
-            if sock.connect_ex(str(lifecycle.socket_path())) in (0, errno.EAGAIN, errno.EINPROGRESS):
-                return True
+        if unix is not None:
+            with socket.socket(unix, socket.SOCK_STREAM) as sock:
+                sock.setblocking(False)
+                if sock.connect_ex(str(lifecycle.socket_path())) in (0, errno.EAGAIN, errno.EINPROGRESS):
+                    return True
     except OSError:
         pass
     # A TCP-only daemon has no Unix socket. Probe the local port without
@@ -2709,8 +2742,10 @@ def _daemon_listening() -> bool:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)
             result = sock.connect_ex(("127.0.0.1", port))
+            # Still connecting: EINPROGRESS, or Winsock's WSAEWOULDBLOCK, whose
+            # loopback handshake needn't be done the instant select looks.
             return result == 0 or (
-                result == errno.EINPROGRESS and bool(select.select((), (sock,), (), 0)[1])
+                result in _CONNECTING and bool(select.select((), (sock,), (), PROBE_WAIT)[1])
                 and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
             )
     except (OSError, OverflowError, ValueError):
@@ -2988,7 +3023,7 @@ def _dispatching():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH)
+        filelock.acquire(fd, shared=True)
         yield
     finally:
         os.close(fd)
@@ -3002,11 +3037,11 @@ def _forget_in_flight() -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except OSError:
         return True
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return False
     finally:
         os.close(fd)
@@ -3025,7 +3060,7 @@ def _wait_for_forget_dispatch() -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
     finally:
         os.close(fd)
 
@@ -3052,18 +3087,22 @@ def _wait_out_quiet(app: bool) -> None:
 
 def _wake_waiting_sends() -> None:
     """The notice was recorded: wake every waiting send, in any process
-    (each _Waiter's FIFO gets a byte). One whose process has ended is
-    removed. Best effort: a wake that can't be delivered leaves that send to
-    its own while, after which it reads the notice."""
+    (each _FifoWaiter's FIFO gets a byte, each _EventWaiter's event is set).
+    One whose process has ended is removed. Best effort: a wake that can't
+    be delivered leaves that send to its own while, after which it reads the
+    notice."""
     try:
         entries = list(_waiters_dir().iterdir())
     except OSError:
         return
     for entry in entries:
-        if entry.name.startswith("."):     # a waiter still opening its ends (_Waiter)
+        if entry.name.startswith("."):     # a waiter still opening its ends (_FifoWaiter)
+            continue
+        if _WINDOWS:
+            _set_waiters_event(entry)
             continue
         try:
-            fd = os.open(entry, os.O_WRONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(entry, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
         except OSError as failed:
             if failed.errno == errno.ENXIO:     # no reader: its process has ended
                 entry.unlink(missing_ok=True)
@@ -3075,6 +3114,19 @@ def _wake_waiting_sends() -> None:
             pass
         finally:
             os.close(fd)
+
+
+def _set_waiters_event(entry: Path) -> None:
+    """Wake an _EventWaiter by the name its file in _waiters_dir gives. Its
+    file goes only when its event is gone (its process has ended); an event
+    that is there but can't be set (not this user's) is left alone."""
+    from brindle import wake_event
+
+    try:
+        if not wake_event.set_event(entry.name):
+            entry.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def send_later(*, app: bool = False, version: str | None = None, count_activity: bool = True) -> None:
@@ -3600,7 +3652,7 @@ def _reserved_pending(*, count_activity: bool):
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(fd, blocking=False)
         except OSError:
             fd_owned = None
         else:
@@ -3710,8 +3762,32 @@ def _send_funnel_steps() -> None:
             floor = _now()
 
 
+HANDOVER_WAIT = 30.0     # seconds a Windows helper waits for its command to let the reservation go
+
+
+def _taken_over(owned: int) -> int | None:
+    """The reservation a command's helper was handed (cli._launch_active_ping):
+    its inherited descriptor, holding the command's lock. Windows hands over
+    the handle instead, and a lock there is its process's own (filelock):
+    the helper takes it as the command lets go, or None when another helper
+    has it by then (that one sends)."""
+    from brindle import pidctl
+
+    if not pidctl.WINDOWS:
+        return owned
+    import msvcrt
+
+    fd = msvcrt.open_osfhandle(owned, os.O_RDWR)  # type: ignore[attr-defined]
+    if filelock.acquire_within(fd, HANDOVER_WAIT):
+        return fd
+    os.close(fd)
+    return None
+
+
 def _main(args: list[str]) -> None:
     owned = int(args[0]) if args and args[0].isdigit() else None
+    if owned is not None and (owned := _taken_over(owned)) is None:
+        return
     count_activity = "--privacy-only" not in args
     if count_activity and owned is not None and len(args) == 3 and args[1] == "--prompt-day":
         try:

@@ -43,7 +43,6 @@ import math
 import os
 import re
 import selectors
-import signal
 import subprocess
 import sys
 import threading
@@ -339,8 +338,10 @@ def _selected(model: str, catalog: Catalog) -> Availability:
 def _kill_group(proc: subprocess.Popen) -> None:
     # Kill the group even if its leader exited: a CLI's login helper can keep
     # pipes open. Only processes in our newly created session are targeted.
+    from brindle import pidctl     # not at the top: this file also runs as a script (--discover)
+
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
+        pidctl.kill_tree(proc.pid)
     except ProcessLookupError:
         pass
     proc.wait(timeout=1)

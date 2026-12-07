@@ -44,7 +44,6 @@ becomes its suggestion."""
 from __future__ import annotations
 
 import base64
-import fcntl
 import json
 import re
 import secrets
@@ -54,7 +53,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from brindle import bus, textdiff, visuals
+from brindle import bus, filelock, textdiff, visuals
 from brindle.db import DB
 from brindle.service.errors import ServiceError
 
@@ -500,11 +499,11 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
     with (guards / plan_id).open("a+b") as guard:
         # Opening creates the file, so a plan deleted meanwhile must not leave a new one behind.
         if db.conn.execute("SELECT 1 FROM plans WHERE id=?", (plan_id,)).fetchone() is None:
+            guard.close()     # Windows can't remove a file that is open
             forget_guards(db, [plan_id])
             raise ServiceError("not_found", "no such plan", 404)
-        operation = fcntl.LOCK_EX if restoring else fcntl.LOCK_SH
         try:
-            fcntl.flock(guard, operation | fcntl.LOCK_NB)
+            filelock.acquire(guard, shared=not restoring, blocking=False)
         except BlockingIOError as e:
             if not restoring:
                 raise ServiceError("restore_in_progress",
@@ -512,7 +511,7 @@ def revision_guard(db: DB, plan_id: str, *, restoring: bool = False):
                                    409) from e
             # An exclusive holder is another restore; only shared holders left means a sync or edit has it.
             try:
-                fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                filelock.acquire(guard, shared=True, blocking=False)
             except BlockingIOError:
                 raise ServiceError("restore_in_progress",
                                    "A restore is already in progress. Read the new revision before restoring.",

@@ -1,9 +1,7 @@
 import base64
-import fcntl
 import json
 import os
 import re
-import select
 import stat
 import subprocess
 import sys
@@ -22,8 +20,8 @@ import pro_fixtures
 from pro_fixtures import signing_key  # noqa: F401 - fixture
 
 from brindle import (
-    active_ping, agents, cli, config, cull, debuglog, login_shell_env, procs, sidebar_follow, spawn,
-    telemetry_region, tmux, usage_events,
+    active_ping, agents, cli, config, cull, debuglog, filelock, login_shell_env, procs, sidebar_follow, spawn,
+    telemetry_region, tmux, usage_events, wake_event,
 )
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
@@ -40,6 +38,11 @@ AGENT_CALLER = peer.agent_caller        # the real brindle-agent check, before `
 WAIT = 5.0      # seconds a coordination step may take before the test fails there
 HEADERS = {"Content-Type": "application/json", "User-Agent": "brindle"}
 BASE = "https://pro.example/api/brindle/v1"     # the backend the ping fixture's sends go to
+
+
+_MY_UID = os.getuid() if hasattr(os, "getuid") else 1000     # Windows has no uid: a stand-in for a faked process table
+# A case that needs settings exported from the login shell (login_shell_env.load).
+NO_LOGIN_SHELL = pytest.mark.skipif(sys.platform == "win32", reason="Windows: no login shell to read")
 
 
 def seen():
@@ -66,6 +69,60 @@ def _identified(app):
         await app(scope, receive, send)
 
     return call
+
+
+def _kept(argv, kwargs) -> int:
+    """A copy of the reservation a helper's launch hands over (cli._launch_active_ping),
+    kept past the command's own close: its descriptor, or on Windows its handle."""
+    if "pass_fds" in kwargs:
+        return os.dup(kwargs["pass_fds"][0])
+    import _winapi
+
+    me = _winapi.GetCurrentProcess()
+    handle = int(argv[argv.index("_active-ping") + 1])
+    return _winapi.DuplicateHandle(me, handle, me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+
+def _copy(fd: int) -> int:
+    """A copy of reservation ``fd`` for a helper run in this process: its
+    descriptor, or on Windows its handle (what _taken_over is handed)."""
+    if sys.platform != "win32":
+        return os.dup(fd)
+    import _winapi
+    import msvcrt
+
+    me = _winapi.GetCurrentProcess()
+    return _winapi.DuplicateHandle(me, msvcrt.get_osfhandle(fd), me, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+
+def _run_as_helper(args: list[str]) -> None:
+    """Run, in this process, the helper a command handed ``args`` (the first a
+    ``_kept``/``_copy`` of its reservation). On Windows a lock is its
+    process's own, let go once the command's process closes the file: here
+    the copy keeps the command's lock, so it is let go first, as the
+    command's exit would, and the helper takes it over."""
+    if sys.platform == "win32":
+        import _winapi
+        import msvcrt
+
+        me = _winapi.GetCurrentProcess()
+        fd = msvcrt.open_osfhandle(_winapi.DuplicateHandle(me, int(args[0]), me, 0, False,
+                                                           _winapi.DUPLICATE_SAME_ACCESS), os.O_RDWR)
+        try:
+            filelock.release(fd)
+        finally:
+            os.close(fd)
+    active_ping._main(args)
+
+
+def _let_go(kept: int) -> None:
+    """Close a copy ``_kept`` made that no helper took."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CloseHandle(kept)
+    else:
+        os.close(kept)
 
 
 REAL_WAIT = active_ping._wait
@@ -263,7 +320,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
 
     def launch(argv, *args, **kwargs):
         if isinstance(argv, list) and "_active-ping" in argv:
-            pending.append([str(os.dup(kwargs["pass_fds"][0])), *argv[-2:]])
+            pending.append([str(_kept(argv, kwargs)), *argv[-2:]])
             return SimpleNamespace()
         return popen(argv, *args, **kwargs)
 
@@ -356,7 +413,7 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
                     finished.add(sender)
         else:
             assert len(pending) == 1
-            active_ping._main(pending.pop())
+            _run_as_helper(pending.pop())
         ping.drain()
         assert [body["surface"] for body in _bodies(ping)] == (["cli"] if counted else [])
         if counted:
@@ -371,34 +428,156 @@ def test_prompt_submit_counts_supervisor_use(ping, db, tmp_path, monkeypatch, pr
         assert len(senders) == int(daemon and counted)
     finally:
         for args in pending:
-            os.close(int(args[0]))
+            _let_go(int(args[0]))
 
 
-@pytest.mark.parametrize("app_pane", [
-    pytest.param("%1", id="shared-pane", marks=pytest.mark.variant(
-        "a supervisor pane the app has attached must not also count as CLI use")),
-    pytest.param("%2", id="cli-only-pane", marks=pytest.mark.variant(
-        "an app view of a different pane must leave this supervisor's CLI activity eligible")),
+@pytest.mark.parametrize("af_unix", [
+    pytest.param(True, id="unix-socket-unanswered", marks=pytest.mark.variant(
+        "where Unix sockets exist and the daemon's is unanswered, the probe gave up without trying the port")),
+    pytest.param(False, id="no-af-unix", marks=pytest.mark.variant(
+        "Windows' Python has no socket.AF_UNIX: the probe raised AttributeError before trying the port")),
 ])
-def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, app_pane):
+def test_a_daemon_on_tcp_alone_is_found_listening(monkeypatch, af_unix):
+    """A daemon with no Unix socket (Windows') is found by its loopback port,
+    a connect still in progress included (Winsock's WSAEWOULDBLOCK)."""
+    import socket
+
+    if not af_unix:
+        monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        monkeypatch.setattr(lifecycle, "read_info", lambda: {
+            "pid": os.getpid(), "port": server.getsockname()[1], "socket": None})
+        assert active_ping._daemon_listening() is True
+
+
+@pytest.mark.variant("Windows: Popen refused pass_fds, so no command's helper ever started or held its reservation")
+def test_a_commands_helper_holds_the_reservation_it_was_handed(monkeypatch):
+    """The helper a command starts (for real) is handed the pending send's
+    reservation, and holds it once the command has let go: no other command
+    reserves it meanwhile. Windows hands the handle over, and the helper
+    takes the lock itself."""
+    import socket
+
+    from brindle import providers
+
+    helper = "\n".join([
+        "import os, socket, sys",
+        "from brindle import active_ping",
+        "owned = active_ping._taken_over(int(sys.argv[sys.argv.index('_active-ping') + 1]))",
+        "with socket.create_connection(('127.0.0.1', int(os.environ['RESERVATION_PROBE']))) as told:",
+        "    told.sendall(b'held' if owned is not None else b'none')",
+        "    told.recv(1)",     # until the test has looked
+    ])
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        server.settimeout(WAIT)
+        monkeypatch.setenv("RESERVATION_PROBE", str(server.getsockname()[1]))
+        monkeypatch.setattr(providers, "own_invocation", lambda flags=(): [sys.executable, "-c", helper])
+        with active_ping._reserved_pending(count_activity=True) as owned:
+            cli._launch_active_ping(owned)
+        told, _ = server.accept()
+        with told:
+            told.settimeout(WAIT)
+            assert told.recv(4) == b"held"
+            with active_ping._reserved_pending(count_activity=True) as other:
+                assert other is None
+            told.sendall(b".")
+
+
+def _psmux_with_clients(monkeypatch, sessions, clients):
+    """psmux as brindle's runner sees it, with ``clients`` attached: list-clients
+    renders each client's fields (a control client's, as psmux 3.4.0 lists the app's
+    view: client_control_mode 1, its session's name, no session id), display-message
+    the first pane of the session (``sessions``: name to id) that its target names."""
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "_PANE_CACHES", {})
+    monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
+
+    def psmux(base, args, input=None, **kwargs):
+        if args[0] == "list-clients":
+            rows = clients
+        elif args[0] == "display-message":
+            target = args[args.index("-t") + 1]       # $3:.%1 or =brindle_ws:
+            name = next(n for n, s in sessions.items() if target.startswith((f"{s}:", f"={n}:")))
+            rows = [{"session_name": name, "session_id": sessions[name], "pane_id": "%1"}]
+        else:
+            return subprocess.CompletedProcess(args, 1, "", "no server running")
+        out = "".join(re.sub(r"#\{(\w+)\}", lambda m: row.get(m[1], ""), args[-1]) + "\n" for row in rows)
+        return subprocess.CompletedProcess(args, 0, out, "")
+
+    monkeypatch.setattr(tmux, "_start", psmux)
+
+
+@pytest.mark.parametrize("mux, app_view", [
+    pytest.param("tmux", "%1", id="shared-pane", marks=pytest.mark.variant(
+        "a supervisor pane the app has attached must not also count as CLI use")),
+    pytest.param("tmux", "%2", id="cli-only-pane", marks=pytest.mark.variant(
+        "an app view of a different pane must leave this supervisor's CLI activity eligible")),
+    pytest.param("psmux", "brindle_ws", id="psmux-shared-session", marks=pytest.mark.variant(
+        "psmux: the app's view is a control client on the supervisor's own session, with no view session")),
+    pytest.param("psmux", "brindle_other", id="psmux-cli-only-session", marks=pytest.mark.variant(
+        "psmux: a control client on another session must leave this supervisor's CLI activity eligible")),
+])
+def test_supervisor_prompt_counts_only_without_an_app_view(ping, db, tmp_path, monkeypatch, mux, app_view):
     path = str(tmp_path)
+    # psmux's TMUX_PANE is %1 in every session: the supervisor's is the one in PSMUX_SESSION ($3).
+    pane = "%300001" if mux == "psmux" else "%1"
     db.add_workspace(Workspace("ws", path, "main", "main", "main", None, path, None, "brindle", 0))
-    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", "%1", None, 0))
+    db.add_agent(Agent("agent", "ws", "supervisor", "claude", None, "interactive", "idle", pane, None, 0))
     _set_state(notice_seen=active_ping.POLICY_VERSION)
     monkeypatch.setenv("TMUX_PANE", "%1")
     monkeypatch.setattr(active_ping, "_daemon_listening", lambda: True)
-    run_tmux = tmux._tmux
+    if mux == "psmux":
+        monkeypatch.setenv("PSMUX_SESSION", "brindle_ws")
+        # A person's terminal on the supervisor's session is no app view.
+        _psmux_with_clients(monkeypatch, {"brindle_ws": "$3", "brindle_other": "$0"}, [
+            {"pane_id": "%1", "session_name": app_view, "client_control_mode": "1"},
+            {"pane_id": "%1", "session_name": "brindle_ws", "client_control_mode": "0"},
+        ])
+    else:
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())      # tmux's, on Windows too
+        run_tmux = tmux._tmux
 
-    def tmux_with_view(*args, **kwargs):
-        if args[0] == "list-clients":
-            clients = [(app_pane, "brindle-view-session", "99"), ("%1", "cli", "100")]
-            columns = 3 if "#{client_activity}" in args[-1] else 2
-            return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
-        return run_tmux(*args, **kwargs)
+        def tmux_with_view(*args, **kwargs):
+            if args[0] == "list-clients":
+                clients = [(app_view, "brindle-view-session", "99"), ("%1", "cli", "100")]
+                columns = 3 if "#{client_activity}" in args[-1] else 2
+                return SimpleNamespace(returncode=0, stdout="\n".join("\t".join(row[:columns]) for row in clients))
+            return run_tmux(*args, **kwargs)
 
-    monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
+        monkeypatch.setattr(tmux, "_tmux", tmux_with_view)
     agents.handle_hook(db, "agent", "prompt-submit", {"prompt": "Take a look at the logs"})
-    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_pane != "%1")
+    assert bool(db.marks_of_kind(active_ping._SUPERVISOR_PROMPT)) is (app_view not in ("%1", "brindle_ws"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the app's view on psmux, a control client, needs real psmux")
+@pytest.mark.variant("real psmux lists the app's control client as the psmux stand-in rows above assume")
+def test_psmux_lists_the_apps_control_client_as_its_view(tmp_path, monkeypatch):
+    import queue
+
+    from brindle.daemon import pty_view
+
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setattr(pty_view, "own_servers", lambda: {tmux.current_server()})
+    session = "brindle_app_view"
+    tmux.ensure_session(session, str(tmp_path), {})
+    try:
+        pane = tmux._tmux("display-message", "-p", "-t", f"={session}:", "#{pane_id}").stdout.strip()
+        supervisor = SimpleNamespace(tmux_window=pane, tmux_server=tmux.current_server())
+        assert not active_ping._app_view_attached(supervisor)
+        view = pty_view.PtyView.open(tmux.current_server(), pane, 90, 25)
+        try:
+            posted = queue.Queue()
+            view.start_reading(posted.put)
+            posted.get(True, WAIT)      # its first screen: psmux has answered the client, so it is attached
+            assert active_ping._app_view_attached(supervisor)
+        finally:
+            view.close()
+    finally:
+        tmux.kill_session(session)
 
 
 @pytest.fixture
@@ -417,7 +596,7 @@ def cli_supervisor_prompt(ping, db, tmp_path, monkeypatch):
         monkeypatch.setattr(active_ping, "_daemon_listening", lambda: False)
         with active_ping._reserved_pending(count_activity=True) as owned:
             assert owned is not None
-            active_ping._main([str(os.dup(owned)), "--prompt-day", ping.clock.day.isoformat()])
+            _run_as_helper([str(_copy(owned)), "--prompt-day", ping.clock.day.isoformat()])
 
     return SimpleNamespace(submit=submit, run_helper=run_helper)
 
@@ -427,17 +606,17 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     ping.clock.zone = None
     blocked = threading.Event()
     submitter = threading.Thread(target=cli_supervisor_prompt.submit)
-    flock = fcntl.flock
+    acquire = filelock.acquire
 
-    def observe_contention(fd, operation):
+    def observe_contention(file, **kwargs):
         try:
-            return flock(fd, operation)
+            return acquire(file, **kwargs)
         except BlockingIOError:
             if threading.current_thread() is submitter:
                 blocked.set()
             raise
 
-    monkeypatch.setattr(fcntl, "flock", observe_contention)
+    monkeypatch.setattr(filelock, "acquire", observe_contention)
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_prompt_scheduled", None)
     try:
@@ -565,7 +744,8 @@ def test_cli_first_run_and_app_each_ping_once_a_day_with_v2_fields_including_sin
     assert json.loads(body) == {"install": install, "surface": "cli", "version": "0.6.9", "os": "linux",
                                 "new": True, "age": "0", "signed_in": False, "since": 31}
     assert headers == HEADERS
-    assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
+    if os.name == "posix":      # Windows has no mode bits to read: a new file takes its folder's ACL
+        assert stat.S_IMODE(active_ping._state_path().stat().st_mode) == 0o600
 
     assert active_ping.NOTICE not in ping.command().stderr
     for _ in range(2):      # the app's own day: once
@@ -784,6 +964,8 @@ def test_privacy_setting_applies_to_queued_pings_and_both_clients(ping):
 
 
 REAL_CONSENT_REQUIRED = telemetry_region.consent_required    # before `ping` stands a region in
+# A system zone outside the consent countries, as the system names it: Windows by its registry key name.
+US_ZONE = "Eastern Standard Time" if sys.platform == "win32" else "America/New_York"
 
 
 def _region(request, monkeypatch, zone, locales):
@@ -1120,7 +1302,7 @@ def test_once_per_person_app_then_cli_on_one_machine_shows_it_once(ping, request
     if cli == "other_home":
         accounts.install("cli")
     else:
-        _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+        _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     result = ping.command()
     assert active_ping.NOTICE not in result.stderr and active_ping.NOTICE_OPT_IN not in result.stderr
     ping.drain()
@@ -1172,7 +1354,7 @@ def test_once_per_person_an_eu_install_with_the_notice_seen_elsewhere_sends_noth
 
 @pytest.mark.variant("a US zone and locale were held for an opt-in, or shown the opt-in notice")
 def test_outside_a_consent_region_the_ping_goes_after_the_notice_as_before(ping, request, monkeypatch):
-    _region(request, monkeypatch, "America/New_York", ["en_US.UTF-8"])
+    _region(request, monkeypatch, US_ZONE, ["en_US.UTF-8"])
     ping.command()
     ping.drain()
     assert len(_bodies(ping)) == 1
@@ -1536,24 +1718,24 @@ def test_a_send_waiting_when_the_notice_is_recorded_waits_a_while_from_the_notic
 def test_recording_the_notice_wakes_a_send_waiting_in_another_process(ping):
     """A send waiting in another process (a command's detached helper, the
     daemon) is woken by the notice recorded here: each waiter has its own
-    FIFO in the waiters' folder, owned by its process, and gets a byte. One
-    whose process has ended (no reader left) is removed."""
+    wake-up named in the waiters' folder (a FIFO it reads; on Windows a
+    named event only its user can set), and it is delivered. One whose
+    process has ended (no reader, no event left) is removed."""
     folder = active_ping._state_path().with_name("active-ping-waiters")     # _waiters_dir
     folder.mkdir(parents=True, exist_ok=True)
-    waiting, ended = folder / "4242-1-aaaa", folder / "4343-1-bbbb"
-    os.mkfifo(waiting, 0o600)
-    os.mkfifo(ended, 0o600)
-    read = os.open(waiting, os.O_RDONLY | os.O_NONBLOCK)    # the other process's ends
-    write = os.open(waiting, os.O_WRONLY | os.O_NONBLOCK)
+    ended = folder / "4343-1-bbbb"
+    if sys.platform == "win32":
+        ended.touch()       # its name, its event gone with its process
+    else:
+        os.mkfifo(ended, 0o600)     # its FIFO, its reader gone with its process
+    waiting = active_ping._Waiter()      # as the other process sets its wait up
     try:
-        assert select.select([read], [], [], 0)[0] == []
+        assert not waiting.wait(0)
         ping.app.post("/v1/active-ping", json=seen())
-        assert select.select([read], [], [], WAIT)[0] == [read]
-        assert os.read(read, 64)
+        assert waiting.wait(WAIT)
+        assert not ended.exists() and waiting.path.exists()
     finally:
-        os.close(write)
-        os.close(read)
-    assert not ended.exists() and waiting.exists()
+        waiting.close()
 
 
 @pytest.mark.variant("the detached CLI helper must delay even when the notice's own delay elapsed long ago")
@@ -1633,7 +1815,8 @@ def test_the_cli_helper_keeps_the_launchers_isolation(tmp_path):
         "from brindle import cli",
         "popen, argv = subprocess.Popen, []",
         "subprocess.Popen = lambda args, **kwargs: argv.extend(args)",
-        "cli._launch_active_ping(3)",
+        "import os",
+        "cli._launch_active_ping(os.open(os.devnull, os.O_RDWR))",     # a reservation: on Windows its handle is looked up
         "subprocess.Popen = popen",
         "probe = argv[:argv.index('-m')] + ['-c', 'import sys; print(sys.flags.isolated, sys.flags.dont_write_bytecode)']",
         "print(subprocess.run(probe, capture_output=True, text=True).stdout)",
@@ -1861,7 +2044,7 @@ def test_a_refresh_outage_is_not_a_non_staff_answer(ping, account):
     pytest.param("command", marks=pytest.mark.variant("a regular CLI trigger must persist DO_NOT_TRACK on a fresh install")),
     pytest.param("internal command", marks=pytest.mark.variant(
         "a CLI command that bypasses telemetry must still persist DO_NOT_TRACK on a fresh install")),
-    pytest.param("daemon", marks=pytest.mark.variant("the daemon saw it in the login shell")),
+    pytest.param("daemon", marks=[pytest.mark.variant("the daemon saw it in the login shell"), NO_LOGIN_SHELL]),
     pytest.param("shell air gap", marks=pytest.mark.variant("an air gap seen in the login shell wasn't kept")),
     pytest.param("config air gap", marks=pytest.mark.variant(
         "an air gap in ~/.brindle/config.json, turned off later, wasn't kept"))])
@@ -2070,6 +2253,8 @@ def _marker_stuck():
     "login refused",
     pytest.param("login, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced failed the login (marker_unwritable)")),
+    pytest.param("login, marker stuck, no pwrite", marks=pytest.mark.variant(
+        "where os has no pwrite (Windows) the generation fallback raised AttributeError and failed the login")),
     pytest.param("logout, marker stuck", marks=pytest.mark.variant(
         "a marker that can't be replaced failed the logout, leaving the person signed in")),
     pytest.param("org switch, marker stuck", marks=pytest.mark.variant(
@@ -2089,6 +2274,8 @@ def test_a_sign_in_change_however_it_ends_never_leaves_the_old_answer_for_anothe
     else:
         monkeypatch.setattr(auth, "_write_marker", _marker_stuck)
         monkeypatch.setattr(auth, "_fetch_entitlement", lambda *args, **kwargs: ("signed-entitlement", None))
+    if change.endswith("no pwrite"):
+        monkeypatch.delattr(os, "pwrite", raising=False)
     monkeypatch.setattr(auth, "start_device_flow",
                         lambda client: SimpleNamespace(verification_uri="https://pro.example/device", user_code="C"))
     monkeypatch.setattr(auth, "poll_device_token", lambda client, flow, **kwargs: {
@@ -2227,7 +2414,7 @@ def test_the_sends_network_waits_hold_up_no_sign_in_change(ping, account, during
     def logout():
         probe = os.open(auth.lock_path(), os.O_RDWR)
         try:
-            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(probe, blocking=False)
         except BlockingIOError:
             return      # the send holds it through its network wait: the logout would have to wait
         finally:
@@ -2254,7 +2441,7 @@ def test_no_sign_in_change_lands_while_the_send_writes_its_request(ping, account
         try:
             probe = os.open(auth.lock_path(), os.O_RDWR)
             try:
-                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(probe, blocking=False)
             except BlockingIOError:
                 held.set()
             finally:
@@ -2588,11 +2775,11 @@ def _lock_free(path: Path) -> bool:
     """Whether another holder could take the flock at ``path`` now."""
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except BlockingIOError:
         return False
     else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        filelock.release(fd)
         return True
     finally:
         os.close(fd)
@@ -2718,7 +2905,7 @@ def test_a_count_a_step_or_an_opt_out_never_waits_past_its_deadline_for_the_stat
         return not running.is_alive()
 
     fd = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    filelock.acquire(fd)
     try:
         assert finishes(lambda: usage_events.count("worker_started"))
         assert finishes(lambda: active_ping.record_funnel("opened"))
@@ -2913,7 +3100,7 @@ def under_held_state_lock(monkeypatch, *disables):
     held = os.open(active_ping._state_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
     workers = [threading.Thread(target=run, args=pair, daemon=True) for pair in zip(disables, done)]
     try:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        filelock.acquire(held)
         for worker in workers:
             worker.start()
         finished = all(event.wait(WAIT) for event in done)
@@ -2960,6 +3147,7 @@ def test_a_forget_that_cant_go_now_waits_never_in_an_air_gap_and_goes_once_a_day
 
 
 @pytest.mark.variant("a due funnel send must leave the state lock free for the shell reader to persist an opt-out")
+@NO_LOGIN_SHELL
 def test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs(ping, monkeypatch):
     """The daemon's start reads the login shell on a thread; one that finds
     an opt-out keeps it under the state's lock. A send that starts while
@@ -3100,7 +3288,7 @@ def test_cli_detected_agent_can_opt_out_and_cannot_turn_counts_on(ping, monkeypa
         monkeypatch.setattr(process_probe, "_read", lambda pid, *, environment, command: (
             (kernel[pid][0], b"", kernel[pid][1] if environment else b"") if pid in kernel else None))
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         build ="/Users/u/.local/share/claude/versions/2.1.334" if agent == "stripped" else "/bin/zsh"
         monkeypatch.setattr(process_probe, "executable", lambda pid: build if pid == grandparent else "/bin/zsh")
         if agent == "brindle ancestry":
@@ -3130,7 +3318,12 @@ TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
 CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
 DESKTOP_APP = "/Applications/brindle.app/Contents/MacOS/brindle-desktop"
 LINUX_DESKTOP_APP = "/usr/bin/brindle-desktop"
-HOST_DESKTOP_APP = DESKTOP_APP if sys.platform == "darwin" else LINUX_DESKTOP_APP
+# Windows: no packaged layout is recognized there yet, so the app stands in as a Cargo build, which is on every OS.
+WINDOWS_DESKTOP_APP = r"C:\src\brindle\app\src-tauri\target\release\brindle-desktop"
+HOST_DESKTOP_APP = {"darwin": DESKTOP_APP, "win32": WINDOWS_DESKTOP_APP}.get(sys.platform, LINUX_DESKTOP_APP)
+# A test of the app's macOS/Linux layout, or of naming a real TCP peer: Windows has neither yet.
+NO_TCP_PEER = pytest.mark.skipif(sys.platform == "win32",
+                                 reason="Windows: the daemon cannot yet name a loopback TCP caller")
 
 
 def _mine(exe, env=None, argv=None, linux=False):
@@ -3173,7 +3366,7 @@ def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
         env = b"".join(f"{k}={v}\0".encode() for k, v in p["env"].items())
         return p["ppid"], b"\0".join(a.encode() for a in p["argv"]) if command else b"", env if environment else b""
 
-    monkeypatch.setattr(os, "getuid", lambda: ME)
+    monkeypatch.setattr(os, "getuid", lambda: ME, raising=False)
     monkeypatch.setattr(process_probe, "_read", read)
     monkeypatch.setattr(process_probe, "identity", lambda pid: (
         (table[pid]["ppid"], table[pid]["uids"]) if pid in table else None))
@@ -3499,20 +3692,18 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
     ping.clock.day += timedelta(days=1)
     started = []
 
-    def launch_process(args, *, pass_fds, **kwargs):
-        [owned] = pass_fds
+    def launch_process(args, **kwargs):
         helper_args = args[args.index("_active-ping") + 1:]
-        inherited = os.dup(owned)
-        inherited_args = [str(inherited) if arg == str(owned) else arg for arg in helper_args]
-        started.append((inherited, inherited_args))
+        inherited = _kept(args, kwargs)
+        started.append((inherited, [str(inherited), *helper_args[1:]]))
 
     def run_helper():
         _, args = started.pop(0)
-        active_ping._main(args)   # what brindle.entry runs for `_active-ping`
+        _run_as_helper(args)   # what brindle.entry runs for `_active-ping`
 
     monkeypatch.setattr(cli, "_launch_active_ping", LAUNCH_ACTIVE_PING)
     monkeypatch.setattr(cli, "subprocess", SimpleNamespace(
-        Popen=launch_process, DEVNULL=subprocess.DEVNULL,
+        Popen=launch_process, DEVNULL=subprocess.DEVNULL, STARTUPINFO=getattr(subprocess, "STARTUPINFO", None),
         _args_from_interpreter_flags=subprocess._args_from_interpreter_flags,
     ))
     try:
@@ -3530,7 +3721,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
     finally:
         for owned, _ in started:
-            os.close(owned)
+            _let_go(owned)
 
 
 @contextmanager
@@ -3597,7 +3788,7 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
         kernel = {4242: (4241, b"node\0", b"PATH=/usr/bin\0"), 4241: (4240, b"claude\0", parent_env),
                   4240: (1, b"tmux\0", b"")}
         monkeypatch.setattr(process_probe, "identity", lambda pid: (
-            (kernel[pid][0], (os.getuid(),) * 3) if pid in kernel else None))
+            (kernel[pid][0], (_MY_UID,) * 3) if pid in kernel else None))
         monkeypatch.setattr(process_probe, "name", lambda pid: "tmux" if pid == 4240 else "env")
 
         def read(pid, *, environment, command):
@@ -3625,8 +3816,10 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
 
 
 @pytest.mark.parametrize("caller", [
-    pytest.param("agent", marks=pytest.mark.variant("a brindle agent's process at the far end of a TCP connection")),
-    pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
+    pytest.param("agent", marks=[pytest.mark.variant("a brindle agent's process at the far end of a TCP connection"),
+                                 NO_TCP_PEER]),
+    pytest.param("person", marks=[pytest.mark.variant("the person's own process, found the same way, goes through"),
+                                  NO_TCP_PEER]),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
 ])
@@ -3658,20 +3851,24 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
 
 @pytest.mark.parametrize("platform, transport, chain, pane_failure, expected", [
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], False, 200, id="mac-app-tcp",
-                 marks=pytest.mark.variant("the macOS desktop binary can grant consent over TCP")),
+                 marks=[pytest.mark.variant("the macOS desktop binary can grant consent over TCP"), NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine(LINUX_DESKTOP_APP, linux=True)], False, 200, id="linux-app-unix",
-                 marks=pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket")),
+                 marks=[pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine(f"{LINUX_DESKTOP_APP} (deleted)", linux=True)], False, 200,
                  id="linux-app-upgraded",
-                 marks=pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade")),
+                 marks=[pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
-                 id="appimage", marks=pytest.mark.variant("the Linux AppImage runs from its mounted image")),
+                 id="appimage", marks=[pytest.mark.variant("the Linux AppImage runs from its mounted image"),
+                                       NO_TCP_PEER]),
     pytest.param("linux", "tcp", [_mine("/tmp/appimage_extracted_a1b2/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-extract-and-run",
-                 marks=pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory")),
+                 marks=[pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory"),
+                        NO_TCP_PEER]),
     pytest.param("linux", "unix", [_mine("/home/me/squashfs-root/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-manually-extracted",
-                 marks=pytest.mark.variant("manual extraction puts the image under squashfs-root")),
+                 marks=[pytest.mark.variant("manual extraction puts the image under squashfs-root"), NO_TCP_PEER]),
     pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
                  marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
     pytest.param("darwin", "unix", [_mine("/usr/bin/curl", argv=[DESKTOP_APP]), _mine("/bin/zsh")], False, 403,
@@ -3821,24 +4018,80 @@ def test_a_name_lookup_that_never_answers_gives_up_by_the_deadline(monkeypatch):
     assert time.monotonic() - started < WAIT / 2
 
 
+def _own_login_shell_read(monkeypatch, windows):
+    """The daemon's read of the login shell (login_shell_env.load) as this
+    test's own, on a platform with a login shell or none (Windows)."""
+    for name in ("_values", "_opt_outs", "_opt_outs_read", "_reader"):
+        monkeypatch.setattr(login_shell_env, name, getattr(login_shell_env, name))
+    monkeypatch.setattr(login_shell_env, "pidctl", SimpleNamespace(WINDOWS=windows))
+
+
+@pytest.mark.parametrize("windows, fault, reads_on, known", [
+    pytest.param(True, None, True, True, id="windows", marks=pytest.mark.variant(
+        "Windows' read never answered, so its proxies stayed unknown and nothing was sent")),
+    pytest.param(True, None, False, False, id="windows-reads-off", marks=pytest.mark.variant(
+        "login_shell_env off must leave the opt-outs unknown on Windows too")),
+    pytest.param(False, "exit", True, False, id="failed-read", marks=pytest.mark.variant(
+        "only the missing login shell counts as answered: a read that failed stays unknown")),
+])
+def test_the_daemons_opt_outs_and_proxies_are_known_once_its_read_answered(monkeypatch, windows, fault, reads_on,
+                                                                          known):
+    """Windows has no login shell: the daemon's read answers at once, finding
+    nothing. A read turned off, or one that failed, leaves them unknown."""
+    from brindle import config
+    from test_login_shell_env import shell
+
+    _own_login_shell_read(monkeypatch, windows)
+    monkeypatch.setattr(config, "login_shell_env_setting", lambda: reads_on)
+    login_shell_env.load(shell({}, fault))
+    assert (login_shell_env.opt_outs_known(), login_shell_env.proxies_known()) == (known, known)
+
+
+@pytest.mark.parametrize("held_by", [
+    pytest.param(None, marks=pytest.mark.variant("the Windows daemon sent no app or command ping at all")),
+    pytest.param("consent", marks=pytest.mark.variant("a consent region still holds sends on Windows")),
+    *[pytest.param(name, marks=pytest.mark.variant(f"{name} in the Windows daemon's environment must hold sends"))
+      for name in active_ping.OPT_OUTS],
+])
+def test_on_windows_the_daemons_own_environment_governs_its_sends(ping, monkeypatch, held_by):
+    """With no login shell to read (Windows), the app's and a command's sends
+    go once the notice is seen, and an opt-out in the daemon's own
+    environment, or a region that needs an opt-in, keeps every one home."""
+    _own_login_shell_read(monkeypatch, True)
+    login_shell_env.load()
+    if held_by == "consent":
+        monkeypatch.setattr(telemetry_region, "consent_required", lambda: True)
+    elif held_by:
+        monkeypatch.setenv(held_by, "1")
+    ping.app.post("/v1/active-ping/send")
+    ping.drain()
+    assert ping.requests == []      # the notice not seen yet
+    ping.app.post("/v1/active-ping", json=seen())
+    ping.app.post("/v1/active-ping/send")
+    ping.command()
+    ping.drain()
+    assert sorted(body["surface"] for body in _bodies(ping)) == ([] if held_by else ["app", "cli"])
+
+
 _PROXY = "http://who:pw@proxy.corp:3128"
 
 
 @pytest.mark.parametrize("env, shell_exports, goes", [
     pytest.param({"HTTPS_PROXY": _PROXY}, {}, "tunnel", marks=pytest.mark.variant(
         "a CLI process's own authenticated proxy must work without a login-shell proxy")),
-    pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
-        "the daemon reads its proxy from the login shell")),
+    pytest.param({}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=[pytest.mark.variant(
+        "the daemon reads its proxy from the login shell"), NO_LOGIN_SHELL]),
     pytest.param({"HTTPS_PROXY": _PROXY, "NO_PROXY": "pro.example"}, {}, "direct", marks=pytest.mark.variant(
         "a host NO_PROXY names goes direct")),
     pytest.param({"HTTPS_PROXY": "socks5://proxy.corp:1080"}, {}, "nothing", marks=pytest.mark.variant(
         "a proxy it can't speak: nothing sent, never direct")),
-    pytest.param({"NO_PROXY": "other.example"}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=pytest.mark.variant(
-        "any proxy setting in the daemon's environment hid the login shell's proxy: sent direct")),
-    pytest.param({}, {"https_proxy": "who:pw@proxy.corp:3128"}, "tunnel", marks=pytest.mark.variant(
-        "a lower-case, schemeless proxy from the login shell was dropped: sent direct")),
-    pytest.param({}, {"HTTPS_PROXY": "http://proxy.corp:port"}, "nothing", marks=pytest.mark.variant(
-        "a proxy the login shell names that is no URL was dropped as no launch proxy: sent direct")),
+    pytest.param({"NO_PROXY": "other.example"}, {"HTTPS_PROXY": _PROXY}, "tunnel", marks=[pytest.mark.variant(
+        "any proxy setting in the daemon's environment hid the login shell's proxy: sent direct"), NO_LOGIN_SHELL]),
+    pytest.param({}, {"https_proxy": "who:pw@proxy.corp:3128"}, "tunnel", marks=[pytest.mark.variant(
+        "a lower-case, schemeless proxy from the login shell was dropped: sent direct"), NO_LOGIN_SHELL]),
+    pytest.param({}, {"HTTPS_PROXY": "http://proxy.corp:port"}, "nothing", marks=[pytest.mark.variant(
+        "a proxy the login shell names that is no URL was dropped as no launch proxy: sent direct"),
+        NO_LOGIN_SHELL]),
 ])
 def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch, env, shell_exports, goes):
     """HTTPS_PROXY (in either case, from the process, or the daemon's read
@@ -4168,7 +4421,7 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
     monkeypatch.setattr(active_ping, "NETWORK_DEADLINE" if request_kind == "post" else "ACTIVE_DEADLINE", 0.3)
     _set_state(notice_seen=active_ping.POLICY_VERSION)     # seen long ago: its while is past
     held = os.open(active_ping._dispatch_path().with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(held, fcntl.LOCK_EX)
+    filelock.acquire(held)
     if request_kind == "post":
         target, kwargs = active_ping.post, {"route": "/usage", "body": {"install": "a" * 32}}
     else:
@@ -4189,9 +4442,10 @@ def test_a_request_waits_for_a_lock_only_until_its_deadline(ping, monkeypatch, r
 
 def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypatch):
     """The notice is recorded right as the app's send sets up its wait (its
-    FIFO made, its ends not yet open): the wake doesn't take that waiter for
-    one whose process ended and remove it from under it; the send goes at
-    the app's earliest send after the notice, nothing a second before."""
+    FIFO made, its ends not yet open; on Windows its event made, its name
+    not yet in the folder): the wake doesn't take that waiter for one whose
+    process ended and remove it from under it; the send goes at the app's
+    earliest send after the notice, nothing a second before."""
     start = ping.clock.seconds
     delays = {"app": [1800.0, 300.0], "cli": [60.0]}
     monkeypatch.setattr(active_ping, "_delay", lambda app: (delays["app" if app else "cli"] or [60.0]).pop(0))
@@ -4201,17 +4455,23 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
         waits.release()
         REAL_WAIT(seconds)
 
-    real_mkfifo, recorded = os.mkfifo, []
+    recorded = []
 
-    def mkfifo(path, *args, **kwargs):
-        real_mkfifo(path, *args, **kwargs)
-        if not recorded:    # the daemon records the notice now
-            recorded.append(True)
-            ping.clock.seconds = start + 120
-            active_ping.update(notice_seen=True)
+    def then_record(make):      # the waiter's first step, then the notice
+        def made(*args, **kwargs):
+            it = make(*args, **kwargs)
+            if not recorded:    # the daemon records the notice now
+                recorded.append(True)
+                ping.clock.seconds = start + 120
+                active_ping.update(notice_seen=True)
+            return it
+        return made
 
     monkeypatch.setattr(active_ping, "_wait", wait)
-    monkeypatch.setattr(os, "mkfifo", mkfifo)
+    if sys.platform == "win32":
+        monkeypatch.setattr(wake_event, "create", then_record(wake_event.create))
+    else:
+        monkeypatch.setattr(os, "mkfifo", then_record(os.mkfifo))
     monkeypatch.setattr(active_ping, "send_in_background", SEND_IN_BACKGROUND)
     monkeypatch.setattr(active_ping, "_scheduled", None)
     sent_at = []
@@ -4237,9 +4497,11 @@ def test_a_notice_recorded_while_a_send_sets_up_its_wait_is_seen(ping, monkeypat
 
 
 @pytest.mark.variant("an open FIFO descriptor above FD_SETSIZE must still receive a wakeup")
+@pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo, fcntl and resource.RLIMIT_NOFILE: Windows has no FIFOs or descriptor limit, so there is no FIFO waiter (_Unwoken)")
 def test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes(ping, monkeypatch):
     """A long-lived daemon can hand a waiter's FIFO a descriptor past
     select()'s limit (FD_SETSIZE, 1024): its wait still works, and wakes."""
+    import fcntl
     import resource
 
     high = 1500

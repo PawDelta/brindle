@@ -366,29 +366,45 @@ describe("inbox", () => {
     fireEvent.click(within(card("pr_ready")).getByRole("button", { name: "Open on GitHub" }));
     expect(openUrl).toHaveBeenCalledWith(compare);
 
-    // The OS notification for an opened PR carries which one and its link.
+    // The OS notification for an opened PR carries which one, its link and its session.
     const notes: string[] = [];
-    const stop = watchInbox(store, { notify: (title, body, link) => notes.push(`${title}|${body}|${link}`), count: () => undefined });
+    const stop = watchInbox(store, { notify: (title, body, link, session) => notes.push(`${title}|${body}|${link}|${session}`), count: () => undefined });
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady] }));
     act(() => store.dispatch({ type: "snapshot", workspaces: [], inbox: [prReady, prOpened] }));
-    expect(notes).toEqual(["Pull request|sup1: PR opened: #408 Ship ls --json · https://github.com/o/r/pull/408|https://github.com/o/r/pull/408"]);
+    expect(notes).toEqual(["Pull request|sup1: PR opened: #408 Ship ls --json · https://github.com/o/r/pull/408|https://github.com/o/r/pull/408|sup1"]);
     stop();
 
     // The real sink: the link rides in the notification, and the Open on GitHub action opens it in the browser.
     let performed: ((e: { actionId: string; notification: { extra?: Record<string, unknown> } | null }) => void) | undefined;
     const shown: unknown[] = [];
     const opened = vi.fn(async () => {});
-    const sink = tauriSink({
+    const api = {
       isPermissionGranted: async () => true,
       requestPermission: async () => "granted",
-      sendNotification: (o) => shown.push(o),
+      sendNotification: (o: unknown) => shown.push(o),
       registerActionTypes: async () => {},
-      onAction: async (cb) => { performed = cb; },
-    }, opened);
-    sink.notify("Pull request", "PR opened", "https://github.com/o/r/pull/408");
+      onAction: async (cb: NonNullable<typeof performed>) => { performed = cb; },
+    };
+    const sink = tauriSink(api, opened, null);
+    sink.notify("Pull request", "PR opened", "https://github.com/o/r/pull/408", "sup1");
     await waitFor(() => expect(shown).toEqual([{ title: "Pull request", body: "PR opened", actionTypeId: "pr-opened", extra: { url: "https://github.com/o/r/pull/408" } }]));
     performed!({ actionId: "open-github", notification: { extra: { url: "https://github.com/o/r/pull/408" } } });
     expect(opened).toHaveBeenCalledWith("https://github.com/o/r/pull/408");
+
+    // Windows: the shell shows it, with what a click brings the window forward to; the plugin's only if the shell can't.
+    shown.length = 0;
+    const toasts: unknown[] = [];
+    let shellFails = false;
+    const windows = tauriSink(api, opened, async (n) => {
+      toasts.push(n);
+      if (shellFails) throw new Error("no toast");
+    });
+    windows.notify("Pull request", "PR opened", "https://github.com/o/r/pull/408", "sup1");
+    await waitFor(() => expect(toasts).toEqual([{ title: "Pull request", body: "PR opened", link: "https://github.com/o/r/pull/408", session: "sup1" }]));
+    shellFails = true;
+    windows.notify("Needs you", "sup1: asks");
+    await waitFor(() => expect(shown).toEqual([{ title: "Needs you", body: "sup1: asks" }]));
+    expect(toasts).toHaveLength(2);
   });
 
   it("visual ready card opens the reader and dismisses independently on a read refresh", async () => {

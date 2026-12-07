@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
-import fcntl
 import functools
 import http.server
 import io
@@ -17,7 +16,7 @@ import pytest
 from conftest import sh
 from typer.testing import CliRunner
 
-from brindle import cli, clone, git, github_connect, keystore, mac_keychain, providers
+from brindle import cli, clone, filelock, git, github_connect, keystore, mac_keychain, providers
 from brindle.daemon import auth, holds, peer, routes_actions, routes_read
 from brindle.service.errors import ServiceError
 
@@ -86,10 +85,11 @@ class _Origin(http.server.SimpleHTTPRequestHandler):
 @pytest.mark.variant("credential fallback bypass: refused or expired GitHub tokens must not invoke the person's helper or askpass while connected")
 def test_connected_github_answers_git_without_the_keychain(brindle_home, tmp_path, monkeypatch, github_api):
     # The person's own helper and askpass stand for the keychain's and a dialog: a fake that notes being asked.
+    # Paths in a git config and in sh lines with forward slashes: both read a Windows backslash as an escape.
     asked = tmp_path / "asked"
-    asker = _script(tmp_path / "asker", f'echo "$*" >> "{asked}"')
+    asker = _script(tmp_path / "asker", f'echo "$*" >> "{asked.as_posix()}"')
     home_config = tmp_path / "gitconfig"
-    home_config.write_text(f"[credential]\n\thelper = !{asker}\n[core]\n\taskPass = {asker}\n"
+    home_config.write_text(f"[credential]\n\thelper = !{asker.as_posix()}\n[core]\n\taskPass = {asker.as_posix()}\n"
                            "[user]\n\tname = n\n\temail = a@b.c\n")
     for name, value in (("GIT_CONFIG_GLOBAL", str(home_config)), ("GIT_CONFIG_NOSYSTEM", "1"),
                         ("GIT_ASKPASS", str(asker)), ("GIT_TERMINAL_PROMPT", "0"), ("NO_PROXY", "127.0.0.1")):
@@ -107,10 +107,10 @@ def test_connected_github_answers_git_without_the_keychain(brindle_home, tmp_pat
     # The local origin plays github.com: the real helper code, in the process git starts, with only its host changed.
     monkeypatch.setattr(github_connect, "ORIGIN", ("http", host))
     monkeypatch.setattr(git, "_GITHUB_HELPER", f"credential.http://{host}.helper")
-    helper = _script(tmp_path / "brindle-helper", f"exec {sys.executable} -c 'import sys\n"
+    helper = _script(tmp_path / "brindle-helper", f"exec {Path(sys.executable).as_posix()} -c 'import sys\n"
                      f'from brindle import github_connect as g\ng.ORIGIN = ("http", "{host}")\n'
                      "sys.exit(g.main(sys.argv[1:]))' \"$@\"")
-    monkeypatch.setattr(github_connect, "helper_command", lambda: f"!{helper}")
+    monkeypatch.setattr(github_connect, "helper_command", lambda: f"!{helper.as_posix()}")
 
     assert not git.background_fetch(repo, ["--quiet", "origin", "main"])     # not connected: nobody answers
     github_connect.connect_token(TOKEN)
@@ -216,7 +216,7 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     writer[0].start()
     assert mid_write.wait(WAIT)
     with open(github_connect._dir() / github_connect.LOCK_FILE) as lock, pytest.raises(BlockingIOError):
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)        # as another process would find it
+        filelock.acquire(lock, blocking=False)        # as another process would find it
     assert github_connect.credential() == ("octo", TOKEN)
     go_on.set()
     writer[0].join(WAIT)
@@ -242,7 +242,10 @@ def test_connection_routes_keep_the_token_and_refuse_what_github_wont_take(db, t
     # A copy of gh's sign-in, taken from gh when asked; one already past its date isn't offered to git.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    _script(bin_dir / "gh", f'[ "$1 $2" = "auth token" ] && echo {TOKEN}')
+    if peer.TCP_ONLY:       # Windows: a program is found by its extension, and runs in cmd.exe
+        (bin_dir / "gh.cmd").write_text(f'@if "%1 %2"=="auth token" echo {TOKEN}\n')
+    else:
+        _script(bin_dir / "gh", f'[ "$1 $2" = "auth token" ] && echo {TOKEN}')
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(git, "gh_credential_helper", lambda: "!gh auth git-credential")
     github_api["expires"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(time.time() - 60))
@@ -410,7 +413,8 @@ def test_under_the_app_only_the_helper_daemon_holds_the_token_and_the_rest_ask_i
         no_daemon.setattr(holds, "call", lambda path, body, seconds: None)
         assert github_connect.answer("get", ASK) == stop and github_connect.answer("store", ASK) == ""
 
-    # That route takes git under an agent, with no token, on the Unix socket; never over TCP.
+    # That route takes git under an agent, with no token, on the Unix socket; never over TCP without the token
+    # (Windows' only transport, where git's helper sends it).
     reached, sent = [], []
 
     async def served(scope, receive, send):
@@ -423,7 +427,7 @@ def test_under_the_app_only_the_helper_daemon_holds_the_token_and_the_rest_ask_i
     scope = {"type": "http", "path": github_connect.CREDENTIAL_PATH, "headers": []}
     asyncio.run(guard({**scope, peer.PEER_PID: 4242}, None, send))
     asyncio.run(guard(scope, None, send))
-    assert reached == [github_connect.CREDENTIAL_PATH] and sent[0]["status"] == 403
+    assert reached == [github_connect.CREDENTIAL_PATH] and sent[0]["status"] == (401 if peer.TCP_ONLY else 403)
 
     # A locked keychain is no answer for now, with nothing to redo; an item no longer the helper's needs a new connect.
     monkeypatch.setattr(_HelpersItem, "refuses", mac_keychain.Refused(-25293, locked=True))

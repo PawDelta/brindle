@@ -1,5 +1,6 @@
 """Guardrails (brindle Pro, feature ``guardrails``): a profile's write scope,
 read scope and env allowlist, and what happens without the feature."""
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -188,7 +189,8 @@ def test_a_pane_with_env_allow_really_starts_without_the_rest(session, tmp_path)
     tmux._tmux("set-environment", "-g", "ANTHROPIC_API_KEY", "sk-ant-ok")
     try:
         out = tmp_path / "pane.env"
-        tmux.new_window(session, "w", str(tmp_path), ["/bin/sh", "-c", f'env > "{out}"'],
+        dump = "import os, sys; open(sys.argv[1], 'w').write(''.join(f'{k}={v}\\n' for k, v in os.environ.items()))"
+        tmux.new_window(session, "w", str(tmp_path), [sys.executable, "-c", dump, str(out)],
                         {"BRINDLE_AGENT_ID": "a1", "FROM_PROFILE": "p"},
                         keep=secrets.provider_credentials("claude"), allow=["NPM_TOKEN", "NPM_REGISTRY"])
         deadline = time.time() + 10

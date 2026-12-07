@@ -40,21 +40,20 @@ so continuing the session starts none of them on its own."""
 
 from __future__ import annotations
 
-import fcntl
 import html as html_lib
 import json
 import logging
 import re
 import time
 from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import closing, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 from sqlite3 import Row
 from tempfile import NamedTemporaryFile
 from typing import IO, Any
 
-from brindle import bus, doc_templates, redact, visual_offers, visuals
+from brindle import bus, doc_templates, filelock, redact, visual_offers, visuals
 from brindle.db import DB, Agent, Task
 from brindle.service.errors import ServiceError
 
@@ -687,7 +686,7 @@ def _approval_reply_held(db: DB, root_id: str) -> bool:
     for row in leases:
         try:
             with open(row["lease"], "rb") as lease:
-                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                filelock.acquire(lease, shared=True, blocking=False)
         except BlockingIOError:
             return True
         except FileNotFoundError:
@@ -1599,9 +1598,11 @@ class ApprovalReply:
         self._finish: Callable[[], None] | None = None
 
     def hold(self, db: DB, plan_id: str, root_id: str) -> None:
-        lease = NamedTemporaryFile(dir=Path(db.path).parent, prefix="plan-reply-")
+        # Others open it by name, which Windows refuses for a delete-on-close file:
+        # _finish_approval_reply removes it.
+        lease = NamedTemporaryFile(dir=Path(db.path).parent, prefix="plan-reply-", delete=False)
         self._finish = partial(_finish_approval_reply, db.path, plan_id, root_id, lease)
-        fcntl.flock(lease, fcntl.LOCK_EX)
+        filelock.acquire(lease)
         db.conn.execute("INSERT INTO plan_reply_holds (plan_id, lease) VALUES (?,?)", (plan_id, lease.name))
 
     def finish(self) -> None:
@@ -1613,13 +1614,19 @@ class ApprovalReply:
 def _finish_approval_reply(db_path: str, plan_id: str, root_id: str, lease: IO[bytes]) -> None:
     from brindle import spawn
 
-    with lease, spawn.after_response():
-        db = DB(db_path)
-        with closing(db.conn):
-            released = db.conn.execute("DELETE FROM plan_reply_holds WHERE plan_id=? AND lease=?",
-                                       (plan_id, lease.name)).rowcount
-            if released:
-                _dispatch_approved_tasks(db, root_id)
+    try:
+        with lease, spawn.after_response():
+            db = DB(db_path)
+            with closing(db.conn):
+                released = db.conn.execute("DELETE FROM plan_reply_holds WHERE plan_id=? AND lease=?",
+                                           (plan_id, lease.name)).rowcount
+                if released:
+                    _dispatch_approved_tasks(db, root_id)
+    finally:
+        # After the close: Windows removes no open file. Someone looking at it
+        # right then keeps it there; it is unlocked, so it holds nothing.
+        with suppress(OSError):
+            Path(lease.name).unlink(missing_ok=True)
 
 
 def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, comments: Any = None,

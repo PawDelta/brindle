@@ -12,19 +12,23 @@ worktree is removed only when it has no uncommitted changes.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, bus, disk, git, history, knowledge, pool, scratch, tmux, workspaces
+from brindle import agents, bus, disk, git, history, knowledge, paths, pool, scratch, tmux, workspaces
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 
 # Free-tier retention. Read from the environment so a paid add-on (or a person
 # who wants more) can raise them without changing this module.
 KEEP = int(os.environ.get("BRINDLE_KEEP_SESSIONS", "3"))
 MAX_AGE_DAYS = float(os.environ.get("BRINDLE_SESSION_DAYS", "7"))
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -207,7 +211,7 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         old_ms = db.milestones(old_root_id)
         pilot.set_goal(db, new.id, ap.goal,
                        [(m.title, m.check_cmd, m.detail, m.profile, m.repo, m.phase_name) for m in old_ms], ap.detail,
-                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)])
+                       summary=ap.summary, drop=[m.title for m in db.milestones(new.id)], carried=True)
         for prev, m in zip(old_ms, db.milestones(new.id)):
             if prev.status != "pending":
                 db.record_check(m.id, prev.status == "passed", prev.output or "", prev.checked_sha,
@@ -246,8 +250,8 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         # A queued task for the session's own repo is cut from the new
         # supervisor's checkout; one for an attached repo keeps its own.
         c.execute("UPDATE tasks SET caller_id=?, caller_ws_id=? WHERE caller_id=? "
-                  "AND state IN ('pending', 'started') AND repo_root=?",
-                  (new.id, dest.id, old_root_id, dest.repo_root))
+                  f"AND state IN ('pending', 'started') AND {paths.sql_same('repo_root')}",
+                  (new.id, dest.id, old_root_id, paths.sql_arg(dest.repo_root)))
         c.execute("UPDATE tasks SET caller_id=? WHERE caller_id=? AND state IN ('pending', 'started')",
                   (new.id, old_root_id))
         # The attached repos (brindle.repos) move across with the session.
@@ -411,12 +415,45 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
         # Done sessions aren't paused ones: their records go with the workspace.
         if not history.archive(db, ws, db.list_agents(ws.id), "scratch session dropped"):
             continue
+        if disk.live_in(db, ws.path, own=ws):
+            continue  # read afresh, right before it goes: something came in meanwhile
         tmux.kill_session(ws.tmux_session)
+        doomed = ws.path
+        if paths.windows():
+            doomed = _moved_aside(ws.path)
+            if doomed is None:
+                continue  # something holds it: kept whole, with its record
         pipeline.on_workspace_cleanup(db, ws)
         db.delete_workspace(ws.id)
-        shutil.rmtree(ws.path, ignore_errors=True)
+        if paths.windows():
+            _delete_moved(doomed)
+        else:
+            shutil.rmtree(doomed, ignore_errors=True)
         removed += 1
     return removed
+
+
+def _moved_aside(path: str) -> str | None:
+    """``path`` renamed beside itself, ready to delete; None when that is
+    refused. On Windows a folder is deleted file by file, and one a process
+    is in, or holds a file of open, would be left half deleted; the rename is
+    refused for it instead, so it is kept whole."""
+    doomed = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.brindle-removing-{uuid.uuid4().hex[:8]}")
+    try:
+        os.rename(path, doomed)
+    except OSError as e:
+        log.info("brindle: kept %s: something holds it (%s)", path, e)
+        return None
+    return doomed
+
+
+def _delete_moved(doomed: str) -> None:
+    from brindle import trash
+
+    try:
+        trash.rmtree(doomed)   # read-only files (git's objects) included
+    except OSError as e:
+        log.warning("brindle: %s was moved aside for deletion, which stopped part way: %s", doomed, e)
 
 
 def disk_usage(path: str | Path) -> int:

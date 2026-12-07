@@ -13,9 +13,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, sidebar_follow, tmux, workspaces
+from brindle import agents, filelock, sidebar_follow, tmux, workspaces
 from brindle.db import Agent, Workspace
 from brindle.sidebar_follow import sidebar_here
+
+# A test that needs a sidebar pane: psmux has none (tmux.Psmux.sidebar), so _ensure_sidebar opens nothing there.
+NEEDS_SIDEBAR = pytest.mark.skipif(not tmux.DIALECT.sidebar, reason="psmux has no in-terminal sidebar "
+                                   "(tmux.Psmux.sidebar): _ensure_sidebar opens none there")
 
 ROOT_SESSION = "brindle_recovertest"
 WORKER_SESSION = "brindle_recovertest_worker"
@@ -75,6 +79,7 @@ def wait_dead(pane):
     assert not tmux.window_alive(pane)
 
 
+@NEEDS_SIDEBAR
 def test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session(db, tmp_path):
     """The sidebar follows the person into a worker's session; closing that
     session (remove_workspace, a finished worker) takes the sidebar with it.
@@ -110,6 +115,7 @@ def test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session(db
             tmux.kill_session(worker_s)
 
 
+@NEEDS_SIDEBAR
 def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, monkeypatch):
     win_a = make_window(session, "winA")
     ws = make_workspace(db, tmp_path, "winA", session)
@@ -118,11 +124,11 @@ def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, 
         clock = iter((0.0, agents.SIDEBAR_LOCK_TIMEOUT))
         patch.setattr(sidebar_follow, "time", SimpleNamespace(monotonic=lambda: next(clock)))
 
-        def contended(fd, operation):
-            assert operation == sidebar_follow.fcntl.LOCK_EX | sidebar_follow.fcntl.LOCK_NB
+        def contended(file, shared=False, blocking=True):
+            assert not blocking
             raise BlockingIOError("sidebar lock held")
 
-        patch.setattr(sidebar_follow.fcntl, "flock", contended)
+        patch.setattr(filelock, "acquire", contended)
         with pytest.raises(BlockingIOError):
             agents._ensure_sidebar(db, "root1", ws, win_a)
         assert list(clock) == []
@@ -152,6 +158,7 @@ def test_a_dismissed_sidebar_stays_gone_until_a_relaunch(db, tmp_path, session, 
     assert len(window_panes(session, "winA")) == 2
 
 
+@NEEDS_SIDEBAR
 def test_follow_moves_a_sidebar_left_alone_in_its_window(db, tmp_path, session):
     """Whatever it sat beside exited (e.g. `exit` in the shell window), so
     the sidebar is the only pane there: switching away must still bring it
@@ -177,6 +184,7 @@ def test_follow_moves_a_sidebar_left_alone_in_its_window(db, tmp_path, session):
 # -- following the person (serial: real hooks fire across sessions) ----------
 
 
+@NEEDS_SIDEBAR
 @pytest.mark.serial
 def test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_window(
         db, tmp_path, session, monkeypatch):
@@ -216,6 +224,7 @@ def test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_
         tmux.kill_session(worker_session)
 
 
+@NEEDS_SIDEBAR
 @pytest.mark.serial
 def test_second_supervisor_in_the_same_repo_gets_its_own_sidebar(db, tmp_path):
     """Keyed by session root, not repo_root: a second supervisor working in
@@ -351,6 +360,7 @@ def stranded(db, tmp_path):
     tmux.kill_session(WORKER_SESSION)
 
 
+@NEEDS_SIDEBAR
 def test_sidebar_here_pulls_it_from_another_session(stranded):
     db, root_win, _, sidebar = stranded
     assert sidebar_here(db, ROOT_SESSION) == "sidebar brought here"
@@ -359,6 +369,7 @@ def test_sidebar_here_pulls_it_from_another_session(stranded):
     assert sidebar_here(db, ROOT_SESSION) == "the sidebar is already here"
 
 
+@NEEDS_SIDEBAR
 def test_removing_a_workspace_rescues_the_sidebar(stranded):
     db, root_win, worker_ws, sidebar = stranded
     worker_ws.kind = "main"  # no real git repo here; this path kills the session just the same
@@ -367,6 +378,7 @@ def test_removing_a_workspace_rescues_the_sidebar(stranded):
     assert tmux.pane_session(sidebar) == ROOT_SESSION
 
 
+@NEEDS_SIDEBAR
 def test_a_stranded_sidebar_comes_home_to_the_attached_root_session(stranded, monkeypatch):
     """The hook that should have brought it back was missed: the sidebar's own
     loop moves it to the session the person is attached to, and only then."""

@@ -40,6 +40,10 @@ def agy(db, repo, monkeypatch):
         if args[0] == "list-clients":   # -F <format>, as real tmux fills it in
             out = "".join(args[2].replace("#{pane_id}", "%9").replace("#{client_activity}", str(int(a)))
                           .replace("#{client_created}", str(int(c))) + "\n" for a, c in pane["clients"])
+        elif args[0] == "display-message" and isinstance(tmux.DIALECT, tmux.Psmux):
+            # psmux: the width capture joins wrapped rows by, and keys typed in a view (none here)
+            out = (args[-1].replace("#{pane_width}", "200").replace("#{pane_id}", "%9")
+                   .replace(f"#{{{tmux.DIALECT.TYPED}}}", "") + "\n")
         elif args[0] == "capture-pane":
             out = screen()
             pane["composer"] += pane["undrawn"]

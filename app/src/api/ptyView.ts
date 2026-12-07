@@ -6,7 +6,7 @@
    resize, and its bytes, exit and error back, then close). On macOS and
    Linux it is the shell's pty view (src-tauri/src/pty_view.rs,
    tauriPtyView); on Windows the same tauriPtyView, the shell relaying the
-   engine's view in WSL over its daemon's WebSocket
+   engine's view (native or in WSL) over its daemon's WebSocket
    (src-tauri/src/pty_bridge.rs); the measuring rig and the e2e tests reach
    the same Rust over a local WebSocket (wsPtyView,
    src-tauri/examples/pty_ws.rs). Bytes are bytes both ways:
@@ -41,10 +41,19 @@ export interface Crop {
   width?: number | null;
 }
 
+/* A psmux view's (Windows, the engine's ControlView): xterm.js keeps the pane's history. Said at the start and
+   before each seed, whose bytes (next) replace xterm.js's scrollback and screen with psmux's history and screen:
+   `lines` of history, `scrollback` the lines xterm.js keeps. No view on tmux says it: no scrollback there. */
+export interface History {
+  lines: number;
+  scrollback: number;
+}
+
 export interface PtyViewHandlers {
   onData(bytes: Uint8Array): void;
   /* The window's crop: before the client's first bytes, and on each change. */
   onCrop?(crop: Crop): void;
+  onHistory?(history: History): void;
   /* The tmux client exited (its view session went, or the agent's window). */
   onExit(code: number): void;
   onError(message: string): void;
@@ -68,7 +77,7 @@ export type PtyViewOpener = (at: PtyViewTarget, size: { cols: number; rows: numb
 
 /* pty_view_status: whether panes can show through the pty view. "unusable":
    it can't work here (tmux older than 3.2, or none; on Windows, an engine
-   in WSL too old to serve views), in words to show. */
+   too old to serve views), in words to show. */
 export type PtyStatus = { kind: "pending" } | { kind: "ready"; tmux: string } | { kind: "unusable"; message: string };
 
 /* How the app shows panes: the pty view's status, the seam, and where what
@@ -95,7 +104,7 @@ export function PtyViewsProvider({ value, children }: { value: PtyViews | null; 
 export const usePtyViews = (): PtyViews | null => useContext(PtyViewContext);
 
 /* What pty_view_open's channel says (PtyViewEvent): opened, the window's crop, the client's bytes, its exit, or why it couldn't open. */
-type PtyViewEvent = { kind: "open" } | ({ kind: "crop" } & Crop) | { kind: "data"; data: string } | { kind: "exit"; code: number } | { kind: "error"; message: string } | { kind: "input_lost"; bytes: number; reason: string };
+type PtyViewEvent = { kind: "open" } | ({ kind: "crop" } & Crop) | ({ kind: "history" } & History) | { kind: "data"; data: string } | { kind: "exit"; code: number } | { kind: "error"; message: string } | { kind: "input_lost"; bytes: number; reason: string };
 
 /* Input written that the client didn't take (a paste, partly or whole), to the debug log: its size and why, never its text. */
 const logInputLost = (at: PtyViewTarget, bytes: number, reason: string) =>
@@ -130,6 +139,7 @@ export const tauriPtyView: PtyViewOpener = (at, size, given) => {
     if (event.kind === "input_lost") return logInputLost(at, event.bytes, event.reason);
     if (closed) return;
     if (event.kind === "crop") handlers.onCrop?.({ cols: event.cols, left: event.left, width: event.width });
+    else if (event.kind === "history") handlers.onHistory?.({ lines: event.lines, scrollback: event.scrollback });
     else if (event.kind === "data") handlers.onData(new Uint8Array(decodeBinary(event.data)));
     else if (event.kind === "exit") handlers.onExit(event.code);
     else if (event.kind === "error") handlers.onError(event.message);
@@ -252,9 +262,10 @@ export function wsPtyView(url: string, token: string, connect?: WebSocketFactory
       if (closed) return;
       const data = ev.data;
       if (typeof data === "string") {
-        const said = JSON.parse(data) as { exit?: number; error?: string; crop?: Crop; input_lost?: { bytes: number; reason: string } };
+        const said = JSON.parse(data) as { exit?: number; error?: string; crop?: Crop; history?: History; input_lost?: { bytes: number; reason: string } };
         if (said.input_lost !== undefined) logInputLost(at, said.input_lost.bytes, said.input_lost.reason);
         else if (said.crop !== undefined) handlers.onCrop?.(said.crop);
+        else if (said.history !== undefined) handlers.onHistory?.(said.history);
         else if (said.error !== undefined) handlers.onError(said.error);
         else if (said.exit !== undefined) handlers.onExit(said.exit);
       } else handlers.onData(new Uint8Array(data as ArrayBuffer));

@@ -7,6 +7,7 @@ import binascii
 import contextlib
 import fnmatch
 import os
+import posixpath
 import re
 import secrets
 import stat
@@ -14,7 +15,7 @@ import unicodedata
 from pathlib import Path
 from typing import Callable
 
-from brindle import git, permissions, providers
+from brindle import git, permissions, providers, safe_dir
 from brindle.service.errors import ServiceError
 
 MAX_BYTES = 10 * 1024 * 1024
@@ -78,7 +79,8 @@ def _system_path(path: Path) -> Path:
 def _path_key(path: str | Path) -> str:
     # Fail closed for case and Unicode aliases even on case-sensitive volumes.
     # This changes comparisons only; the source walk still refuses symlinks.
-    return unicodedata.normalize("NFD", str(path)).casefold()
+    # Slashes only: on Windows every prefix test below is written with "/".
+    return unicodedata.normalize("NFD", str(path)).replace(os.sep, "/").casefold()
 
 
 def _denied(path: Path, worktree: Path) -> bool:
@@ -90,7 +92,7 @@ def _denied(path: Path, worktree: Path) -> bool:
     # WSL drive mounts need not be /mnt: recognize the Users/<profile> suffix
     # at any mount root, including native/extended aliases from other clients.
     # Normalize only the comparison; the source still gets the no-symlink walk.
-    windows_key = _path_key(os.path.normpath(str(path).replace("\\", "/")))
+    windows_key = _path_key(posixpath.normpath(str(path).replace("\\", "/")))
     windows_key = "/".join(part.rstrip(" .") for part in windows_key.split("/"))
     if profiles := list(re.finditer(r"(?:^|/)users/[^/]+(?=/|$)", windows_key)):
         stores = [*permissions._CREDENTIAL_DIRS, *permissions._CREDENTIAL_FILES,
@@ -121,36 +123,17 @@ def _denied(path: Path, worktree: Path) -> bool:
     return permissions._credential_file(request, part, str(path))
 
 
-class _SymlinkError(OSError):
-    pass
-
-
-def _open_component(component: str, flags: int, parent: int) -> int:
-    try:
-        return os.open(component, flags | os.O_NOFOLLOW, dir_fd=parent)
-    except OSError as exc:
-        # O_DIRECTORY reports ENOTDIR for a parent link on macOS and Linux.
-        # Inspect only to classify the refusal; never open through that link.
-        try:
-            linked = stat.S_ISLNK(os.stat(component, dir_fd=parent, follow_symlinks=False).st_mode)
-        except OSError:
-            raise exc
-        if linked:
-            raise _SymlinkError from None
-        raise
-
-
 def _open_file(path: Path) -> int:
-    """Walk with directory descriptors: neither a parent nor the file may be a symlink."""
-    parent = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    """Walk one folder at a time from the anchor: neither a parent nor the file may be a link."""
+    parent = safe_dir.open_root(path.anchor)
     try:
         for component in path.parts[1:-1]:
-            child = _open_component(component, os.O_RDONLY | os.O_DIRECTORY, parent)
-            os.close(parent)
+            child = parent.child(component)
+            parent.close()
             parent = child
-        return _open_component(path.name, os.O_RDONLY | os.O_NONBLOCK, parent)
+        return parent.open(path.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     finally:
-        os.close(parent)
+        parent.close()
 
 
 def _read_file(path: Path, name: str) -> bytes:
@@ -173,7 +156,7 @@ def _read_file(path: Path, name: str) -> bytes:
             return data
         finally:
             os.close(fd)
-    except _SymlinkError:
+    except safe_dir.LinkError:
         raise ServiceError(
             "symlink", f"{name} is a link or is inside a linked folder and cannot be attached.",
         ) from None
@@ -182,6 +165,8 @@ def _read_file(path: Path, name: str) -> bytes:
             "missing", f"{name} could not be found; it may have been moved or deleted.",
         ) from None
     except PermissionError:
+        if os.path.isdir(path):     # Windows refuses to open a folder, where elsewhere fstat tells it is one
+            raise ServiceError("directory", f"{name} is a folder; zip it before attaching it.") from None
         raise ServiceError(
             "unreadable", f"{name} cannot be read because the operating system denied access.",
         ) from None
@@ -216,17 +201,15 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
             if len(data) > MAX_BYTES:
                 raise _too_large(name, len(data))
             destination = root / ".brindle" / "attachments"
-            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-            stack.callback(os.close, directory)
+            directory = stack.enter_context(safe_dir.open_root(root))
             for component in (".brindle", "attachments"):
                 if authorize is not None:
                     authorize()
                 try:
-                    os.mkdir(component, mode=0o700, dir_fd=directory)
+                    directory.mkdir(component, 0o700)
                 except FileExistsError:
                     pass
-                directory = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                stack.callback(os.close, directory)
+                directory = stack.enter_context(directory.child(component))
             if authorize is not None:
                 authorize()
             git.exclude(root, destination)
@@ -234,18 +217,18 @@ def attach(worktree: str, provider: providers.Provider, body: dict,
             temporary = f".upload-{secrets.token_hex(16)}"
             if authorize is not None:
                 authorize()
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            fd = directory.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
                 with os.fdopen(fd, "wb") as output:
                     output.write(data)
                     output.flush()
                     os.fsync(output.fileno())
-                # link is atomic and fails if the destination exists; replace would overwrite.
                 if authorize is not None:
                     authorize()
-                os.link(temporary, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                directory.place(temporary, final)     # fails if final exists: never overwrites
             finally:
-                os.unlink(temporary, dir_fd=directory)
+                with contextlib.suppress(FileNotFoundError):     # moved there on Windows
+                    directory.unlink(temporary)
             path = str(destination / final)
             return {"paths": [path], "text": provider.format_attachment(path)}
     except (OSError, ValueError):

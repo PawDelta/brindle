@@ -10,7 +10,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, codex_hook, cull, permission_grants, permissions, workspaces
+from brindle import agents, codex_hook, cull, entry, permission_grants, permissions, pidctl, workspaces
 from brindle.cli import app
 from brindle.config import POLICY_DEFAULT_KEY, forget_user, load_repo_config, set_local, set_user
 from brindle.daemon import routes_actions
@@ -210,6 +210,8 @@ def test_untracked_ignored_and_dot_git_reads_are_not_allowed(ws):
 @pytest.mark.variant("Git pathspec metacharacters in file names must not broaden read approval")
 def test_pathspec_magic_names_are_taken_literally(ws):
     for name in ("app.py*", "[a]pp.py", "*.py"):
+        if pidctl.WINDOWS and "*" in name:     # Windows can't hold a file named with `*`
+            continue
         with open(os.path.join(ws.path, name), "w") as f:
             f.write("x")
         assert decide(read(ws, os.path.join(ws.path, name))).decision == "ask", name
@@ -318,7 +320,10 @@ def test_autonomous_starts_claude_without_prompts(db, ws, monkeypatch, preset, p
     hook = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]
     no_prompt = policy == "on" and mode in ("auto", "bypassPermissions")
     assert (hook.get("onFailure") == "block") == no_prompt
-    assert hook["command"].endswith("|| exit 2") == no_prompt
+    if pidctl.WINDOWS:     # no shell there to read `|| exit 2`: the brindle that runs the hook blocks
+        assert (entry.OR_BLOCK in hook["args"]) == no_prompt
+    else:
+        assert hook["command"].endswith("|| exit 2") == no_prompt
 
     a = worker(db, ws)
 
@@ -362,7 +367,7 @@ def test_autonomous_starts_claude_without_prompts(db, ws, monkeypatch, preset, p
 
     monkeypatch.setattr(permissions, "decide", lambda *args, **kwargs: 1 / 0)
     assert pre_tool("touch x") == ("deny" if no_prompt else None)
-    assert pre_tool("touch x", agent="gone") == ("deny" if mode in ("auto", "bypassPermissions") else None)
+    assert pre_tool("touch x", agent="gone") == (None if mode in agents.CLAUDE_ASKING_MODES else "deny")
     # Claude always sends JSON: anything else fails the hook, which the launch's onFailure blocks.
     with pytest.raises(ValueError):
         agents.hook_main(db, a.id, "pre-tool", "{not json")

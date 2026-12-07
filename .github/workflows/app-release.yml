@@ -1293,12 +1293,12 @@ jobs:
         if: always() && steps.signing.outputs.signed == 'true'
         run: az logout || true
 
-      # The WSL client's tests (finding the daemon, and the pane views'
-      # bridge), with its Windows-only code compiled in (the build above left
-      # the front end's dist/ that the shell embeds).
-      - name: WSL client tests
+      # The native engine's and the WSL client's tests (finding the daemon, and
+      # the pane views' bridge), with their Windows-only code compiled in (the
+      # build above left the front end's dist/ that the shell embeds).
+      - name: Windows engine tests
         run: |
-          cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- wsl:: pty_bridge::
+          cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- native_engine:: wsl:: pty_bridge::
 
       - name: Collect
         id: collect

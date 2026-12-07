@@ -99,7 +99,7 @@ while True:
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     script = tmp_path / "fake_server.py"
-    script.write_text(SERVER)
+    script.write_text(SERVER, encoding="utf-8")     # Python reads source as UTF-8, whatever the locale
     # Exercise discovery's fallback branch: the first executable is absent.
     monkeypatch.setitem(lsp.SERVERS, ".py", ("python", (
         ("brindle-test-no-such-server",), (sys.executable, str(script)))))

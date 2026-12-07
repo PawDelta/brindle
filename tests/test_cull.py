@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 from conftest import run_scenario
 
-from brindle import agents, cull, procs, status_cache, tmux, view, workspaces
-from brindle.db import Agent, Workspace
+from brindle import agents, cull, pidctl, procs, status_cache, tasks, tmux, view, workspaces
+from brindle.db import Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
 
@@ -33,19 +33,34 @@ def launch_as(agent_id, *, argv_config=True, env_only=False):
     threading.Thread(target=proc.wait, daemon=True).start()
     # Wait for its child: a fixed sleep loses the race on a loaded machine
     # (a parallel test run).
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (30 if pidctl.WINDOWS else 10)
     while time.monotonic() < deadline:
-        if subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True).stdout.strip():
+        if _has_child(proc.pid):
             break
         time.sleep(0.05)
     return proc
 
 
+def _has_child(pid):
+    if pidctl.WINDOWS:     # no pgrep: Windows' own process list
+        try:
+            return any(p.ppid == pid for p in procs.windows_table().values())
+        except procs.Unlisted:
+            return False
+    return bool(subprocess.run(["pgrep", "-P", str(pid)], capture_output=True).stdout.strip())
+
+
+def stand_in_for_stopping(monkeypatch, stopped):
+    """Stopping processes recorded in ``stopped``, not done: the sweep ends them through
+    procs.end, which on POSIX is procs.terminate and on Windows reads each one's birth."""
+    record = lambda pids, *args, **kwargs: stopped.extend(pids) or len(pids)  # noqa: E731
+    monkeypatch.setattr(procs, "end" if pidctl.WINDOWS else "terminate", record)
+
+
 def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
+    # Never os.kill(pid, 0) on Windows: it ends the process there (and there are no zombies).
+    if pidctl.WINDOWS or not pidctl.exists(pid):
+        return pidctl.exists(pid)
     # A zombie still answers kill(0); check it's really running.
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
     return bool(out.strip()) and not out.strip().startswith("Z")
@@ -55,11 +70,9 @@ def alive(pid):
 def proc_cleanup():
     started = []
     yield started
-    import signal
-
     for p in started:
         try:
-            os.killpg(p.pid, signal.SIGKILL)  # the stand-in and the child it started
+            procs.pidctl.kill_tree(p.pid)  # the stand-in and the child it started
         except (ProcessLookupError, PermissionError):
             # Already gone, or (macOS) a group whose exited leader isn't reaped yet.
             p.kill()
@@ -100,13 +113,14 @@ def test_sweep_stops_processes_of_paused_agents(db, ws, proc_cleanup):
 
 @pytest.mark.variant("the only assertion that procs.terminate escalates to SIGKILL after the grace period; the sweep tests run these lines without checking the signal order")
 def test_a_process_ignoring_sigterm_is_killed_after_the_grace_period(monkeypatch):
-    import signal
-
     sent = []
-    monkeypatch.setattr(procs, "os", SimpleNamespace(kill=lambda pid, sig: sent.append((pid, sig))))
+    # The POSIX path, whatever runs this: Windows ends a process once (pidctl.windows_end), with no escalation.
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", False)
+    monkeypatch.setattr(procs.pidctl, "terminate", lambda pid: sent.append((pid, "SIGTERM")))
+    monkeypatch.setattr(procs.pidctl, "kill", lambda pid: sent.append((pid, "SIGKILL")))
     monkeypatch.setattr(procs, "alive", lambda pid: True)   # it ignores SIGTERM: still running
     assert procs.terminate([4242], grace=0) == 1
-    assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert sent == [(4242, "SIGTERM"), (4242, "SIGKILL")]
 
 
 def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypatch):
@@ -133,7 +147,7 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
              900002: procs.Proc(900002, 900001, "python -m pytest")}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
-    monkeypatch.setattr(procs, "terminate", lambda pids: stopped.extend(pids) or len(pids))
+    stand_in_for_stopping(monkeypatch, stopped)
     cull.sweep(db)
     assert sorted(stopped) == [900001, 900002]
     a = db.get_agent("abc12345")
@@ -237,6 +251,64 @@ def test_idle_unreported_worker_noticed_without_goal(db, ws, tmp_path, monkeypat
     cull.note_unreported_commits(db, now, panes)
     expected["received"] = 2  # each undelivered receipt has its own notice
     assert counts() == expected
+
+
+@pytest.mark.parametrize("its_cli, seen_by", [
+    ("never started", "the sweep"),
+    pytest.param("never started", "its pane's _ended", marks=pytest.mark.variant(
+        "a CLI that exits by itself before it started is seen by _ended, not the sweep")),
+    pytest.param("started, then ended", "the sweep", marks=pytest.mark.variant(
+        "a chat whose CLI had started is paused as before, its start seen after its launch")),
+])
+def test_a_session_whose_cli_ended_at_launch_is_failed_with_what_its_pane_said(db, ws, monkeypatch, its_cli, seen_by):
+    """A session on Windows whose launcher couldn't start (WinError 206) never
+    ran its CLI, so nothing paused it; the sweep did, 110 s later, closing its
+    pane: the app said only "Claude Code ended…" and had nothing to show. It
+    is failed with the pane's last words instead, and its pane is kept, also
+    when the CLI itself exits as it starts (a bad argument), and by every
+    later sweep or _ended. A resumed session's worker doesn't run on: it is
+    paused, its own window closed; and the task it queued waits for its
+    relaunch, as a paused session's does."""
+    add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
+    db.add_task(Task("t1", ws.repo_root, None, "abc12345", ws.id, "developer", "do", "assign", 1, None, None,
+                     None, None, "pending", time.time()))
+    db.update_task("t1", waiting="no room", waiting_since=time.time())
+    started = []
+
+    def start_queued(db, t):
+        started.append(t.id)
+        raise agents.AgentError("a worker would start under a chat that never came up")
+
+    monkeypatch.setattr(tasks, "task_wait", lambda *a, **k: None)          # room on the machine
+    monkeypatch.setattr(tasks, "start_queued", start_queued)
+    launched = time.time() - 7000
+    db.set_mark("abc12345", agents.LAUNCHED_MARK, f"{launched:.3f}")
+    if its_cli == "started, then ended":
+        db.set_mark("abc12345", agents.CLI_STARTED_MARK, f"{launched + 5:.3f}")
+    panes = tmux.PaneSnapshot(tmux.current_server())
+    panes.update({"%1": False, "%2": True})     # the chat's pane dead, kept by remain-on-exit
+    killed = []
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: panes)
+    monkeypatch.setattr(tmux, "kill_window", killed.append)
+    monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
+    monkeypatch.setattr(tmux, "window_pids", lambda *a, **k: [])
+    monkeypatch.setattr(tmux, "capture", lambda *a, **k: (
+        "brindle: couldn't start C:\\brindle\\python.exe: [WinError 206] The filename or extension is too long\n"))
+    if seen_by == "the sweep":
+        cull.sweep(db)
+    else:
+        agents.ended(db, "abc12345")
+    if its_cli == "started, then ended":
+        assert db.get_agent("abc12345").status == "paused" and sorted(killed) == ["%1", "%2"]
+        return
+    # Later, well past LAUNCH_GRACE since it was marked: a sweep, and another _ended.
+    cull.sweep(db, now=time.time() + 600)
+    agents.ended(db, "abc12345")
+    a = db.get_agent("abc12345")
+    assert (a.status, killed, db.get_agent("w1").status) == ("failed", ["%2"], "paused")
+    assert (started, db.get_task("t1").state) == ([], "pending")
+    assert a.failed_why.startswith("launch: brindle: couldn't start") and "WinError 206" in a.failed_why
 
 
 def _live_panes():
@@ -346,7 +418,7 @@ def test_dead_pane_marks_agent_stopped(db, ws, monkeypatch, case, exit_, cause):
     stopped = []
     monkeypatch.setattr(procs, "all_agent_ids", lambda table: ["w1"] if case == "leftover" else [])
     monkeypatch.setattr(procs, "agent_pids", lambda ids, procs=None: {i: {4242} for i in ids})
-    monkeypatch.setattr(procs, "terminate", lambda pids: stopped.extend(pids) or len(pids))
+    stand_in_for_stopping(monkeypatch, stopped)
     if case in ("overlap", "report"):
         stale = db.list_agents()   # what both sweeps read before either acted
         monkeypatch.setattr(db, "list_agents", lambda *a, **k: stale)
@@ -470,7 +542,7 @@ def other_server():
 def live_pane(ws, agent_id):
     """A real, running pane on the current server, tagged as ``agent_id``'s."""
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    return tmux.new_window(ws.tmux_session, agent_id, ws.path, ["sleep", "60"], {},
+    return tmux.new_window(ws.tmux_session, agent_id, ws.path, [sys.executable, "-c", "import threading;threading.Event().wait(60)"], {},
                            tag=(agents.AGENT_TAG, agent_id))
 
 
@@ -566,8 +638,7 @@ def test_sweep_retries_a_flush_the_pane_blocked(db, ws, monkeypatch):
 
 
 def _keeps_held_and_status_read_creates_nothing(db, brindle_home):
-    import fcntl
-    from brindle import gates
+    from brindle import filelock, gates
 
     assert gates.marked("review", "w1") is False
     assert list((brindle_home / "locks").glob("*")) == []
@@ -578,58 +649,63 @@ def _keeps_held_and_status_read_creates_nothing(db, brindle_home):
         p.write_text("")
         os.utime(p, (old, old))
     with open(held) as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+        filelock.acquire(f, shared=True)
         assert cull.clean_locks(db) == 1
     assert held.exists() and slot.exists() and not free.exists()
 
 
 def _race_waiter_relocks_the_new_file(brindle_home, monkeypatch):
-    import fcntl
     from brindle import gates
 
     path = brindle_home / "locks" / "review-run-x.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("")
-    real = fcntl.flock
+    real = gates.filelock.acquire
     calls = []
 
-    def flock(fd, op):
+    def acquire(file, **kwargs):
         if not calls:   # cleanup unlinks the file the waiter just opened
             calls.append(1)
             path.unlink()
             path.write_text("")
             path.unlink()
-        return real(fd, op)
+        return real(file, **kwargs)
 
-    monkeypatch.setattr(gates.fcntl, "flock", flock)
-    with gates._open_locked(path, fcntl.LOCK_SH) as f:
+    monkeypatch.setattr(gates.filelock, "acquire", acquire)
+    with gates._open_locked(path, shared=True) as f:
         assert os.path.samestat(os.stat(path), os.fstat(f.fileno()))
 
 
 def _race_check_lock_waiter_relocks(brindle_home, monkeypatch):
-    import fcntl
     from brindle import gates
 
-    real = fcntl.flock
+    real = gates.filelock.acquire
     calls = []
 
-    def flock(fd, op):
+    def acquire(file, **kwargs):
         if not calls:   # cleanup unlinks the check lock the waiter just opened
             calls.append(1)
             for p in (brindle_home / "locks").glob("check-*.lock"):
                 p.unlink()
-        return real(fd, op)
+        return real(file, **kwargs)
 
-    monkeypatch.setattr(gates.fcntl, "flock", flock)
+    monkeypatch.setattr(gates.filelock, "acquire", acquire)
     with gates._check_lock("/r", "t", "cmd") as result:
         (lock,) = (brindle_home / "locks").glob("check-*.lock")
         assert result.name == lock.name.replace(".lock", ".result")
 
 
+# The cleanup these scenarios race (cull unlinking a lock a waiter has just opened) can't happen
+# there: Windows refuses to unlink a file anyone has open (brindle.filelock), so cull leaves it.
+no_unlink_of_open_file = pytest.mark.skipif(
+    pidctl.WINDOWS, reason="Windows can't unlink a lock file while a waiter has it open (filelock): "
+                           "cleanup never takes one from under a waiter")
+
+
 @pytest.mark.parametrize("scenario", [
     pytest.param(_keeps_held_and_status_read_creates_nothing, id="held"),
-    pytest.param(_race_waiter_relocks_the_new_file, id="race-waiter"),
-    pytest.param(_race_check_lock_waiter_relocks, id="race-check-lock"),
+    pytest.param(_race_waiter_relocks_the_new_file, id="race-waiter", marks=no_unlink_of_open_file),
+    pytest.param(_race_check_lock_waiter_relocks, id="race-check-lock", marks=no_unlink_of_open_file),
 ])
 def test_lock_cleanup(request, scenario):
     run_scenario(request, scenario)
@@ -643,6 +719,24 @@ def test_stopped_workers_of_a_paused_session_stay_resumable(db, ws):
     cull.sweep(db)
     assert db.get_agent("w1").dismissed_at is None
     assert db.get_agent("w2").dismissed_at is not None
+
+
+def test_the_sweep_removes_only_task_files_no_conversation_needs(db, ws):
+    """Tasks too long for Windows' command line (providers._task_file). A closed worker
+    reopened with a long message is still dismissed while its launch runs (reopen_worker),
+    and a paused one resumes told only to continue: both still need theirs."""
+    from brindle.config import brindle_home
+
+    add(db, ws, "reopening", status="processing")
+    db.update_agent("reopening", dismissed_at=time.time())
+    add(db, ws, "paused", status="paused")
+    add(db, ws, "done", status="done")
+    folder = brindle_home() / "tasks"
+    folder.mkdir()
+    for agent_id in ("reopening", "paused", "done", "gone"):
+        (folder / f"{agent_id}-0123456789ab.md").write_text("the task", encoding="utf-8")
+    assert cull.clean_task_files(db) == 2
+    assert sorted(p.name.split("-")[0] for p in folder.iterdir()) == ["paused", "reopening"]
 
 
 def test_pane_ownership_is_per_server(db, ws, other_server, monkeypatch):

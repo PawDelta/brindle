@@ -9,6 +9,7 @@ from brindle.cli import app
 from brindle.db import Agent
 
 from conftest import sh
+from portable import py
 
 
 @pytest.mark.parametrize("command", [[], pytest.param(["start", "--no-attach"], marks=pytest.mark.variant(
@@ -98,12 +99,16 @@ def test_rm_survives_a_missing_base_branch(db, repo, monkeypatch):
     assert db.get_workspace(ws.id) is None
 
 
-@pytest.mark.parametrize("check,pushed,said", [
-    pytest.param("echo boom; false", False, "checks failed: echo boom; false", marks=pytest.mark.variant(
+_BOOM = py("print('boom'); raise SystemExit(1)")
+
+
+@pytest.mark.parametrize("check,pushed,said", [   # each a line cmd.exe and /bin/sh run alike
+    pytest.param(_BOOM, False, f"checks failed: {_BOOM}", marks=pytest.mark.variant(
         "a failed check must prevent opening or pushing a pull request")),
     ("git -c user.name=a -c user.email=a@a commit --allow-empty -qm moved", False, "changed while its checks ran"),
-    ("grep -q fixed app.py; r=$?; git checkout -q app.py; exit $r", False, "uncommitted changes"),   # passes only dirty
-    ("true", True, ""),
+    (py("import subprocess,sys; ok = 'fixed' in open('app.py').read(); "      # passes only dirty
+        "subprocess.run(['git','checkout','-q','app.py']); sys.exit(not ok)"), False, "uncommitted changes"),
+    (py("pass"), True, ""),
 ], ids=["fails", "head-moves", "dirty-start", "passes"])
 def test_pr_runs_the_checks_before_pushing(db, repo, monkeypatch, check, pushed, said):
     from brindle import config

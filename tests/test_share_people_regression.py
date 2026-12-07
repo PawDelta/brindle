@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import airgap, keystore
+from brindle import airgap, filelock, keystore
 from brindle import db as db_mod
 from brindle import spawn
 from brindle.daemon.app import build_app
@@ -259,7 +259,7 @@ def test_refresh_lock_stops_at_the_request_deadline(tmp_path, monkeypatch):
         nonlocal now
         now += seconds
 
-    def held(*args):
+    def held(*args, **kwargs):
         nonlocal attempts
         attempts += 1
         assert attempts == 1, "attempted to take the refresh lock after exhausting the budget"
@@ -267,7 +267,7 @@ def test_refresh_lock_stops_at_the_request_deadline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(auth, "lock_path", lambda: tmp_path / "refresh.lock")
     monkeypatch.setattr(auth.time, "monotonic", lambda: now)
-    monkeypatch.setattr(auth.fcntl, "flock", held)
+    monkeypatch.setattr(filelock, "acquire", held)
     with spawn.deadline(budget) as request:
         monkeypatch.setattr(request._stopped, "wait", advance)
         started = now

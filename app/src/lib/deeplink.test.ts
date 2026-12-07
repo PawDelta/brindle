@@ -70,8 +70,16 @@ it.each([
   ["an escaped org id on a document link", "brindle://doc/doc_1?org=org%2Facme"],
   ["two org parameters on a document link", "brindle://doc/doc_1?org=acme&org=other"],
   ["a line break in a document id", "brindle://doc/doc_1\n"],
+  ["an escaped session on an inbox link", "brindle://inbox?session=sup%2F1"],
 ])("a link with %s opens the invalid-link page", (_why, raw) => {
   expect(deepLinkRoute(raw, null)).toEqual({ screen: "plan-link", link: null, from: undefined });
+});
+
+it.each([
+  ["brindle://inbox", { screen: "inbox" }],
+  ["brindle://inbox?session=sup1", { screen: "inbox", session: "sup1" }],
+])("an inbox link (a Windows notification's click) opens the Inbox: %s", (raw, route) => {
+  expect(deepLinkRoute(raw, null)).toEqual(route);
 });
 
 it("a document link without an org opens the document directly", () => {

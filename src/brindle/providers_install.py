@@ -11,21 +11,19 @@ run when several are found, and which providers are turned off."""
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 import threading
-import tempfile
 from collections.abc import Callable
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from brindle import provider_homes, spawn
+from brindle import filelock, pidctl, private_file, provider_homes, spawn
 
 PROVIDERS = ("claude", "codex", "opencode", "antigravity")
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "antigravity": "Antigravity"}
@@ -113,6 +111,8 @@ def probe_version(path: str) -> str | None:
             m = re.search(r"\d+\.\d+\.\d+[\w.+-]*", out.stdout + out.stderr)
             _VERSIONS[key] = m.group(0) if m else None
         except (OSError, subprocess.TimeoutExpired):
+            if pidctl.WINDOWS:     # not kept: a launch there needs the answer, which may come next time
+                return None
             _VERSIONS[key] = None
     return _VERSIONS[key]
 
@@ -186,7 +186,9 @@ def installation_paths() -> set[Path]:
             paths.add(Path(located))
         elif candidate != name:
             paths.add(Path(candidate))
-    if tmux_path := shutil.which("tmux"):
+    from brindle import doctor
+
+    if tmux_path := shutil.which(doctor.mux_bin()):
         paths.add(Path(tmux_path))
     return paths
 
@@ -339,8 +341,9 @@ def _install_update(provider: str, path: str, version: str, progress: Callable[[
     if provider not in UPDATE_PROVIDERS:
         raise InstallError(f"{NAMES[provider]} manages its own updates")
     directory = _path().parent / "provider-clis" / provider
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staged = Path(tempfile.mkdtemp(dir=directory))
+    # A CLI that runs as this user is installed here: nobody else may put one in its place.
+    private_file.make_dir(directory)
+    staged = Path(private_file.make_temp_dir(directory))
     env = {**os.environ, "HOME": str(staged), "XDG_CONFIG_HOME": str(staged / ".config"),
            "ZDOTDIR": str(staged)}
     command = OFFICIAL[provider]
@@ -380,7 +383,7 @@ def update_gate(provider: str, *, updating: bool = False):
     directory = _path().parent / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"provider-update-{provider}.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB if updating else fcntl.LOCK_SH)
+        filelock.acquire(handle, shared=not updating, blocking=not updating)
         yield
 
 

@@ -984,9 +984,24 @@ def handover(
 
 def _is_terminal(stream: TextIO | None) -> bool:
     try:
-        return stream is not None and stream.isatty()
+        if stream is None or not stream.isatty():
+            return False
+        # Windows' isatty() is true of any character device, NUL included: a console has a console mode.
+        return sys.platform != "win32" or _windows_console(stream.fileno())
     except (ValueError, OSError):   # closed
         return False
+
+
+def _windows_console(fd: int) -> bool:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    get_mode = ctypes.WinDLL("kernel32", use_last_error=True).GetConsoleMode  # type: ignore[attr-defined]
+    get_mode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    get_mode.restype = wintypes.BOOL
+    mode = wintypes.DWORD()
+    return bool(get_mode(msvcrt.get_osfhandle(fd), ctypes.byref(mode)))  # type: ignore[attr-defined]
 
 
 def _stderr_is_terminal() -> bool:
@@ -1024,9 +1039,24 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # no app, this interpreter with its flags (the packaged launcher's -I -B).
     # It inherits ``owned``, the lock that reserves the pending send for it
     # (active_ping._reserved_pending), held until it ends.
+    from brindle import pidctl
     from brindle.providers import own_invocation
 
-    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(owned)]
+    handed: dict = {"start_new_session": True, "pass_fds": (owned,)}
+    number = owned
+    if pidctl.WINDOWS:
+        # No descriptor reaches a child there: the reservation's handle is
+        # handed over, it alone, and the helper takes its lock itself
+        # (active_ping._taken_over: a Windows lock is its process's own).
+        import msvcrt
+
+        from brindle import spawn
+
+        number = msvcrt.get_osfhandle(owned)  # type: ignore[attr-defined]
+        os.set_handle_inheritable(number, True)  # type: ignore[attr-defined]
+        handed = {"creationflags": spawn._OWN_CONSOLE, "close_fds": True,
+                  "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [number]})}  # type: ignore[attr-defined]
+    args = [*own_invocation(subprocess._args_from_interpreter_flags()), "_active-ping", str(number)]
     if prompt_day is not None:
         args.extend(("--prompt-day", prompt_day))
     elif not count_activity:
@@ -1035,7 +1065,7 @@ def _launch_active_ping(owned: int, *, count_activity: bool = True, prompt_day: 
     # even while the regular process admission gate is full, so this is a plain
     # Popen rather than spawn.detach.
     subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(owned,), cwd=cwd)
+                     stderr=subprocess.DEVNULL, cwd=cwd, **handed)
 
 
 def _active_ping_command(takes_screen: bool = False, *, count_activity: bool = False) -> None:
@@ -1742,7 +1772,8 @@ app.add_typer(daemon_app, name="daemon")
 @daemon_app.callback()
 def daemon_cmd(
     ctx: typer.Context,
-    unix: bool = typer.Option(True, "--socket/--no-socket", help="Listen on ~/.brindle/daemon.sock."),
+    unix: bool = typer.Option(True, "--socket/--no-socket", help="Listen on ~/.brindle/daemon.sock "
+                              "(on Windows, 127.0.0.1 alone instead)."),
     tcp: bool = typer.Option(False, "--tcp", help="Also listen on 127.0.0.1 (a random port, in daemon.json). "
                              "Telemetry turn-ons require a verified desktop app caller over TCP too."),
     idle_exit: bool = typer.Option(False, "--idle-exit", help="Exit after 10 minutes with no client while no agent runs."),
@@ -2533,15 +2564,13 @@ def rules_reject(key: str = typer.Argument(..., help="The suggestion's key (or i
 @app.command("_learn-rules", hidden=True)
 def learn_rules_cmd(repo_root: str) -> None:
     """Group new review findings in the background (learned_rules.refresh_later)."""
-    import fcntl
-
-    from brindle import learned_rules
+    from brindle import filelock, learned_rules
     from brindle.config import brindle_home
 
     db = _helper_db()
     with open(brindle_home() / "learned-rules.lock", "w") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(lock, blocking=False)
         except OSError:
             return      # another refresh is at it; it picks this finding up too, or the next one does
         try:
@@ -3009,7 +3038,7 @@ def watch(
         # Quit on purpose (a crash raises instead): keep it gone, so switching
         # windows doesn't bring it back. `brindle continue` starts a fresh one.
         # One that didn't start (its root's sidebar already runs) wasn't quit.
-        agents.dismiss_sidebar(DB(), os.environ.get("TMUX_PANE"))
+        agents.dismiss_sidebar(DB(), tmux.DIALECT.own_pane())
 
 
 @app.command("web")
@@ -3660,8 +3689,8 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         except Exception:  # noqa: BLE001
             agent_id = None
     if not agent_id:
-        if event == agents.CODEX_PRE_TOOL:   # no output runs the call: brindle couldn't check it
-            typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        if event in agents.PRE_TOOL_EVENTS:   # no output runs the call: brindle couldn't check it
+            typer.echo(agents.pre_tool_failure(event))
         return
     # Codex's notify passes the JSON as an argument; Claude Code's hooks use stdin.
     text = payload if payload is not None else sys.stdin.read()
@@ -3673,12 +3702,14 @@ def hook(event: str, agent: Optional[str] = typer.Option(None, "--agent"),
         if agent is None:
             return  # only a launch bakes the agent in; a stale environment never decides
         raise typer.Exit(wake.main(_helper_db(), agent_id))
-    if event in agents.PERMISSION_EVENTS:
-        try:  # any failure means no output: the person is asked as usual
+    if event in agents.PERMISSION_EVENTS or event in agents.PRE_TOOL_EVENTS:
+        # A permission request's failure means no output: the person is asked as
+        # usual. Before a call, no output (or a failed hook) runs it: a deny.
+        try:
             out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
-        except Exception:  # noqa: BLE001
-            if event == agents.CODEX_PRE_TOOL:
-                typer.echo(json.dumps(agents.codex_pre_tool_failure()))
+        except Exception as e:  # noqa: BLE001
+            if event in agents.PRE_TOOL_EVENTS:
+                typer.echo(agents.pre_tool_failure(event, e))
             return
     else:
         out = agents.hook_main(DB(), agent_id, event, text, trusted=agent is not None)
@@ -3795,24 +3826,29 @@ def _native(agent_id: str, resume: Optional[str] = typer.Option(None, "--resume"
     raise typer.Exit(runner.run_native(DB(), agent_id, resume))
 
 
-@app.command("_ended", hidden=True)
-def ended_cmd(agent_id: str) -> None:
+def _outlive_terminal() -> None:
+    """Keep a helper alive when the terminal it was started from closes
+    (Windows has no SIGHUP: spawn.detach gives it a console of its own)."""
     import signal
 
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+
+@app.command("_ended", hidden=True)
+def ended_cmd(agent_id: str) -> None:
     from brindle import redact
 
     redact.guard_std()                  # its output is appended to hooks.log
     # Runs inside the window it's about to close; don't die with it.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     agents.ended(DB(), agent_id)
 
 
 @app.command("_quit", hidden=True)
 def quit_cmd(root_id: str) -> None:
-    import signal
-
     # Runs detached from the sidebar it's about to close; don't die with it.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     db = DB()
     root = db.get_agent(root_id)
     if root is not None and root.status not in ("paused", "done"):
@@ -3827,10 +3863,8 @@ def close_cmd(agent_id: str, delay: float = typer.Option(0.0)) -> None:
 
 @app.command("_finish-review", hidden=True)
 def finish_review_cmd(reviewer_id: str, workspace_id: str) -> None:
-    import signal
-
     # Started by the reviewer's submit_review, and must outlive its close.
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     agents.finish_review(_helper_db(), reviewer_id, workspace_id)
 
 
@@ -3847,22 +3881,18 @@ def restart_supervisor_cmd(root_id: str, token: str,
                            transcript: Annotated[Optional[str], typer.Argument()] = None) -> None:
     """Carry out a supervisor's restart claim ``token``: a fresh session seeded
     from its goal state (detached by its Stop hook)."""
-    import signal
-
     from brindle import supervisor_state
 
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     supervisor_state.restart(_helper_db(), root_id, token, Path(transcript) if transcript else None)
 
 
 @app.command("_start-when-room", hidden=True)
 def start_when_room_cmd(task_id: str) -> None:
     """Start a task queued for room on the machine once there is (detached)."""
-    import signal
-
     from brindle import tasks
 
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _outlive_terminal()
     tasks.start_when_room(_helper_db(), task_id)
 
 

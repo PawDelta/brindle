@@ -52,7 +52,6 @@ result directly, as before.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import logging
 import os
@@ -63,8 +62,8 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 
 from brindle import (
-    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, gates, git, history, learning,
-    milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
+    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
@@ -106,13 +105,13 @@ def _file_lock(name: str, wait: bool = True, *, timeout: float | None = None):
     lock_dir.mkdir(parents=True, exist_ok=True)
     with open(lock_dir / f"{name}.lock", "w") as f:
         if timeout is None or not wait:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            filelock.acquire(f, blocking=wait)
         else:
             deadline = time.monotonic() + timeout
             pause = threading.Event()
             while True:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                     break
                 except BlockingIOError:
                     remaining = deadline - time.monotonic()
@@ -122,7 +121,7 @@ def _file_lock(name: str, wait: bool = True, *, timeout: float | None = None):
         try:
             yield
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def fix_round_hold():
@@ -1365,7 +1364,11 @@ TESTS_ONLY_WAIVED = ("[brindle] Passed as approved: past the standard review rou
                      "only findings concern test code. They went to the supervisor as a follow-up.")
 _TEST_DIRS = {"tests", "test", "__tests__", "spec", "specs"}
 _TEST_FILE = re.compile(r"test_.*\.py|.*_test\.(?:py|go|rb)|.*\.(?:test|spec)\.[cm]?[jt]sx?|conftest\.py")
-_CITED_DIRS = re.compile(r"[\w./~+@-]*$")
+# Where paths are written with backslashes (Windows), a citation's folders may
+# be too, after a drive letter (C:\work\proj\src\x.py).
+_BACKSLASH_PATHS = os.sep == "\\"
+_CITED_DIRS = re.compile(r"(?:[A-Za-z]:)?[\w./\\~+@-]*$" if _BACKSLASH_PATHS else r"[\w./~+@-]*$")
+_PATH_BEFORE = r"\w./\\-" if _BACKSLASH_PATHS else r"\w./-"
 
 
 def is_test_path(path: str) -> bool:
@@ -1388,14 +1391,15 @@ def _branch_paths(ws: Workspace, sha: str) -> list[str]:
 
 def _in_workspace(cited: str, root: str) -> str | None:
     """The absolute citation ``cited`` as a path relative to the workspace at
-    ``root``; None when it isn't absolute or lies outside it."""
-    if not cited.startswith("/"):
+    ``root``; None when it isn't absolute or lies outside it. On Windows a
+    drive or UNC path counts, either slash, and case doesn't matter."""
+    if not os.path.isabs(cited):
         return None
     full = os.path.normpath(cited)
     for r in {root, os.path.realpath(root)}:
-        prefix = f"{r.rstrip('/')}/"
-        if full.startswith(prefix):
-            return full.removeprefix(prefix)
+        prefix = os.path.join(os.path.normpath(r), "")
+        if os.path.normcase(full).startswith(os.path.normcase(prefix)):
+            return full[len(prefix):].replace(os.sep, "/")
     return None
 
 
@@ -1406,7 +1410,7 @@ def _cites(summary: str, path: str, root: str) -> bool:
     path to it, or by its bare name (``pipeline.py:12``), which may mean it
     and blocks. The name inside a test file's own path, or inside some other
     file's, doesn't cite it."""
-    if re.search(rf"(?<![\w./-]){re.escape(path)}(?![\w-])", summary):
+    if re.search(rf"(?<![{_PATH_BEFORE}]){re.escape(path)}(?![\w-])", summary):
         return True
     name = PurePosixPath(path).name
     if "." not in name:
@@ -1418,6 +1422,7 @@ def _cites(summary: str, path: str, root: str) -> bool:
             if inside == path:
                 return True
             continue
+        cited = cited.replace("\\", "/")
         if "/" not in cited:
             return True
         if not is_test_path(cited) and (path.endswith(f"/{cited}") or cited.endswith(f"/{path}")):

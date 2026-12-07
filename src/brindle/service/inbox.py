@@ -19,8 +19,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, permission_routing, permissions,
-                     prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
+from brindle import (agents, autopilot, bus, git, identity_lock, inbox_team, jobs, paths, permission_routing,
+                     permissions, prompt_answer, provider_switch, session_sync, sessions, tmux, view, worker_prompts)
 from brindle.config import load_repo_config
 from brindle.daemon.holds import HOLDS, LEASE_SECONDS
 from brindle.db import DB, Agent, Workspace, request_subagent
@@ -143,8 +143,8 @@ def _org_blocks(db: DB, repo_root: str | None, now: float | None = None) -> list
     since = (time.time() if now is None else now) - ORG_BLOCK_WINDOW
     rows = db.conn.execute(
         "SELECT reason, COUNT(*) AS n, MAX(ts) AS last FROM permission_asks WHERE outcome = 'deny' AND ts >= ?"
-        " AND reason LIKE ? AND (? IS NULL OR repo_root = ?) GROUP BY reason ORDER BY last DESC",
-        (since, ORG_BLOCKED + "%", repo_root, repo_root)).fetchall()
+        f" AND reason LIKE ? AND (? IS NULL OR {paths.sql_same('repo_root')}) GROUP BY reason ORDER BY last DESC",
+        (since, ORG_BLOCKED + "%", repo_root, repo_root and paths.sql_arg(repo_root))).fetchall()
     counts: dict[str, int] = {}
     for r in rows:
         head = r["reason"].split("\n", 1)[0]
