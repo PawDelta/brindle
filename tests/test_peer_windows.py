@@ -304,7 +304,8 @@ def _through_guard(guard, path, scope_extra, token):
     pytest.param("/v1/holds", None, None, 401, id="hold-route-still-needs-the-token", marks=pytest.mark.variant(
         "a pid named over TCP must not stand in for the token on a hook's route, as a Unix-socket pid does")),
     pytest.param("/v1/jobs/j/kill", None, None, 401, id="job-kill-still-needs-the-token"),
-    pytest.param("/v1/jobs/j/kill", "t", None, 200, id="job-kill-by-a-named-agent"),
+    pytest.param("/v1/jobs/j/kill", "t", None, 200, id="job-kill-by-a-named-agent", marks=pytest.mark.variant(
+        "the main path: an agent named over TCP, with the token, is let through on an agent's route")),
     pytest.param("/v1/meta", "t", "the caller runs under brindle agent ab1", 403, id="agent-refused-on-a-person-route",
                  marks=pytest.mark.variant("a caller named over TCP gets the agent check on a person's route")),
     pytest.param("/v1/meta", "t", peer.CALLER_UNREAD, 200, id="unread-caller-keeps-the-token-rule",
