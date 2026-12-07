@@ -168,7 +168,7 @@ def _pin_identity(rec: dict) -> str | None:
     try:
         base = auth.base_url(rec.get("base_url"))
         claims = license.verify_signed(rec.get("entitlement") or "", typ=license.TYP, token_use=license.TOKEN_USE)
-        if claims.get("iss") != base:
+        if claims.get("iss") != license.issuer_for(base):
             return None
         return _identity(base, claims["sub"], claims["org_id"])
     except Exception:  # noqa: BLE001
