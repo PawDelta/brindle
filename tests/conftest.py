@@ -235,6 +235,8 @@ AMBIENT_BRINDLE_ENV = (
     # identity of the agent (and its workspace) that launched this run
     "BRINDLE_AGENT_ID", "BRINDLE_WORKSPACE_ID", "BRINDLE_WORKSPACE_NAME",
     "BRINDLE_WORKSPACE_PATH", "BRINDLE_ROOT_PATH", "BRINDLE_BRANCH", "BRINDLE_BASE_BRANCH",
+    # the suite run over ssh (a VM, a remote machine): brindle opens no browser for a remote terminal
+    "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT",
 )
 
 

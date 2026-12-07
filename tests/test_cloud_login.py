@@ -203,6 +203,8 @@ def test_custom_adc_lapse_does_not_open_a_different_login(tmp_path, monkeypatch,
     (set(), None),                                      # nothing to open it with: print the URL
 ])
 def test_wsl_browser_signin_opens_the_windows_browser(have, opener, tmp_path, monkeypatch):
+    # It holds when the suite itself runs over ssh: conftest's ambient_brindle_env takes the caller's
+    # SSH_* away, which this sign-in would otherwise read as a remote terminal with no browser to open.
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr("brindle.providers.is_wsl", lambda: True)
     env = {"CLOUDSDK_CONFIG": str(tmp_path / "gcloud")}     # no DISPLAY / WAYLAND_DISPLAY, as on WSL2
