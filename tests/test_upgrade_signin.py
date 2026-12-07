@@ -59,6 +59,7 @@ class Redirected:
         return loopback.CallbackResult(code="code-1")
 
 
+@pytest.mark.variant("regression for 0.6.14: a fresh sign-in at getbrindle.io gets a pawdelta.com-issued entitlement")
 def test_signing_in_at_the_default_address_works(live, store, monkeypatch):
     """The app's sign-in (daemon /account/login -> cmd_login(None)): the browser flow
     with the default client."""
@@ -72,6 +73,7 @@ def test_signing_in_at_the_default_address_works(live, store, monkeypatch):
     assert store.load()["base_url"] == auth.DEFAULT_BASE_URL
 
 
+@pytest.mark.variant("regression for 0.6.14: a 0.6.11 sign-in renewed at getbrindle.io keeps its pawdelta.com issuer")
 def test_a_0_6_11_sign_in_survives_a_refresh_at_the_default_address(live, store, signing_key):
     """0.6.11 stored base_url = the pawdelta.com API; a daemon path that builds the
     default client (company_login._other_orgs) refreshes it at getbrindle.io."""
