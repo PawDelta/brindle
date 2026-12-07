@@ -425,7 +425,8 @@ LONG_NAME = LONG_START.replace("/", "-")[:200] + "-1lpf2c"
     pytest.param(None, [("s", "863903759046")], id="short",
                  marks=pytest.mark.variant("only row whose granted scratchpad is in the short layout")),
     pytest.param(LONG_START, [(LONG_NAME, "sess")] + [("ff7943cfa8091957", "sess")] * (sys.platform == "win32"),
-                 id="long-start"),
+                 id="long-start",
+                 marks=pytest.mark.variant("only row whose start folder's dashed name is cut at 200 characters and hashed")),
 ])
 def test_scratchpads_in_each_claude_code_layout(db, ws, tmp_path, monkeypatch, start, folders):
     """The asking session's scratchpad is granted in each layout Claude Code
