@@ -299,6 +299,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
 /* Session and transcript */
 /* Cards in a session sit in the flow on a soft tint, no edge and no shadow (the drawn session view's pattern). */
 .card { margin-left: 40px; width: auto; padding: 12px 14px; border-radius: 10px; background: var(--sap-soft); }
+.log > .card { width: calc(100% - 40px); max-width: 720px; }
 .card.ro, .turns > .sys.tint { background: var(--surface-2); }
 .turns > .sys.tint { border-left: 0; padding: 12px 14px; border-radius: 10px; }
 .foldl { margin-left: 40px; display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; color: var(--ink-2); }
