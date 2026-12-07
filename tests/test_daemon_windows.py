@@ -10,6 +10,7 @@ import os
 import stat
 import threading
 from http.client import HTTPConnection
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,10 +45,10 @@ def port(monkeypatch):
         lifecycle.cleanup(info)
 
 
-def _ask(port: int, method: str, path: str, headers: dict[str, str]) -> int:
+def _ask(port: int, method: str, path: str, headers: dict[str, str], body: str = "{}") -> int:
     conn = HTTPConnection("127.0.0.1", port, timeout=holds.CALL_SECONDS)
     try:
-        conn.request(method, path, "{}" if method == "POST" else None, headers)
+        conn.request(method, path, body if method == "POST" else None, headers)
         return conn.getresponse().status
     finally:
         conn.close()
@@ -80,6 +81,42 @@ def test_tcp_serves_nothing_without_the_whole_token_and_no_route_that_needs_a_pi
     conn.close()
     printed = capfd.readouterr()
     assert TOKEN not in printed.out + printed.err
+
+
+def test_a_tcp_peer_windows_names_reaches_a_route_that_must_know_its_agent_once_per_connection(port, db,
+                                                                                                monkeypatch):
+    """Windows names the process behind a loopback connection from its TCP
+    table (peer.pin_tcp_peer, faked here): a pane's ask for its launch
+    settings, which must know the calling agent, is answered over TCP, the
+    table read once for the connection's two requests and the process let go
+    when it closes. A connection whose caller can't be named is refused."""
+    from brindle.daemon import launch_env
+
+    db.add_workspace(Workspace("w", "/r", "feat", "worktree", "feat", "main", "/r", None, "brindle-x", 0))
+    db.add_agent(Agent("a", "w", "developer", "claude", None, "assign", "idle", "", None, 0))
+    lookups, let_go = [], threading.Event()
+
+    def lookup(client, server):
+        lookups.append((client, server))
+        return peer.PinnedPeer(SimpleNamespace(pid=4321, close=let_go.set), 1_000) if len(lookups) == 1 else None
+
+    monkeypatch.setattr(peer, "pidctl", SimpleNamespace(WINDOWS=True))     # with_peer alone is told it is Windows
+    monkeypatch.setattr(peer, "pin_tcp_peer", lookup)
+    monkeypatch.setattr(peer, "caller_agents", lambda pid: {"a"} if pid == 4321 else set())
+    monkeypatch.setattr(launch_env, "_additions", lambda agent_id: {"HTTPS_PROXY": "http://proxy.test:3128"})
+    conn = holds.daemon_connection(holds.CALL_SECONDS)      # a pane's client: TCP, with the token
+    try:
+        for _ in range(2):
+            conn.request("POST", "/v1/launch-env", json.dumps({"agent_id": "a"}), {"Content-Type": "application/json"})
+            answer = conn.getresponse()
+            assert (answer.status, json.loads(answer.read())) == (200, {"env": {"HTTPS_PROXY": "http://proxy.test:3128"}})
+        client = conn.sock.getsockname()[:2]
+    finally:
+        conn.close()
+    assert let_go.wait(10)
+    assert lookups == [(client, ("127.0.0.1", port))]
+    assert _ask(port, "POST", "/v1/launch-env", _bearer(TOKEN), json.dumps({"agent_id": "a"})) == 403
+    assert len(lookups) == 2
 
 
 def test_clients_use_tcp_there_and_the_unix_socket_elsewhere(port, monkeypatch):

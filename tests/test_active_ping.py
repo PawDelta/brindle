@@ -3318,12 +3318,14 @@ TERMINAL = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
 CLAUDE_BUILD = "/Users/u/.local/share/claude/versions/2.1.334"
 DESKTOP_APP = "/Applications/brindle.app/Contents/MacOS/brindle-desktop"
 LINUX_DESKTOP_APP = "/usr/bin/brindle-desktop"
-# Windows: no packaged layout is recognized there yet, so the app stands in as a Cargo build, which is on every OS.
-WINDOWS_DESKTOP_APP = r"C:\src\brindle\app\src-tauri\target\release\brindle-desktop"
+# Windows: the app as a Cargo build, one of the layouts desktop_app_caller knows there (it runs .exe files alone).
+WINDOWS_DESKTOP_APP = r"C:\src\brindle\app\src-tauri\target\release\brindle-desktop.exe"
 HOST_DESKTOP_APP = {"darwin": DESKTOP_APP, "win32": WINDOWS_DESKTOP_APP}.get(sys.platform, LINUX_DESKTOP_APP)
-# A test of the app's macOS/Linux layout, or of naming a real TCP peer: Windows has neither yet.
-NO_TCP_PEER = pytest.mark.skipif(sys.platform == "win32",
-                                 reason="Windows: the daemon cannot yet name a loopback TCP caller")
+# A test of the app's macOS or Linux install layout: on Windows desktop_app_caller knows only the Windows
+# layout (peer.pidctl.WINDOWS), whatever platform the test tells peer it is.
+MAC_OR_LINUX_LAYOUT = pytest.mark.skipif(sys.platform == "win32",
+                                         reason="the app's macOS/Linux layout: Windows checks its own "
+                                                "(desktop_app_caller), tested in test_peer_windows.py")
 
 
 def _mine(exe, env=None, argv=None, linux=False):
@@ -3816,17 +3818,16 @@ def test_daemon_telemetry_checks_for_coding_agent_markers_and_executables(ping, 
 
 
 @pytest.mark.parametrize("caller", [
-    pytest.param("agent", marks=[pytest.mark.variant("a brindle agent's process at the far end of a TCP connection"),
-                                 NO_TCP_PEER]),
-    pytest.param("person", marks=[pytest.mark.variant("the person's own process, found the same way, goes through"),
-                                  NO_TCP_PEER]),
+    pytest.param("agent", marks=pytest.mark.variant("a brindle agent's process at the far end of a TCP connection")),
+    pytest.param("person", marks=pytest.mark.variant("the person's own process, found the same way, goes through")),
     pytest.param("unidentified", marks=pytest.mark.variant("a TCP caller the lookup can't find is refused")),
     pytest.param("in_process", marks=pytest.mark.variant("a request on no socket at all is refused")),
 ])
 def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
     """The app talks to the daemon over TCP, where the token is all an agent
     would need: the process at the far end of the connection's own socket is
-    looked up (for real here). A process that is an agent's, or a request
+    looked up (for real here: lsof, /proc, or Windows' TCP table, which
+    names it as the connection's peer pid). A process that is an agent's, or a request
     with no process found behind it, can't record the notice or turn
     anything on. Its opt-outs still go."""
     asked = []
@@ -3834,6 +3835,7 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
         "an agent's process" if caller == "agent" else None))
     if caller == "unidentified":
         monkeypatch.setattr(peer, "tcp_peer_pid", lambda client, server: None)
+        monkeypatch.setattr(peer, "pin_tcp_peer", lambda client, server: None)     # Windows' lookup
     refused = caller != "person"
     if caller == "in_process":
         direct = TestClient(build_app("token"), headers={"Authorization": "Bearer token"})
@@ -3851,24 +3853,24 @@ def test_tcp_telemetry_resolves_the_socket_peer(ping, monkeypatch, caller):
 
 @pytest.mark.parametrize("platform, transport, chain, pane_failure, expected", [
     pytest.param("darwin", "tcp", [_mine(DESKTOP_APP)], False, 200, id="mac-app-tcp",
-                 marks=[pytest.mark.variant("the macOS desktop binary can grant consent over TCP"), NO_TCP_PEER]),
+                 marks=[pytest.mark.variant("the macOS desktop binary can grant consent over TCP"), MAC_OR_LINUX_LAYOUT]),
     pytest.param("linux", "unix", [_mine(LINUX_DESKTOP_APP, linux=True)], False, 200, id="linux-app-unix",
                  marks=[pytest.mark.variant("the Linux desktop binary can turn telemetry on over the Unix socket"),
-                        NO_TCP_PEER]),
+                        MAC_OR_LINUX_LAYOUT]),
     pytest.param("linux", "unix", [_mine(f"{LINUX_DESKTOP_APP} (deleted)", linux=True)], False, 200,
                  id="linux-app-upgraded",
                  marks=[pytest.mark.variant("the running Linux desktop app can grant consent after a package upgrade"),
-                        NO_TCP_PEER]),
+                        MAC_OR_LINUX_LAYOUT]),
     pytest.param("linux", "unix", [_mine("/tmp/.mount_brindlX/usr/bin/brindle-desktop", linux=True)], False, 200,
                  id="appimage", marks=[pytest.mark.variant("the Linux AppImage runs from its mounted image"),
-                                       NO_TCP_PEER]),
+                                       MAC_OR_LINUX_LAYOUT]),
     pytest.param("linux", "tcp", [_mine("/tmp/appimage_extracted_a1b2/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-extract-and-run",
                  marks=[pytest.mark.variant("the AppImage runtime puts the extracted image in a temporary directory"),
-                        NO_TCP_PEER]),
+                        MAC_OR_LINUX_LAYOUT]),
     pytest.param("linux", "unix", [_mine("/home/me/squashfs-root/usr/bin/brindle-desktop", linux=True)],
                  False, 200, id="appimage-manually-extracted",
-                 marks=[pytest.mark.variant("manual extraction puts the image under squashfs-root"), NO_TCP_PEER]),
+                 marks=[pytest.mark.variant("manual extraction puts the image under squashfs-root"), MAC_OR_LINUX_LAYOUT]),
     pytest.param("darwin", "tcp", [_mine("/usr/bin/curl")], False, 403, id="detached-curl",
                  marks=pytest.mark.variant("a detached curl with no visible agent in its ancestry cannot grant consent")),
     pytest.param("darwin", "unix", [_mine("/usr/bin/curl", argv=[DESKTOP_APP]), _mine("/bin/zsh")], False, 403,
