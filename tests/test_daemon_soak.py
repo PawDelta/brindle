@@ -108,7 +108,10 @@ class Tracked(sqlite3.Connection):
 # 425 handles after the load against 407 after the warm-up. Our hypothesis, unproven until a Windows run
 # records the kinds (see `record`): those 18 are the system's own handles in this process (thread pool,
 # RPC, registry), opened at a first use and closed on its idle timers, so a count can catch them or not.
-STRICT = frozenset({"fd", "File", "Process"})
+# A stopped Thread still held (STOPPED_THREAD, counted on every platform) is strict too: it is a few
+# bytes on POSIX but two kernel Semaphores on Windows, and a daemon that runs for days must not keep them.
+STOPPED_THREAD = "stopped Thread"
+STRICT = frozenset({"fd", "File", "Process", STOPPED_THREAD})
 UNKNOWN = "?"       # a handle closed while its kind was being asked
 
 
@@ -167,6 +170,30 @@ def _windows_handle_types() -> list[str]:
             name = names[entry.type_index] = ctypes.wstring_at(got.buffer, got.length // 2)
         kinds.append(name)
     return kinds
+
+
+LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
+
+
+def lock_owners() -> Counter:
+    """Each live ``_thread.lock`` and ``_thread.RLock`` reachable from an object the
+    collector tracks, counted by the type of the first such object found holding it.
+    On CPython 3.12 for Windows each of these locks holds a kernel Semaphore (its
+    emulated condition variable), so this explains that kind of the census."""
+    owners: dict[int, str] = {}
+    for holder in gc.get_objects():
+        for ref in gc.get_referents(holder):
+            if type(ref) in LOCK_TYPES and id(ref) not in owners:
+                owners[id(ref)] = f"{type(holder).__module__}.{type(holder).__qualname__}"
+    return Counter(owners.values())
+
+
+def stopped_threads() -> int:
+    """How many Thread objects that have finished something still holds. Each keeps
+    its locks, so on Windows these grow the census's Semaphores: two CI runs
+    (47903386646, 47909598863) found 188, 190, 192, one such thread per round,
+    which the test's own fixture kept (soak-semaphores.md in scripts/windows)."""
+    return sum(1 for o in gc.get_objects() if isinstance(o, threading.Thread) and o.ident and not o.is_alive())
 
 
 def strict(counts: Counter) -> int:
@@ -309,8 +336,10 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch, tmp_path, record
     def record(name: str) -> Counter:
         """The settled census, recorded with the test's result, pass or fail:
         the kinds Windows' handles are of are known only from such records."""
-        counts = settled(census, key=strict)
+        # The read's background threads (view.read_screens_later) may still be ending: settle on them too.
+        counts = settled(lambda: census() + Counter({STOPPED_THREAD: stopped_threads()}), key=strict)
         record_property(f"handles_{name}", dict(sorted(counts.items())))
+        record_property(f"locks_{name}", dict(sorted(lock_owners().items())))
         return counts
 
     deadline = time.monotonic() + DEADLINE

@@ -950,6 +950,9 @@ def background_reads_end_with_the_test(request, monkeypatch):
     def ending_with_the_test(later):
         def tracked(*args):
             thread = later(*args)
+            # Only the threads still running are kept: a finished Thread held to the end of the
+            # test keeps its locks (a kernel Semaphore each on Windows), one per daemon read.
+            counts[:] = [t for t in counts if t.is_alive()]
             if thread is not None:
                 counts.append(thread)
             return thread
