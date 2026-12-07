@@ -1,5 +1,5 @@
 {
- "ok": false,
+ "ok": true,
  "shell": "cmd.exe",
  "measured": "2026-12-06",
  "machine": "AMD64",
@@ -95,7 +95,20 @@
     "FAILED tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection[True-False]",
     "FAILED tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection[False-True]",
     "27 failed, 6289 passed, 146 skipped in 2202.26s (0:36:42)"
-   ]
+   ],
+   "rerun": {
+    "command": "uv run python -m pytest -q -p scripts.windows_allowlist tests/test_picker.py::test_wsl_browser_sign_in_points_the_login_at_the_windows_browser tests/test_profiles.py::test_an_unknown_user_in_add_dirs_is_reported_not_raised tests/test_cloud_login.py::test_wsl_browser_signin_opens_the_windows_browser tests/test_corporate_usage.py::test_claude_corporate_cli_usage_parses_org_spend_and_no_weekly tests/test_supervisor_launch_speed.py::test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes tests/test_efficiency_review.py::test_review_stall_waits_for_both_slots tests/test_visual_offers.py::test_asked_quote_accepts_what_the_person_typed tests/test_visual_offers.py::test_asked_quote_is_not_for_workers_or_plans tests/test_visual_offers.py::test_asked_quote_allows_one_publication_per_message tests/test_visual_offers.py::test_visual_request_stress tests/test_init.py::test_demo_repo_has_failing_goal tests/test_launch_health.py::test_failed_brindle_mcp_start_is_told_to_the_supervisor tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start tests/test_permission_grants.py::test_scratchpads_in_each_claude_code_layout tests/test_permission_grants.py::test_allow_all_grants_within_each_policy_and_unblock_narrows_the_deny_that_blocks tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection tests/test_launch_health.py::test_brindle_start_returns_within_budget",
+    "exit": 0,
+    "seconds": 65.4,
+    "tail": [
+     "........................................................................ [ 76%]",
+     "......................                                                   [100%]",
+     "Windows: 0 test files that don't import and 0 tests that fail here, as tests/windows_known_failures.txt lists them, were left out",
+     "94 passed in 64.24s (0:01:04)"
+    ],
+    "measured": "2026-12-06",
+    "checkout": "ae690c07"
+   }
   },
   {
    "command": "uv run python -m pytest -q -m serial -p scripts.windows_allowlist",
@@ -132,7 +145,36 @@
     "Environment  jsdom was created 123 times · 66.81s total, 40% of tracked time",
     "             create it once per worker with pool: 'vmThreads' (keeps per-file isolation) or isolate: false (shares it across files)",
     "             learn more: https://vitest.dev/guide/improving-performance#test-environments"
-   ]
+   ],
+   "rerun": {
+    "command": "uv run python scripts/repo_check.py app-unit",
+    "exit": 0,
+    "seconds": 89.7,
+    "tail": [
+     " ✓ src/screens/Knowledge/ExportSession.test.ts (3 tests) 9ms",
+     "Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package",
+     "Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package",
+     " ✓ src/LightModeContrast.test.ts (133 tests) 7ms",
+     " ✓ src/screens/Inbox/notify.test.ts (8 tests) 6ms",
+     " ✓ src/screens/Library/libraryStages.test.ts (10 tests) 5ms",
+     " ✓ src/api/libraryTiming.test.ts (1 test) 4ms",
+     " ✓ scripts/release_notes.test.ts (10 tests) 3ms",
+     " ✓ src/screens/Branch/parseDiff.test.ts (3 tests) 3ms",
+     " ✓ src/api/liveReview.test.ts (2 tests) 2ms",
+     "Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package",
+     " ✓ src/components/renderer.test.ts (2 tests) 2ms",
+     " ✓ src/screens/Session/Visuals/DocFormat.test.ts (1 test) 2ms",
+     " Test Files  123 passed (123)",
+     "      Tests  1448 passed (1448)",
+     "   Start at  18:31:20",
+     "   Duration  71.59s (tests 51%, environment 38%, import 10%, transform 1%)",
+     "Environment  jsdom was created 123 times · 75.13s total, 38% of tracked time",
+     "             create it once per worker with pool: 'vmThreads' (keeps per-file isolation) or isolate: false (shares it across files)",
+     "             learn more: https://vitest.dev/guide/improving-performance#test-environments"
+    ],
+    "measured": "2026-12-06",
+    "checkout": "ae690c07"
+   }
   },
   {
    "command": "uv run python scripts/repo_check.py api-schema",
@@ -167,7 +209,37 @@
     "    [chromium] › e2e\\flows.e2e.ts:126:1 › New Session: the project chip's menu closes on an outside click and on Esc ",
     "    [chromium] › e2e\\flows.e2e.ts:144:1 › session terminal: a paste reaches the pty, and a printed URL opens in the app's opener ",
     "    [chromium] › e2e\\flows.e2e.ts:178:1 › a kept Library visual opens large, and zooms by the host's wheel and pinch "
-   ]
+   ],
+   "rerun": {
+    "command": "uv run python scripts/repo_check.py app-e2e",
+    "exit": 0,
+    "seconds": 76.4,
+    "tail": [
+     "Chrome Headless Shell 153.0.8010.12 (playwright chromium-headless-shell v1243) downloaded to C:\\bw\\64bd1bb4\\.venv\\pw-browsers\\chromium_headless_shell-1243",
+     "Downloading Winldd (playwright winldd v1007) from https://cdn.playwright.dev/dbazure/download/playwright/builds/winldd/1007/winldd-win64.zip",
+     "|■■■■■■■■                                                                        |  12% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■                                                                |  25% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                                |  41% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                        |  54% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                |  60% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                        |  73% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                |  86% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■        |  98% of 0.1 MiB",
+     "|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 0.1 MiB",
+     "Winldd (playwright winldd v1007) downloaded to C:\\bw\\64bd1bb4\\.venv\\pw-browsers\\winldd-1007",
+     "Running 6 tests using 1 worker",
+     "  ok 1 [chromium] › e2e\\flows.e2e.ts:22:1 › sidebar keeps its goal pinned and its lists reachable when resized (8.3s)",
+     "  ok 2 [chromium] › e2e\\flows.e2e.ts:82:1 › sidebar foot pill stays compact in calm and busy states (11.6s)",
+     "  ok 3 [chromium] › e2e\\flows.e2e.ts:101:1 › sidebar: a deep worker tree stays inside the list, and a tall split leaves the list in reach (7.1s)",
+     "  ok 4 [chromium] › e2e\\flows.e2e.ts:126:1 › New Session: the project chip's menu closes on an outside click and on Esc (6.2s)",
+     "  ok 5 [chromium] › e2e\\flows.e2e.ts:144:1 › session terminal: a paste reaches the pty, and a printed URL opens in the app's opener (6.4s)",
+     "  ok 6 [chromium] › e2e\\flows.e2e.ts:178:1 › a kept Library visual opens large, and zooms by the host's wheel and pinch (6.4s)",
+     "  6 passed (50.6s)"
+    ],
+    "measured": "2026-12-06",
+    "checkout": "ae690c07"
+   }
   }
- ]
+ ],
+ "rerun_note": "Not one run. `checks` holds the full run of 2026-12-06; a check that failed in it has a `rerun`: the same check on ae690c07, a pytest check for the tests that had failed (scripts/windows/gate-rerun-tests.txt), any other check whole. ok means every check passed in the full run or in its rerun."
 }
