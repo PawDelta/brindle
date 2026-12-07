@@ -642,12 +642,14 @@ def check_machine(path: Path, want: str) -> None:
         raise BuildError(f"{path.name} is built for {got}, not {want}")
 
 
-def stamp_for(engine_tree: str, sign: dict | None, arch: Arch) -> str:
-    """The build's inputs: a build with the same ones does nothing."""
+def stamp_for(engine_tree: str, sign: dict | None, arch: Arch, variant: str = "") -> str:
+    """The build's inputs: a build with the same ones does nothing. `variant`
+    (BRINDLE_BUILD_VARIANT) gives the same inputs another BUILD id: the
+    release job's "previous" build (scripts/windows/release_update_check.py)."""
     signer = hashlib.sha256(json.dumps(sign, sort_keys=True).encode()).hexdigest()[:16] if sign else "none"
     script = sha256_of(Path(__file__))[:16]
     return (f"python={arch.python.file} psmux={arch.psmux.file} target={arch.target} brindle={engine_tree} "
-            f"sign={signer} build={script}")
+            f"sign={signer} build={script}" + (f" variant={variant}" if variant else ""))
 
 
 def run(argv: list[str], cwd: Path | None = None, env: dict | None = None, capture: bool = False) -> str:
@@ -698,7 +700,7 @@ def build(force: bool, target: str | None = None) -> None:
     listing = run(["git", "-C", str(src), "ls-tree", commit, "--", *ENGINE_PATHS], capture=True)
     engine_tree = hashlib.sha256(listing.encode()).hexdigest()[:16]
     sign = sign_command_in(CONF)
-    stamp = stamp_for(engine_tree, sign, arch)
+    stamp = stamp_for(engine_tree, sign, arch, os.environ.get("BRINDLE_BUILD_VARIANT", ""))
     current = built_engine(OUT)
     stamp_file = current / ".stamp" if current else None
     if not force and stamp_file and stamp_file.is_file() and stamp_file.read_text(encoding="utf-8") == stamp:

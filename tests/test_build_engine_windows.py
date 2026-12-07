@@ -23,6 +23,11 @@ spec = importlib.util.spec_from_file_location("uninstall_windows", ROOT / "scrip
 unw = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = unw
 spec.loader.exec_module(unw)
+spec = importlib.util.spec_from_file_location("release_update_check",
+                                              ROOT / "scripts" / "windows" / "release_update_check.py")
+ruc = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = ruc
+spec.loader.exec_module(ruc)
 
 
 def test_a_download_is_kept_only_when_its_sha256_is_the_pinned_one(tmp_path):
@@ -145,6 +150,50 @@ def test_update_while_running_each_build_lands_in_its_own_folder_and_only_the_po
     assert all(f.startswith("bbbb/") for f in files_b - {"BUILD"})
     with pytest.raises(bew.BuildError):
         bew.place_build(staged("c"), out, "../c")
+
+
+def test_release_check_updates_the_previous_release_without_writing_the_old_builds_files(tmp_path):
+    """The update check's plan: the new installer (as 7z extracts it) over an
+    install whose old build runs, refused when it would write a file of it."""
+    def files(root, tree):
+        for rel, text in tree.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        return root
+
+    install = files(tmp_path / "install", {
+        "brindle-desktop.exe": "old app", "uninstall.exe": "", "engine/BUILD": "aaaa\n",
+        "engine/aaaa/BUILD": "aaaa\n", "engine/aaaa/python/python.exe": "", "engine/aaaa/bin/psmux.exe": "",
+    })
+    new_build = {"engine/BUILD": "bbbb\r\n", "engine/bbbb/BUILD": "bbbb\n", "engine/bbbb/python/python.exe": "",
+                 "engine/bbbb/bin/psmux.exe": ""}
+    payload = files(tmp_path / "payload", {"$PLUGINSDIR/nsis7z.dll": "", "Brindle-Desktop.EXE": "new app", **new_build})
+    plan = ruc.plan_update(install, payload)
+    assert (plan.old_build, plan.new_build, plan.problems, plan.in_use) == ("aaaa", "bbbb", [], [])
+    assert plan.overwrites == ["brindle-desktop.exe", "engine/BUILD"]   # matched as Windows does, ignoring case
+    # After the update: an app exe the silent install didn't replace is caught, though the new engine is there.
+    updated = files(tmp_path / "updated", {"Brindle-Desktop.EXE": "old app", **new_build})
+    assert ruc.not_installed(updated, payload) == ["Brindle-Desktop.EXE"]
+    (updated / "Brindle-Desktop.EXE").write_text("new app")
+    assert ruc.not_installed(updated, payload) == []
+
+    # A new build that writes into the running build's folder, under its own id or another, is refused.
+    same = files(tmp_path / "same", {"brindle-desktop.exe": "", "engine/BUILD": "aaaa\n",
+                                     "engine/aaaa/python/python.exe": "", "engine/aaaa/bin/psmux.exe": ""})
+    plan = ruc.plan_update(install, same)
+    assert plan.in_use == ["engine/aaaa/bin/psmux.exe", "engine/aaaa/python/python.exe"]
+    assert any("aaaa/bin/psmux.exe" in p for p in plan.problems) and any("BUILD id" in p for p in plan.problems)
+    stray = files(tmp_path / "stray", {**new_build, "$INSTDIR/engine/AAAA/python/python.exe": ""})
+    assert ruc.plan_update(install, stray).in_use == ["engine/aaaa/python/python.exe"]
+
+    # The older build: the published release's installer for this architecture and another version, else built.
+    site = "https://example.invalid/desktop"
+    manifest = {"version": "0.9.0", "platforms": {"windows-x86_64": {"url": f"{site}/brindle_0.9.0_x64-setup.exe",
+                                                                     "signature": "c2ln"}}}
+    assert ruc.previous_release(manifest, "x86_64", "1.0.0", site) == (f"{site}/brindle_0.9.0_x64-setup.exe", "c2ln")
+    assert ruc.previous_release(manifest, "aarch64", "1.0.0", site) is None   # no Windows ARM64 release yet
+    assert ruc.previous_release(manifest, "x86_64", "0.9.0", site) is None    # this very version: not older
+    assert ruc.previous_release(None, "x86_64", "1.0.0", site) is None        # no latest.json at all
 
 
 def _crate(name, version, license=None, files=None, authors=()):
@@ -318,7 +367,11 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
                   "native_engine::tests::native_engine_installed_app_finds_its_bundled_engine"):
         assert check in smoke, check
     assert "engine" in steps["Verify signatures"]["run"]
+    # The update check, on both architectures, before signatures are verified or anything is published.
+    update = steps["Smoke test an update"]
+    assert "scripts/windows/release_update_check.py" in update["run"] and "if" not in update
     assert (names.index("Build (NSIS installer)") < names.index("Smoke test the installer")
+            < names.index("Smoke test an update")
             < names.index("Verify signatures") < names.index("Smoke test the uninstaller")
             < names.index("Publish?"))
 
