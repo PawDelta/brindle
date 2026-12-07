@@ -48,6 +48,8 @@ from mvp_demo import redacted  # noqa: E402  (scripts/windows: the account's nam
 from suite_triage import MASKED  # noqa: E402  (words the repo's rules refuse on an added line)
 
 REPORT = HERE / "gate-run.json"
+LOG = ROOT / ".gate-run.log"       # every line of every check, UTF-8; not committed
+_log: list[Path] = []              # main names it: nothing is written for a caller that does not
 X64 = "cpython-3.12-windows-x86_64-none"      # as scripts/winvm_run.py installs the VM's copy
 ARM64 = "cpython-3.12-windows-aarch64-none"
 MACHINES = {0x8664: "AMD64", 0xAA64: "ARM64", 0x014C: "x86"}
@@ -96,20 +98,30 @@ def run(command: str, cwd: Path, env: dict[str, str], echo: bool = True) -> dict
     for raw in proc.stdout:
         line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
         if echo:
-            print(line, flush=True)
+            say(line)
         if line.strip():
             tail.append(clean(line)[:400])
     return {"command": command, "exit": proc.wait(), "seconds": round(time.monotonic() - start, 1),
             "tail": list(tail)}
 
 
+def say(line: str) -> None:
+    """A line of the run, to the console and to LOG. A console over ssh speaks a code page that
+    can't hold every character a test prints: one it can't show never ends the run."""
+    for path in _log:
+        with open(path, "a", encoding="utf-8") as log:
+            log.write(line + "\n")
+    encoding = sys.stdout.encoding or "utf-8"
+    print(line.encode(encoding, errors="replace").decode(encoding), flush=True)
+
+
 def run_checks(checks: list[str], cwd: Path, env: dict[str, str], echo: bool = True) -> tuple[bool, list[dict]]:
     """Each check in turn, every one of them whatever the others did: ok only when all exited 0."""
     results = []
     for command in checks:
-        print(f"gate_run: {command}", flush=True)
+        say(f"gate_run: {command}")
         results.append(run(command, cwd, env, echo))
-        print(f"gate_run: exit {results[-1]['exit']} after {results[-1]['seconds']} s", flush=True)
+        say(f"gate_run: exit {results[-1]['exit']} after {results[-1]['seconds']} s")
     return bool(results) and all(r["exit"] == 0 for r in results), results
 
 
@@ -163,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("gate_run: runs on native Windows only (it runs the gate as brindle does there, under cmd.exe)")
 
     where = checkout(args.snapshot)
+    LOG.unlink(missing_ok=True)
+    _log[:] = [LOG]
     checks = json.loads((ROOT / ".brindle" / "config.json").read_text(encoding="utf-8"))["checks"]
     machine = native_machine()
     env = dict(os.environ)
