@@ -5,7 +5,13 @@
   },
   "bundle": {
     "resources": {
-      "engine": "engine"
+      "engine": "engine",
+      "../../scripts/uninstall_windows.py": "uninstall_windows.py"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
     }
   },
   "plugins": {

@@ -1,6 +1,7 @@
 """scripts/build_engine_windows.py's logic that needs no Windows: its pinned
 downloads, the engine's layout, signing what isn't signed, and the Windows
-config overlay the release job's signing setup merges into."""
+config overlay the release job's signing setup merges into; and
+scripts/uninstall_windows.py's, what the uninstaller does to the engine."""
 import hashlib
 import importlib.util
 import io
@@ -18,6 +19,10 @@ spec = importlib.util.spec_from_file_location("build_engine_windows", ROOT / "sc
 bew = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = bew   # dataclasses look their module up there
 spec.loader.exec_module(bew)
+spec = importlib.util.spec_from_file_location("uninstall_windows", ROOT / "scripts" / "uninstall_windows.py")
+unw = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = unw
+spec.loader.exec_module(unw)
 
 
 def test_a_download_is_kept_only_when_its_sha256_is_the_pinned_one(tmp_path):
@@ -263,7 +268,16 @@ def test_crate_licence_lock_with_a_source_other_than_crates_io_is_refused():
 def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_publishing():
     overlay = json.loads((ROOT / "app/src-tauri/tauri.windows.conf.json").read_text())
     assert "build_engine_windows.py" in overlay["build"]["beforeBuildCommand"]
-    assert overlay["bundle"]["resources"] == {"engine": "engine"}
+    resources = overlay["bundle"]["resources"]
+    assert resources["engine"] == "engine"
+    # The uninstaller's script and hooks, at the paths Tauri resolves from src-tauri.
+    tauri_dir = ROOT / "app/src-tauri"
+    script = {target: (tauri_dir / source).resolve() for source, target in resources.items()}["uninstall_windows.py"]
+    assert script == ROOT / "scripts/uninstall_windows.py"
+    hooks = (tauri_dir / overlay["bundle"]["windows"]["nsis"]["installerHooks"]).read_text()
+    for macro in ("NSIS_HOOK_PREUNINSTALL", "NSIS_HOOK_POSTUNINSTALL"):
+        body = hooks.split(f"!macro {macro}\n", 1)[1].split("!macroend", 1)[0]
+        assert body.lstrip().startswith("${If} $UpdateMode <> 1"), macro   # never on an update
     job = yaml.safe_load((ROOT / ".github/workflows/app-release.yml").read_text())["jobs"]["windows"]
     steps = {step.get("name"): step for step in job["steps"]}
     names = list(steps)
@@ -277,3 +291,132 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
     assert "engine" in steps["Verify signatures"]["run"]
     assert (names.index("Build (NSIS installer)") < names.index("Smoke test the installer")
             < names.index("Verify signatures") < names.index("Publish?"))
+
+
+class _FakeWindows:
+    """The processes as uninstall_windows.WindowsSystem sees them: pid -> (program, began).
+    `after_listing` runs once the list is taken, as other processes come and go meanwhile."""
+
+    def __init__(self, running, *, accepts=True, after_listing=None):
+        self.running, self.accepts, self.after_listing = running, accepts, after_listing
+        self.asked, self.ended = [], []
+
+    def processes(self):
+        listed = [(pid, image) for pid, (image, _) in self.running.items()]
+        if self.after_listing:
+            self.after_listing(self.running)
+        return listed
+
+    def open(self, pid):
+        return _FakeProcess(self, pid) if pid in self.running else None
+
+    def ask_to_stop(self, info):
+        self.asked.append(info["pid"])
+        if self.accepts:
+            self.running.pop(info["pid"], None)
+        return self.accepts
+
+
+class _FakeProcess:
+    def __init__(self, system, pid):
+        self.system, self.pid = system, pid
+
+    def image(self):
+        return self.system.running.get(self.pid, (None, None))[0]
+
+    def began(self):
+        return self.system.running.get(self.pid, (None, None))[1]
+
+    def end(self):
+        self.system.ended.append(self.pid)
+        self.system.running.pop(self.pid, None)
+        return True
+
+    def wait(self, seconds):
+        return self.pid not in self.system.running
+
+    def close(self):
+        pass
+
+
+def _installed(tmp_path):
+    """An install with an update's two builds (the old one's daemon still running), a
+    removal cut short, and a person's data; returns (install, profile, engines)."""
+    install, profile = tmp_path / "Programs" / "brindle", tmp_path / "profile"
+    engines = install / "engine"
+    for rel in ("BUILD", "aaaa/python/python.exe", "aaaa/bin/psmux.exe", "0bbb/python/python.exe",
+                "0bbb/bin/psmux.exe", ".sweep-0ccc-12/python/python312.dll"):
+        (engines / rel).parent.mkdir(parents=True, exist_ok=True)
+        (engines / rel).write_text("")
+    for rel in (".brindle/brindle.db", ".brindle/brindle-github/connection", ".config/brindle/config/claude/x",
+                ".config/gh/hosts.yml"):
+        (profile / rel).parent.mkdir(parents=True, exist_ok=True)
+        (profile / rel).write_text("")
+    (profile / ".brindle/daemon.json").write_text(json.dumps({"pid": 10, "began": 111, "port": 4100, "token": "t"}))
+    return install, profile, engines
+
+
+def test_uninstall_stops_this_installs_daemon_and_psmux_and_removes_every_engine_folder(tmp_path):
+    install, profile, engines = _installed(tmp_path)
+    precious = tmp_path / "elsewhere" / "precious.txt"
+    precious.parent.mkdir()
+    precious.write_text("keep")
+    (engines / "link").symlink_to(precious.parent, target_is_directory=True)
+    system = _FakeWindows({
+        10: (str(engines / "0bbb/python/python.exe"), 111),    # the old build's daemon
+        11: (str(engines / "AAAA/bin/psmux.exe"), 5),          # Windows may spell it otherwise
+        12: (str(engines / "0bbb/bin/psmux.exe"), 6),
+        13: (str(engines / "aaaa/python/python.exe"), 7),      # this script itself
+        14: ("C:/Users/p/.local/bin/claude.exe", 8),            # an agent: not the engine's
+    })
+
+    result = unw.uninstall(install, profile, True, system, own=13, keep=engines / "aaaa" / "python")
+    assert system.asked == [10] and result.asked_daemon
+    assert system.ended == [11, 12] == result.ended
+    assert set(system.running) == {13, 14}
+    # Every build's folder and the removal cut short are gone; only the Python running this is left
+    # (the hook's RMDir /r takes it), and a link in there was removed, not what it led to.
+    assert sorted(p.relative_to(engines).as_posix() for p in engines.rglob("*")) == [
+        "aaaa", "aaaa/python", "aaaa/python/python.exe"]
+    assert precious.read_text() == "keep"
+    # Ticked: brindle's data goes, and nothing else in the profile.
+    assert result.removed_data == [profile / ".brindle", profile / ".config/brindle"]
+    assert sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*")) == [
+        ".config", ".config/gh", ".config/gh/hosts.yml"]
+
+
+def test_uninstall_keeps_the_persons_data_unless_the_box_is_ticked(tmp_path, monkeypatch):
+    monkeypatch.delenv("BRINDLE_HOME", raising=False)
+    install, profile, engines = _installed(tmp_path)
+    before = sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*"))
+    system = _FakeWindows({10: (str(engines / "aaaa/python/python.exe"), 111)})
+
+    assert unw.main(["--install", str(install), "--profile", str(profile)], system=system) == 0
+    assert system.asked == [10] and not engines.exists()
+    assert sorted(p.relative_to(profile).as_posix() for p in profile.rglob("*")) == before
+
+
+def test_uninstall_leaves_another_installs_processes_and_ones_it_cannot_tell_running(tmp_path):
+    install, profile, engines = _installed(tmp_path)
+    other = tmp_path / "Programs" / "brindle-2" / "engine" / "aaaa"
+    running = {
+        10: (str(other / "python/python.exe"), 111),            # daemon.json's daemon, another install's
+        21: (str(other / "bin/psmux.exe"), 2),
+        22: (str(engines / "aaaa/bin/psmux.exe"), 3),            # ends before it is opened, its pid reused
+        23: (str(engines.parent / "engine2/bin/psmux.exe"), 4),  # a sibling folder, not inside this one
+    }
+
+    def pid_reused(now):
+        now[22] = (str(other / "bin/psmux.exe"), 9)
+
+    system = _FakeWindows(running, after_listing=pid_reused)
+    result = unw.uninstall(install, profile, False, system, own=1)
+    assert system.asked == [] and not result.asked_daemon
+    assert system.ended == [] and set(system.running) == {10, 21, 22, 23}
+
+    # This install's program, but not the process that wrote daemon.json (another began): not asked.
+    system = _FakeWindows({10: (str(engines / "aaaa/python/python.exe"), 999)}, accepts=True)
+    assert not unw.stop_daemon(engines, profile / ".brindle", system) and system.asked == []
+    # The processes can't be listed: none is ended.
+    system.processes = lambda: None
+    assert unw.stop_engine_processes(engines, system, own=1) == [] and system.ended == []

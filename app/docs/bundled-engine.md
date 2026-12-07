@@ -198,6 +198,19 @@ and .pyd files that has no valid signature with the job's signCommand, and
 the release job checks them all with `signtool verify /pa` on the installed
 copy, after silently installing the installer and running its engine.
 
+Uninstalling goes through Tauri's NSIS installer hooks
+(`app/src-tauri/installer-hooks.nsh`, which `bundle.windows.nsis.installerHooks`
+names). On an update (`/UPDATE`) the hooks do nothing. Otherwise they close the
+app, then run `scripts/uninstall_windows.py` (installed beside `brindle.exe`)
+with the engine's own Python. The script asks this install's daemon to stop,
+which pauses its sessions. It then ends what still runs from this install's
+`engine\` folder (psmux servers), re-reading each program through the handle
+that ends it, and removes the folder, every build's included. Another
+install's processes are left running. The uninstaller's "delete app data" box
+removes `%USERPROFILE%\.brindle` and `%USERPROFILE%\.config\brindle`, but only
+when the person ticks it; it is unticked by default and not shown in a silent
+uninstall.
+
 ## Size
 
 | | on disk | download |
