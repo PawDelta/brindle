@@ -43,7 +43,8 @@ def test_every_check_runs_and_one_failing_fails_the_gate(gate, tmp_path):
     assert [(r["exit"], r["tail"]) for r in results] == [(3, []), (0, ["42"])]
 
 
-@pytest.mark.parametrize("fixed", [True, False])
+@pytest.mark.parametrize("fixed", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a check still failing in its rerun must leave the gate failed: the same lines as the passing row"))])
 def test_a_rerun_runs_only_what_failed_and_keeps_the_first_results(gate, tmp_path, monkeypatch, fixed):
     import argparse
     import json
