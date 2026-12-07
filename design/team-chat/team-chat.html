@@ -176,6 +176,16 @@ button.svn:hover .mono { text-decoration: underline solid; color: var(--branch);
 .log { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px 12px; display: flex; flex-direction: column; gap: 20px; }
 .log > * { max-width: 760px; width: 100%; }
 .turns { display: flex; flex-direction: column; gap: 20px; }
+.sbar { flex: none; padding: 10px 28px; border-bottom: 1px solid var(--line); }
+.sbar .srow1 { display: flex; align-items: center; gap: 8px; max-width: 760px; }
+.sbar .fld { flex: 1; }
+.sbar select.fld { flex: none; }
+.sres { max-width: 760px; max-height: 260px; overflow: auto; margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.sres button { display: block; width: 100%; padding: 6px 10px; border-radius: var(--r-sm); text-align: left; font-size: 13px; line-height: 20px; }
+.sres button:hover, .sres button:focus-visible { background: var(--surface-2); }
+.sres .sm1 { color: var(--ink-3); font-size: 12px; }
+.sres mark { background: var(--sap-soft); color: inherit; border-radius: 2px; }
+@media (max-width: 860px) { .sbar { padding: 10px 20px; } }
 .day { display: flex; align-items: center; gap: 12px; font: 600 11px/1 var(--sans); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .day.newd { color: var(--sap); }
@@ -546,6 +556,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       <h1 title="Everyone here can read everything in this channel"><span class="dim mono">#</span>search</h1>
       <span class="sub topic" title="This channel groups the 3 repositories under github.com/acme-search that the team works in: search, search-ui and search-infra. Everyone here can read everything in this channel.">github.com/acme-search · search, search-ui, search-infra</span>
       <nav>
+        <button class="link" data-act="search" aria-expanded="false" aria-controls="chan-search">Search</button>
         <button class="link" data-go="active-work">Active work</button>
         <button class="link" data-go="backlog">Library</button>
         <button class="link" data-go="members">Members</button>
@@ -559,6 +570,16 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       <p>Slack gets channel messages only; no transcripts, direct messages or approvals.</p>
       <p class="hint" style="margin-top:6px">Messages written in Slack appear here tagged “via Slack”.</p>
       <div class="acts"><button class="btn btn-secondary sm" data-go="settings" data-arg="org">Manage in settings</button><button class="btn btn-quiet sm" data-act="slack">Close</button></div>
+    </div>
+
+    <div class="sbar" data-screen="search" id="chan-search" role="search" hidden>
+      <div class="srow1">
+        <input class="fld" type="search" id="search-input" placeholder="Search messages" aria-label="Search messages" autocomplete="off">
+        <select class="fld" id="search-scope" aria-label="Where to search"><option value="search"># search</option><option value="all">Everything you can read</option></select>
+        <button class="btn btn-quiet sm" data-act="search">Close</button>
+      </div>
+      <p class="hint" id="search-note" style="margin-top:6px">Searches the copy of your messages kept on this device, so it works on a poor connection. It finds only what you can already read. This mock-up searches its two channels; the app also searches direct messages.</p>
+      <div class="sres" id="search-res" aria-live="polite"></div>
     </div>
 
     <div class="log" id="log-channel">
@@ -1108,16 +1129,17 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
         </div>
       </div>
       <div class="set" data-dep>
-        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Outside agents"></button><div><h3>Outside agents</h3><p>Agents that are not brindle supervisors. Each is limited to the channels named for it.</p></div></div>
+        <div class="set-h"><button class="sw" role="switch" aria-checked="true" data-act="switch" aria-label="Outside agents"></button><div><h3>Outside agents</h3><p>Agents that are not brindle supervisors. Each is limited to the channels named for it, over REST, MCP and A2A alike. Beside chat, an agent can be let into the Library, rules and learnings of those channels: to read, or to read and propose. A proposal waits for a person to approve it; an agent never edits or deletes.</p></div></div>
         <div class="set-b">
           <div id="agent-list">
-            <div class="row"><span class="av ext">ci</span><div class="who mono">ci-bot · posts in # search</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="ci-bot">Revoke</button></div>
-            <div class="row"><span class="av ext">pl</span><div class="who mono">planner-bot · work requests in # search</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="planner-bot">Revoke</button></div>
+            <div class="row"><span class="av ext">ci</span><div class="who mono">ci-bot · posts in # search · Library, rules, learnings: none</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="ci-bot">Revoke</button></div>
+            <div class="row"><span class="av ext">pl</span><div class="who mono">planner-bot · work requests in # search · Library, rules, learnings: read and propose</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="planner-bot">Revoke</button></div>
           </div>
           <p class="note" id="agent-cred" hidden></p>
           <form class="inline-form" data-form="agent" autocomplete="off">
             <input class="fld" type="text" placeholder="Agent name" aria-label="Agent name" style="max-width:160px">
             <select class="fld" aria-label="What it may do"><option value="posts in">posts</option><option value="work requests in">work requests</option></select>
+            <select class="fld" aria-label="Library, rules and learnings"><option value="none">Library, rules, learnings: none</option><option value="read">read</option><option value="read and propose">read and propose</option></select>
             <label class="ck"><input type="checkbox" value="# search" checked># search</label>
             <label class="ck"><input type="checkbox" value="# billing"># billing</label>
             <button class="btn btn-secondary sm">Register</button>
@@ -1922,7 +1944,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       const i = $('input[type=text]', f), v = i.value.trim(), ch = $$('input[type=checkbox]:checked', f).map((c) => c.value);
       if (!v) return warn(f, 'Give the agent a name. Nothing was registered.');
       if (!ch.length) return warn(f, 'Tick at least one channel. An outside agent cannot be registered for all of them.');
-      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + esc($('select', f).value) + ' ' + esc(ch.join(', ')) + '</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="' + esc(v) + '">Revoke</button></div>');
+      $('#agent-list').insertAdjacentHTML('beforeend', '<div class="row"><span class="av ext">' + esc(v.slice(0, 2).toLowerCase()) + '</span><div class="who mono">' + esc(v) + ' · ' + esc($('select', f).value) + ' ' + esc(ch.join(', ')) + ' · Library, rules, learnings: ' + esc($$('select', f)[1].value) + '</div><button class="btn btn-quiet sm" data-act="revoke" data-arg="' + esc(v) + '">Revoke</button></div>');
       const cred = $('#agent-cred'); cred.hidden = false;
       cred.innerHTML = '<b>' + esc(v) + ' is registered.</b> Its credential is shown here once, to copy into the agent\'s configuration: <span class="mono dim">[ credential · shown once · left out of this mock-up ]</span> <button class="link u" data-act="cred-done">I have copied it</button>';
       i.value = '';
@@ -1960,6 +1982,18 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     },
     reveal: (id) => { const el = $('#' + id); el.hidden = !el.hidden; if (!el.hidden) { const i = $('input', el); if (i) i.focus(); } },
     mute: (ch) => { muted[ch] = !muted[ch]; renderMute(); },
+    search: () => {
+      if (view !== 'channel') go('channel');
+      const bar = $('#chan-search'); bar.hidden = !bar.hidden;
+      $$('[data-act="search"][aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', String(!bar.hidden)));
+      if (!bar.hidden) { $('#search-input').focus(); renderSearch(); }
+    },
+    'search-go': (i) => {
+      const m = found[Number(i)]; if (!m) return;
+      const inBilling = !!m.closest('#log-billing');
+      go(inBilling ? 'billing' : 'channel');
+      setTimeout(() => { m.classList.add('hl'); m.scrollIntoView({ block: 'center' }); }, 60);
+    },
     person: (id, el) => showPop(el, '<div class="who-line">' + av(id) + '<div><b>' + P[id].name + '</b><small>' + mono('@' + id) + ' · ' + P[id].role + '</small></div></div>' +
       (P[id].you ? '' : '<button class="btn btn-secondary sm" data-act="dm-start" data-arg="' + id + '">Message</button>')),
     'dm-new': (a, el) => showPop(el, '<b>New direct message</b>' + ['maya', 'jon', 'priya'].map((id) => '<button class="nrow" data-act="dm-start" data-arg="' + id + '"><span class="av xs">' + P[id].ini + '</span>' + P[id].name + '</button>').join('')),
@@ -2110,6 +2144,27 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
       : '<button class="btn btn-quiet sm" data-act="out" data-arg="del">Delete the request</button><span class="sep"></span><button class="btn btn-quiet sm" data-act="out" data-arg="rej" title="Mock-up only: show what comes back when Maya rejects it">Mock-up: Maya rejects</button><button class="btn btn-quiet sm" data-act="out" data-arg="acc" title="Mock-up only: show what comes back when Maya accepts it">Mock-up: Maya accepts</button>';
   }
   renderOut();
+  let found = [];
+  function renderSearch() {
+    const q = $('#search-input').value.trim().toLowerCase(), all = $('#search-scope').value === 'all', res = $('#search-res');
+    found = [];
+    if (!q) { res.innerHTML = ''; return; }
+    const rows = [];
+    $$(all ? '#log-channel .msg, #log-billing .msg' : '#log-channel .msg').forEach((m) => {
+      const text = $$('.mb > p', m).map((x) => x.textContent).join(' '), at = text.toLowerCase().indexOf(q);
+      if (at < 0) return;
+      const h = $('.mh', m), name = h && h.firstElementChild ? h.firstElementChild.textContent : '', tm = h && $('time', h) ? $('time', h).textContent : '';
+      const from = Math.max(0, at - 40), cut = text.slice(from, at + q.length + 80);
+      const k = at - from;
+      const snip = (from ? '…' : '') + esc(cut.slice(0, k)) + '<mark>' + esc(cut.slice(k, k + q.length)) + '</mark>' + esc(cut.slice(k + q.length));
+      rows.push('<button data-act="search-go" data-arg="' + found.length + '"><span class="sm1">' + (m.closest('#log-billing') ? '# billing' : '# search') + ' · ' + esc(name) + ' · ' + esc(tm) + '</span><br>' + snip + '</button>');
+      found.push(m);
+    });
+    res.innerHTML = rows.length ? '<p class="sm1" style="padding:0 10px 2px">' + rows.length + (rows.length === 1 ? ' message' : ' messages') + '</p>' + rows.join('')
+      : '<p class="sm1" style="padding:0 10px">No messages match. Nothing was changed.</p>';
+  }
+  $('#search-input').addEventListener('input', renderSearch);
+  $('#search-scope').addEventListener('change', renderSearch);
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#pcard, [data-act="person"], [data-act="dm-new"]')) hidePop();
     if (e.target === layer) return closeLayer();
@@ -2125,6 +2180,7 @@ details.fold > summary:hover { background: var(--surface-2); color: var(--ink); 
     else if (!layer.hidden) closeLayer();
     else if (app.classList.contains('nav-open')) app.classList.remove('nav-open');
     else if (thread) closeThread();
+    else if (!$('#chan-search').hidden) A.search();
   });
   if (window.matchMedia) matchMedia('(prefers-color-scheme: light)').addEventListener('change', (e) => {
     let saved = null; try { saved = localStorage.getItem('brindle-mock-theme'); } catch (x) {}
