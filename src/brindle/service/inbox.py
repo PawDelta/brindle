@@ -778,8 +778,16 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
 def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
     if owner is None:
         return []
+    from brindle import plans
+
+    # A plan here says who approved which version (plans.approval_inbox_items): the feed's
+    # "1 of 2 signed off" for the same document would say it twice.
+    told = {i.visual_id for i in plans.approval_inbox_items(db, None, owner)}
+    approved = {r["doc_id"] for r in db.conn.execute("SELECT plan_id, doc_id FROM plan_shares WHERE doc_id IS NOT NULL")
+                if r["plan_id"] in told}
     return [item for item in inbox_team.items(owner)
-            if item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item)]
+            if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
+            and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 
 
 def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

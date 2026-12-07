@@ -469,13 +469,27 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
         return [(i.plan_version, i.from_person.sub, i.visual_id, i.kind)
                 for i in plans.approval_inbox_items(db, None, author)]
 
+    # The Library feed's "1 of 2 signed off" rows: this plan's document and somebody's other one.
+    from brindle import inbox_team
+    from brindle.service import inbox
+    from brindle.service.dto import InboxItemDTO
+
+    doc = db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()[0]
+    monkeypatch.setattr(inbox_team, "items", lambda sub: [InboxItemDTO(kind=inbox_team.PROGRESS, reason="", doc=d)
+                                                          for d in (doc, "another_doc")])
+
+    def progress():
+        return [i.doc for i in inbox._team_items(db, author)]
+
     lib.sign_offs.append({"rev": 2, "sub": author, "at": 8.0})      # the author's own approval
     shared_docs.sync(db, pid, **net)
     assert notices() == []
+    assert progress() == [doc, "another_doc"]
 
     lib.sign_offs.append({"rev": 2, "sub": "u_a", "at": 9.0})
     shared_docs.sync(db, pid, **net)
     assert notices() == [(1, "u_a", pid, "plan_approved")]
+    assert progress() == ["another_doc"]        # the notice says it; the feed's row would say it twice
     shared_docs.sync(db, pid, **net)
     assert notices() == [(1, "u_a", pid, "plan_approved")]
     assert plans.approval_inbox_items(db, None, "someone_else") == []       # nobody else's plan
