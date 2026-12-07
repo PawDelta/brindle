@@ -1107,6 +1107,26 @@ def db(brindle_home):
     return DB()
 
 
+@pytest.fixture
+def distinct_clock(monkeypatch):
+    """A fine wall clock, later at every call: for a test that takes, in an instant, steps a
+    person or a reviewer takes far apart. Python before 3.13 reads a Windows clock that moves in
+    steps of about 16 ms, so two such steps would otherwise share a stamp: this reads Windows'
+    precise clock there instead, as Python 3.13 does."""
+    import time
+
+    from brindle import visual_offers
+
+    real, last, lock = visual_offers._PRECISE or time.time, [0.0], threading.Lock()
+
+    def now() -> float:
+        with lock:
+            last[0] = max(real(), last[0] + 1e-6)
+            return last[0]
+
+    monkeypatch.setattr(time, "time", now)
+
+
 def _build_repo(base: Path, path_first: Path | None = None) -> Path:
     """``repo``'s repo (``base/proj``) and its bare origin (``base/origin.git``),
     made with git (about seven runs); ``path_first`` goes first on its PATH."""
