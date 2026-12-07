@@ -558,10 +558,13 @@ it takes a few minutes, most of them the approval.
    without another approval.
 
 The job downloads `<X.Y.Z>/brindle_<X.Y.Z>_<arch>.app.tar.gz` and its `.sig`
-for both Macs from the site, and `scripts/feed_rollback.mjs` checks each
-bundle against its signature and the production updater key in
-`tauri.conf.json` (refusing a version that isn't published, isn't `X.Y.Z`, or
-doesn't verify). It then writes `latest.json` with the same role and
+for both Macs from the site, and the release's Windows installers
+(`brindle_<X.Y.Z>_<x64|arm64>-setup.exe` and `.sig`) where it has them.
+`scripts/feed_rollback.mjs` checks each against its signature and the
+production updater key in `tauri.conf.json` (refusing a version that isn't
+published, isn't `X.Y.Z`, or doesn't verify). A Windows architecture the
+release has no signed installer for is left out with a warning, and the Macs
+still roll back. It then writes `latest.json` with the same role and
 credentials as the stable publish (`AWS_DESKTOP_RELEASE_ROLE_ARN`,
 `DESKTOP_DOWNLOADS_BUCKET`): those bundles, `"rollback": true` and the notes
 "Rolled back to X.Y.Z". The run's summary names the version the feed named
@@ -578,8 +581,10 @@ older see nothing new (older ones get X.Y.Z as an ordinary update).
 Only `latest.json` changes. The per-version directories are immutable, and
 the stable download names (`brindle.dmg`, `brindle_<arch>.dmg`, the AppImage,
 `.deb` and Windows installer) still point at the bad release: new installs
-get it until the fix ships, and Linux and Windows have no updater feed to roll
-back. Ship the fix as the next stable release (a higher version, tagged as
+get it until the fix ships, and Linux has no updater feed to roll back. A
+Windows app on the bad release is offered no rollback if X.Y.Z has no Windows
+installer for its architecture. The staff feed (`release/latest.json`) has no
+rollback: it only moves forward (see "Staff builds"). Ship the fix as the next stable release (a higher version, tagged as
 usual); its publish overwrites `latest.json` without the mark, which ends the
 rollback, and every app, the rolled-back ones included, updates to it.
 

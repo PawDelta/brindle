@@ -3,14 +3,21 @@ release workflow's macos-publish job runs): both Macs and each Windows
 architecture (x64, arm64) whose job published its signed updater bundle; one
 that didn't is left out alone, never taking the others with it.
 And a staff build's (release-publish, --stage-windows): the Mac and the
-installer the Windows job handed over, by the staff key, or the Mac alone."""
+installer the Windows job handed over, by the staff key, or the Mac alone.
+And the stable feed's rollback (app/scripts/feed_rollback.mjs), which must
+keep the release's Windows installers."""
 import base64
+import hashlib
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("desktop_manifest", ROOT / "scripts" / "desktop_manifest.py")
@@ -165,6 +172,50 @@ def test_staff_windows_missing_or_unusable_leaves_a_mac_only_staff_manifest(tmp_
     assert set(manifest["platforms"]) == {"darwin-aarch64"}
     assert not (mac / dm.windows_installer(STAFF_NAME)).exists()
     assert "::warning::" in capsys.readouterr().out
+
+
+def minisign_key():
+    """A real minisign key pair: tauri.conf.json's pubkey form, and a signer making a .sig of some bytes."""
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    kid = bytes(8)
+
+    def line(raw):
+        return base64.b64encode(raw).decode()
+
+    def sign(data):
+        sig = private.sign(hashlib.blake2b(data).digest())
+        trusted = "timestamp:1\tfile:x"
+        return box("untrusted comment: signature from tauri secret key", line(b"ED" + kid + sig),
+                   f"trusted comment: {trusted}", line(private.sign(sig + trusted.encode())))
+
+    return box("untrusted comment: minisign public key", line(b"Ed" + kid + public)), sign
+
+
+@pytest.mark.variant("runs feed_rollback.mjs, which Python coverage can't see: a rollback dropping Windows entries")
+def test_feed_rollback_keeps_the_releases_windows_installers_beside_the_macs(tmp_path):
+    # The script as app-feed-rollback.yml runs it, beside a tauri.conf.json with a key this test can sign for.
+    key, sign = minisign_key()
+    script = tmp_path / "scripts" / "feed_rollback.mjs"
+    script.parent.mkdir()
+    shutil.copyfile(ROOT / "app" / "scripts" / "feed_rollback.mjs", script)
+    (tmp_path / "src-tauri").mkdir()
+    (tmp_path / "src-tauri" / "tauri.conf.json").write_text(json.dumps({"plugins": {"updater": {"pubkey": key}}}))
+    published = tmp_path / "published"
+    published.mkdir()
+    names = {f"darwin-{arch}": dm.mac_bundle(VERSION, arch) for arch in dm.MAC_ARCHES}
+    names |= {f"windows-{arch}": dm.windows_installer(VERSION, arch) for arch in dm.WINDOWS_ARCHES}
+    for name in names.values():
+        (published / name).write_bytes(name.encode())
+        (published / f"{name}.sig").write_text(sign(name.encode()))
+    site = "https://getbrindle.io/downloads/desktop"
+    subprocess.run([shutil.which("node"), str(script), VERSION, site, str(published)], check=True, capture_output=True)
+    manifest = json.loads((published / "latest.json").read_text())
+    assert manifest["rollback"] is True
+    assert manifest["platforms"] == {
+        platform: {"signature": sign(name.encode()), "url": f"{site}/{VERSION}/{name}"}
+        for platform, name in names.items()
+    }
 
 
 def test_a_mac_bundle_signed_with_another_key_writes_no_manifest(tmp_path):

@@ -17,10 +17,12 @@
 # Only then does rollback run in `desktop-release` for secrets and OIDC;
 # that credential environment has no required reviewers.
 #
-# Before anything is written, app/scripts/feed_rollback.mjs checks both
-# bundles, as the site serves them, against their signatures and the
-# production updater key in tauri.conf.json, so a rollback never publishes a
-# feed installed apps would refuse. Only latest.json changes: the per-version
+# Before anything is written, app/scripts/feed_rollback.mjs checks both Mac
+# bundles and each Windows installer the release has, as the site serves them,
+# against their signatures and the production updater key in tauri.conf.json,
+# so a rollback never publishes a feed installed apps would refuse. A release
+# with no Windows build rolls back to a Mac-only feed. The staff feed
+# (release/latest.json) has no rollback. Only latest.json changes: the per-version
 # files are immutable, and the stable DMG, AppImage, .deb and installer names
 # keep pointing at the latest release. The next stable release's publish
 # overwrites latest.json as ever, which ends the rollback. app/README.md,
@@ -100,7 +102,8 @@ jobs:
         with:
           node-version: 26
 
-      # The release's updater bundles and signatures, as installed apps will
+      # The release's updater bundles (both Macs', and Windows' installers
+      # where it has them) and signatures, as installed apps will
       # download them, and the feed as it is now (for the summary).
       - name: Fetch the release's updater bundles
         id: fetch
@@ -113,6 +116,21 @@ jobs:
             for file in "brindle_${VERSION}_${arch}.app.tar.gz" "brindle_${VERSION}_${arch}.app.tar.gz.sig"; do
               curl -fsSL -o "$dir/$file" "$SITE_DOWNLOADS/$VERSION/$file" \
                 || { echo "::error::$SITE_DOWNLOADS/$VERSION/$file is not published"; exit 1; }
+            done
+          done
+          # Windows is optional, per architecture: a release without that
+          # build serves neither file (the bucket answers 403 or 404 for one
+          # it doesn't have). Any other answer fails the run, so a failed
+          # download never drops a Windows entry from the feed.
+          for arch in x64 arm64; do
+            for file in "brindle_${VERSION}_${arch}-setup.exe" "brindle_${VERSION}_${arch}-setup.exe.sig"; do
+              code="$(curl -sSL -o "$dir/$file" -w '%{http_code}' "$SITE_DOWNLOADS/$VERSION/$file")" \
+                || { echo "::error::could not fetch $SITE_DOWNLOADS/$VERSION/$file"; exit 1; }
+              case "$code" in
+                200) ;;
+                403|404) rm -f "$dir/$file" ;;
+                *) echo "::error::$SITE_DOWNLOADS/$VERSION/$file answered $code"; exit 1 ;;
+              esac
             done
           done
           was="$(curl -fsSL "$SITE_DOWNLOADS/latest.json" | jq -r '.version // "none"' || echo unknown)"
