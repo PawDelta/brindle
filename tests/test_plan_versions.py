@@ -491,6 +491,11 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
     shared_docs.sync(db, pid, **net)
     assert notices() == [(1, "u_a", pid, "plan_approved")]
     assert progress() == ["another_doc"]        # the notice says it; the feed's row would say it twice
+    # While the plan's "Signed off" card shows, it stands for the approval that made the plan ready.
+    told = plans.approval_inbox_items(db, None, author)
+    ready = InboxItemDTO(kind=inbox_team.SIGNED, reason="", doc=doc)
+    assert inbox._not_the_final(told, [ready]) == []
+    assert inbox._not_the_final(told, []) == told
     shared_docs.sync(db, pid, **net)
     assert notices() == [(1, "u_a", pid, "plan_approved")]
     assert plans.approval_inbox_items(db, None, "someone_else") == []       # nobody else's plan

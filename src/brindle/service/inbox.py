@@ -502,7 +502,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
-                 + _plan_approval_items(db, repo_root, approvals) + _setup_items()
+                 + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
@@ -692,6 +692,18 @@ def _plan_approval_items(db: DB, repo_root: str | None, approvals: list[InboxIte
     """A teammate approved a version of the person's own shared plan: ``approvals``
     (plans.approval_inbox_items, every repo's) of ``repo_root``'s sessions."""
     return _unlocked(i for i in approvals if not repo_root or db.get_workspace(i.workspace_id).repo_root == repo_root)
+
+
+def _not_the_final(approvals: list[InboxItemDTO], review_items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    """``approvals`` (oldest first) but the one that made a plan ready, while its "Signed off"
+    card (``review_items``) shows: that card is the same approval, and the one to act on. The
+    notice is back once the card goes (the plan is built, or no longer ready)."""
+    ready = {i.doc for i in review_items if i.kind == inbox_team.SIGNED}
+    final: dict[str, InboxItemDTO] = {}
+    for i in approvals:
+        if i.doc in ready and (i.doc not in final or (i.plan_version or 0) >= (final[i.doc].plan_version or 0)):
+            final[i.doc] = i
+    return [i for i in approvals if final.get(i.doc) is not i]
 
 
 def _unlocked(items) -> list[InboxItemDTO]:
