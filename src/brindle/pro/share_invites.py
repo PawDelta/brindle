@@ -389,6 +389,7 @@ class _Bound:
 
 
 def _send(db: DB, row: dict, client, store) -> None:
+    from brindle import plan_docs, plans
     from brindle.pro import analysis_docs as ad
     from brindle.pro import share_access as sa
     from brindle.pro import shared_docs as sd
@@ -414,9 +415,17 @@ def _send(db: DB, row: dict, client, store) -> None:
         except ad.Refused as e:
             if e.status != 404:     # never had it: removed already
                 raise
+        sa.unname_on_draft(db, plan_id, sub, notify=False)
         return
-    sa.plan_write(db, plan_id, lambda call: sa.invite(call, sub, row["access"], bool(row["sign_off"])),
+    # A draft is quiet: its reviewer is named here, and asked with the ask for approval. Once asked,
+    # the invite asks them itself, and a reviewer list still owed from the ask follows it.
+    signs = bool(row["sign_off"])
+    quiet = signs and plans.is_quiet(db, plan_id)
+    sa.plan_write(db, plan_id, lambda call: sa.invite(call, sub, row["access"], signs and not quiet),
                   first=True, notify=False, client=client, store=store)
+    sd.want_reviewer(db, plan_docs._plan(db, plan_id), sub, True if signs else None, notify=False)
+    if quiet and not plans.is_quiet(db, plan_id):   # asked meanwhile: ask them now
+        sd.set_reviewer(db, plan_id, sub, True, client=client, store=store)
 
 
 def _outcome(e: BaseException) -> tuple[bool, str]:

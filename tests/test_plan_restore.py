@@ -13,7 +13,7 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
-from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401 - fixture
+from test_plans import AUTH, DECISIONS, TOKEN, asked, session  # noqa: F401 - fixture
 from test_shared_plan_docs import DESIGN, DOC, TEAM, parts, sent  # noqa: F401 - fixture
 
 
@@ -65,12 +65,16 @@ def test_a_restored_shared_plan_syncs_as_a_new_revision_and_needs_new_sign_offs(
     first = copy.deepcopy(library.content)
     plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "Hosts")
     shared_docs.sync(db, pid, **net)
+    asked(db, pid, **net)                                   # out for approval as version 1
     shared_docs.sign_off(db, pid, 2, **net)
     assert plans.gate(db, plans.get(db, pid))["signed"] == 1
 
-    plan_docs.restore(db, pid, 2, 1, **net)
+    plans.start_draft(db, pid, author=plan_docs.PERSON)     # r3: version 1 is frozen
+    shared_docs.sync(db, pid, **net)                        # the draft reaches the Library (Library r3)
+    plan_docs.restore(db, pid, 3, 1, **net)
+    asked(db, pid)                                          # the restored text out for approval as version 2
     assert plans.gate(db, plans.get(db, pid))["signed"] == 0
-    assert (library.rev, library.content) == (3, first)
+    assert (library.rev, library.content) == (4, first)
     assert not shared_docs.sync(db, pid, **net)["pushed"]
     assert plans.gate(db, plans.get(db, pid))["signed"] == 0
 
@@ -128,9 +132,11 @@ def test_restore_racing_a_library_draft_keeps_both_histories_and_can_be_reconfir
     backend.routes[get_path] = read_design
     backend.routes[path] = library.revise
     shared_docs.sync(db, pid, **net)
-    assert not plans.gate(db, plans.get(db, pid))["live"]
-    restored = plan_docs.restore(db, pid, 3, 1, **net)
-    assert (restored["rev"], library.rev, library.content) == (4, 4, original)
+    assert not plans.gate(db, plans.get(db, pid))["live"]          # the freeze came in as version 1
+    plans.start_draft(db, pid, author=plan_docs.PERSON)             # r4: version 1 is frozen
+    shared_docs.sync(db, pid, **net)                                # the draft reaches the Library
+    restored = plan_docs.restore(db, pid, 4, 1, **net)
+    assert (restored["rev"], library.rev, library.content) == (5, 5, original)
     assert [plan_docs.revision(db, pid, n) for n in (1, 2, 3)] == [*retained, frozen]
     assert plans.to_dto(db, plans.get(db, pid))["sections"] == restored["sections"]
 
@@ -155,7 +161,7 @@ def test_restore_into_an_open_live_draft_goes_through_post_restore_when_offered(
 
     backend.routes[f"POST {DESIGN}/restore"] = restore
     shared_docs.sync(db, pid, **net)
-    assert plans.to_dto(db, plans.get(db, pid))["gate"]["live_restore"]
+    assert plans.to_dto(db, plans.get(db, pid))["live_restore"]     # a draft's, which has no gate
 
     moved.append(True)        # the Library moved on: reread, nothing changes here, and the user can try again
     with pytest.raises(ad.Refused) as stale:

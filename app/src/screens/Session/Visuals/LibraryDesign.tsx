@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { DaemonError, type DaemonClient, type LocalPlanDraft, type VisualDTO } from "../../../api/client";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { BackButton, message, useMarkVisualRead } from "./chrome";
+import { button } from "../../../components/ui";
 import { PlanLoading } from "./PlanLoading";
 import { PlanReader } from "./PlanReader";
 import { SharedDesignReader } from "./SharedDesignReader";
@@ -15,13 +16,15 @@ import { useWork } from "./WorkPanel";
 
 type Whose = { kind: "asking" } | { kind: "author"; visual: VisualDTO } | { kind: "teammate" } | { kind: "failed"; error: string };
 
-export function LibraryDesign({ client, docId, title, repo, draft, initialShare, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false }: {
+export function LibraryDesign({ client, docId, title, repo, draft, initialShare, version, onBack, onOpenAccount, refresh, backLabel = "Library", hideSidebar = false }: {
   client: DaemonClient;
   docId: string;
   title?: string;
   repo?: string;
   draft?: LocalPlanDraft;
   initialShare?: boolean;
+  /* An archived version picked in the Library: the author's reader opens on it, read-only. */
+  version?: { version: number; readOnly: true };
   onBack(): void;
   onOpenAccount?(): void;
   refresh?(): Promise<void>;
@@ -33,6 +36,10 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   const draftSession = draft?.session;
   const work = useWork(client, draftSession ? undefined : docId, repo);
   const [loaded, setLoaded] = useState<{ id: string; whose: Whose } | null>(null);
+  // A teammate's earlier version was asked for, and the person chose the latest instead.
+  const [latestFor, setLatestFor] = useState<string | null>(null);
+  const asked = version ? `${docId}:${version.version}` : null;
+  const latest = asked !== null && latestFor === asked;
   // The first render for another doc precedes its effect: never hand the previous plan to it.
   const whose: Whose = loaded?.id === docId ? loaded.whose : { kind: "asking" };
   useMarkVisualRead(client, whose.kind === "author" ? whose.visual : null);
@@ -51,7 +58,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     return () => { live = false; };
   }, [client, docId, draftSession]);
   if (whose.kind === "author") {
-    const reader = <PlanReader client={appReaderClient(client)} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    const reader = <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
     if (!draft?.shared) return reader;
@@ -59,6 +66,21 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
       <div className="flex min-h-0 flex-1 flex-col">
         <OrgSwitchPrompt key={docId} client={client} surface="share" org={draft.org} className="mx-s3" refresh={refresh} onOpenAccount={onOpenAccount} />
         {reader}
+      </div>
+    );
+  }
+  // A teammate's earlier version: this reader has no read-only view of it, and the live latest
+  // (with its sign-off) must never stand in for the version picked. Said so, with the way to the latest.
+  if (whose.kind === "teammate" && version && !latest) {
+    return (
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${hideSidebar ? "w-full" : ""}`}>
+        <div className="flex items-center gap-1 border-b border-line px-s2 py-1.5">
+          <BackButton onBack={onBack} label={backLabel} />
+        </div>
+        <div role="alert" data-state="version-unavailable" data-version={version.version} className="grid justify-items-start gap-2 p-s3 text-sm text-ink-2">
+          <p className="m-0">{`Version ${version.version} of a teammate's plan opens only for its author. You can read the latest version.`}</p>
+          <button type="button" className={button} data-testid="plan-version-current" onClick={() => setLatestFor(asked)}>Open the latest</button>
+        </div>
       </div>
     );
   }

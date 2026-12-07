@@ -354,9 +354,12 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return item.request_id
     if item.kind in ("pr_opened", "pr_failed", "pr_ready") and item.request_id:
         return json.dumps([item.kind, item.root_id, item.request_id])
+    if item.kind == "plan_approved":
+        # One per plan, version and approver, whatever name the approver is shown under later.
+        return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind"):
+              "visual_kind", "plan_version"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -484,7 +487,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         request_id=str(occurrences.get(f"login:{a['id']}", 0)),
                                         **{**link, "agent_id": login.agent_id or a["id"]},
                                         detail=login.refresh_cmd))
-    team_items = _team_items(db, _my_sub())
+    from brindle import plans
+
+    me = _my_sub()
+    # Every repo's: the feed row for a plan the person was told about is hidden whichever repo is shown.
+    approvals = plans.approval_inbox_items(db, None, me)
+    team_items = _team_items(db, me, {i.doc for i in approvals if i.doc is not None})
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
     review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
@@ -493,7 +501,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
-                 + _plan_offer_items(db, repo_root) + _setup_items()
+                 + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
+                 + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
@@ -672,6 +681,36 @@ def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
+def _paused_plan_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    """"Building paused" cards: a new draft holds a building plan's queued work (plans.pause_notice)."""
+    from brindle import plans
+
+    return _unlocked(plans.paused_inbox_items(db, repo_root))
+
+
+def _plan_approval_items(db: DB, repo_root: str | None, approvals: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    """A teammate approved a version of the person's own shared plan: ``approvals``
+    (plans.approval_inbox_items, every repo's) of ``repo_root``'s sessions."""
+    return _unlocked(i for i in approvals if not repo_root or db.get_workspace(i.workspace_id).repo_root == repo_root)
+
+
+def _not_the_final(approvals: list[InboxItemDTO], review_items: list[InboxItemDTO]) -> list[InboxItemDTO]:
+    """``approvals`` (oldest first) but the one that made a plan ready, while its "Signed off"
+    card (``review_items``) shows: that card is the same approval, and the one to act on. The
+    notice is back once the card goes (the plan is built, or no longer ready)."""
+    ready = {i.doc for i in review_items if i.kind == inbox_team.SIGNED}
+    final: dict[str, InboxItemDTO] = {}
+    for i in approvals:
+        if i.doc in ready and (i.doc not in final or (i.plan_version or 0) >= (final[i.doc].plan_version or 0)):
+            final[i.doc] = i
+    return [i for i in approvals if final.get(i.doc) is not i]
+
+
+def _unlocked(items) -> list[InboxItemDTO]:
+    """``items`` but another identity's sessions' (identity_lock): nothing of those is shown."""
+    return [i for i in items if not identity_lock.locked_by(i.root_id)]
+
+
 def _doc_items(db: DB, repo_root: str | None, shown: set[str]) -> list[InboxItemDTO]:
     """Unread requests survive a session leaving the sidebar, until dismissed."""
     out = []
@@ -757,11 +796,15 @@ def _superseded_team_change(db: DB, owner: str, item: InboxItemDTO) -> bool:
     return row["status"] != "open" or row["rev"] < (row["proposal_rev"] or 0)
 
 
-def _team_items(db: DB, owner: str | None) -> list[InboxItemDTO]:
+def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
+    """The team feed's rows, but the feed's "1 of 2 signed off" for a document in ``approved``
+    (the docs of plans a notice says who approved which version of, plans.approval_inbox_items):
+    it would say it twice."""
     if owner is None:
         return []
     return [item for item in inbox_team.items(owner)
-            if item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item)]
+            if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
+            and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 
 
 def _review_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

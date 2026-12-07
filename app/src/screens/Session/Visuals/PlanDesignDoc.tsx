@@ -158,12 +158,16 @@ export const menuRow = "flex items-center justify-between gap-2";
 
 /* The toolbar's mode: one word ("Viewing ▾") until the person wants another. */
 /* `openInApp`: a host without the app's own actions (readerClient.ts) offers the doc in brindle here too. */
-export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void }; openInApp?(): void }) {
+/* `draft`: a version's draft control (PlanVersions.tsx DraftButton), in place of the mode it names
+   in `instead` (Editing, on a frozen version) or under the modes; `again` names its step for Try again. */
+export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp, draft }: { modes: typeof MODES; current: Mode; allowed(mode: Mode): boolean; onPick(mode: Mode): void; markdown?: { pressed: boolean; toggle(): void }; openInApp?(): void;
+  draft?: { node: ReactNode; again: string; instead?: Mode } }) {
   const [open, setOpen] = useState(false);
   return (
-    <Menu label={<>{modes.find((m) => m.id === current)?.name} ▾</>} buttonClass={`${quiet} ${open ? "bg-surface-2" : ""}`} place="down" panelClass="w-[290px] !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-mode-menu">
+    <Menu label={<>{modes.find((m) => m.id === current)?.name} ▾</>} buttonClass={`${quiet} ${open ? "bg-surface-2" : ""}`} place="down" panelClass="w-[290px] !gap-px !p-1.5" open={open} onOpenChange={setOpen} testid="plan-mode-menu"
+      again={draft?.again}>
       <div role="radiogroup" aria-label="Mode" className="grid gap-px">
-        {modes.map((m) => (
+        {modes.filter((m) => m.id !== draft?.instead).map((m) => (
           <button key={m.id} type="button" role="radio" aria-checked={current === m.id} disabled={!allowed(m.id)}
             onClick={() => { onPick(m.id); setOpen(false); }}
             className="grid cursor-pointer gap-px rounded-md border-0 bg-transparent px-2 py-1.5 text-left hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45">
@@ -172,6 +176,7 @@ export function ModeMenu({ modes, current, allowed, onPick, markdown, openInApp 
           </button>
         ))}
       </div>
+      {draft && <div className="contents" onClick={() => setOpen(false)}>{draft.node}</div>}
       {markdown && <button type="button" aria-pressed={markdown.pressed} data-testid="doc-markdown-switch" className={quiet} onClick={() => { markdown.toggle(); setOpen(false); }}>Show as Markdown</button>}
       {openInApp && <button type="button" data-testid="doc-open-in-app" className={quiet} onClick={() => { setOpen(false); openInApp(); }}>Open in brindle</button>}
     </Menu>
@@ -470,8 +475,9 @@ function Who({ who, supervisor = false, children }: { who: string; supervisor?: 
 }
 
 /* A comment or suggestion in the margin beside its text. Neutral until it is followed. */
-export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, actions, lit, request, supervisorReplying }: {
-  thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
+/* `canAccept`: false on a frozen version, whose text a suggestion can't change until a new draft. */
+export function MarginNote({ thread: t, busy, canJudge, canAccept = true, canReply, canResolve, actions, lit, request, supervisorReplying }: {
+  thread: PlanThreadDTO; busy: boolean; canJudge: boolean; canAccept?: boolean; canReply: boolean; canResolve: boolean; actions: ThreadActions; lit: boolean;
   request?: boolean; supervisorReplying?: boolean;
 }) {
   const [draft, setDraft, clearDraft] = usePlanDraft<string>(`reply:${t.id}`);
@@ -519,7 +525,7 @@ export function MarginNote({ thread: t, busy, canJudge, canReply, canResolve, ac
       )}
       {suggestion && canJudge ? (
         <div className="flex gap-1.5 pl-4 pt-0.5">
-          <button type="button" className={`${button} px-[9px] text-xs`} disabled={busy || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>
+          {canAccept && <button type="button" className={`${button} px-[9px] text-xs`} disabled={busy || t.anchor.state === "detached"} onClick={() => void actions.accept(t.id)}>Accept</button>}
           <button type="button" className={`${quiet} px-[9px] text-xs`} disabled={busy} onClick={() => void actions.reject(t.id)}>Reject</button>
         </div>
       ) : (
