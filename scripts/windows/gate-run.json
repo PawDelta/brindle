@@ -1,0 +1,173 @@
+{
+ "ok": false,
+ "shell": "cmd.exe",
+ "measured": "2026-12-06",
+ "machine": "AMD64",
+ "windows": "Windows-11-10.0.26100-SP0",
+ "checkout": "git work tree at 450fead",
+ "env": {
+  "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+  "BRINDLE_BASE_BRANCH": null
+ },
+ "tools": {
+  "uv": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\uv.EXE",
+  "git": "C:\\Program Files\\Git\\cmd\\git.EXE",
+  "psmux": "<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE",
+  "bash": null,
+  "sh": null,
+  "node": "C:\\Program Files\\nodejs\\node.EXE",
+  "npm": "C:\\Program Files\\nodejs\\npm.CMD",
+  "npx": "C:\\Program Files\\nodejs\\npx.CMD"
+ },
+ "caveats": [],
+ "python": {
+  "chosen_by": "uv's own pick",
+  "executable": "C:\\bw\\64bd1bb4\\.venv\\Scripts\\python.exe",
+  "machine": "ARM64",
+  "version": "3.12.16 (main, Dec  1 2026, 16:01:46) [MSC v.1944 64 bit (AMD64)]"
+ },
+ "checks": [
+  {
+   "command": "uv run python scripts/check_test_quality.py",
+   "exit": 0,
+   "seconds": 51.3,
+   "tail": [
+    "Test quality: Windows: judged only the 433 test files that import here; tests/windows_known_failures.txt lists the rest",
+    "Test quality: 6480 tests; 0 new issue(s); 33 grandfathered"
+   ]
+  },
+  {
+   "command": "uv run python scripts/check_new_tests.py --scoped",
+   "exit": 0,
+   "seconds": 0.6,
+   "tail": [
+    "no base branch (BRINDLE_BASE_BRANCH unset): new tests not checked"
+   ]
+  },
+  {
+   "command": "uv run python scripts/check_private_files.py",
+   "exit": 0,
+   "seconds": 4.8,
+   "tail": [
+    "90 mode-based private write(s) and temporary file(s); 0 new, 0 stale, 0 without a fitting reason"
+   ]
+  },
+  {
+   "command": "uv run python scripts/check_posix_only.py",
+   "exit": 0,
+   "seconds": 11.4,
+   "tail": [
+    "0 unguarded POSIX-only use(s)",
+    "By name:",
+    "By file:"
+   ]
+  },
+  {
+   "command": "uv run python scripts/check_folder_spelling.py",
+   "exit": 0,
+   "seconds": 7.8,
+   "tail": [
+    "0 bare folder compare(s); 0 new, 0 stale"
+   ]
+  },
+  {
+   "command": "uv run python -m pytest -q -n auto -m \"not serial\" -p scripts.windows_allowlist",
+   "exit": 1,
+   "seconds": 2203.2,
+   "tail": [
+    "FAILED tests/test_visual_offers.py::test_asked_quote_allows_one_publication_per_message",
+    "FAILED tests/test_visual_offers.py::test_visual_request_stress[said35-render first-False]",
+    "FAILED tests/test_visual_offers.py::test_visual_request_stress[said42-\\u628a\\u8fd9\\u4e2a\\u6d41\\u7a0b\\u753b\\u51fa\\u6765-True]",
+    "FAILED tests/test_visual_offers.py::test_visual_request_stress[said48-Please sketch the `SessionContext` layout-True]",
+    "FAILED tests/test_visual_offers.py::test_visual_request_stress[said50-Would you mind rendering the \"new session\" button?-True]",
+    "FAILED tests/test_visual_offers.py::test_visual_request_stress[said55-render first-True]",
+    "FAILED tests/test_init.py::test_demo_repo_has_failing_goal - AssertionError: ...",
+    "FAILED tests/test_launch_health.py::test_failed_brindle_mcp_start_is_told_to_the_supervisor[1970-01-01T00-01-40-800Z-sess-1-mcp-failed]",
+    "FAILED tests/test_launch_health.py::test_failed_brindle_mcp_start_is_told_to_the_supervisor[1970-01-01T00-01-40-800Z-other-session-None]",
+    "FAILED tests/test_launch_health.py::test_failed_brindle_mcp_start_is_told_to_the_supervisor[1970-01-01T00-00-10-000Z-sess-1-None]",
+    "FAILED tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start[files0-False]",
+    "FAILED tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start[files1-False]",
+    "FAILED tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start[files2-False]",
+    "FAILED tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start[files3-True]",
+    "FAILED tests/test_permission_grants.py::test_scratchpads_in_each_claude_code_layout[long-start]",
+    "FAILED tests/test_permission_grants.py::test_allow_all_grants_within_each_policy_and_unblock_narrows_the_deny_that_blocks",
+    "FAILED tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection[False-False]",
+    "FAILED tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection[True-False]",
+    "FAILED tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection[False-True]",
+    "27 failed, 6289 passed, 146 skipped in 2202.26s (0:36:42)"
+   ]
+  },
+  {
+   "command": "uv run python -m pytest -q -m serial -p scripts.windows_allowlist",
+   "exit": 0,
+   "seconds": 94.7,
+   "tail": [
+    "............sss...                                                       [100%]",
+    "Windows: 0 test files that don't import and 0 tests that fail here, as tests/windows_known_failures.txt lists them, were left out",
+    "15 passed, 3 skipped, 6579 deselected in 93.47s (0:01:33)"
+   ]
+  },
+  {
+   "command": "uv run python scripts/repo_check.py app-unit",
+   "exit": 1,
+   "seconds": 75.2,
+   "tail": [
+    "    374|     expect(submit.of(\"notarytool submit\")).toHaveLength(4);",
+    "    375|     expect(submit.of(\"notarytool wait\")).toHaveLength(0);",
+    "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/38]⎯",
+    " FAIL  scripts/release_shots.test.ts > release-shots driver > exits nonzero when a scene fails, after the other scenes ran and everything closed",
+    "AssertionError: expected [ …(6) ] to include 'shot ok-dark.png'",
+    " ❯ scripts/release_shots.test.ts:30:20",
+    "     28|     const code = await runPass({ groups, only: null, browser, server, …",
+    "     29|     expect(code).toBe(1);",
+    "     30|     expect(events).toContain(\"shot ok-dark.png\");",
+    "       |                    ^",
+    "     31|     expect(events.at(-2)).toBe(\"browser closed\");",
+    "     32|     expect(events.at(-1)).toBe(\"server closed\");",
+    "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/38]⎯",
+    " Test Files  3 failed | 120 passed (123)",
+    "      Tests  38 failed | 1404 passed (1442)",
+    "   Start at  17:06:22",
+    "   Duration  61.43s (tests 47%, environment 40%, import 10%, transform 3%)",
+    "Environment  jsdom was created 123 times · 66.81s total, 40% of tracked time",
+    "             create it once per worker with pool: 'vmThreads' (keeps per-file isolation) or isolate: false (shares it across files)",
+    "             learn more: https://vitest.dev/guide/improving-performance#test-environments"
+   ]
+  },
+  {
+   "command": "uv run python scripts/repo_check.py api-schema",
+   "exit": 0,
+   "seconds": 2.2,
+   "tail": [
+    "warning: in the working copy of 'app/src/api/schema.ts', LF will be replaced by CRLF the next time Git touches it"
+   ]
+  },
+  {
+   "command": "uv run python scripts/repo_check.py app-e2e",
+   "exit": 1,
+   "seconds": 5.1,
+   "tail": [
+    "    ╚════════════════════════════════════════════════════════════╝",
+    "    Error Context: e2e\\out\\flows.e2e.ts-session-termi-79006-L-opens-in-the-app-s-opener-chromium\\error-context.md",
+    "  6) [chromium] › e2e\\flows.e2e.ts:178:1 › a kept Library visual opens large, and zooms by the host's wheel and pinch ",
+    "    Error: browserType.launch: Executable doesn't exist at <user>\\AppData\\Local\\ms-playwright\\chromium_headless_shell-1243\\chrome-headless-shell-win64\\chrome-headless-shell.exe",
+    "    ╔════════════════════════════════════════════════════════════╗",
+    "    ║ Looks like Playwright was just installed or updated.       ║",
+    "    ║ Please run the following command to download new browsers: ║",
+    "    ║                                                            ║",
+    "    ║     npx playwright install                                 ║",
+    "    ║                                                            ║",
+    "    ║ <3 Playwright Team                                         ║",
+    "    ╚════════════════════════════════════════════════════════════╝",
+    "    Error Context: e2e\\out\\flows.e2e.ts-a-kept-Librar-6a737--the-host-s-wheel-and-pinch-chromium\\error-context.md",
+    "  6 failed",
+    "    [chromium] › e2e\\flows.e2e.ts:22:1 › sidebar keeps its goal pinned and its lists reachable when resized ",
+    "    [chromium] › e2e\\flows.e2e.ts:82:1 › sidebar foot pill stays compact in calm and busy states ───",
+    "    [chromium] › e2e\\flows.e2e.ts:101:1 › sidebar: a deep worker tree stays inside the list, and a tall split leaves the list in reach ",
+    "    [chromium] › e2e\\flows.e2e.ts:126:1 › New Session: the project chip's menu closes on an outside click and on Esc ",
+    "    [chromium] › e2e\\flows.e2e.ts:144:1 › session terminal: a paste reaches the pty, and a printed URL opens in the app's opener ",
+    "    [chromium] › e2e\\flows.e2e.ts:178:1 › a kept Library visual opens large, and zooms by the host's wheel and pinch "
+   ]
+  }
+ ]
+}

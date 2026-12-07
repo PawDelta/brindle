@@ -23,6 +23,13 @@ installs the project into a scratch environment with uv's ARM64 pick, to record 
 one, holding what is there, since brindle runs checks in a git worktree and api-schema diffs
 against it. --workers caps pytest-xdist's `-n auto` (PYTEST_XDIST_AUTO_NUM_WORKERS, default 2), so
 the gate's lines run as written on a machine short of memory.
+
+--rerun FILE: run again only what failed in the full run recorded in gate-run.json, on the code as
+it is now, without the hour the whole suite takes here. A pytest check that failed is run again
+for the tests FILE lists (one test id a line: the ones that failed); any other check that failed
+is run again whole. Each such check gains a `rerun` entry beside its first result, which stays as
+it was, and ok becomes true only when every check either passed in the full run or passes in its
+rerun. The report says so (`rerun_note`): it is not a second full run.
 """
 from __future__ import annotations
 
@@ -165,12 +172,42 @@ def arm64_probe(env: dict[str, str]) -> dict:
     return {"command": done["command"], "exit": done["exit"], "tail": done["tail"]}
 
 
+RERUN_NOTE = ("Not one run. `checks` holds the full run of {measured}; a check that failed in it has a "
+              "`rerun`: the same check on {checkout}, a pytest check for the tests that had failed "
+              "(scripts/windows/gate-rerun-tests.txt), any other check whole. ok means every check "
+              "passed in the full run or in its rerun.")
+
+
+def rerun(args, env: dict[str, str], where: str) -> int:
+    """Only what failed in the recorded full run, run again on the code as it is now."""
+    report = json.loads(args.out.read_text(encoding="utf-8"))
+    tests = [line.strip() for line in args.rerun.read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    for check in report["checks"]:
+        if check["exit"] == 0:
+            continue
+        command = check["command"]
+        if " -m pytest " in command:
+            command = "uv run python -m pytest -q -p scripts.windows_allowlist " + " ".join(tests)
+        say(f"gate_run: rerun: {command}")
+        done = run(command, ROOT, env)
+        say(f"gate_run: exit {done['exit']} after {done['seconds']} s")
+        check["rerun"] = {**done, "measured": datetime.date.today().isoformat(), "checkout": where}
+    report["ok"] = all(c["exit"] == 0 or c["rerun"]["exit"] == 0 for c in report["checks"])
+    report["rerun_note"] = RERUN_NOTE.format(measured=report["measured"], checkout=where)
+    args.out.write_text(json.dumps(redacted(report), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"gate_run: ok={report['ok']} after reruns, written to {args.out}")
+    return 0 if report["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--arm64-probe", action="store_true")
     parser.add_argument("--workers", default="2")
     parser.add_argument("--out", type=Path, default=REPORT)
+    parser.add_argument("--rerun", type=Path, metavar="FILE")
+    parser.add_argument("--code", default="", help="what code a rerun ran, for the report (a commit of the repo)")
     args = parser.parse_args(argv)
     if sys.platform != "win32":
         sys.exit("gate_run: runs on native Windows only (it runs the gate as brindle does there, under cmd.exe)")
@@ -194,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
     env["PYTEST_ADDOPTS"] = " ".join(filter(None, [env.get("PYTEST_ADDOPTS"), "-p scripts.windows.live_failures"]))
     tools = {name: shutil.which(name) for name in TOOLS}
 
+    if args.rerun:
+        return rerun(args, env, args.code or where)
     report = {"ok": False, "shell": PureWindowsPath(shell_line("x").split(" /d /s /c ", 1)[0].strip('"')).name.lower(),
               "measured": datetime.date.today().isoformat(), "machine": machine,
               "windows": platform.platform(), "checkout": where,
