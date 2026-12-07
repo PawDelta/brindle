@@ -21,6 +21,8 @@ import os
 import threading
 from typing import Iterable, Mapping, MutableMapping
 
+from brindle import pidctl
+
 # Secrets a brindle process holds that no agent may see: the Pro token and
 # GitHub's tokens (a worker commits on its branch; brindle itself pushes and
 # opens pull requests).
@@ -175,6 +177,17 @@ BASE_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "SHLVL", "TERM", "COLORT
             "CURL_CA_BUNDLE",
             "JAVA_HOME", "GOPATH", "GOROOT", "VOLTA_HOME", "CARGO_HOME", "RUSTUP_HOME", "DOCKER_HOST")
 BASE_PREFIXES = ("LC_", "BRINDLE_", "PYENV_", "NVM_")
+# And on Windows, what its processes need to run (Winsock won't load without
+# SYSTEMROOT; programs are found by PATHEXT and started through COMSPEC) and
+# where the system and the person's own folders are: no secret in any of them.
+# Windows names are matched whatever their case (Path, SystemRoot).
+WINDOWS_ENV = frozenset({
+    "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
+    "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION",
+    "PSMODULEPATH"})
 # Every provider's sign-in and backend settings, for any agent: the secret
 # ones among them still reach only the provider that signs in with them (see
 # pane_unset's ``keep``).
@@ -195,7 +208,7 @@ def env_allowed(name: str, allow: Iterable[str]) -> bool:
     import fnmatch
 
     if (name in BASE_ENV or name.startswith(BASE_PREFIXES) or name.startswith(_PROVIDER_PREFIXES)
-            or name in _provider_names()):
+            or name in _provider_names() or (pidctl.WINDOWS and name.upper() in WINDOWS_ENV)):
         return True
     return any(name == a or fnmatch.fnmatchcase(name, a) for a in allow)
 
@@ -372,16 +385,17 @@ def record_env(repo_root: str, agent_id: str, mode: str, names: Iterable[str]) -
     or would have ("report"). Serialized with a lock file, written to a
     unique temporary file and moved into place, so concurrent launches
     neither lose each other's entry nor leave a half-written file."""
-    import fcntl
     import json
     import tempfile
     import time
+
+    from brindle import filelock
 
     path = _env_report_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     names = sorted(set(names))
     with open(path.with_suffix(".lock"), "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        filelock.acquire(lock)
         report = env_report()
         report["repos"][repo_root] = {"mode": mode, "names": names, "agent": agent_id, "at": time.time()}
         agents = report["agents"]

@@ -74,7 +74,7 @@ from types import SimpleNamespace
 import pytest
 from test_daemon_api import _read_request
 
-from brindle import agents, jobs, jobs_executor, mcp_server, spawn
+from brindle import agents, jobs, jobs_executor, mcp_server, pidctl, spawn
 from brindle.daemon import lifecycle, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, DB, Workspace
@@ -204,11 +204,11 @@ def test_wrapper_dead_with_no_outcome(db, running_job, monkeypatch, proof):
     monkeypatch.setattr(spawn, "terminate_job_wrapper", lambda **request: None, raising=False)
     _kill_as_worker(db, job)
 
-    def gone(pid, sig):
+    def gone(pid):
         raise ProcessLookupError if proof == "no_process" else PermissionError
 
     if proof in ("no_process", "other_user"):
-        monkeypatch.setattr(os, "kill", gone)
+        monkeypatch.setattr(pidctl, "probe", gone)     # os.kill(pid, 0) off Windows, a handle lookup on it
     elif proof == "reused_pid":
         db.update_job(job.id, wrapper_birth="1:1")
         monkeypatch.setattr(process_probe, "birth", lambda pid: "2:2")
@@ -503,8 +503,8 @@ def test_unidentified_wait_has_no_legacy_kill(db, running_job, monkeypatch, wait
     def signaled(*args, **kwargs):
         raise AssertionError("a process was signaled without verified job identity")
 
-    for module, name in ((os, "kill"), (os, "killpg"), (spawn, "terminate_job_wrapper"), (spawn, "_signal_group")):
-        monkeypatch.setattr(module, name, signaled)
+    for module, name in ((os, "kill"), (os, "killpg"), (spawn, "terminate_job_wrapper"), (spawn, "_end_group")):
+        monkeypatch.setattr(module, name, signaled, raising=False)     # os.killpg: not on Windows
     with pytest.raises(RuntimeError):
         jobs.kill_agent_wait(db, job.owner_agent_id, requested_by="owner", caller_agent_id=job.owner_agent_id)
     assert db.get_job(job.id).kill_claim_id is None
@@ -571,6 +571,8 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, g
     else:
         os.unlink(job.wrapper_state_path)
         if gap == "record_is_fifo":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("os.mkfifo: Windows has no FIFOs, so a record can't be one")
             # No writer: a blocking open of the record would never return.
             os.mkfifo(job.wrapper_state_path)
         elif gap == "record_is_directory":
@@ -584,7 +586,7 @@ def test_recovery_settles_unverifiable_survivors(db, running_job, monkeypatch, g
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
-def test_live_wrapper_signals_its_group_and_publishes_the_claim(db, running_job, tmp_path, monkeypatch):
+def test_live_wrapper_signals_its_group_and_publishes_the_claim(db, running_job, tmp_path, monkeypatch):  # posix-only: its skipif runs it only where select has macOS's kqueue
     job, _ = running_job
     record = str(tmp_path / "state.json")
     gate = tmp_path / "gate"
@@ -658,7 +660,7 @@ os.read(gate, 1)
 
 
 @pytest.mark.skipif(not hasattr(select, "KQ_NOTE_EXEC"), reason="wrapper uses macOS kqueue")
-def test_wrapper_survives_daemon_closing_pipe_after_release(db, running_job, tmp_path, monkeypatch):
+def test_wrapper_survives_daemon_closing_pipe_after_release(db, running_job, tmp_path, monkeypatch):  # posix-only: its skipif runs it only where select has macOS's kqueue
     job, _ = running_job
     record = str(tmp_path / "state.json")
     gate = tmp_path / "gate"

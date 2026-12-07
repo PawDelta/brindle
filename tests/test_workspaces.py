@@ -1,7 +1,9 @@
 import asyncio
+import dataclasses
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,11 +12,16 @@ from typer.testing import CliRunner
 
 import brindle
 from brindle import cli
-from brindle import agents, bus, disk, gates, git, mcp_server, providers, services, workspaces
+from brindle import (agents, bus, disk, gates, git, mcp_server, permission_asks, providers, services, session_sync,
+                     visuals, workspaces)
 from brindle.config import load_repo_config
-from brindle.db import Task, Workspace
+from brindle.daemon import session_review
+from brindle.db import OWNED_JOB_KEY_PREFIX, Agent, LearnedRule, Task, Workspace
+from brindle.pro import analysis_brief, library_folders
+from brindle.service import inbox as inbox_service
 
 from conftest import sh
+from portable import py
 from git_snapshots import fast_host_tools, repo, workspaces_once  # noqa: F401  (fixtures)
 from test_merge_order import add
 
@@ -29,6 +36,269 @@ def feature(db, repo, tmp_path, tmp_path_factory):
     """``workspaces.create(db, repo, "feature")``, built once and copied."""
     return workspaces_once("workspaces:feature", db, tmp_path, tmp_path_factory,
                            lambda: (workspaces.create(db, str(repo), "feature").workspace,))[0]
+
+
+@pytest.mark.variant("git answers C:/... for a row stored as C:\\...: the workspace was not found on Windows")
+def test_current_finds_a_workspace_stored_in_windows_spelling(db, monkeypatch):
+    """On Windows git answers C:/... while the row was stored as C:\\..., and
+    the drive letter's case varies, or a \\\\?\\ prefix is put before it:
+    one folder all the same. A row written
+    before in git's own spelling (C:/...) is still found, unrewritten."""
+    stored = "C:\\Users\\me\\proj"
+    db.add_workspace(Workspace("proj/root", stored, "root", "main", "main", None, stored, None, "b_proj", 1.0))
+    legacy = "c:/Users/me/Other"
+    db.add_workspace(Workspace("other/root", legacy, "root", "main", "main", None, legacy, None, "b_other", 2.0))
+    monkeypatch.setattr(sys, "platform", "win32")
+    found = []
+    for answer in ("C:/Users/me/proj", "c:\\Users\\me\\proj", "C:\\Users\\me\\other", "\\\\?\\C:\\Users\\me\\proj"):
+        monkeypatch.setattr(git, "out", lambda args, cwd=None, answer=answer: answer)
+        found.append(getattr(workspaces.current(db, "anywhere"), "id", None))
+    assert found == ["proj/root", "proj/root", "other/root", "proj/root"]
+    # A lookup by repo in git's spelling finds the row, and the repo keeps its
+    # id prefix instead of taking a second one.
+    assert [w.id for w in db.find_workspaces("c:/Users/me/proj")] == ["proj/root"]
+    assert workspaces._db_slug(db, "C:/Users/me/other") == "other"
+
+
+OWNED = OWNED_JOB_KEY_PREFIX + "make test"
+
+
+def _reader(why):
+    """Each reader's fix is its own SQL text (or key compare), which line
+    coverage can't tell apart: every row failed on the unfixed code."""
+    return pytest.mark.variant(f"{why}: its own folder compare, not reached by the other rows")
+
+
+def _sync_ws(repo):
+    """The session's workspace, as its sync functions read it (the row is kept as brindle spells it)."""
+    return SimpleNamespace(id="proj/root", repo_root=repo, path=repo, branch="feat", base_branch=None)
+
+
+def _rows(db, sql):
+    return [tuple(r) for r in db.conn.execute(sql)]
+
+
+def _git_answers(monkeypatch, **answers):
+    for name, answer in answers.items():
+        monkeypatch.setattr(git, name, answer)
+
+
+def _verified_squashes(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, ok=lambda *a, **kw: True, run=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="T"),
+                     out=lambda *a, **kw: "T")
+        return list(session_sync.verified_squashes(db, _sync_ws(repo), "origin/main")) == [("s1", "c1")]
+
+
+def _squash_replaced(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, ok=lambda args, *a, **kw: args[0] == "cat-file")
+        assert session_sync.record_squash(db, _sync_ws(repo), "s1", "c9")
+    return _rows(db, "SELECT squash_sha, covers_sha FROM session_squashes") == [("s1", "c9")]
+
+
+def _squashes_seen_by_review(db, repo):
+    seen = []
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, resolve=lambda *a: None, out=lambda args, *a, **kw: "0" if "--count" in args else "m p1 p2")
+        m.setattr(session_sync, "upstream", lambda ws: None)
+        m.setattr(session_review, "_merge_adds", lambda ws, parts, squashes: seen.append(squashes) or False)
+        session_review.new_since_merge(db, _sync_ws(repo), "pushed")
+    return seen == [{"s1"}]
+
+
+def _drift_replaced(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(agents, "send_message", lambda *a, **kw: None)
+        session_sync._record_drift(db, _sync_ws(repo), "main", measured=(2.0, 5))
+    return _rows(db, "SELECT oldest_at, file_count FROM session_drift") == [(2.0, 5)]
+
+
+def _sync_state_replaced(db, repo):
+    session_sync._record(db, _sync_ws(repo), "u2", "synced")
+    return _rows(db, "SELECT upstream_sha, told_sha FROM session_sync") == [("u2", "t1")]
+
+
+def _conflict_marked_synced(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, ok=lambda *a, **kw: True)
+        assert session_sync.conflict(db, repo, "feat") is None
+    return _rows(db, "SELECT state FROM session_sync") == [("synced",)]
+
+
+def _resolver_kept_once(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(agents, "send_message", lambda *a, **kw: None)
+        session_sync._queue_resolver(db, _sync_ws(repo), SimpleNamespace(sha="u1", ref="origin/main"), ["a"])
+    return _rows(db, "SELECT count(*) FROM session_sync_resolvers") == [(1,)]
+
+
+def _landing_kept_once(db, repo):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(session_sync, "sync", lambda db, ws: None)
+        session_sync.on_pr_merged(db, "lead", _sync_ws(repo), "http://pr/1", "c1")
+    return _rows(db, "SELECT count(*) FROM session_pr_landings") == [(1,)]
+
+
+def _landing_lookup(db, repo, landed, ok):
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, ok=lambda *a, **kw: ok)
+        m.setattr(workspaces, "pull_request_merge_commit", lambda url, cwd: landed)
+        return session_sync._land_merged_prs(db, _sync_ws(repo))
+
+
+def _landing_deleted_once_known(db, repo):
+    return (_landing_lookup(db, repo, "sq", True)
+            and _rows(db, "SELECT count(*) FROM session_pr_landings") == [(0,)])
+
+
+def _landing_counts_a_failed_lookup(db, repo):
+    return (not _landing_lookup(db, repo, None, False)
+            and _rows(db, "SELECT attempts FROM session_pr_landings") == [(1,)])
+
+
+def _fetch_notice(db, refused):
+    said = []
+    with pytest.MonkeyPatch.context() as m:
+        _git_answers(m, fetch_refused=lambda root: refused)
+        m.setattr(agents, "send_message", lambda db, to, body, **kw: said.append(to))
+        session_sync.tell_refused_fetches(db)
+    return said, _rows(db, "SELECT count(*) FROM fetch_refused_notices")
+
+
+def _fetch_notice_told_once_for_two_spellings(db, repo):
+    """The session's checkout and an attached repo name one folder in two spellings: one notice."""
+    db.conn.execute("DELETE FROM fetch_refused_notices")
+    db.conn.execute("INSERT INTO session_repos (root_id, alias, repo_root, added_at) VALUES ('lead', 'a', ?, 1.0)",
+                    ("c:/Users/me/proj",))
+    return _fetch_notice(db, True) == (["lead"], [(1,)])
+
+
+@pytest.mark.parametrize("found", [
+    pytest.param(lambda db, repo: [t.id for t in db.list_tasks(repo)] == ["t1"],
+                 marks=_reader("list_tasks")),
+    pytest.param(lambda db, repo: [h.kind for h in db.list_history(repo)] == ["worker_result"],
+                 marks=_reader("list_history")),
+    pytest.param(lambda db, repo: [h.kind for h in db.history_after(repo, "worker_result", 0)] == ["worker_result"],
+                 marks=_reader("history_after")),
+    pytest.param(lambda db, repo: db.branch_worker_profile(repo, "feat", 10**9) == "builder",
+                 marks=_reader("branch_worker_profile")),
+    pytest.param(lambda db, repo: db.history_tokens(repo, ["w1"]) == {"w1": ["{}"]}, marks=_reader("history_tokens")),
+    pytest.param(lambda db, repo: db.prune_history(repo, 0) == 1, marks=_reader("prune_history")),
+    pytest.param(lambda db, repo: getattr(db.goal_archive_for(repo, "feat"), "root_id", None) == "gone",
+                 marks=_reader("goal_archive_for")),
+    pytest.param(lambda db, repo: [e["kind"] for e in bus.tail(db, repo_root=repo)
+                                   if e["kind"] == "task.queued"] == ["task.queued"],
+                 marks=_reader("bus.tail")),
+    pytest.param(lambda db, repo: len(disk._repos(db, repo)) == 1,
+                 marks=_reader("disk._repos dedupes by key")),
+    pytest.param(lambda db, repo: db.background_command_durations(repo, "make test") == [3.0],
+                 marks=_reader("background_command_durations")),
+    pytest.param(lambda db, repo: [r.duration_seconds for r in db.list_owned_command_runs(repo, OWNED)] == [2.0],
+                 marks=_reader("list_owned_command_runs")),
+    pytest.param(lambda db, repo: len(db.list_owned_command_runs(repo, OWNED, since=0.0)) == 1,
+                 marks=_reader("list_owned_command_runs since")),
+    pytest.param(lambda db, repo: db.prune_owned_command_runs(10.0, repo_root=repo) == 1,
+                 marks=_reader("prune_owned_command_runs")),
+    pytest.param(lambda db, repo: tuple(db.get_tree_check(repo, "tree", "cmd") or ()) == (1, "out"),
+                 marks=_reader("get_tree_check")),
+    pytest.param(lambda db, repo: db.check_duration(repo, "cmd") == 4.0, marks=_reader("check_duration")),
+    pytest.param(lambda db, repo: db.branch_check_duration(repo, "feat", "cmd") == 4.0,
+                 marks=_reader("branch_check_duration")),
+    pytest.param(lambda db, repo: [r.key for r in db.learned_rules(repo)] == ["k"], marks=_reader("learned_rules")),
+    pytest.param(lambda db, repo: [r.key for r in db.learned_rules(repo, "forming")] == ["k"],
+                 marks=_reader("learned_rules by status")),
+    pytest.param(lambda db, repo: getattr(db.get_learned_rule(repo, "k"), "key", None) == "k",
+                 marks=_reader("get_learned_rule")),
+    pytest.param(lambda db, repo: (db.save_learned_rule(dataclasses.replace(db.get_learned_rule(repo, "k"),
+                                                                            repo_root=repo, status="pending")),
+                                   [r.status for r in db.learned_rules(repo)])[1] == ["pending"],
+                 marks=_reader("save_learned_rule replaces the row kept in git's spelling")),
+    pytest.param(lambda db, repo: db.learned_rules_mark(repo) == 3, marks=_reader("learned_rules_mark")),
+    pytest.param(lambda db, repo: (db.set_learned_rules_mark(repo, 7),
+                                   [r[0] for r in db.conn.execute("SELECT last_id FROM learned_rules_mark")])[1] == [7],
+                 marks=_reader("set_learned_rules_mark replaces the row kept in git's spelling")),
+    pytest.param(lambda db, repo: permission_asks.report(db, repo_root=repo)["decisions"] == 1,
+                 marks=_reader("permission_asks.report")),
+    pytest.param(lambda db, repo: len(inbox_service._org_blocks(db, repo)) == 1, marks=_reader("inbox _org_blocks")),
+    pytest.param(lambda db, repo: [v["id"] for v in visuals.inbox_pending(db, repo)] == ["v1"],
+                 marks=_reader("visuals.inbox_pending")),
+    pytest.param(lambda db, repo: [v["id"] for v in visuals.kept(db, repo)] == ["v1"], marks=_reader("visuals.kept")),
+    pytest.param(lambda db, repo: analysis_brief.results(db, repo)["briefed"] == 1,
+                 marks=_reader("analysis_brief.results")),
+    pytest.param(lambda db, repo: (library_folders.plan_folder(
+        db, "me", repo, api=lambda *a: {"folders": [{"id": "f1", "name": library_folders.DESIGNS}]}) or {}).get("id")
+                 == "f1", marks=_reader("library_folders.plan_folder")),
+    pytest.param(lambda db, repo: session_sync._drift_key(db, _sync_ws(repo), ("r", None))[1] == (("s1", "c1"),),
+                 marks=_reader("session_sync._drift_key")),
+    pytest.param(_verified_squashes, marks=_reader("session_sync.verified_squashes")),
+    pytest.param(_squash_replaced, marks=_reader("session_sync.record_squash replaces the row kept in git's spelling")),
+    pytest.param(_squashes_seen_by_review, marks=_reader("session_review.new_since_merge")),
+    pytest.param(_drift_replaced, marks=_reader("session_sync._record_drift replaces the row kept in git's spelling")),
+    pytest.param(lambda db, repo: session_sync.drifting(db, "lead"), marks=_reader("session_sync.drifting")),
+    pytest.param(_sync_state_replaced, marks=_reader("session_sync._record keeps the row's told_sha, one row")),
+    pytest.param(_conflict_marked_synced, marks=_reader("session_sync.conflict reads and marks the row")),
+    pytest.param(lambda db, repo: session_sync._resolving(db, _sync_ws(repo), "u1"),
+                 marks=_reader("session_sync._resolving")),
+    pytest.param(_resolver_kept_once, marks=_reader("session_sync._queue_resolver finds the attempt it made")),
+    pytest.param(_landing_kept_once, marks=_reader("session_sync.on_pr_merged keeps one landing")),
+    pytest.param(lambda db, repo: session_sync._awaiting_landing(db, _sync_ws(repo)),
+                 marks=_reader("session_sync._awaiting_landing")),
+    pytest.param(_landing_deleted_once_known, marks=_reader("session_sync._land_merged_prs reads and deletes")),
+    pytest.param(_landing_counts_a_failed_lookup, marks=_reader("session_sync._land_merged_prs counts attempts")),
+    pytest.param(lambda db, repo: _fetch_notice(db, False) == ([], [(0,)]),
+                 marks=_reader("session_sync.tell_refused_fetches clears a notice")),
+    pytest.param(lambda db, repo: _fetch_notice(db, True) == ([], [(1,)]),
+                 marks=_reader("session_sync.tell_refused_fetches tells once")),
+    pytest.param(_fetch_notice_told_once_for_two_spellings,
+                 marks=_reader("session_sync.tell_refused_fetches, one folder in two recipients' spellings")),
+])
+def test_rows_stored_in_gits_spelling_are_found_on_windows(db, monkeypatch, found):
+    """Rows written before folders were kept in one spelling (git's c:/...)
+    are still found by a lookup in brindle's (C:\\...), and name one repo."""
+    monkeypatch.setattr(disk.os.path, "isdir", lambda path: True)
+    gits = "c:/Users/me/proj"
+    db.add_task(Task("t1", gits, None, None, "ws", "builder", "brief", "assign", 1,
+                     None, None, None, None, "pending", 1.0))
+    db.add_history(gits, "worker_result", agent_id="w1", branch="feat", profile="builder", tokens="{}")
+    db.conn.execute("INSERT INTO goal_archives (root_id, repo_root, branch, archived_at, goal)"
+                    " VALUES ('gone', ?, 'feat', 1.0, '{}')", (gits,))
+    bus.publish(db, "task.queued", repo_root=gits, task_id="t1")
+    db.record_background_command_run(gits, "make test", 3.0)
+    db.conn.execute("INSERT INTO background_command_runs (repo_root, norm_command, raw_command, duration_seconds,"
+                    " finished_at, max_progress_gap_seconds) VALUES (?, ?, 'x', 2.0, 5.0, 0.5)", (gits, OWNED))
+    db.set_tree_check(gits, "tree", "cmd", True, "out")
+    db.set_check_duration(gits, "cmd", 4.0, branch="feat")
+    db.save_learned_rule(LearnedRule(gits, "k", "builder", "t", "r", None, "[]", "[]", "forming", 1.0))
+    db.set_learned_rules_mark(gits, 3)
+    now = time.time()
+    db.conn.execute("INSERT INTO permission_asks (ts, repo_root, agent_id, kind, summary, reason, asked, outcome)"
+                    " VALUES (?, ?, 'w1', 'bash', 's', 'Blocked by the org', 1, 'deny')", (now, gits))
+    db.conn.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, options, created_at,"
+                    " updated_at) VALUES ('v1', 'r1', ?, 'w1', 'visual', 't', 1, '[]', 1.0, 1.0)", (gits,))
+    db.conn.execute("INSERT INTO kept_visuals (id, title, from_session, from_session_name, repo, rev, kept_at)"
+                    " VALUES ('v1', 't', 'r1', 's', ?, 1, 1.0)", (gits,))
+    db.conn.execute("INSERT INTO routing_decisions (repo_root, ts, agent_id, baseline_profile, profile, outcome)"
+                    " VALUES (?, ?, 'w1', 'builder', 'builder', 'merged')", (gits, now))
+    db.conn.execute("INSERT INTO context_receipts (task_id, item_kind, item_id, content_hash)"
+                    " VALUES ('w1', ?, 'i', 'h')", (analysis_brief.BRIEF_ITEM,))
+    db.conn.execute("INSERT INTO library_folder_repos (scope_kind, scope_id, folder_id, repo)"
+                    " VALUES ('user', 'me', 'f1', ?)", (gits,))
+    native = "C:\\Users\\me\\proj"
+    db.add_workspace(Workspace("proj/root", native, "root", "main", "feat", "main", native, None, "b_proj", 1.0))
+    db.add_agent(Agent("lead", "proj/root", "supervisor", "claude", None, "interactive", "idle", "%9", None, 1.0))
+    for sql in (
+        "INSERT INTO session_squashes VALUES (?, 'feat', 's1', 'c1', 1.0)",
+        "INSERT INTO session_drift VALUES (?, 'feat', 1.0, 5, 1)",
+        "INSERT INTO session_sync VALUES (?, 'feat', 'u1', 'conflict', '[\"a\"]', 't1', 1.0)",
+        "INSERT INTO session_sync_resolvers VALUES (?, 'feat', 'u1', 't1')",
+        "INSERT INTO session_pr_landings (root_id, repo_root, branch, url, covers_sha)"
+        " VALUES ('lead', ?, 'feat', 'http://pr/1', 'c1')",
+        "INSERT INTO fetch_refused_notices VALUES ('lead', ?, 1.0)",
+    ):
+        db.conn.execute(sql, (gits,))
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert found(db, "C:\\Users\\me\\proj")
 
 
 def test_failed_setup_keeps_workspace(db, repo):
@@ -67,7 +337,7 @@ Generated with Claude Code
 🤖 Generated with OpenAI
 """
     message_path = Path(ws.path, "message.txt")
-    message_path.write_text(message)
+    message_path.write_text(message, encoding="utf-8")
     sh(f"git commit -F {message_path}", ws.path)
     committed = sh("git log -1 --format=%B", ws.path)
     assert "Jane Example <jane@example.com>" in committed
@@ -104,7 +374,9 @@ def test_session_config_setup_comes_from_base_branch(db, repo, monkeypatch):
     # setup and its services' env, check scoping and the review's checks.
     monkeypatch.setattr(services, "entitled", lambda: True)
     monkeypatch.setattr(services, "docker_path", lambda: None)
-    write_config(repo, setup=["echo main:$DB_URL > marker"], checks=["pytest -q"], scoped_checks="off",
+    # setup reads the service's env as cmd.exe and /bin/sh both can (cmd.exe leaves $DB_URL as text)
+    write_config(repo, setup=[py("import os; open('marker','w').write('main:' + os.environ['DB_URL'])")],
+                 checks=["pytest -q"], scoped_checks="off",
                  services=[{"name": "db", "image": "img", "port": 5432, "env": {"DB_URL": "db:{port}"}}])
     sh("git add -A && git commit -qm config && git checkout -qb import/app", repo)
     write_config(repo, setup=["echo app > marker"], checks=[], scoped_checks="infer")
@@ -119,18 +391,20 @@ def test_session_config_setup_comes_from_base_branch(db, repo, monkeypatch):
     assert reviewed == [["pytest -q"]]
     # A session's own workspace reads its own branch; its worker reads the session branch as its base.
     sess = workspaces.create(db, str(repo), "brindle/session-2", base="main", apply_prefix=False).workspace
-    write_config(Path(sess.path), setup=["echo $SESS_URL > marker"], checks=["echo $SESS_URL > seen"],
+    sess_setup, sess_check = (py(f"import os; open('{name}','w').write(os.environ['SESS_URL'])")
+                              for name in ("marker", "seen"))
+    write_config(Path(sess.path), setup=[sess_setup], checks=[sess_check],
                  scoped_checks="off", services=[{"name": "db", "image": "img", "port": 5432, "env": {"SESS_URL": "s:{port}"}}])
     sh("git add -A && git commit -qm sess-config", sess.path)
     add(db, sess, "boss", "interactive", profile="supervisor")
     worker = workspaces.create(db, str(repo), "w2", base=sess.branch).workspace
-    assert workspaces.config_for(db, sess).checks == ["echo $SESS_URL > seen"]   # not main's ["pytest -q"]
-    assert workspaces.config_for(db, worker).checks == ["echo $SESS_URL > seen"]   # its base is the session branch
+    assert workspaces.config_for(db, sess).checks == [sess_check]   # not main's ["pytest -q"]
+    assert workspaces.config_for(db, worker).checks == [sess_check]   # its base is the session branch
     cfg = workspaces.config_for(db, sess)
     want = f"s:{sess.port_base + 1}"
     reviewed.clear()
     asyncio.run(mcp_server.request_review(sess.id))
-    assert reviewed == [["echo $SESS_URL > seen"]]
+    assert reviewed == [[sess_check]]
     # Check execution, `brindle setup` and `brindle services` all see the session branch's service env.
     gates.check_summary(db, sess, cfg)
     assert open(os.path.join(sess.path, "seen")).read().strip() == want

@@ -5,12 +5,13 @@ branch kept; the person's own checkouts are never touched."""
 import dataclasses
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from brindle import agents, config, disk, git, history, services, workspaces, worktree_cleanup
+from brindle import agents, claude_scratch, config, disk, git, history, services, workspaces, worktree_cleanup
 from brindle.db import Agent
 
 LATER = 2 * disk.FRESH   # past the quiet time a finished worktree is left alone for
@@ -41,7 +42,11 @@ def test_kept_merged_workspace_goes_once_nothing_is_in_it(db, repo, tmp_path, pr
     changes keeps the worktree, and the patch, the only copy left."""
     ws = workspaces.create(db, str(repo), "kept-at-merge").workspace
     marker = tmp_path / "torn-down"
-    teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
+    # A teardown runs in the platform's shell (spawn.shell_line): cmd.exe on Windows.
+    if sys.platform == "win32":
+        teardown = "del notes.txt" if holder == "teardown-deletes" else f'type nul > "{marker}"'
+    else:
+        teardown = "rm notes.txt" if holder == "teardown-deletes" else f"touch {marker}"
     configured = workspaces.config_for
     monkeypatch.setattr(workspaces, "config_for",
                         lambda *a: dataclasses.replace(configured(*a), teardown=[teardown]))
@@ -108,12 +113,17 @@ def test_the_persons_own_checkout_is_never_touched(db, repo, tmp_path, monkeypat
     assert git.worktree_for_branch(str(repo), "mine") == str(mine) and not _patches()
 
 
-def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch):
+@pytest.mark.parametrize("layout", ["long", pytest.param("short", marks=pytest.mark.variant(
+    "the short layout names a session by a number, which was compared with its id: never swept"))])
+def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path, monkeypatch, layout):
     """A worktree an agent made by hand in its session's scratchpad stays
-    while that session runs, and goes (changes saved) once it has ended."""
+    while that session runs, and goes (changes saved) once it has ended.
+    The short layout names the session by a number made from its id."""
     base = tmp_path / "cc-tmp"
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(base))
-    pad = base / f"claude-{os.getuid()}" / "-Users-someone-proj" / "sess-123" / "scratchpad"
+    where = {"long": ("-Users-someone-proj", "sess-123"),
+             "short": (claude_scratch.SHORT, claude_scratch.session_folder("sess-123"))}[layout]
+    pad = base / claude_scratch.folder_name() / where[0] / where[1] / "scratchpad"
     pad.mkdir(parents=True)
     probe = pad / "probe"
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
@@ -135,7 +145,8 @@ def test_scratchpad_worktree_goes_only_after_its_session_ends(db, repo, tmp_path
     assert "an experiment" in patch.read_text()
 
 
-@pytest.mark.parametrize("record", ["none", "archived"])
+@pytest.mark.parametrize("record", ["none", "archived", pytest.param("archived-short", marks=pytest.mark.variant(
+    "an archived session is looked up by its short-layout number, which no archived line holds as text"))])
 def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monkeypatch, record):
     """A session whose agent rows are gone counts as ended only when brindle
     archived them with their removed workspace: a session it has no record
@@ -144,13 +155,16 @@ def test_scratchpad_worktree_of_a_session_without_rows(db, repo, tmp_path, monke
     base = tmp_path / "cc-tmp"
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(base))
     ws = workspaces.create(db, str(repo), "still-here").workspace
-    project = "".join(c if c.isalnum() else "-" for c in os.path.join(ws.path, "sub"))
-    pad = base / f"claude-{os.getuid()}" / project / "sess-456" / "scratchpad"
+    project = claude_scratch.project_names(os.path.join(ws.path, "sub"))[0]
+    pad = base / claude_scratch.folder_name() / project / "sess-456" / "scratchpad"
+    if record == "archived-short":
+        pad = base / claude_scratch.folder_name() / claude_scratch.SHORT / claude_scratch.session_folder("sess-456") \
+            / "scratchpad"
     pad.mkdir(parents=True)
     probe = pad / "probe"
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)
     monkeypatch.setattr(agents, "is_alive", lambda *a, **kw: False)
-    if record == "archived":
+    if record != "none":
         gone = workspaces.adopt_root(db, str(repo))
         _agent(db, gone.id, id="w9", session_ref="sess-456")
         assert history.archive(db, gone, db.list_agents(gone.id), "workspace removed")
@@ -170,7 +184,7 @@ def test_sweep_skips_a_repo_root_removed_after_discovery_and_still_sweeps_the_ot
     finished scratchpad worktree still goes."""
     base = tmp_path / "cc-tmp"
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(base))
-    pad = base / f"claude-{os.getuid()}" / "-Users-someone-proj" / "sess-789" / "scratchpad"
+    pad = base / claude_scratch.folder_name() / "-Users-someone-proj" / "sess-789" / "scratchpad"
     pad.mkdir(parents=True)
     probe = pad / "probe"
     git.run(["worktree", "add", "-q", "--detach", str(probe), "HEAD"], repo)

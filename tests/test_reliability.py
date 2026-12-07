@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from portable import exists
 from brindle import agents, autopilot, tmux, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
@@ -47,7 +48,10 @@ def root(db, repo):
     return supervisor, ws
 
 
-def with_goal(db, checks=("test -f api.txt", "test -f ui.txt")):
+API_CHECK, UI_CHECK = exists("api.txt"), exists("ui.txt")   # checks cmd.exe runs too
+
+
+def with_goal(db, checks=(API_CHECK, UI_CHECK)):
     autopilot.set_goal(db, "boss", "Settings page",
                        [(f"Milestone {i}", c, None) for i, c in enumerate(checks, start=1)])
 
@@ -120,12 +124,12 @@ def test_passed_milestone_is_not_rerun_while_head_is_unchanged(db, root, repo, m
     monkeypatch.setattr(autopilot, "run_check",
                         lambda cmd, *a: ran.append(cmd) or real(cmd, *a))
     autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
-    assert ran == ["test -f ui.txt"]   # milestone 1 passed at this very commit
+    assert ran == [UI_CHECK]   # milestone 1 passed at this very commit
     (repo / "ui.txt").write_text("")
     commit(repo)
     ran.clear()
     autopilot.check_milestones(db, "boss", ws, position=2, cfg=cfg)
-    assert ran == ["test -f ui.txt", "test -f api.txt"]   # HEAD moved: recheck
+    assert ran == [UI_CHECK, API_CHECK]   # HEAD moved: recheck
     ran.clear()
     import subprocess
     subprocess.run("git commit -q --allow-empty -m same-tree", shell=True, cwd=repo, check=True)

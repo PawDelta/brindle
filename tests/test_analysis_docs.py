@@ -1,5 +1,7 @@
 """The analysis-doc library client: what is uploaded after a merge, the local
 copy deleted only after a 200, and the cases where nothing is sent."""
+import threading
+
 import pytest
 
 from brindle import airgap
@@ -154,6 +156,29 @@ def test_merge_uploads_the_branch_doc_only_when_it_merges(
     up.flush()
     assert out.startswith("Merged" if gate_ok else "Not merged") and len(remote.docs) == uploaded
     assert len(list(other.rglob("*.md"))) == 2
+
+
+@pytest.mark.variant("it tests conftest's own fixture, whose lines are not measured: an upload ran on into the next test")
+def test_an_upload_still_under_way_is_finished_before_its_test_is_left(tmp_path, monkeypatch):
+    """A merge's upload runs on the uploader's own thread, past the end of the test
+    that merged: it is finished before the next test, which it would otherwise run
+    in (its sign-in, warm token and database). conftest's library_uploads_end_on_leaving."""
+    from conftest import library_uploads_end_on_leaving
+
+    doc, sent, leaving = ad.Doc(files=[{"name": "a.md", "md": "# A"}], source={"kind": "branch"}), [], threading.Event()
+    monkeypatch.setattr(ad.AnalysisDocs, "entitlement", lambda self: object())
+    monkeypatch.setattr(ad.AnalysisDocs, "_send_one", lambda self, d: (leaving.wait(), sent.append(d)))
+    try:
+        with pytest.MonkeyPatch.context() as test:
+            with library_uploads_end_on_leaving(test) as started:
+                ad.on_merged(str(tmp_path), [doc])
+                [up] = started.values()
+                join = up.queue.join
+                # Still under way as the test ends: it goes on only once leaving waits for it.
+                monkeypatch.setattr(up.queue, "join", lambda: (leaving.set(), join())[1])
+            assert sent == [doc]
+    finally:
+        leaving.set()       # never left blocked, whatever happened
 
 
 @pytest.mark.parametrize("fmt, status", [("zip", 403), ("md", 200)])

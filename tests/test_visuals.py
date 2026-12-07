@@ -1,6 +1,4 @@
 import json
-import os
-import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -9,7 +7,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, git, mcp_server, visual_offers, visuals
+from brindle import agents, bus, claude_scratch, git, mcp_server, providers, visual_offers, visuals
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 from brindle.service import inbox
@@ -76,7 +74,8 @@ def test_inline_choices_deliver_every_group_once(db, session, client, declared):
 @pytest.mark.parametrize("caller,html,options,enabled,refused", [
     pytest.param("w1", "<p>ok</p>", OPTIONS, True, None, marks=pytest.mark.variant(
         "a worker's requested visual must be stored in its supervisor's session")),
-    ("w1", "x" * (visuals.MAX_BYTES + 1), None, True, "too_big"),
+    # A named id: pytest puts a test's id in an environment variable, which Windows caps at 32767 characters.
+    pytest.param("w1", "x" * (visuals.MAX_BYTES + 1), None, True, "too_big", id="too-big"),
     ("w1", "<p>ok</p>", [{"id": "A", "label": "a"}, {"id": "A", "label": "b"}], True, "invalid"),
     ("w1", f"<p>{SECRET}</p>", None, True, "secret"),
     (None, "<p>ok</p>", None, True, "invalid"),
@@ -112,7 +111,7 @@ def test_publish_visual_from_a_file(db, session, tmp_path, monkeypatch):
     temp_alias = tmp_path / "temp-alias"
     temp_alias.symlink_to(tmp_path, target_is_directory=True)
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(temp_alias))
-    scratchpad = (tmp_path / f"claude-{os.getuid()}" / re.sub(r"[^A-Za-z0-9]", "-", str(worktree))
+    scratchpad = (tmp_path / claude_scratch.folder_name() / claude_scratch.project_names(str(worktree))[0]
                   / "session" / "scratchpad")
     scratchpad.mkdir(parents=True)
     page = worktree / "page.html"
@@ -405,14 +404,15 @@ def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, 
     response = client.post(f"/v1/visuals/{v['id']}/answer",
                            json={"rev": 1, "option": "A", "attachments": paths})
     assert response.status_code == 200
-    names = [path.rsplit("/", 1)[-1] for path in paths]
+    names = [Path(path).name for path in paths]
     assert response.json()["answer"]["attachments"] == names
     assert visuals.get(db, v["id"])["answer"]["attachments"] == names
     assert client.get(f"/v1/kept-visuals/{v['id']}").json()["answer"]["attachments"] == names
     client.post(f"/v1/visuals/{v['id']}/keep")
     assert client.get("/v1/kept-visuals").json()[0]["answer"]["attachments"] == names
     [body] = [r["body"] for r in db.conn.execute("SELECT body FROM inbox WHERE agent_id=?", (boss.id,))]
-    assert all('@"' + path + '"' in body for path in paths)
+    # As the receiver's CLI pastes them: quoted, a Windows path's backslashes escaped.
+    assert all(providers.PROVIDERS[boss.provider].format_attachment(path) in body for path in paths)
 
 
 def test_answer_attachments_refused_before_claim(db, session, client, tmp_path):

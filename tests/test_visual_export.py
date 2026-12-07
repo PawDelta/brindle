@@ -118,7 +118,7 @@ def test_export_keeps_how_the_visual_looked():
     *.snapshot.html what the app's frame (app/src/screens/Session/Visuals/frame.tsx, computedSnapshot)
     made of it in a real browser: computed light values, dark differences behind @media."""
     def export(name):
-        return visual_export.sanitise((FIXTURES / name).read_text())
+        return visual_export.sanitise((FIXTURES / name).read_text(encoding="utf-8"))
 
     def rule(html, element, pseudo="", dark=False):
         name = re.search(element + r'[^>]*?\b(brindle-s\d+)', html).group(1)

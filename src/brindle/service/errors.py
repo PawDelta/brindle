@@ -20,6 +20,7 @@ from brindle import (
 )
 from brindle import repos as repos_mod
 from brindle.cost import NotEntitled as CostNotEntitled
+from brindle.keystore import CredentialError
 from brindle.pro.auth import NETWORK_MESSAGES, AuthError, TransportError
 from brindle.pro.license import NotEntitled as LicenseNotEntitled
 
@@ -44,6 +45,7 @@ _MAP: tuple[tuple[tuple[type[BaseException], ...], str, int], ...] = (
     ((git.GitToolsMissing, spawn.ToolsMissing), "developer_tools_missing", 409),   # above GitError
     ((CostNotEntitled, LicenseNotEntitled), "not_entitled", 402),
     ((AuthError,), "signed_out", 401),
+    ((CredentialError,), "credentials_unavailable", 503),     # it says why, and never holds a secret
     ((profiles.ProfileError, coordinator.CoordinatorError, autopilot.AutopilotError), "invalid", 400),
     ((agents.AgentError, workspaces.WorkspaceError, rewind.RewindError, scratch.ScratchError,
       repos_mod.RepoError, git.GitError), "conflict", 409),

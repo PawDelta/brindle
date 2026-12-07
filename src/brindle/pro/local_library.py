@@ -38,13 +38,13 @@ import os
 import re
 import secrets
 import stat
-import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Callable
 from urllib.parse import quote, urlencode
 
+from brindle import private_file
 from brindle.pro import analysis_policy
 from brindle.pro._files import private_dir
 
@@ -99,15 +99,16 @@ def _dir(store=None, create: bool = True, ent=...) -> Path | None:
         return None
     d = base / DIR / _account_dir_name(ent)
     if create:
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private_file.make_dir(d)
     elif not d.is_dir():
         return None
     return d
 
 
 def _write(path: Path, data: dict) -> None:
-    """Atomically replace ``path``: a temp file of its own in the same folder, 0600."""
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    """Atomically replace ``path``: a temp file of its own in the same folder, 0600
+    (on Windows an ACL of this user's alone)."""
+    fd, tmp = private_file.create_temp(path.parent, f".{path.name}.")
     try:
         with os.fdopen(fd, "w") as fh:
             json.dump(data, fh)
@@ -121,7 +122,7 @@ def _write(path: Path, data: dict) -> None:
 
 def _read(path: Path) -> dict | None:
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = private_file.open_no_link(path, os.O_RDONLY)
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:

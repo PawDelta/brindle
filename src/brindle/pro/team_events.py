@@ -28,7 +28,6 @@ non-blocking ``flock``), so concurrent brindle processes don't double-send.
 from __future__ import annotations
 
 import atexit
-import fcntl
 import json
 import logging
 import os
@@ -39,6 +38,7 @@ import threading
 import time
 from contextlib import contextmanager
 
+from brindle import filelock, private_file
 from brindle.events import ROUTE_HEALTH, Event, EventsPlugin
 
 from brindle.pro.orgkey import OrgKey, OrgKeys, repo_identity
@@ -173,17 +173,13 @@ class Spool:
 
     @contextmanager
     def _locked(self, path_lock, blocking: bool = True):
-        old = os.umask(0o077)
+        fd = private_file.open_no_link(path_lock, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fd = os.open(path_lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        finally:
-            os.umask(old)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            filelock.acquire(fd, blocking=blocking)
             try:
                 yield
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                filelock.release(fd)
         finally:
             os.close(fd)
 
@@ -251,22 +247,17 @@ class Spool:
     def sender(self):
         """Yields True for the one process allowed to send right now."""
         d = self.dir or private_dir()
-        old = os.umask(0o077)
-        try:
-            fd = os.open(d / "events-sender.lock",
-                         os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        finally:
-            os.umask(old)
+        fd = private_file.open_no_link(d / "events-sender.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
             except BlockingIOError:
                 yield False
                 return
             try:
                 yield True
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                filelock.release(fd)
         finally:
             os.close(fd)
 

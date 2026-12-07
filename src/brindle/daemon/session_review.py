@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import sweep_timing
+from brindle import paths, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -226,7 +226,8 @@ def new_since_merge(db: DB, ws: Workspace, pushed_sha: str | None) -> bool:
         if int(ask(["rev-list", "--count", "--no-merges", tip, *excluded], ws.path)) > 0:
             return True
         squashes = {r["squash_sha"] for r in db.conn.execute(
-            "SELECT squash_sha FROM session_squashes WHERE repo_root = ? AND branch = ?", (ws.repo_root, ws.branch))}
+            f"SELECT squash_sha FROM session_squashes WHERE {paths.sql_same('repo_root')} AND branch = ?",
+            (paths.sql_arg(ws.repo_root), ws.branch))}
         return any(_merge_adds(ws, line.split(), squashes)
                    for line in ask(["rev-list", "--merges", "--parents", tip, *excluded], ws.path).splitlines())
     except (git.GitError, ValueError):
@@ -902,9 +903,9 @@ def _worker(db: DB, ws: Workspace, branch: str) -> dict[str, Any]:
     for w in db.find_workspaces(ws.repo_root):
         if w.branch == branch and w.kind == "worktree" and (a := agents.workspace_worker(db, w)):
             return {"id": a.id, "kind": "worker", "profile": a.profile, "branch": branch}
-    row = db.conn.execute("SELECT agent_id, profile FROM history WHERE repo_root = ? AND branch = ?"
-                          " AND kind = 'worker_result' AND agent_id IS NOT NULL ORDER BY id DESC LIMIT 1",
-                          (ws.repo_root, branch)).fetchone()
+    row = db.conn.execute(f"SELECT agent_id, profile FROM history WHERE {paths.sql_same('repo_root')}"
+                          " AND branch = ? AND kind = 'worker_result' AND agent_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                          (paths.sql_arg(ws.repo_root), branch)).fetchone()
     if row:
         return {"id": row["agent_id"], "kind": "worker", "profile": row["profile"], "branch": branch}
     return {"id": branch, "kind": "worker", "profile": None, "branch": branch}

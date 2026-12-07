@@ -44,15 +44,15 @@ anything: no pane list is not the same as every pane being dead.
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import signal
+import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from brindle import agents, config, git, procs, status_cache, sweep_timing, tmux
+from brindle import agents, config, filelock, git, procs, status_cache, sweep_timing, tmux
 from brindle.config import CONFIG_DIR, WORKTREES_DIR, brindle_home, load_repo_config, worktrees_dir
 from brindle.db import DB, Agent, GoalArchiveError, Workspace
 from brindle.pro import route_health
@@ -81,7 +81,7 @@ def claim(now: float) -> bool:
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(lock)
             try:
                 swept = stamp.stat().st_mtime
             except FileNotFoundError:
@@ -173,6 +173,10 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         if (a.mode == "interactive" and a.parent_id is None and a.status not in ("paused", "done")
                 and a.dismissed_at is None and agents.runs_process(a) and here(a) and not alive(a)
                 and now - max(a.created_at, a.status_since or 0) > LAUNCH_GRACE):
+            if agents.ended_at_launch(db, a):     # its pane kept: what it left says why
+                if a.status != "failed":
+                    done.append(f"marked session {a.id} failed: its CLI ended before it started")
+                continue
             paused = agents.pause(db, a.id, stop_procs=False, stop_local_models=False)
             done.append(f"paused session {a.id} ({len(paused)} agent(s)): its chat is gone")
 
@@ -202,7 +206,8 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
         # from its row and the panes as they are after that scan, just before
         # the signal: one resumed (or otherwise moved on) meanwhile is spared,
         # and nothing is scanned between that judgement and the signal.
-        found = procs.agent_pids(list(planned), procs=procs.table())
+        table = procs.table()
+        found = procs.agent_pids(list(planned), procs=table)
         now_panes = tmux.list_panes()
         now_owners = agents.pane_owners(db, now_panes)
         found = {aid: pids for aid, pids in found.items()
@@ -210,7 +215,7 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
                  and leftover(a, lambda a: (agents.is_alive(a, now_panes)
                                             and agents.owns_pane(db, a, now_owners)),
                               lambda a: agents.same_server(a, now_panes))}
-        stopped = procs.terminate({p for pids in found.values() for p in pids}) if found else 0
+        stopped = procs.end({p for pids in found.values() for p in pids}, table) if found else 0
         if stopped:
             done.append(f"stopped {stopped} leftover process(es) of {len(found)} agent(s)")
     # What closed panes left with launchd as its parent, its CLI gone (procs.hand_off):
@@ -393,6 +398,9 @@ def sweep(db: DB, now: float | None = None) -> list[str]:
     removed = clean_locks(db, now)
     if removed:
         done.append(f"removed {removed} stale sidebar lock(s)")
+    removed = clean_task_files(db)
+    if removed:
+        done.append(f"removed {removed} ended session(s)' task file(s)")
 
     # 5. The Ollama server brindle started, once no running session uses it
     # (a chat whose tmux went away never paused, so nothing else stops it).
@@ -1477,6 +1485,29 @@ def auto_mode_note(a, ws) -> str:
             "to acknowledge, and check your Claude Code settings and usage limit.")
 
 
+def clean_task_files(db: DB) -> int:
+    """Delete the task files (providers._task_file, Windows) of agents that are gone or
+    done, whose conversations won't need them again. A paused or failed one's stays: it
+    resumes with only a word to continue (providers.forget_tasks), closed or not: its
+    dismissal says nothing here, and a reopen launches before it clears it.
+    Each agent is read just before its file goes: a launch records its status before it
+    writes its file, and each launch's file has a name of its own, so a launch under way
+    never loses one."""
+    from brindle import providers
+
+    removed = 0
+    for path, agent_id in providers.task_file_agents().items():
+        a = db.get_agent(agent_id)
+        if a is not None and a.status != "done":
+            continue
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def clean_locks(db: DB, now: float | None = None) -> int:
     """Delete ``locks/sidebar-<id>.lock`` files whose session root is gone,
     paused or done. Only ones untouched for LAUNCH_GRACE (every use of a lock
@@ -1493,9 +1524,11 @@ def clean_locks(db: DB, now: float | None = None) -> int:
                 continue
             with open(path, "a") as f:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     continue
+                if sys.platform == "win32":
+                    f.close()   # an open file can't be unlinked there; if another has it open, unlink refuses
                 path.unlink()
                 removed += 1
         except OSError:
@@ -1522,12 +1555,14 @@ def _clean_old_locks(now: float) -> int:
                 continue
             with open(path) as f:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     continue
                 # a concurrent cleanup may have replaced the file since we opened it
                 if not os.path.samestat(os.stat(path), os.fstat(f.fileno())):
                     continue
+                if sys.platform == "win32":
+                    f.close()   # as in clean_locks
                 path.unlink()
                 removed += 1
         except OSError:
@@ -1680,7 +1715,7 @@ def orphan_sessions(db: DB) -> list[str]:
         if not abandoned and not tmux.session_idle(name):
             continue
         if abandoned:
-            procs.terminate(procs.descendants([pid for pid, _ in folders]))
+            procs.stop_panes([pid for pid, _ in folders])
         tmux.kill_session(name)
         done.append(f"killed tmux session {name} "
                     f"({'its worktree is gone' if abandoned else 'no running agent'})")

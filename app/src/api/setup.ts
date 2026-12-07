@@ -25,7 +25,8 @@ export interface Tool {
 export type SignIn = "signed_in" | "environment_key" | "signed_out" | "unknown";
 
 export interface Detection {
-  os: "mac" | "linux" | "other";
+  /* "windows" is brindle run natively there; in WSL it is "linux". */
+  os: "mac" | "linux" | "windows" | "other";
   tools: Tool[];
   /* Homebrew, which installs tmux on macOS. */
   homebrew: string | null;

@@ -2,6 +2,8 @@
 whose git status can't be read isn't asked again every sweep, and a session
 root runs one sidebar, never two."""
 
+from types import SimpleNamespace
+
 from brindle import bus
 from brindle.db import Agent, Workspace
 
@@ -69,7 +71,11 @@ def test_a_second_sidebar_for_a_session_does_not_start_while_one_runs(db, tmp_pa
     def tmux_down(*a):
         raise tmux.TmuxError("tmux: timed out")
 
-    monkeypatch.setattr(watch.curses, "wrapper", dashboard)
+    # All this needs of curses is the wrapper that would draw: a stand-in, so it runs where
+    # Python has no curses (Windows) as it does elsewhere.
+    monkeypatch.setattr(watch, "curses", SimpleNamespace(wrapper=dashboard))
+    # The sidebar runs on tmux's dialect (psmux's turns it off), which names its pane from TMUX_PANE.
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     tag = {"%1": "root", "%2": "root"}
     for launcher_says_root, tmux_up in ((False, True), (True, False)):
         started.clear(), second.clear()

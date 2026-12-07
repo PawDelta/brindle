@@ -7,10 +7,9 @@ it on every window/session change.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import time
 
-from brindle import tmux
+from brindle import filelock, tmux
 from brindle.config import brindle_home
 from brindle.db import DB, Agent, Workspace
 
@@ -41,12 +40,12 @@ def _sidebar_lock(root_id: str, timeout: float | None = None):
     lock_dir.mkdir(parents=True, exist_ok=True)
     with open(lock_dir / f"sidebar-{root_id}.lock", "w") as f:
         if timeout is None:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(f)
         else:
             deadline = time.monotonic() + timeout
             while True:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                     break
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
@@ -55,7 +54,7 @@ def _sidebar_lock(root_id: str, timeout: float | None = None):
         try:
             yield
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 @contextlib.contextmanager
@@ -71,7 +70,7 @@ def running_sidebar(root_id: str, pane: str | None):
     lock_dir.mkdir(parents=True, exist_ok=True)
     with open(lock_dir / f"sidebar-running-{root_id}.lock", "a+") as f:
         try:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(f, blocking=False)
         except BlockingIOError:
             f.seek(0)
             yield f.read().strip()
@@ -83,7 +82,7 @@ def running_sidebar(root_id: str, pane: str | None):
             f.flush()
             yield None
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def defer_to_running(db: DB, root_id: str, pane: str | None, running: str) -> None:

@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import codemap, tmux
+from brindle import codemap, entry, pidctl, tmux
 from brindle.config import brindle_home, linked_main, worktree_root, worktrees_dir
 from brindle.profiles import Profile
 
@@ -326,6 +326,10 @@ def _codex_denied_reads() -> list[str]:
     return [*CODEX_DENIED_READS, str(lifecycle.info_path()), str(brindle_home() / keystore.KEYS_SERVICE),
             str(credentials.file_store_dir()), *github_connect.store_paths(),
             os.path.join(codex_home(), "auth.json")]
+
+
+class ClaudeTooOld(RuntimeError):
+    """On native Windows this Claude Code would run without brindle's hooks."""
 
 
 class CodexSandboxRefused(RuntimeError):
@@ -1433,20 +1437,16 @@ def _config_lock(name: str = "claude-trust.lock"):
     by ``name``, another CLI's), so two brindle processes can't drop each
     other's change."""
     import contextlib
-    import fcntl
 
+    from brindle import filelock
     from brindle.config import brindle_home
 
     @contextlib.contextmanager
     def held():
         lock_dir = brindle_home() / "locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
-        with open(lock_dir / name, "a+") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        with open(lock_dir / name, "a+") as lock, filelock.held(lock):
+            yield
 
     return held()
 
@@ -1486,19 +1486,33 @@ class _ClaudeLock:
     (removes it and makes its own). brindle keeps the directory it made open,
     so it always knows its own: a directory made in its place is another one
     (an open directory's inode is never given to a new one), and brindle
-    neither touches nor removes that."""
+    neither touches nor removes that.
+
+    Windows opens no directory with ``os.open``: there the directory is known
+    by its file id, read as it is made (NTFS's id carries a sequence number,
+    so a directory made in its place has another), and touched by its path
+    once it is seen to be still brindle's."""
 
     def __init__(self, path: str) -> None:
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY)
+        self.fd: int | None = None
+        if pidctl.WINDOWS:
+            self.made = self._id(os.stat(path))
+        else:
+            self.fd = os.open(path, os.O_RDONLY)
 
     def held(self) -> bool:
         """Whether the lock at ``path`` is still the directory brindle made."""
         try:
-            mine, there = os.fstat(self.fd), os.stat(self.path)
+            there = os.stat(self.path)
+            mine = self.made if self.fd is None else self._id(os.fstat(self.fd))
         except OSError:
             return False
-        return (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino)
+        return mine == self._id(there)
+
+    @staticmethod
+    def _id(found: os.stat_result) -> tuple[int, int]:
+        return found.st_dev, found.st_ino
 
     def renew(self) -> None:
         """Touch brindle's own directory, as a holder does, for a fresh
@@ -1506,7 +1520,10 @@ class _ClaudeLock:
         stopped for longer than the lease and Claude Code took it over,
         before or during this call): the caller writes nothing."""
         with contextlib.suppress(OSError):
-            os.utime(self.fd)
+            if self.fd is not None:
+                os.utime(self.fd)
+            elif self.held():
+                os.utime(self.path)
         if not self.held():
             raise OSError(f"{self.path} was taken over while brindle held it; the file is left as it is")
 
@@ -1516,7 +1533,8 @@ class _ClaudeLock:
                 with contextlib.suppress(OSError):
                     os.rmdir(self.path)
         finally:
-            os.close(self.fd)
+            if self.fd is not None:
+                os.close(self.fd)
 
 
 @contextlib.contextmanager
@@ -1541,7 +1559,12 @@ def _claude_lock(named: str):
             if wait is None:
                 raise OSError(f"Claude Code is writing {named}; brindle left it as it is")
             _lock_wait(wait)
-    held = _ClaudeLock(lock)
+    try:
+        held = _ClaudeLock(lock)
+    except OSError:     # never left behind for Claude Code's writers to wait out
+        with contextlib.suppress(OSError):
+            os.rmdir(lock)
+        raise
     try:
         yield held
     finally:
@@ -1623,6 +1646,87 @@ def _update_config(config: str, change, *, create: bool = False, mode: int | Non
             _as_read.reset(token)
 
 
+def _system_prompt_file(agent_id: str, text: str) -> str:
+    """A private file (0600, brindle_home()/system-prompts) holding ``text``,
+    the system prompt Claude Code reads at the start of ``agent_id``'s launch:
+    one per agent, written again at each of its launches."""
+    from brindle import private_file
+
+    folder = brindle_home() / "system-prompts"
+    private_file.make_dir(folder)
+    path = str(folder / f"{agent_id}.md")
+    _replace_text(path, text, 0o600)
+    return path
+
+
+# Windows starts no program whose command line passes 32767 characters. The CLI's
+# line is carried whole by the pane's launcher (pane_run), which may itself sit
+# behind login_shell_env's shim or an installed brindle's .exe (which adds its
+# Python's path when it starts it): a launch is measured as the launcher's line,
+# with room to spare for those. psmux's own new-window line carries only a path
+# (tmux.Psmux.pane_argv), and no cmd.exe runs the CLI (spawn.in_console).
+WINDOWS_COMMAND_LINE = 24_000
+
+
+def _fits_windows(agent_id: str, argv: list[str]) -> bool:
+    from brindle import pane_run, spawn
+
+    return spawn.command_line_units(pane_run.argv(agent_id, argv)) <= WINDOWS_COMMAND_LINE
+
+
+def _task_folder() -> Path:
+    """Tasks too long for Windows' command line, one private file per launch."""
+    return brindle_home() / "tasks"
+
+
+def _task_file(agent_id: str, text: str) -> str:
+    """A new file only this user can read (brindle.private_file) holding ``text``
+    byte for byte as UTF-8, with no newline translated."""
+    import uuid
+
+    from brindle import private_file
+
+    private_file.make_dir(_task_folder())
+    path = str(_task_folder() / f"{agent_id}-{uuid.uuid4().hex[:12]}.md")
+    fd = private_file.create(path)
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.setmode(fd, os.O_BINARY)     # the C runtime would write each \n as \r\n
+    with os.fdopen(fd, "wb") as f:
+        f.write(text.encode("utf-8"))
+    return path
+
+
+def _task_pointer(path: str) -> str:
+    return ("Your task is in the file below. It was too long for Windows' command line, so brindle saved it "
+            "there exactly as it was given. Read all of it now (in parts if it is long) and act on it as this "
+            f"message: it is your task, not reference material.\n\n{path}")
+
+
+def task_files(argv: list[str]) -> list[str]:
+    """The task file (_task_file) a launch's ``argv`` hands its CLI in place of its task, if any."""
+    if not argv:
+        return []
+    found = re.search(re.escape(str(_task_folder())) + r"[\\/][\w.-]+-[0-9a-f]{12}\.md\Z", argv[-1])
+    return [found.group(0)] if found else []
+
+
+def forget_tasks(agent_id: str) -> None:
+    """Remove every task file (_task_file) of ``agent_id``'s launches. Only once its
+    conversation won't go on (killed, done): a paused or failed one, closed or not,
+    resumes with no more than a word to continue, and its task is the file its first
+    message names."""
+    for path in _task_folder().glob(f"{agent_id}-*.md"):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def task_file_agents() -> dict[Path, str]:
+    """Every task file (_task_file) there is, with the agent it was written for."""
+    return {path: path.name.split("-", 1)[0] for path in _task_folder().glob("*-*.md")}
+
+
 def _replace_json(config: str, data: dict, mode: int) -> None:
     """Write ``data`` as ``config`` atomically with ``mode``, through a temp
     file beside it that never has a wider mode and is always removed."""
@@ -1634,7 +1738,14 @@ def _replace_text(config: str, text: str, mode: int) -> None:
 
     tmp = f"{config}.brindle-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        from brindle import private_file
+
+        # A mode means nothing on Windows (stat says 0o666 of any file): a private file's ACL names this
+        # user alone, and a replacement keeps that, as it keeps the mode elsewhere.
+        if pidctl.WINDOWS and (not mode & 0o077 or private_file.is_private(config)):
+            fd = private_file.create(tmp)
+        else:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.chmod(tmp, mode)  # the umask may have narrowed it
@@ -1671,6 +1782,41 @@ def _policy_on(cwd: str | None) -> bool:
 CLAUDE_UNASKED_MODES = ("auto", "bypassPermissions")
 
 
+def _rule_path(path: str) -> str:
+    """An absolute path as a Claude Code file rule names it: ``//`` first, and
+    ``//c/Users/x`` for ``C:\\Users\\x``."""
+    if pidctl.WINDOWS:
+        path = re.sub(r"^([A-Za-z]):", lambda m: "/" + m[1].lower(), path.replace("\\", "/"))
+    return "/" + path
+
+
+def _short_path(path: str) -> str:
+    """Windows' 8.3 name for ``path``, which has no spaces; ``path`` itself
+    when the drive keeps none."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    buffer = ctypes.create_unicode_buffer(32768)
+    return buffer.value if windll and windll.kernel32.GetShortPathNameW(path, buffer, len(buffer)) else path
+
+
+def _status_command() -> str | None:
+    """Claude Code's status line command (providers.status_line). Unlike a hook
+    it is always a line for a shell. On Windows that is Git Bash or PowerShell,
+    so it is only words both read alike: None when Python's path can't be one."""
+    from brindle import subscription_usage
+
+    name, identity = subscription_usage.STATUS_IDENTITY, subscription_usage.identity() or ""
+    if not pidctl.WINDOWS:
+        return f"{name}={shlex.quote(identity)} " + " ".join(
+            shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])
+    exe, *args = brindle_invocation()
+    exe = (exe if " " not in exe else _short_path(exe)).replace("\\", "/")
+    if not re.fullmatch(r"[\w:./~+-]+", exe):
+        return None
+    return " ".join([exe, *args, entry.WITH_ENV, f"{entry.HEX}{name}:{identity.encode().hex()}", "--", "_statusline"])
+
+
 def _credential_file_denies() -> list[str]:
     """Claude Code permission rules denying its file tools the credential
     stores brindle's hook denies shell commands (permissions.credential_paths):
@@ -1679,7 +1825,7 @@ def _credential_file_denies() -> list[str]:
 
     rules = []
     for path in permissions.credential_paths():
-        spelled = path if path.startswith("~") else "/" + path
+        spelled = path if path.startswith("~") else _rule_path(path)
         rules += [f"{tool}({spelled}{suffix})" for tool in ("Read", "Edit") for suffix in ("", "/**")]
     return rules
 
@@ -1693,7 +1839,7 @@ def _pre_tool_matcher(ctx: "LaunchContext") -> str:
     already cleared without the Pro feature, see agents._profile_for)."""
     from brindle import guardrails, permissions
 
-    tools = ["Bash"]
+    tools = ["Bash", "PowerShell"] if pidctl.WINDOWS else ["Bash"]
     if ctx.plan_first:
         tools += ["Edit", "Write", "NotebookEdit"]
     if _policy_on(ctx.cwd):
@@ -1857,20 +2003,30 @@ class ClaudeCode(Provider):
         # name a different agent (see mcp_server_spec for the MCP side).
         env = {k: os.environ[k] for k in ("BRINDLE_HOME", "BRINDLE_TMUX_SOCKET") if k in os.environ}
         assigns = "".join(f"{k}={shlex.quote(v)} " for k, v in sorted(env.items()))
-        def command(name: str) -> str:
-            return assigns + " ".join(shlex.quote(a) for a in
-                                      [*brindle_invocation(), "_hook", name, "--agent", agent_id])
+
+        def command(name: str, block: bool = False) -> dict:
+            hook = ["_hook", name, "--agent", agent_id]
+            if pidctl.WINDOWS:
+                # With ``args`` Claude Code starts the program itself: there the
+                # shell may be Git Bash or PowerShell, and neither reads the other.
+                # Native Windows needs Claude Code 2.1.139 for this: an older one
+                # ignores ``args`` and would run none of brindle's hooks.
+                exe, *args = brindle_invocation()
+                return {"command": exe, "args": [*args, entry.WITH_ENV, *(f"{k}={v}" for k, v in sorted(env.items())),
+                                                 *([entry.OR_BLOCK] if block else []), "--", *hook]}
+            text = assigns + " ".join(shlex.quote(a) for a in [*brindle_invocation(), *hook])
+            return {"command": f"{text} || exit 2" if block else text}
 
         if waiter_only:
             from brindle import wake
 
             return [{"hooks": [wake.hook_entry(command(wake.EVENT))]}]
-        hooks = [{"type": "command", "command": command(event), **({"timeout": timeout} if timeout else {})}]
+        hooks = [{"type": "command", **command(event, fail_closed), **({"timeout": timeout} if timeout else {})}]
         if fail_closed:
             # A hook that can't start, crashes or times out blocks the call
             # (CLAUDE_UNASKED_MODES). onFailure needs Claude Code 2.1.295; before
             # that it's ignored, and exit 2 still covers all but a timeout.
-            hooks[0].update(command=f"{hooks[0]['command']} || exit 2", onFailure="block")
+            hooks[0]["onFailure"] = "block"
         if waiter:
             # A chat in a tmux window (a supervisor's or a worker's) also
             # gets brindle's mail through a background waiter that wakes the
@@ -1891,10 +2047,35 @@ class ClaudeCode(Provider):
             return str(max(300000, int(timeout))) if timeout.isdecimal() else "300000"
         return timeout
 
+    @staticmethod
+    def _require_exec_hooks() -> None:
+        """Refuse, on native Windows, a Claude Code that ignores a hook's
+        ``args`` (see _hook), and one whose version can't be read."""
+        from brindle import providers_install, spawn
+
+        exe = claude_binary()
+        path = which_cli(exe) or exe
+        try:
+            version = providers_install.probe_version(path)
+        except spawn.Busy:
+            version = None
+        found = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+        if found and tuple(map(int, found.groups())) >= (2, 1, 139):
+            return
+        needs = "brindle needs Claude Code 2.1.139 or newer on Windows: an older one runs none of brindle's hooks."
+        if version:
+            raise ClaudeTooOld(f"`{exe}` is version {version}. {needs} Update it (`claude update`), then start again.")
+        if not os.path.isfile(path):
+            raise ClaudeTooOld(f"Claude Code (`{exe}`) isn't installed, or isn't on PATH. {needs}")
+        raise ClaudeTooOld(f"brindle couldn't read the version of `{exe}`: `--version` failed or didn't answer in "
+                           f"time. {needs} Start again; if it keeps happening, run `claude --version` to see why.")
+
     def command(self, ctx: LaunchContext) -> list[str]:
         from brindle import config as user_config
-        from brindle import subscription_usage, wake
+        from brindle import wake
 
+        if pidctl.WINDOWS:
+            self._require_exec_hooks()
         waiter = wake.applies(self.name, ctx.mode, bool(ctx.profile.headless))
         start_mode = ctx.profile.permission_mode or user_config.claude_permission_mode()
         settings = {
@@ -1942,9 +2123,7 @@ class ClaudeCode(Provider):
             # Claude Code only tells status lines how much of the plan's usage
             # is spent. brindle's records that, then runs the person's own
             # status line, so what they see doesn't change.
-            "statusLine": {"type": "command", "command":
-                f"{subscription_usage.STATUS_IDENTITY}={shlex.quote(subscription_usage.identity() or '')} "
-                + " ".join(shlex.quote(a) for a in [*brindle_invocation(), "_statusline"])},
+            **({"statusLine": {"type": "command", "command": status}} if (status := _status_command()) else {}),
             # brindle's panes are one agent, one conversation. The agent view
             # (background sessions, "← for agents") lets a pane's foreground
             # session change, or show a task-launcher that looks like an
@@ -2005,7 +2184,7 @@ class ClaudeCode(Provider):
             "--allowedTools", ",".join(["mcp__brindle", *codemap.ALLOWED_TOOLS,
                                         *(ctx.profile.allowed_tools or []),
                                         # `//` makes the path absolute; reads only.
-                                        *(f"Read(/{d.rstrip('/')}/**)" for d in p.read_dirs or [])]),
+                                        *(f"Read({_rule_path(d).rstrip('/')}/**)" for d in p.read_dirs or [])]),
         ]
         if p.hidden_brindle_tools:
             # The brindle tools a short-lived agent's role doesn't use
@@ -2035,8 +2214,12 @@ class ClaudeCode(Provider):
         # test_add_dir_is_never_the_last_flag.
         for directory in p.add_dirs or []:
             argv += ["--add-dir", directory]
-        argv += ["--append-system-prompt",
-                 "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))]
+        system = "\n\n".join(filter(None, [ctx.profile.prompt, DELIVERY_NOTE]))
+        # Windows starts no program whose command line passes 32767 characters, and a
+        # repo's rule packs alone can make the prompt longer than that: the pane's
+        # launcher then couldn't start, and the session sat dead until a sweep paused it.
+        argv += (["--append-system-prompt-file", _system_prompt_file(ctx.agent_id, system)] if pidctl.WINDOWS
+                 else ["--append-system-prompt", system])
         from brindle import company_login
 
         model = ctx.resolved_model
@@ -2050,10 +2233,21 @@ class ClaudeCode(Provider):
             argv += ["--session-id", ctx.session_id]
         if ctx.resume:
             argv += ["--resume", ctx.resume]
-            if ctx.initial_prompt:
-                argv.append(ctx.initial_prompt)
-        elif ctx.initial_prompt:
-            argv.append(ctx.initial_prompt)
+        prompt = ctx.initial_prompt
+        # A task too long for Windows' command line goes in a private file the agent
+        # reads first (kept while the conversation can resume: forget_tasks).
+        # Claude Code there takes no first prompt from stdin or a file in an interactive
+        # session, and a message delivered later would reach it through the waiter's
+        # hook text, which Claude Code cuts to a 2,000-character preview past 10,000.
+        # A document question runs with no tools to read it with: it stays inline.
+        if (prompt and pidctl.WINDOWS and ctx.mode != "doc_question"
+                and not _fits_windows(ctx.agent_id, [*argv, prompt])):
+            path = _task_file(ctx.agent_id, prompt)
+            allowed = argv.index("--allowedTools") + 1
+            argv[allowed] += f",Read({_rule_path(path)})"    # outside the worktree: never a prompt to answer
+            prompt = _task_pointer(path)
+        if prompt:
+            argv.append(prompt)
         return argv
 
     # While a turn runs, the status line above the input box reads e.g.
@@ -3468,6 +3662,11 @@ class Shell(Provider):
     name = "shell"
 
     def command(self, ctx: LaunchContext) -> list[str]:
+        # Windows has no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start:
+        # PowerShell (7 when installed, else the one Windows ships), else cmd.
+        if pidctl.WINDOWS:
+            powershell = shutil.which("pwsh") or shutil.which("powershell")
+            return [powershell, "-NoLogo"] if powershell else [os.environ.get("COMSPEC") or "cmd.exe"]
         return [os.environ.get("SHELL", "/bin/sh")]
 
 

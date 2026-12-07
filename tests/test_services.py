@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import conftest
 from brindle import services, workspaces
 from brindle.pro import license
 
@@ -17,8 +18,12 @@ def fake_docker(tmp_path, monkeypatch):
     bindir.mkdir()
     log = tmp_path / "docker.log"
     exe = bindir / "docker"
-    exe.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" = ps ] && echo c0ffee\nexit 0\n')
-    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    if conftest._WINDOWS:     # a program, as the stand-in agent CLIs are: no sh to run a script
+        conftest._windows_program(exe, f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                                       "if sys.argv[1:2] == ['ps']:\n    print('c0ffee')\n")
+    else:
+        exe.write_text(f'#!/bin/sh\necho "$@" >> {log}\n[ "$1" = ps ] && echo c0ffee\nexit 0\n')
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
     def calls():

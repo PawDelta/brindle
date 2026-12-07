@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import threading
@@ -17,6 +18,8 @@ from test_mcp_stale_engine import INIT, _send
 
 
 def _fill_pipe(fd: int) -> int:
+    if not hasattr(os, "set_blocking"):     # Windows has it for pipes from Python 3.12
+        pytest.skip("filling a pipe needs os.set_blocking, which Windows lacks before Python 3.12")
     os.set_blocking(fd, False)
     filled = 0
     for size in (65536, 4096, 512, 1):
@@ -34,8 +37,10 @@ async def _read_answers(fd: int, until_id: int, limit_seconds: float = 5.0) -> l
     buf = b""
     with anyio.fail_after(limit_seconds):
         while until_id not in [r.get("id") for r in got]:
-            await anyio.wait_readable(fd)
-            chunk = os.read(fd, 65536)
+            # Read in a thread: Windows can't wait on a pipe (anyio's wait takes only sockets there).
+            reading = mcp_stdio._in_thread(os.read, fd, 65536)
+            await asyncio.wait({reading})
+            chunk = reading.result()
             if not chunk:
                 raise AssertionError(f"MCP transport reached EOF before answering request {until_id}")
             *lines, buf = (buf + chunk).split(b"\n")
@@ -295,7 +300,9 @@ def test_reserve_acknowledge_and_deduplicate_job_through_mcp(db, tmp_path, monke
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr(holds, "_UnixConnection", _JobSocketConn)
+    # Whatever transport this platform's clients use (a Unix socket, or TCP on Windows), the call goes here.
+    monkeypatch.setattr(holds, "daemon_connection",
+                        lambda seconds: _JobSocketConn(str(lifecycle.socket_path()), seconds))
 
     def tracked_after_reply(rid, settle):
         ok = real_after_reply(rid, settle)

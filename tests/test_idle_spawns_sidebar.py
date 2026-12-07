@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 from brindle import watch
@@ -40,28 +41,38 @@ def test_an_unchanged_sidebar_refresh_starts_no_process(db, tmp_path, monkeypatc
     autopilot.set_goal(db, "lead", "Ship it", [("Tests pass", "false", None)])
     db.record_check(db.milestones("lead")[0].id, False, "nope")   # the goal line asks what's in flight
 
-    fake = tmp_path / "bin" / "tmux"
+    # A tmux that answers what the sidebar asks, as a real process each time (each one counts):
+    # a Python script, which runs on Windows too.
+    fake = tmp_path / "bin" / "fake_tmux.py"
     fake.parent.mkdir()
-    fake.write_text("#!/bin/sh\ncase \"$*\" in\n"
-                    "  *list-panes*) printf '@1\\t%%1\\t0\\t\\t\\t\\t\\n@2\\t%%2\\t0\\t\\t\\t\\t\\n"
-                    "@1\\t%%9\\t0\\t\\t\\t\\t\\n' ;;\n"
-                    "  *client_tty*) echo /dev/ttys001 ;;\n"
-                    "  *session_name*) echo brindle_s ;;\n"
-                    "  *'#{session_attached}'*) echo 1 ;;\n"
-                    "  *capture-pane*) echo 'Do you want to proceed?' ;;\n"
-                    "  *'#{pane_dead}'*) echo 0 ;;\n"
-                    "esac\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
-    monkeypatch.setenv("BRINDLE_TMUX_BIN", str(fake))
+    fake.write_text("import sys\nargs = ' '.join(sys.argv[1:])\n"
+                    "for has, out in (('list-panes', '@1\\t%1\\t0\\t\\t\\t\\t\\n@2\\t%2\\t0\\t\\t\\t\\t\\n"
+                    "@1\\t%9\\t0\\t\\t\\t\\t\\n'),\n"
+                    "                 ('client_tty', '/dev/ttys001\\n'), ('session_name', 'brindle_s\\n'),\n"
+                    "                 ('#{session_attached}', '1\\n'),\n"
+                    "                 ('capture-pane', 'Do you want to proceed?\\n'), ('#{pane_dead}', '0\\n')):\n"
+                    "    if has in args:\n        sys.stdout.write(out)\n        break\n")
+    # The braid asks `tmux` on PATH by name (POSIX only: Windows runs no file without an extension).
+    (fake.parent / "tmux").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+    (fake.parent / "tmux").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)    # what _tmux finds installed
+    argv = tmux._argv
+    monkeypatch.setattr(tmux, "_argv", lambda server: [sys.executable, str(fake), *argv(server)[1:]])
+    # The sidebar runs on tmux's dialect (psmux's turns it off): the loop under test is the same everywhere.
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     monkeypatch.setenv("TMUX_PANE", "%9")
     monkeypatch.setattr(agents, "sidebar_root", lambda pane: "lead")
     monkeypatch.setattr(watch, "_cull_in_background", lambda: None)   # one a minute between sidebars
     monkeypatch.setattr(watch, "_start_status", lambda: None)
     monkeypatch.setattr(watch.watch_costs, "Feed", lambda root: SimpleNamespace(get=lambda: None))
-    for name in ("curs_set", "mousemask"):
-        monkeypatch.setattr(watch.curses, name, lambda *a: None)
-    monkeypatch.setattr(watch.curses, "has_colors", lambda: False)
+    # What the loop asks of curses besides the screen: a stand-in, so it runs where Python has
+    # no curses (Windows) as it does elsewhere.
+    monkeypatch.setattr(watch, "curses", SimpleNamespace(
+        curs_set=lambda *a: None, mousemask=lambda *a: None, has_colors=lambda: False,
+        error=type("error", (Exception,), {}), A_NORMAL=0, A_BOLD=1 << 21, A_DIM=1 << 20, A_REVERSE=1 << 18,
+        BUTTON1_CLICKED=1 << 2, BUTTON4_PRESSED=1 << 16, BUTTON5_PRESSED=1 << 22,
+        REPORT_MOUSE_POSITION=1 << 27, KEY_MOUSE=409, KEY_RESIZE=410))
     clock = [2_000_000_000.0]
     monkeypatch.setattr(watch, "time", SimpleNamespace(time=lambda: clock[0], strftime=lambda f: "12:00"))
     monkeypatch.setattr(sidebar_logo, "time", SimpleNamespace(monotonic=lambda: clock[0]))

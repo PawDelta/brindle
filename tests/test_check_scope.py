@@ -11,10 +11,23 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import sh
-from brindle import autopilot, check_scope, codemap, gates, git, session_sync, workspaces
+from brindle import autopilot, check_scope, codemap, gates, git, pidctl, session_sync, workspaces
 from brindle.db import Agent
 
 PYTEST = "uv run pytest -q"
+# A scoped command is written for the shell that runs checks: /bin/sh, or cmd.exe on native Windows.
+PRINTS = "echo " if pidctl.WINDOWS else "printf "
+NOTE_END = "& " if pidctl.WINDOWS else "; "
+NONE_PASSES = (" || (if errorlevel 6 (exit 1) else if errorlevel 5 (exit 0) else (exit 1))" if pidctl.WINDOWS
+               else " || [ $? -eq 5 ]")
+
+
+def quoted(tests):
+    return " ".join(f'"{t}"' if pidctl.WINDOWS else shlex.quote(t) for t in tests)
+
+
+def noted(note):
+    return f"{PRINTS}{note}{NOTE_END}" if pidctl.WINDOWS else f"printf '%s\\n' {shlex.quote(note)}{NOTE_END}"
 SOURCES = {
     "src/brindle/__init__.py": "", "src/brindle/daemon/__init__.py": "",
     "src/brindle/agents.py": "from brindle import low\n\n\ndef f():\n    return 1\n",
@@ -40,11 +53,11 @@ CAPPED = check_scope.CAP_NOTE.format(max=2, tests="tests/test_agents.py")
 
 
 def run(tests):
-    return f"{PYTEST} {' '.join(tests)}"
+    return f"{PYTEST} {quoted(tests)}"
 
 
 @pytest.mark.parametrize("changed,max_files,ran", [
-    ("src/brindle/agents.py", 2, f"printf '%s\\n' {shlex.quote(CAPPED)}; {run(['tests/test_agents.py'])}"),
+    ("src/brindle/agents.py", 2, noted(CAPPED) + run(["tests/test_agents.py"])),
 ], ids=["capped"])
 def test_imports_scope_the_check(repo, tmp_path, monkeypatch, changed, max_files, ran):
     for name, text in {**SOURCES, **TESTS}.items():
@@ -218,7 +231,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
         sh("git add README.md && git commit -qm recorded", Path(recorded.path))
         assert gates.run_checked(db, recorded, PYTEST, {}, 30)[0]
         sh("git merge --squash recorded", repo)
-        sh("git commit -qm 'squash recorded'", repo)
+        sh('git commit -qm "squash recorded"', repo)
         assert not git.is_ancestor(repo, git.head(recorded.path), "HEAD")
     else:
         assert gates.run_checked(db, root, PYTEST, {}, 30)[0]   # the full run records the map
@@ -231,7 +244,7 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
     if where == "worker-other-session":
         other = workspaces.create(db, str(repo), "other-session").workspace
         (Path(other.path) / "tests/conftest.py").write_text("collect_ignore = ['test_c.py']\n")
-        sh("git add tests/conftest.py && git commit -qm 'change collection'", Path(other.path))
+        sh('git add tests/conftest.py && git commit -qm "change collection"', Path(other.path))
         assert gates.run_checked(db, other, PYTEST, {}, 30)[0]
         assert "--cov-context=test" in commands[-1]
 
@@ -249,19 +262,19 @@ def test_coverage_map_selects_the_tests_that_ran_the_changed_function(db, repo, 
             pass
     else:   # main brought in a change to b(); the session checkout's check covers just that
         (repo / "src/pkg/hub.py").write_text(HUB.replace(old, new))
-        sh("git commit -qam 'merge origin/main'", repo)
+        sh('git commit -qam "merge origin/main"', repo)
         monkeypatch.setattr(session_sync, "_tell", lambda *a: None)
         session_sync.run_checks(db, root.id, before)
 
     if without_map:
-        expected = check if ran is None else f"{base_check} {ran}"
+        expected = check if ran is None else f"{base_check} {quoted(ran.split())}"
         if filtered:
-            expected += " || [ $? -eq 5 ]"
-        assert [command.rsplit("; ", 1)[-1].removeprefix("exec ") for command in commands] == [expected]
+            expected += NONE_PASSES
+        assert [command.rsplit(NOTE_END, 1)[-1].removeprefix("exec ") for command in commands] == [expected]
         return
     assert "--cov-context=test" in commands[0]
     assert commands[2 if where == "worker-other-session" else 1:] == [
-        commands[0] if ran is None else f"{PYTEST} {ran}"]
+        commands[0] if ran is None else f"{PYTEST} {quoted(ran.split())}"]
 
 
 RUN_Y = "\n\n\ndef run():\n    return Y\n"
@@ -420,9 +433,9 @@ def test_a_conftest_change_runs_the_tests_using_its_fixtures(repo, monkeypatch, 
 
     run = check_scope.command(ws, PYTEST, check_scope.inferred(PYTEST, "coverage"), (base, ["tests/conftest.py"]))
     if ran is None:
-        assert run.startswith("printf") and run.endswith(f"; {PYTEST}")   # in full, saying why
+        assert run.startswith(PRINTS) and run.endswith(NOTE_END + PYTEST)   # in full, saying why
     else:
-        assert run == f"{PYTEST} {' '.join(sorted(ran))}"
+        assert run == f"{PYTEST} {quoted(sorted(ran))}"
 
 
 @pytest.mark.parametrize("reached", [True, False], ids=["one-serial", "no-serial"])
@@ -448,11 +461,13 @@ def test_serial_check_scopes_the_tests_root(repo, monkeypatch, reached):
 
     (repo / ".brindle").mkdir(exist_ok=True)
     (repo / ".brindle/config.json").write_text(json.dumps({"scoped_checks": "coverage"}))
-    for cmd in ("pytest -q -m serial", "pytest -q -m serial tests"):
+    # Dropping the root must leave the check's own quoting alone: cmd.exe doesn't read sh's single quotes.
+    for cmd in ("pytest -q -m serial", 'pytest -q -m "serial and not slow" tests'):
         scope = check_scope.inferred(cmd, "coverage")
         selected = check_scope.command(ws, cmd, scope, (base, ["pkg/core.py"]))
         if reached:
-            assert shlex.split(selected.split(" || ")[0]) == ["pytest", "-q", "-m", "serial", node]
+            assert selected.startswith(cmd.removesuffix(" tests") + " ")
+            assert shlex.split(selected.split(" || ")[0])[4:] == [node]
         else:
             assert selected is None
         for path in ("pytest.ini", "tests/conftest.py", ".brindle/config.json"):
@@ -477,13 +492,13 @@ def test_a_script_changed_since_the_map_runs_the_tests_that_run_it(repo, monkeyp
     data = {"commit": sh("git rev-parse HEAD", repo), "tests": ["tests/test_driver.py"], "files": known}
     monkeypatch.setattr(coverage_map, "load", lambda *_: data)
     (repo / "scripts/build.py").write_text("X = 2\n")
-    sh("git commit -qam 'main changed the script'", repo)
+    sh('git commit -qam "main changed the script"', repo)
     base = sh("git rev-parse HEAD", repo)
     (repo / "pkg/mod.py").write_text("def f():\n    return 2\n")
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
 
     run = check_scope.command(ws, PYTEST, check_scope.CheckScope(coverage=True), (base, ["pkg/mod.py"]))
-    assert run == f"{PYTEST} tests/test_driver.py tests/test_runs_build.py"
+    assert run == f"{PYTEST} {quoted(['tests/test_driver.py', 'tests/test_runs_build.py'])}"
 
 
 def test_a_hub_change_runs_at_most_max_tests_most_specific_to_it(repo, monkeypatch):
@@ -520,8 +535,8 @@ def test_a_hub_change_runs_at_most_max_tests_most_specific_to_it(repo, monkeypat
 
     run = check_scope.command(ws, PYTEST, check_scope.CheckScope(coverage=True),
                               (base, ["pkg/hub.py", "tests/test_own.py"]), max_files=40, max_tests=40)
-    ran = shlex.split(run.rsplit(f"; {PYTEST}", 1)[-1])
-    assert run.startswith("printf") and len(ran) == 40 - 5 + 1
+    ran = shlex.split(run.rsplit(NOTE_END + PYTEST, 1)[-1])
+    assert run.startswith(PRINTS) and len(ran) == 40 - 5 + 1
     assert {"tests/test_hub.py", "tests/test_own.py", *specific} <= set(ran)
     assert all("::" in t for t in set(ran) - {"tests/test_hub.py", "tests/test_own.py"})
 
@@ -592,7 +607,7 @@ def test_capped_selection_keeps_max_tests_with_tests_that_exist(repo, monkeypatc
     ws = SimpleNamespace(path=str(repo), repo_root=str(repo))
 
     run = check_scope.command(ws, cmd, check_scope.CheckScope(coverage=True), (base, [path]), max_tests=max_tests)
-    assert run.startswith("printf") and shlex.split(run.rsplit(f"; {cmd}", 1)[-1]) == ran
+    assert run.startswith(PRINTS) and shlex.split(run.rsplit(NOTE_END + cmd, 1)[-1]) == ran
 
 
 def test_coverage_reach_tokenises_each_file_once_and_caches_scope(repo, brindle_home, monkeypatch):
@@ -689,7 +704,7 @@ def test_coverage_reach_tokenises_each_file_once_and_caches_scope(repo, brindle_
     monkeypatch.setattr(coverage_map, "targets", counted_targets)
     first = check_scope.command(ws, PYTEST, scope, diff, sha=sha)
     second = check_scope.command(ws, PYTEST, scope, diff, sha=sha)
-    assert first == second and first == f"{PYTEST} tests/test_use.py"
+    assert first == second and first == run(["tests/test_use.py"])
     assert target_calls[0] == 1
 
     # A new commit invalidates the scope cache.

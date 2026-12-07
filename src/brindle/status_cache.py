@@ -39,6 +39,7 @@ import os
 import re
 import shutil
 import struct
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -49,6 +50,7 @@ from brindle import git, spawn
 
 TTL = 300.0  # how often the safety look below the shallow worktree fingerprint runs
 WARM_WORKERS = 8
+_WINDOWS = sys.platform == "win32"
 
 
 class _Entry(NamedTuple):
@@ -205,7 +207,12 @@ def _worktree_fingerprint(path: Path) -> tuple:
         for child in children:
             if child.name == ".git":
                 continue
-            stat = child.stat(follow_symlinks=False)
+            # Windows answers DirEntry.stat from the parent's listing, which
+            # lags a folder's own times: a file added in it went unseen.
+            if _WINDOWS and child.is_dir(follow_symlinks=False):
+                stat = os.stat(child.path, follow_symlinks=False)
+            else:
+                stat = child.stat(follow_symlinks=False)
             entries.append((child.name, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size))
     return tuple(sorted(entries))
 
@@ -333,7 +340,8 @@ def _refs_key(wt_gitdir: Path, common: Path, ref: str, upstream: str | None,
     config = _config_key(common, _branch_of(head_value), read=read_config)
     if config is None:
         return None
-    base = _resolve(wt_gitdir, common, "ref: " + str(_ref_file(Path(""), ref)))
+    # A ref name, not a file path: refs/heads/main, never refs\heads\main on Windows.
+    base = _resolve(wt_gitdir, common, "ref: " + _ref_file(Path(""), ref).as_posix())
     tracked = (upstream, _short_ref(wt_gitdir, common, upstream)) if upstream else None
     return (_resolve(wt_gitdir, common, head_value), base, tracked,
             config, _mtime(wt_gitdir / "config.worktree"))
@@ -520,7 +528,7 @@ def _as_watched(s: os.stat_result) -> tuple:
     file, say) reads the same whatever its times, which every process
     writing to it moves: only which device it is counts."""
     if S_ISCHR(s.st_mode) or S_ISBLK(s.st_mode):
-        return (0, 0, 0, s.st_rdev)
+        return (0, 0, 0, getattr(s, "st_rdev", 0))     # Windows' stat has no st_rdev: one device name (NUL) there
     return (s.st_mtime_ns, s.st_ctime_ns, s.st_size, s.st_ino)
 
 

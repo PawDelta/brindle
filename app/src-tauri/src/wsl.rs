@@ -1,6 +1,7 @@
-//! The Windows app as a WSL thin client (plan 3.3). brindle runs every agent
-//! in tmux, so on Windows the engine and its daemon run inside a WSL
-//! distribution and the app talks to them from outside: `brindle daemon --tcp`
+//! The Windows app as a WSL thin client (plan 3.3), where it doesn't run its
+//! engine natively (`native_engine::choose`). The engine and its daemon run
+//! inside a WSL distribution, agents in its tmux,
+//! and the app talks to them from outside: `brindle daemon --tcp`
 //! in the distribution listens on 127.0.0.1 too (WSL2 forwards localhost to
 //! Windows) and writes the port and token to its daemon.json, which the app
 //! reads through the distribution's share, `\\wsl$\<distro>\home\<user>\.brindle\daemon.json`.
@@ -20,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::daemon::{answers_meta, parse_info, DaemonInfo, START_LOG};
+use crate::daemon::{answers_meta, parse_info, read_info_text, DaemonInfo, START_LOG};
 
 /// Distributions other tools install for themselves, with no brindle in them.
 const NOT_FOR_PEOPLE: [&str; 2] = ["docker-desktop", "rancher-desktop"];
@@ -115,7 +116,7 @@ impl Target {
 /// Only its port is any use from Windows: the socket it names is a Linux
 /// path, dropped so the connection goes over TCP.
 pub fn running_at(path: &Path) -> Option<DaemonInfo> {
-    let mut info = parse_info(&std::fs::read_to_string(path).ok()?).ok()?;
+    let mut info = parse_info(&read_info_text(path).ok()?).ok()?;
     info.socket = None;
     let port = info.port?;
     answers_meta(port, &info.token).then_some(info)
@@ -125,7 +126,7 @@ pub fn running_at(path: &Path) -> Option<DaemonInfo> {
 /// daemon that exits removes it, so a port it gave up (which any local
 /// process may take) isn't sent to again on the strength of a cached find.
 pub fn still_named_at(path: &Path, info: &DaemonInfo) -> bool {
-    std::fs::read_to_string(path)
+    read_info_text(path)
         .ok()
         .and_then(|text| parse_info(&text).ok())
         .is_some_and(|now| now.port.is_some() && now.port == info.port && now.token == info.token)
@@ -135,7 +136,7 @@ pub fn still_named_at(path: &Path, info: &DaemonInfo) -> bool {
 /// port, which a Windows app can't reach (it may be stale: only a failed
 /// start asks).
 pub fn socket_only_at(path: &Path) -> bool {
-    std::fs::read_to_string(path)
+    read_info_text(path)
         .ok()
         .and_then(|text| parse_info(&text).ok())
         .is_some_and(|info| info.port.is_none())
@@ -241,16 +242,25 @@ mod run {
             .map_err(|e| format!("couldn't run wsl.exe for {what} ({e}): {NO_DISTRO}"))
     }
 
+    fn distros() -> Result<Vec<String>, String> {
+        let mut list = wsl_exe();
+        list.args(["--list", "--quiet"]);
+        let listed = output(list, "its distributions")?;
+        // No distribution yet: wsl.exe says so and fails.
+        Ok(if listed.status.success() { parse_distros(&listed.stdout) } else { Vec::new() })
+    }
+
+    /// Whether WSL is here with a distribution brindle could run in.
+    pub fn has_distribution() -> bool {
+        distros().is_ok_and(|distros| !distros.is_empty())
+    }
+
     pub fn target() -> Result<Target, String> {
         let mut known = TARGET.lock().map_err(|e| e.to_string())?;
         if let Some(target) = known.as_ref() {
             return Ok(target.clone());
         }
-        let mut list = wsl_exe();
-        list.args(["--list", "--quiet"]);
-        let listed = output(list, "its distributions")?;
-        // No distribution yet: wsl.exe says so and fails.
-        let distros = if listed.status.success() { parse_distros(&listed.stdout) } else { Vec::new() };
+        let distros = distros()?;
         let distro = pick_distro(&distros, std::env::var("BRINDLE_WSL_DISTRO").ok().as_deref())?;
         let home = output(command(&distro, HOME_SCRIPT), "$HOME")?;
         if !home.status.success() {
@@ -347,7 +357,7 @@ mod run {
 }
 
 #[cfg(windows)]
-pub use run::{attachment_path, detect_output, ensure, install_command, still_named};
+pub use run::{attachment_path, detect_output, ensure, has_distribution, install_command, still_named};
 
 #[cfg(test)]
 mod tests {

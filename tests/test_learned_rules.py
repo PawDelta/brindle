@@ -4,9 +4,10 @@ for good. The grouping step's model call is faked throughout."""
 import json
 from itertools import product
 
+import conftest
 import pytest
 
-from brindle import git, learned_rules, rule_checks
+from brindle import git, learned_rules, pidctl, rule_checks
 from brindle.profiles import learned_pack_path, load_profile, load_rule_packs
 from brindle.pro import license
 
@@ -241,21 +242,36 @@ def test_a_claude_call_that_times_out_leaves_nothing_it_started_running(tmp_path
 
     pidfile = tmp_path / "helper.pid"
     cli = tmp_path / "claude"
-    cli.write_text(f"#!{sys.executable}\nimport os, signal, sys\n"
-                   "if sys.argv[1:] == ['__warm__']: sys.exit(0)\n"
-                   "helper = os.fork()\nif helper == 0:\n"
-                   "    signal.pause()\n"
-                   f"open({str(pidfile)!r}, 'w').write(str(helper))\nsignal.pause()\n")
-    cli.chmod(0o755)
+    if conftest._WINDOWS:     # a program (no fork or #! there) that starts a helper python and waits
+        cli = conftest._windows_program(cli, (
+            "import subprocess, sys, threading\n"
+            "if sys.argv[1:] == ['__warm__']: sys.exit(0)\n"
+            "helper = subprocess.Popen([sys.executable, '-c', 'import threading; threading.Event().wait(60)'])\n"
+            f"open({str(pidfile)!r}, 'w').write(str(helper.pid))\nthreading.Event().wait(60)\n"))
+    else:
+        cli.write_text(f"#!{sys.executable}\nimport os, signal, sys\n"
+                       "if sys.argv[1:] == ['__warm__']: sys.exit(0)\n"
+                       "helper = os.fork()\nif helper == 0:\n"
+                       "    signal.pause()\n"
+                       f"open({str(pidfile)!r}, 'w').write(str(helper))\nsignal.pause()\n")
+        cli.chmod(0o755)
     # Let macOS assess the new executable before the timed call.
     spawn.read([str(cli), "__warm__"]).check_returncode()
     monkeypatch.setattr(providers, "claude_binary", lambda *a, **k: str(cli))
     monkeypatch.setattr(runner, "probe", lambda ep, **k: (False, ""))
-    monkeypatch.setattr(learned_rules, "CALL_TIMEOUT", 0.5)
+    # Python starts slower on Windows: room for the helper to be started before the limit.
+    monkeypatch.setattr(learned_rules, "CALL_TIMEOUT", 5.0 if conftest._WINDOWS else 0.5)
     call = learned_rules.default_call(str(tmp_path))
     with pytest.raises(learned_rules.LearnedRulesError):
         call("group these")
     helper = int(pidfile.read_text())
+    if conftest._WINDOWS:
+        try:
+            assert not pidctl.exists(helper)
+        finally:
+            if pidctl.exists(helper):
+                pidctl.kill(helper)     # this test's own helper: not left behind either way
+        return
     state = subprocess.run(["ps", "-o", "stat=", "-p", str(helper)], capture_output=True, text=True).stdout.strip()
     if state and not state.startswith("Z"):
         subprocess.run(["kill", "-9", str(helper)])     # this test's own helper: not left behind either way

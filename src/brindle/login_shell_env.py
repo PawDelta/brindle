@@ -54,8 +54,9 @@ apart from what a launch is given, the opt-outs and every proxy setting
 whatever its value (_ping_setting): a proxy it can't use must stop its
 send, never be dropped so that the send goes direct. Only a read that
 failed (or reads turned off, so none ran) leaves the daemon not knowing
-them (opt_outs_known): the app's sends then stay home. What the ping
-reads here is never added to a launch.
+them (opt_outs_known): the app's sends then stay home. Windows has no login
+shell: there the read answers at once, finding nothing, and the daemon's own
+environment holds them. What the ping reads here is never added to a launch.
 """
 
 from __future__ import annotations
@@ -65,6 +66,8 @@ import re
 import threading
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
+
+from brindle import pidctl
 
 SETTING = "login_shell_env"
 LIMIT = 5.0             # seconds the login shell gets to print its environment
@@ -192,6 +195,8 @@ def parse(output: bytes, accept: Callable[[str, str], bool] = valid) -> dict[str
 
 
 def _login_shell(environ: Mapping[str, str]) -> str | None:
+    if pidctl.WINDOWS:     # no login shell there, whatever Git Bash sets SHELL to
+        return None
     shell = environ.get("SHELL") or ""
     if not shell:
         try:
@@ -271,6 +276,12 @@ def load(run: Callable | None = None) -> None:
     _reader = True
     if not enabled():
         _values, _opt_outs, _opt_outs_read = {}, {}, False
+        return
+    if pidctl.WINDOWS:
+        # No login shell exists there (_login_shell): nothing to read, so the
+        # read has answered, finding nothing. The person's settings are in the
+        # daemon's own environment, which the ping reads as well.
+        _values, _opt_outs, _opt_outs_read = {}, {}, True
         return
     output = _read_output(run)
     if output is None:
@@ -381,7 +392,7 @@ def asks_daemon() -> bool:
     """Whether the pane of a launch by this process should ask the daemon for
     the settings (``shim``): not in the daemon, whose own launch adds them,
     not when turned off, and not with no daemon's socket to ask at."""
-    if _reader or not enabled():
+    if _reader or pidctl.WINDOWS or not enabled():
         return False
     from brindle.daemon import lifecycle
 

@@ -1,0 +1,248 @@
+import base64
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from brindle import agents, pidctl, procs, reap, sidebar_follow, spawn, tmux
+from brindle.db import Agent, Workspace
+from brindle.service import errors
+
+# The child says it started, then holds the leader's stdin and stdout until it ends.
+_CHILD = "import os, sys; os.write(1, b'started'); sys.stdin.buffer.read()"
+_LEADER = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {_CHILD!r}]).wait()"
+
+
+@pytest.mark.variant("the one test that ends a real process tree; on Windows it runs the job-object path")
+def test_ending_a_tree_ends_the_leader_and_its_child():
+    leader = spawn.start([sys.executable, "-c", _LEADER],
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+    rest: list[bytes] = []
+    # Ends when the leader and the child have both closed stdout (select can't wait on a pipe on Windows).
+    reader = threading.Thread(target=lambda: rest.append(leader.stdout.read()), daemon=True)
+    try:
+        assert leader.stdout.read(7) == b"started"
+        assert pidctl.exists(leader.pid)
+        pidctl.terminate_tree(leader.pid)
+        code = leader.wait(30)
+        # Windows has no signals: an ended process just reports the code it was ended with.
+        assert code == (1 if pidctl.WINDOWS else -signal.SIGTERM)
+        assert not pidctl.exists(leader.pid)     # reaped (on Windows: exited, though its Popen holds it)
+        assert pidctl.exists(os.getpid())
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive(), "the child outlived its leader"
+        assert rest == [b""]
+    finally:
+        leader.kill()
+        leader.stdin.close()     # ends a child that is left
+        if reader.is_alive():
+            reader.join(10)
+        leader.stdout.close()
+
+
+class _Kernel32:
+    """Windows' processes, each ``[parent, began, exit code]``; a process's handle is its pid."""
+
+    def __init__(self, **started):
+        self.rows = {int(pid[1:]): [*row, 259] for pid, row in started.items()}
+        self.spawns, self.ended = {}, []
+
+    def OpenProcess(self, access, inherit, pid):
+        return pid if pid in self.rows else None
+
+    def GetExitCodeProcess(self, pid, code):
+        code._obj.value = self.rows[pid][2]
+        return 1
+
+    def GetProcessTimes(self, pid, created, *rest):
+        created._obj.dwLowDateTime = self.rows[pid][1]
+        return 1
+
+    def TerminateProcess(self, pid, code):
+        self.ended.append(pid)
+        self.rows[pid][2] = code
+        self.rows.update(self.spawns.pop(pid, {}))     # started as it was being ended
+        return 1
+
+    def WaitForSingleObject(self, pid, ms):
+        return 0
+
+    def CloseHandle(self, handle):
+        return 1
+
+
+def _on_windows(monkeypatch, kernel):
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(pidctl, "_kernel32", lambda: kernel)
+    monkeypatch.setattr(pidctl, "_windows_error", lambda pid: PermissionError(pid))
+
+
+def test_a_windows_tree_is_its_descendants_and_no_process_of_a_reused_pid(monkeypatch):
+    kernel = _Kernel32(p10=(1, 50), p11=(10, 60), p12=(11, 70), p13=(10, 40), p14=(13, 80), p15=(1, 90))
+    kernel.rows[10][2] = 0      # the leader has exited; its Popen holds it open
+    kernel.spawns[12] = {16: [12, 95, 259]}
+    _on_windows(monkeypatch, kernel)
+    monkeypatch.setattr(pidctl, "_windows_parents", lambda k: {pid: row[0] for pid, row in k.rows.items()})
+    pidctl.kill_tree(10)
+    assert kernel.ended == [11, 12, 16]     # 13 is older than 10: its parent was another process 10
+    with pytest.raises(ProcessLookupError):
+        pidctl.kill_tree(10)
+
+
+@pytest.mark.variant("a child gone from the process list with its parent must not hide its own children")
+def test_a_windows_tree_outlives_no_one_whose_parent_went_with_the_leader(monkeypatch):
+    kernel = _Kernel32(p10=(1, 50), p11=(10, 60), p12=(11, 70))
+    terminate = kernel.TerminateProcess
+
+    def takes_its_child(pid, code):     # as a launcher's job object does (a venv's python.exe)
+        if pid == 10:
+            kernel.rows[11][2] = 1
+        return terminate(pid, code)
+
+    kernel.TerminateProcess = takes_its_child
+    _on_windows(monkeypatch, kernel)
+    monkeypatch.setattr(pidctl, "_windows_parents",     # an exited process is no longer listed
+                        lambda k: {pid: row[0] for pid, row in k.rows.items() if row[2] == 259})
+    pidctl.kill_tree(10)
+    assert kernel.ended == [10, 12]
+
+
+class _Machine:
+    """A Windows machine on which agent ``a1`` runs: what its process list says, and the
+    processes themselves (``kernel``), which may have changed since."""
+
+    def __init__(self, db, monkeypatch):
+        home = os.path.abspath(os.environ["BRINDLE_HOME"])
+        self.code, self.closed = 0, []
+
+        def launcher(agent, home=home):
+            spec = os.path.join(home, "launch", "launch-x.json")
+            return f"python.exe -I -m brindle.tmux @brindle_agent {agent} l1 " \
+                   + base64.urlsafe_b64encode(spec.encode()).decode()
+
+        self.rows = {       # pid: its parent, when it began, its command line
+            os.getpid(): (4, 100, "python.exe -m brindle daemon"),
+            20: (4, 200, r'"C:\bin\psmux.exe" server -s brindle_a'),
+            30: (20, 300, launcher("a1")), 31: (30, 310, "claude.exe"), 32: (31, 320, "python.exe -m brindle mcp"),
+            33: (31, 250, "older than 31: its parent was another process 31"), 34: (33, 330, "its child"),
+            35: (31, 350, "claude.exe daemon run"), 36: (35, 360, "claude.exe --resume another"),
+            37: (31, 370, "psmux.exe server -s persons"), 38: (37, 380, "powershell.exe"),
+            40: (20, 400, launcher("a2")), 41: (40, 410, "claude.exe"),
+            50: (20, 500, launcher("a1", os.path.join(home, "other"))), 51: (50, 510, "claude.exe"),
+            60: (4, 600, "notepad.exe, whose pid a closed pane had"),
+        }
+        self.kernel = _Kernel32(**{f"p{pid}": (parent, began) for pid, (parent, began, _) in self.rows.items()})
+        self.kernel.rows[39] = [31, 390, 259]       # started since the list was read
+        _on_windows(monkeypatch, self.kernel)
+        monkeypatch.setattr(pidctl, "_windows_parents",
+                            lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
+        monkeypatch.setattr(spawn, "read", self.read)
+        monkeypatch.setattr(agents, "same_server", lambda *a: True)
+        monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
+        monkeypatch.setattr(agents, "is_alive", lambda *a: True)
+        monkeypatch.setattr(sidebar_follow, "rescue_sidebar_from_window", lambda *a: None)
+        monkeypatch.setattr(tmux, "window_pids", lambda *a: [30, 60])
+        monkeypatch.setattr(tmux, "kill_window", self.closed.append)
+        db.add_workspace(Workspace("w", "/repo", "w", "worktree", "main", "main", "/repo", None, "s", 1.0))
+        db.add_agent(Agent("a1", "w", "developer", "claude", None, "interactive", "idle", "%7", None, 1.0))
+
+    def read(self, argv, **kw):
+        rows = [{"ProcessId": pid, "ParentProcessId": parent, "CommandLine": command, "Began": began}
+                for pid, (parent, began, command) in self.rows.items()]
+        return subprocess.CompletedProcess(argv, self.code, "" if self.code else json.dumps(rows), "")
+
+
+@pytest.fixture
+def machine(db, monkeypatch):
+    return _Machine(db, monkeypatch)
+
+
+@pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
+@pytest.mark.parametrize("result", [
+    None,   # closed unreported, it is paused: continuing it reads the task from its file
+    pytest.param("reported", marks=pytest.mark.variant("a done agent's conversation won't go on: its file goes")),
+])
+def test_closing_an_agent_on_windows_ends_its_panes_tree_and_nothing_else(db, machine, result):
+    task = _task_file()
+    db.update_agent("a1", result=result)
+    agents.close(db, "a1")
+    assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
+    assert machine.closed == ["%7"]
+    assert task.exists() is (result is None)
+
+
+def _task_file():
+    """Agent a1's task, too long for Windows' command line (providers._task_file)."""
+    from brindle.config import brindle_home
+
+    (brindle_home() / "tasks").mkdir()
+    task = brindle_home() / "tasks" / "a1-0123456789ab.md"
+    task.write_text("the task", encoding="utf-8")
+    return task
+
+
+@pytest.mark.variant("a pause that removed the task file would leave a resume with no task")
+def test_pausing_an_agent_on_windows_keeps_its_task_file(db, machine):
+    """A resume tells the agent only to continue: its task is still the file its first
+    message names, though its processes have ended with the pause."""
+    task = _task_file()
+    agents.pause_worker(db, db.get_agent("a1"))
+    assert sorted(machine.kernel.ended) == [30, 31, 32, 39]
+    assert task.read_text(encoding="utf-8") == "the task"
+
+
+@pytest.mark.variant("a pid reused between the process list and the kill is another's process")
+def test_a_windows_pid_that_came_round_again_since_the_list_is_not_ended(db, machine):
+    machine.kernel.rows[31][1] = 385       # another process has 31 now, and started 39
+    agents.close(db, "a1")
+    assert sorted(machine.kernel.ended) == [30, 32]
+
+
+def test_nothing_is_ended_on_windows_when_the_process_list_fails(db, machine):
+    machine.code = 1
+    with pytest.raises(spawn.Busy) as told:
+        agents.close(db, "a1")
+    assert errors.from_exception(told.value).code == "busy"
+    assert machine.kernel.ended == machine.closed == []
+    assert db.get_agent("a1").dismissed_at is None
+
+
+def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):
+    session = tmux.SessionInfo("s", False, 0, 0, None, [
+        tmux.PaneInfo(f"%{pid}", pid, "", "", False, "", 0) for pid in (40, 50, 60)])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tmux, "kill_session", machine.closed.append)
+        reap._kill(session, True)()
+    assert sorted(machine.kernel.ended) == [40, 41]
+    assert machine.closed == ["s"]
+
+
+def test_what_a_closed_windows_pane_left_behind_is_ended(machine):
+    procs.hand_off([30])
+    assert procs.handed_orphans() == {}         # its pane still runs
+    for pid in (30, 31):
+        del machine.rows[pid]
+        machine.kernel.rows[pid][2] = 0
+    machine.kernel.rows[39][0] = 1
+    left = procs.handed_orphans()
+    assert set(left) == {32}
+    assert procs.terminate(set(left), owned=left) == 1
+    assert machine.kernel.ended == [32]
+
+
+def test_a_windows_process_that_ends_as_it_is_killed_is_gone_not_refused(monkeypatch):
+    kernel = _Kernel32(p10=(1, 50))
+
+    def ended_first(pid, code):
+        kernel.rows[pid][2] = 0
+        return 0
+
+    kernel.TerminateProcess = ended_first
+    _on_windows(monkeypatch, kernel)
+    with pytest.raises(ProcessLookupError):
+        pidctl.kill(10)

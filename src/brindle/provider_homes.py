@@ -51,6 +51,8 @@ import threading
 import time
 from pathlib import Path
 
+from brindle import private_file
+
 log = logging.getLogger(__name__)
 
 VARIABLE = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "opencode": "OPENCODE_CONFIG_DIR"}
@@ -177,7 +179,7 @@ def mark_signed_out(provider: str) -> None:
     where = home(provider)
     if where is None:
         return
-    where.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_file.make_dir(where)
     (where / SIGNED_IN).unlink(missing_ok=True)
     (where / LOGIN_STARTED).unlink(missing_ok=True)
     (where / SIGNED_OUT).write_text(f"{time.time()}\n")
@@ -253,7 +255,7 @@ def login_env(provider: str) -> dict[str, str]:
         return {}
     env = _prepared(provider, where)
     if provider != "opencode" and not (where / SIGNED_IN).exists():
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_file.make_dir(where)
         (where / LOGIN_STARTED).write_text(f"{time.time()}\n")
         _confirmed_at.pop(provider, None)
     return env
@@ -262,13 +264,18 @@ def login_env(provider: str) -> dict[str, str]:
 # -- the copy --------------------------------------------------------------------
 
 
+_JUNCTION = 0xA0000003      # IO_REPARSE_TAG_MOUNT_POINT; os.path.isjunction needs Python 3.12
+
+
 def _no_links(base: Path, rel: str) -> bool:
-    """Whether ``base`` and every component of ``rel`` under it exist and none is a link."""
+    """Whether ``base`` and every component of ``rel`` under it exist and
+    none is a link (nor, on Windows, a junction)."""
     path = base
     for part in ("", *Path(rel).parts):
         path = path / part if part else path
         try:
-            if stat.S_ISLNK(os.lstat(path).st_mode):
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == _JUNCTION:
                 return False
         except OSError:
             return False
@@ -280,7 +287,8 @@ def _read(base: Path, rel: str) -> bytes | None:
     if not _no_links(base, rel):
         return None
     try:
-        fd = os.open(base / rel, os.O_RDONLY | os.O_NOFOLLOW)
+        # Windows has no O_NOFOLLOW: _no_links alone decides there. O_BINARY: copied byte for byte.
+        fd = os.open(base / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     try:
@@ -333,7 +341,7 @@ def ensure(provider: str) -> bool:
             return False
         if os.path.realpath(src) == os.path.realpath(where):
             return False        # one and the same folder: nothing to copy
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
+        private_file.make_dir(where)
         for rel in [*FILES[provider], *(f for d in FOLDERS[provider] for f in _markdown(src, d))]:
             _copy(src, where, rel)
         (where / MARKER).write_text(f"{time.time()}\n")
@@ -387,8 +395,8 @@ def copy_mcp_servers(where: Path) -> bool:
     with providers._config_lock():
         if (where / MCP_MARKER).exists():   # another launch copied while this one waited
             return False
-        where.mkdir(parents=True, exist_ok=True, mode=0o700)
-        ours = Path(os.path.realpath(where))
+        private_file.make_dir(where)
+        ours =Path(os.path.realpath(where))
         same = ours == Path(os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()))
         plain = {} if same else _person_servers()
         merged = False

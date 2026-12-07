@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import fcntl
 import hashlib
 import json
 import logging
@@ -35,7 +34,7 @@ import uuid
 from pathlib import Path
 
 import brindle
-from brindle import config, sweep_timing
+from brindle import config, filelock, private_file, sweep_timing
 
 log = logging.getLogger(__name__)
 
@@ -138,11 +137,11 @@ def record(source: str, level: str, message: str, detail=None) -> bool:
 def _locked():
     """Held around a rotation or a write, and while the uploader opens the
     files, in every process (the sidebar writes from its own)."""
-    _dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_file.make_dir(_dir())
     with _lock:
         fd = os.open(_dir() / ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            filelock.acquire(fd)
             yield
         finally:
             os.close(fd)     # closing releases the lock
@@ -245,7 +244,7 @@ def _staff_records_locked():
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield
     finally:
         os.close(fd)
@@ -511,7 +510,7 @@ def install_id() -> str:
     except OSError:
         pass
     new = uuid.uuid4().hex
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    private_file.make_dir(path.parent)
     path.write_text(new, encoding="utf-8")
     return new
 

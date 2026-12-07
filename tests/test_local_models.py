@@ -40,6 +40,7 @@ def fake_ollama(monkeypatch):
 
     class FakePopen:
         pid = 4242
+        stdin = stdout = stderr = None     # as a real Popen with no pipes (spawn.start reads stdin on Windows)
 
         def __init__(self, argv, env=None, **kw):
             state["popen"].append((argv, env))
@@ -52,6 +53,7 @@ def fake_ollama(monkeypatch):
     monkeypatch.setattr("brindle.knowledge.repo_key", lambda root: str(root))
     monkeypatch.setattr(serve, "warm", lambda server, model, timeout=0: state["warmed"].append((server.host, model)) or True)
     monkeypatch.setattr(serve.time, "sleep", lambda s: None)
+    monkeypatch.setattr("brindle.procs.birth_of", lambda pid, **kw: "born" if pid == FakePopen.pid else None)
     return state
 
 
@@ -68,11 +70,11 @@ SERVE = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', '
 def fake_serve():
     """A process whose command line reads like `ollama serve`, leading its own
     process group with a child standing in for the model runner."""
-    import os
-    import signal
     import subprocess
     import sys
     import time
+
+    from brindle import pidctl
 
     started = []
 
@@ -89,7 +91,7 @@ def fake_serve():
     yield launch
     for p in started:
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            pidctl.kill_tree(p.pid)
         except ProcessLookupError:
             pass
 
@@ -98,12 +100,20 @@ def _group_gone(pgid: int, timeout: float = 5.0) -> bool:
     import subprocess
     import time
 
+    from brindle import pidctl, procs
+
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout
-        if not any(line.split()[0] == str(pgid) and not line.split()[1].startswith("Z")
-                   for line in out.splitlines() if line.strip()):
-            return True
+        if pidctl.WINDOWS:
+            # No process group there: the server's tree, as the server and what it started
+            # (a child keeps its parent's id after the parent ends).
+            if not any(q.pid == pgid or q.ppid == pgid for q in procs.table().values()):
+                return True
+        else:
+            out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout
+            if not any(line.split()[0] == str(pgid) and not line.split()[1].startswith("Z")
+                       for line in out.splitlines() if line.strip()):
+                return True
         time.sleep(0.1)
     return False
 
@@ -149,6 +159,29 @@ def test_stop_unused_keeps_a_server_a_running_session_uses(db, monkeypatch, fake
     assert serve.stop_unused(db) == []
     assert p.poll() is None
     assert serve.started_servers() == {"http://localhost:11434": p.pid}
+
+
+@pytest.mark.variant("pid reuse: another `ollama serve` has the recorded pid, so only the birth keeps it from being stopped")
+def test_stop_unused_leaves_a_process_that_reused_the_recorded_pid(db, monkeypatch, fake_serve):
+    p = fake_serve()
+    with monkeypatch.context() as earlier:
+        earlier.setattr("brindle.procs.birth_of", lambda pid, **kw: "the server brindle started")
+        serve.record_started("http://localhost:11434", p.pid)
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert serve.stop_unused(db) == []
+    assert p.poll() is None
+    assert serve.started_servers() == {}
+
+
+@pytest.mark.variant("the recorder (a terminal) and the stopper (the daemon) differ in TZ, which ps formats a birth by")
+def test_stop_unused_knows_its_server_from_another_timezone(db, monkeypatch, fake_serve):
+    p = fake_serve()
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    serve.record_started("http://localhost:11434", p.pid)
+    monkeypatch.setenv("TZ", "America/New_York")
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert len(serve.stop_unused(db, grace=2.0)) == 1
+    p.wait()     # reaps it, for the fixture's teardown
 
 
 def _root_ws(db, repo):
@@ -197,7 +230,7 @@ def test_closing_the_chat_stops_the_server_brindle_started(db, repo, fake_ollama
                        "idle", "", None, time.time() - 3600))
     monkeypatch.setattr(serve, "_is_ollama_serve", lambda pid: True)
     stopped = []
-    monkeypatch.setattr(serve, "_stop_group", lambda pid, grace: stopped.append(pid))
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid))
     monkeypatch.setattr("brindle.procs.stop", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "kill_session", lambda s: None)
     monkeypatch.setattr(agents.tmux, "windows", lambda s: [])
@@ -221,7 +254,7 @@ def test_a_server_someone_else_started_survives_the_last_session_closing(db, rep
     db.add_agent(Agent("root0003", ws.id, "supervisor", "claude", None, "interactive",
                        "idle", "", None, time.time() - 3600))
     stopped = []
-    monkeypatch.setattr(serve, "_stop_group", lambda pid, grace: stopped.append(pid))
+    monkeypatch.setattr(serve, "_stop_group", lambda pid, birth, grace: stopped.append(pid))
     monkeypatch.setattr("brindle.procs.stop", lambda *a, **k: None)
     monkeypatch.setattr(agents.tmux, "kill_session", lambda s: None)
     monkeypatch.setattr(agents.tmux, "windows", lambda s: [])

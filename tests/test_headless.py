@@ -31,6 +31,33 @@ echo "{{\\"session_id\\": \\"$sid\\"}}" | "{py}" -m brindle _hook stop > /dev/nu
 """
 
 
+# The same stand-in as a Python program, for Windows (no sh there, and brindle runs the
+# program for its version before a launch: conftest's _windows_program answers that).
+FAKE_CLAUDE_PY = """
+import json, subprocess
+args = sys.argv[1:]
+with open(LOG, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+sid = ""
+for prev, a in zip(args, args[1:]):
+    if prev in ("--session-id", "--resume"):
+        sid = a
+last = args[-1] if args else ""
+
+def hook(name, quiet=False):
+    subprocess.run([PY, "-m", "brindle", "_hook", name], input=json.dumps({"session_id": sid}), text=True,
+                   stdout=subprocess.DEVNULL if quiet else None)
+
+hook("session-start")
+hook("prompt-submit")
+if "FAIL" in last:
+    print("API Error: overloaded", file=sys.stderr)
+    sys.exit(3)
+print("did: " + last, flush=True)
+hook("stop", quiet=True)
+"""
+
+
 @pytest.fixture
 def ws(db, repo):
     return workspaces.create(db, str(repo), "feature").workspace
@@ -40,8 +67,14 @@ def ws(db, repo):
 def fake_claude(tmp_path, monkeypatch):
     log = tmp_path / "claude-argv.log"
     script = tmp_path / "fake-claude"
-    script.write_text(FAKE_CLAUDE.format(py=sys.executable, log=log))
-    script.chmod(0o755)
+    if sys.platform == "win32":
+        from conftest import _ANSWER_VERSION, _windows_program
+
+        script = _windows_program(script, f"{_ANSWER_VERSION}LOG, PY = {str(log)!r}, {sys.executable!r}\n"
+                                          f"{FAKE_CLAUDE_PY}")
+    else:
+        script.write_text(FAKE_CLAUDE.format(py=sys.executable, log=log))
+        script.chmod(0o755)
     monkeypatch.setenv("BRINDLE_CLAUDE_BIN", str(script))
 
     def calls() -> list[list[str]]:
@@ -137,11 +170,21 @@ def test_runner_stops_when_claude_fails(db, ws, claude_turns, monkeypatch, capfd
     monkeypatch.setattr(cloud_login, "status", lambda **kw: LoginStatus(next(login), None, "", ""))
     monkeypatch.setattr(tmux, "last_input", lambda: None)
     monkeypatch.setattr(time, "sleep", lambda s: None)
+    # The failed turn's task was too long for Windows' command line (providers._task_file): its
+    # resumed turn says only to continue, so the file stays until a turn succeeds.
+    from brindle.config import brindle_home
+
+    task = brindle_home() / "tasks" / "h1-0123456789ab.md"
+    task.parent.mkdir()
+    task.write_text("please FAIL", encoding="utf-8")
+    seen, turn = [], agents.subprocess.call
+    monkeypatch.setattr(agents.subprocess, "call", lambda argv, **kw: seen.append(task.exists()) or turn(argv, **kw))
     db.enqueue("h1", "please FAIL", None)
     db.enqueue("h1", "next", None)
     assert agents.run_headless(db, "h1", exit_when_idle=True) == (0 if lapsed else 3)
     calls = claude_turns()
     assert len(calls) == (2 if lapsed else 1)
+    assert all(seen) and task.exists() is not lapsed
     if lapsed:
         assert calls[1][-1] == agents.HEADLESS_CONTINUE    # the failed turn, resumed first
     else:

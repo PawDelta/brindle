@@ -42,7 +42,6 @@ import math
 import os
 import re
 import secrets
-import signal
 import subprocess
 import tempfile
 import time
@@ -50,7 +49,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Mapping, MutableMapping
 
-from brindle import airgap, ci_adapters, ci_federation, git, model_access
+from brindle import airgap, ci_adapters, ci_federation, git, model_access, pidctl, private_file
 from brindle.pro import auth, license
 from brindle.redact import mask, mask_data
 from brindle.secrets import SECRET_ENV, SECRET_PREFIXES, is_job_secret, scrub_secrets  # noqa: F401
@@ -243,10 +242,7 @@ def ci_token(env: Mapping[str, str]) -> str:
 
 def write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(path, 0o600)
+    private_file.write_text(path, text)
 
 
 # -- plans ---------------------------------------------------------------------------------------
@@ -1334,7 +1330,7 @@ def run_check(check: dict, cwd: str, env: Mapping[str, str], *, popen=subprocess
             code = proc.returncode
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                pidctl.kill_tree(proc.pid)
             except (ProcessLookupError, PermissionError, OSError):
                 proc.kill()
             try:
@@ -1718,7 +1714,7 @@ def check_setup_paths(cwd: str, rels) -> None:
     for rel in rels:
         for part in [*Path(rel).parents[:-1], Path(rel)]:
             if os.path.islink(Path(cwd) / part):
-                raise CIError(f"{part} is a symlink: init won't write {rel} through it")
+                raise CIError(f"{part.as_posix()} is a symlink: init won't write {rel} through it")
         if os.path.lexists(Path(cwd) / rel) and not git.ok(["ls-files", "--error-unmatch", rel], cwd):
             raise CIError(f"move {rel} away first: init writes the workflow there, and git doesn't track it")
 

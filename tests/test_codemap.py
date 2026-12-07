@@ -1,7 +1,9 @@
 import json
 import os
+import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -95,6 +97,8 @@ def test_supervisor_repo_map_is_in_the_supervisor_prompt_and_cached_per_graph_mt
     assert "Renamed src" in codemap.supervisor_map(mapped)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can't hand a held lock to a child by descriptor "
+                    "(codemap._HANDS_LOCK_OVER): its runners take the lock themselves, as the next test has them")
 def test_graphify_single_flight(mapped, monkeypatch):
     import importlib.util
 
@@ -157,6 +161,30 @@ def test_graphify_single_flight(mapped, monkeypatch):
     assert len(started) == 3
 
 
+def test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over(mapped, monkeypatch):
+    """Windows: two runners started before either has the lock still build in turn."""
+    monkeypatch.setattr(codemap, "_HANDS_LOCK_OVER", False)
+    monkeypatch.setattr("brindle.git.paths", lambda *a, **kw: [])
+    runners, builds = [], []
+
+    def start(argv, **kw):
+        assert not kw["pass_fds"]
+        runners.append((argv[-3], argv[-2], int(argv[-1])))
+
+    def build(checkout, repo_root, lock_fd):
+        builds.append(checkout)
+        if len(builds) == 1:
+            codemap._run_refresh(*runners.pop())   # the second runner, while this one builds
+            assert len(builds) == 1
+
+    monkeypatch.setattr(codemap.spawn, "start", start)
+    monkeypatch.setattr(codemap, "_start_refresh", build)
+    codemap.refresh_later(str(mapped), str(mapped))
+    codemap.refresh_later(str(mapped), str(mapped))
+    codemap._run_refresh(*runners.pop(0))
+    assert len(builds) == 2 and not runners       # the loser's request became a follow-up
+
+
 @pytest.mark.parametrize("tracked", [
     pytest.param(True, marks=pytest.mark.variant("issue 235: automatic graphify must preserve tracked semantic artifacts")),
     pytest.param(False, marks=pytest.mark.variant("disabling graphify refresh must preserve untracked artifacts too")),
@@ -209,13 +237,15 @@ def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
 
     def fake_popen(argv, **kw):
         if "_graphify-refresh" in argv:      # the refresh runner
-            runners.append((argv[-3], argv[-2] or None, os.dup(kw["pass_fds"][0])))
-            return None
+            # The lock's descriptor is handed over; on Windows the runner takes the lock itself (-1).
+            runners.append((argv[-3], argv[-2] or None,
+                            os.dup(kw["pass_fds"][0]) if kw["pass_fds"] else int(argv[-1])))
+            return SimpleNamespace(stdin=None)     # spawn.start reads a started process's stdin on Windows
         if "graphify" in argv:
             seeded_cache = Path(kw["cwd"]) / "graphify-out" / "cache" / "ast" / "v1" / "entry.json"
             assert seeded_cache.read_bytes() == (cache / "entry.json").read_bytes()
             started.append(argv)
-            return None
+            return SimpleNamespace(stdin=None)
         return real_popen(argv, **kw)
 
     monkeypatch.setattr(codemap.subprocess, "Popen", fake_popen)
@@ -229,7 +259,8 @@ def test_session_graph_resolution_and_seeding(db, mapped, monkeypatch):
     assert "Code map:" in prompt and str(session_graph) in prompt
     assert session_graph.is_file()
     assert json.loads(session_graph.read_text()) == {"nodes": [{"id": "seed-node"}]}
-    assert started == [["nice", "-n", "10", "graphify", "update", session_ws.path, "--force"]]
+    assert started == [[*([] if sys.platform == "win32" else ["nice", "-n", "10"]),     # Windows has no nice
+                        "graphify", "update", session_ws.path, "--force"]]
     # One graph per repo: the session checkout links to it, kept out of git status.
     out = Path(session_ws.path) / "graphify-out"
     assert out.is_symlink() and out.resolve() == codemap.shared_out(mapped).resolve()

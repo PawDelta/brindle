@@ -1,0 +1,6535 @@
+{
+ "about": {
+  "what": "Every Python test file run on GitHub's windows-latest runner with scripts/windows/suite_triage.py and its failures sorted by root cause, plus an audit of process, branch and worktree handling. 'totals', 'unbucketed', 'files', each bucket's 'failures' and 'test_files', and each task's 'test_files', 'remaining', 'status' and 'shares_files_with' are generated; the rest is written by hand and kept by 'suite_triage.py report'. ci_like_pass, unmasked_pass and audit were not measured again: they are from the 3 December runs on the Windows 11 ARM64 VM, and their line numbers and counts are of that day.",
+  "measured": "2026-12-06",
+  "where": "GitHub Actions windows-latest, image win25-vs2026 20261129.326.1 (Windows Server 2025, 10.0.26100), x64, 4 logical processors, psmux 3.4.0, Python 3.12.10, git 2.56.1.windows.1",
+  "provenance": "Run 47644864905 of ci.yml's windows-suite job, on branch chore/win-suite-remeasure-5 at commit 5280cb1b (the first run since every process-wide umask change was removed from src/brindle): one pytest process per file, eight parts, one pass, a 60 s stall deadline, no files input. It replaces run 47632828338 (chore/win-suite-remeasure-4 at 02191f07: 6247 passed, 3 failed, 0 errored, 0 hung, 203 skipped over 431 files; its third failure, test_worktree_pool's test_rebind_failure_cleanup_does_not_remove_in_progress_fill_entry, did not recur), which replaced run 47626791826 (chore/win-suite-remeasure-3 at c9f4edd7: 6203 passed, 10 failed, 0 errored, 0 hung, 203 skipped over 430 files), which replaced run 47610901598 (5 December, chore/win-suite-remeasure-2 at 7aa619e1: 5729 passed, 518 failed, 11 errored, 1 hung over 426 files), which replaced run 47608652122 (4874 passed, 349 failed, 46 errored). This run: 6248 passed, 2 failed, 0 errored, 0 hung, 204 skipped over 431 files, 2 not passing whole (tests/test_daemon_idle_cpu.py and tests/test_idle_spawns_sidebar.py, one test each: no curses on Windows). Buckets match a failure's traceback function (the 'where' of a result is 'path:line in function'), not its line.",
+  "caveats": [
+   "The runner's account is elevated, so symlinks can be made; an ordinary account may not be able to.",
+   "The runner is x64 natively, so it shows nothing of the VM's emulated x64 Python: timings and deadline failures there may differ. The slowest test of a clean file took 22.7 s.",
+   "The runner's git config has core.autocrlf=true, core.symlinks=true, core.fscache=true, credential.helper=manager and init.defaultBranch=master, and no core.longpaths. The VM had core.symlinks=false and core.longpaths=true, so what depends on those was not seen as the VM saw it.",
+   "psmux 3.4.0 is installed by the job; sh, node and npm are taken off PATH. 'bash' is WSL's stub with no distribution installed. CI's environment variables are set, and the checkout is on D: while temporary folders are on C:.",
+   "The runner's clock likely has finer steps than the VM's: the failures of wall-clock-ticks did not happen, though the code they were traced to is unchanged.",
+   "Three words the repo's rules refuse are spelled with a star in recorded test names and errors; the user's folder reads <user>.",
+   "A bucket's count is of the failures whose first error it explains. What a test would do after its first obstacle is unknown: see unmasked_pass.",
+   "tests that need BRINDLE_CI_TESTS=1 are deselected, as in the ordinary suite.",
+   "Files that fail at collection (bucket posix-imports) count as one error each, so their tests never ran on Windows: the totals are not of the whole suite."
+  ]
+ },
+ "ci_like_pass": {
+  "what": "Separate evidence, not the suite result: the files that passed, run again one process per file as the windows-latest runner does it (no psmux on PATH, core.autocrlf=false).",
+  "one_process": "184 files of the plain allowlist lines in one pytest process, as ci.yml runs them: 1271 passed, 2 failed, both in test_worker_goal_loop (no psmux), which is why it is the 28th. The 4 files in which no test runs were left out. Nothing went over the 10 second guard.",
+  "fail_there": 28,
+  "recorded_in": "tests/windows_allowlist.txt, on lines starting with needs-psmux or needs-autocrlf, which ci.yml's filter skips"
+ },
+ "unmasked_pass": {
+  "what": "Separate evidence, not the suite result: 37 files whose first obstacle is the tests' own, run with that obstacle taken away (suite_triage.py run --unmask).",
+  "totals": {
+   "files": 37,
+   "fully_passing_files": 1,
+   "passed": 794,
+   "failed": 290,
+   "skipped": 1,
+   "errored": 62,
+   "hung": 11
+  },
+  "findings": [
+   "permission rules and grants on Windows paths: test_permission_grants, test_permission_policy, test_hook_permissions and test_permission_presets fail in ways the windows-paths-in-permissions bucket describes (a deny rule 'protected/**' lets C:/.../protected/x.py through, 'rm -rf <a repo root>' is allowed).",
+   "pro/auth.py _bump_lock_generation uses os.pwrite, which Windows has not: 6 tests of test_active_ping.",
+   "native/lsp.py SIGHUP: 9 more tests (test_native_provider, test_permission_providers).",
+   "test_sessions: 4 of its processes ended early and some sessions were not found; not traced, and some of it is the VM running out of memory. The process-table fix should be in before it is looked at again.",
+   "most of the rest is the tests' own: os.getuid, os.mkfifo, pty, fcntl.flock used by the test itself, POSIX shell lines."
+  ]
+ },
+ "buckets": [
+  {
+   "id": "process-table",
+   "name": "The process table is read with ps",
+   "at_fault": "src/brindle/procs.py: _ps, _read_table (table, agent_pids, stop, lineage, birth_of)",
+   "reached_in": "session close, agent stop, pause, hand-off, every cull sweep (its first step), worktree removal, running_commands",
+   "severity": "breaks a core flow",
+   "status": "fixed: 053898da is merged; no failure is its now",
+   "fix_files": [
+    "src/brindle/procs.py",
+    "src/brindle/pidctl.py",
+    "src/brindle/agents.py",
+    "src/brindle/reap.py",
+    "src/brindle/cull.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "worktree-removal-trash",
+   "name": "Moving a worktree to the trash raises TypeError",
+   "at_fault": "src/brindle/trash.py:98 _move: ctypes.CDLL(None) has no meaning on Windows",
+   "reached_in": "worktree removal after a merge, session close with its worktree, prune, sweeps, trash restore. The TypeError is not a GitError, so by reading workspaces.remove it comes after the agents, teardown and session are stopped",
+   "severity": "breaks a core flow",
+   "status": "fixed: ad5432db, 0b07a991; no failure is its now",
+   "fix_files": [
+    "src/brindle/trash.py",
+    "src/brindle/git.py",
+    "src/brindle/workspaces.py"
+   ],
+   "match": [
+    {
+     "where": "trash\\.py:\\d+ in delete_whole"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "worktree-always-in-use",
+   "name": "Nothing says which folder a process is in, so every worktree counts as in use",
+   "at_fault": "src/brindle/procs.py:510 cwds raises OSError; src/brindle/disk.py _cwds and live_in then answer in use",
+   "reached_in": "brindle rm, remove_workspace, the removal after a merge, prune, the merged, pool and scratch sweeps, session removal. Only a forced removal gets past it, and that one meets worktree-removal-trash",
+   "severity": "breaks a core flow",
+   "fix_files": [
+    "src/brindle/procs.py",
+    "src/brindle/disk.py"
+   ],
+   "status": "fixed: 74650dc4; no failure is its now",
+   "match": [
+    {
+     "error": "is in use|Not removed|in use: a process"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "path-spelling",
+   "name": "One folder has two spellings: git's forward slashes, the database's backslashes",
+   "at_fault": "src/brindle/git.py toplevel, worktree list; src/brindle/db.py workspace_by_path (exact text); src/brindle/workspaces.py current, adopt_root; src/brindle/pool.py sweep (known_paths, branch_by_path)",
+   "reached_in": "any command run inside a worktree without naming it ('not inside a brindle workspace'), brindle pr, session start in a folder brindle knows (a second row is made), the pool sweep",
+   "severity": "breaks a core flow",
+   "status": "fixed: 8cbc8d91; no failure is its now",
+   "warning": "By reading the code, pool.sweep's 'not a pool worktree: leave it alone' guard never matches on Windows, because it compares the two spellings. Nothing is lost today only because every worktree counts as in use and the trash raises. Fix this before worktree-always-in-use and worktree-removal-trash.",
+   "fix_files": [
+    "src/brindle/git.py",
+    "src/brindle/db.py",
+    "src/brindle/workspaces.py",
+    "src/brindle/pool.py",
+    "src/brindle/disk.py"
+   ],
+   "match": [
+    {
+     "error": "not inside a brindle workspace"
+    },
+    {
+     "error": "assert \\(?'[A-Z]:/.*== '[A-Z]:\\\\\\\\"
+    },
+    {
+     "file": "tests/test_session_move.py"
+    },
+    {
+     "file": "tests/test_worktree_cleanup.py",
+     "error": "my-checkout"
+    },
+    {
+     "file": "tests/test_pipeline_idempotent.py",
+     "test": "test_a_second_reviewer"
+    },
+    {
+     "file": "tests/test_load_speed_new_session.py"
+    },
+    {
+     "file": "tests/test_load_speed_pages.py"
+    },
+    {
+     "file": "tests/test_model_availability.py",
+     "where": "test_model_availability\\.py:\\d+ in test_provisioning_checks_managed_model_and_exact_pane_environment"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "claude-state-lock",
+   "name": "Claude Code's state file is never written",
+   "at_fault": "src/brindle/providers.py:1450 _ClaudeLock opens the lock directory with os.open(O_RDONLY), which Windows refuses (PermissionError). _ClaudeLock.renew also sets times by descriptor",
+   "reached_in": "launching a Claude worker in a folder not yet trusted (trust_folder answers False and the first-run dialog is left to after_launch), approving an API key, the theme, MCP servers, sign-in seeding. The lock directory made just before is left behind, so Claude Code's own writers then wait for it to go stale",
+   "severity": "breaks a core flow",
+   "fix_files": [
+    "src/brindle/providers.py"
+   ],
+   "match": [
+    {
+     "where": "providers\\.py:\\d+ in _config_lock"
+    },
+    {
+     "file": "tests/test_api_key_approval.py",
+     "test": "test_keys_set_yes|test_doctor_fix_accepted"
+    },
+    {
+     "file": "tests/test_launch_health.py",
+     "error": "claude\\.jso|\\.lock"
+    },
+    {
+     "file": "tests/test_launch_health.py",
+     "test": "test_concurrent_trusts"
+    },
+    {
+     "file": "tests/test_mcp_servers_kept.py"
+    },
+    {
+     "file": "tests/test_providers.py"
+    }
+   ],
+   "status": "fixed: 9fb6afc5; no failure is its now",
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "git-text-input",
+   "status": "fixed: ad5432db, 0b07a991; no failure is its now",
+   "name": "Text given to git on its stdin gets CRLF line ends",
+   "at_fault": "src/brindle/git.py run / run_env with input, through src/brindle/spawn.py in text mode",
+   "reached_in": "disk.drop_branch and trash.py:182 (update-ref --stdin) always fail; mktree stores names that end in a carriage return. CRs are also lost from git's output, so a diff of CRLF content is wrong",
+   "severity": "breaks a core flow",
+   "fix_files": [
+    "src/brindle/git.py",
+    "src/brindle/spawn.py",
+    "src/brindle/disk.py",
+    "src/brindle/trash.py"
+   ],
+   "match": [
+    {
+     "error": "doesn't conform to Git standards|expected SP but got"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "mcp-never-reloads",
+   "status": "open by reading: mcp_stdio._should_reload still answers no when it reads in threads",
+   "name": "A running 'brindle mcp' never moves to a new install",
+   "at_fault": "by design so far: src/brindle/mcp_stdio.py _should_reload answers no on Windows, which has no exec in place. src/brindle/upgrade.py _exec still calls os.execv (reached from the sidebar, which is off there): the probe shows it ends the process while the successor runs under another pid",
+   "reached_in": "an update while sessions run. By reading: they stay on old code, and once an update has migrated the database every brindle tool is refused until the session's MCP server is reconnected",
+   "severity": "breaks a core flow (an upgrade with sessions running)",
+   "fix_files": [
+    "src/brindle/mcp_stdio.py",
+    "src/brindle/upgrade.py",
+    "src/brindle/mcp_server.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "rewind-and-pinned-checks-with-a-file-open",
+   "status": "fixed: ad5432db, 0b07a991; no test shows this cause",
+   "name": "A file another process holds open stops a rewind half way, and fails a pinned check that ran",
+   "at_fault": "src/brindle/rewind.py:341 restore and 395 rewind_agent: git reset --hard can't replace the file, after the worker was stopped, marked rewound and dismissed. src/brindle/workspaces.py:127 checkout_for_check: the temporary folder's removal raises out of the with block, and the folder is left",
+   "reached_in": "rewinding a worker while an editor, a server it left running or a scanner has one of its files open: no fresh worker starts, and the worktree keeps the later turn's files. The check before a session's pull request when a process it started still holds a file. Both run on the VM (probes rewind_snapshot_and_restore, checkout_for_a_pinned_check); with nothing held open both work",
+   "severity": "degrades (a rewind leaves no worker)",
+   "fix_files": [
+    "src/brindle/rewind.py",
+    "src/brindle/workspaces.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "signin-generation-pwrite",
+   "status": "open by reading: pro/auth.py _bump_lock_generation still calls os.pwrite",
+   "name": "The fallback that marks a sign-in as replaced uses os.pwrite",
+   "at_fault": "src/brindle/pro/auth.py:1149 _bump_lock_generation: os.pwrite doesn't exist on Windows, and _invalidate_signin catches only OSError, so the AttributeError goes up",
+   "reached_in": "login, org switch and logout, when the marker file can't be replaced (a process has it open: replace-onto-open-file). That fallback is meant never to fail a login. 6 tests of test_active_ping in unmasked_pass; in the ordinary run that file can't be imported",
+   "severity": "degrades (a login, org switch or logout fails now and then)",
+   "fix_files": [
+    "src/brindle/pro/auth.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "windows-paths-in-permissions",
+   "name": "Permission rules don't read Windows paths as they read POSIX ones",
+   "at_fault": "src/brindle/permissions.py (globs on paths, _bounded_glob roots, shell words with backslashes, _credential_store for Read and cat), src/brindle/permission_grants.py, src/brindle/permission_groups.py",
+   "reached_in": "every tool call of a worker. The probe: Read of ~/.ssh/id_rsa is 'ask' where macOS says 'deny', and an unquoted backslash path given to cat is 'allow'",
+   "severity": "degrades (a security gap: some denies don't hold)",
+   "not_settled": "Failures of shell commands with a POSIX absolute path, such as /proc or /root, are the tests' assumption. They are kept here because each needs a decision whether the rule should hold for Git Bash and WSL.",
+   "fix_files": [
+    "src/brindle/permissions.py",
+    "src/brindle/permission_grants.py",
+    "src/brindle/permission_groups.py",
+    "src/brindle/antigravity.py",
+    "src/brindle/guardrails.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_permissions.py",
+     "error": "AssertionError|^assert"
+    },
+    {
+     "file": "tests/test_permissions_shell_regression.py"
+    },
+    {
+     "file": "tests/test_permissions_check.py"
+    },
+    {
+     "file": "tests/test_permission_presets.py",
+     "where": "test_permission_presets\\.py:\\d+ in (test_a_new_store_is_autonomous_and_an_old_one_migrates_to_standard_keeping_its_rules|test_autonomous_runs_everything_but_default_branch_pushes_and_destructive_actions|test_bare_push_asks_only_for_a_protected_target)"
+    },
+    {
+     "file": "tests/test_antigravity.py"
+    },
+    {
+     "file": "tests/test_opencode_provider.py",
+     "error": "'(ask|allow|deny)'"
+    },
+    {
+     "file": "tests/test_guardrails_scope.py",
+     "test": "^(?!test_a_pane)"
+    },
+    {
+     "file": "tests/test_native_loop.py",
+     "error": "src.*a\\.py"
+    },
+    {
+     "file": "tests/test_opencode_provider.py",
+     "test": "picks_what_opencode_asks|pre_tool_hook"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "audit-chain",
+   "name": "The audit chain can't be written",
+   "at_fault": "src/brindle/pro/audit_chain.py:184 _open_private uses os.fchmod",
+   "reached_in": "every audited event of a Pro team with the chain on; policy denials, export and verify. The events are dropped, not just unsigned",
+   "severity": "degrades (nothing is audited)",
+   "fix_files": [
+    "src/brindle/pro/audit_chain.py",
+    "src/brindle/private_file.py"
+   ],
+   "match": [
+    {
+     "where": "audit_chain\\.py:\\d+ in _open_private"
+    },
+    {
+     "file": "tests/test_audit_chain.py"
+    },
+    {
+     "file": "tests/test_audit_export.py"
+    },
+    {
+     "file": "tests/e2e/test_paid_tiers.py",
+     "test": "audit|sink|airgap"
+    },
+    {
+     "file": "tests/test_airgap.py",
+     "test": "audited"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "dir-descriptors",
+   "name": "Directory descriptors and POSIX open flags",
+   "at_fault": "src/brindle/jobs.py:1021 (O_NOFOLLOW, O_NONBLOCK); src/brindle/jobs_progress.py:354 (O_NONBLOCK)",
+   "status": "the attachment and file-edit routes are fixed (8ba99cf8); what is left is jobs",
+   "reached_in": "attaching a screenshot or file to a chat, editing a file from the app's diff view. Jobs are refused on Windows before they get that far. test_jobs_waits:211 is inferred: the daemon's sweep swallows the error and opens no incident",
+   "severity": "degrades (attachments and the app's file edit fail outright)",
+   "fix_files": [
+    "src/brindle/attachments.py",
+    "src/brindle/daemon/routes_actions.py",
+    "src/brindle/jobs.py",
+    "src/brindle/jobs_progress.py"
+   ],
+   "match": [
+    {
+     "error": "O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK"
+    },
+    {
+     "file": "tests/test_visuals.py",
+     "where": "test_visuals\\.py:\\d+ in test_answer_attachments_reach_receiver_and_kept_visual"
+    },
+    {
+     "file": "tests/test_jobs*.py",
+     "where": "src/brindle/jobs"
+    },
+    {
+     "file": "tests/test_jobs_waits.py",
+     "where": "test_jobs_waits\\.py:\\d+ in test_daemon_escalates_overdue_job_past_unavailable_recipients"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "native-lsp-sighup",
+   "name": "The native runner's language servers need SIGHUP",
+   "at_fault": "src/brindle/native/lsp.py:210 signal.SIGHUP",
+   "reached_in": "a worker on a native (local or API) model, on its main thread",
+   "severity": "degrades (native workers don't start)",
+   "fix_files": [
+    "src/brindle/native/lsp.py"
+   ],
+   "match": [
+    {
+     "where": "native/lsp\\.py"
+    },
+    {
+     "error": "has no attribute 'SIGHUP'"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "checks-in-cmd",
+   "name": "Checks run in cmd.exe, so a POSIX check fails or passes for the wrong reason",
+   "at_fault": "by design in src/brindle/spawn.py shell_line; the checks themselves are the person's or the model's (src/brindle/autopilot.py, src/brindle/milestone_gate.py, src/brindle/detect.py)",
+   "reached_in": "milestone checks, the merge gate, the completion audit. 'test -f x' fails. Worse, cmd.exe does not read ';' as a separator: 'echo ran >> log; test -f greeting.txt' exits 0, and test_milestone_gate shows the branch merged with its milestone check passed",
+   "severity": "degrades (a check can pass without running)",
+   "fix_files": [
+    "src/brindle/spawn.py",
+    "src/brindle/autopilot.py",
+    "src/brindle/milestone_gate.py",
+    "src/brindle/detect.py",
+    "src/brindle/mcp_server.py",
+    "src/brindle/native/tools.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_milestone_gate.py"
+    },
+    {
+     "error": "Not merged\\. Check failed in [^:]*: \\| \\$ test -f"
+    },
+    {
+     "file": "tests/test_autopilot.py",
+     "where": "test_autopilot\\.py:\\d+ in (test_checks_verify_milestones_and_finish_the_goal|test_passing_milestones_wait_for_the_completion_audit|test_audit_gaps_keep_the_goal_open|test_approval_of_an_older_commit_keeps_the_goal_open|test_auditor_grace_keeps_an_auditor_whose_window_is_not_up_yet|test_gate_runs_checks_and_refuses_dirty_work|test_a_check_run_waits_for_room_visibly_then_runs)"
+    },
+    {
+     "file": "tests/e2e/test_orchestration.py",
+     "test": "set_goal|pipeline_review_checks"
+    },
+    {
+     "file": "tests/test_reliability.py"
+    },
+    {
+     "file": "tests/test_reviewer_and_audit_guidance.py",
+     "error": "assert"
+    },
+    {
+     "file": "tests/test_pipeline.py",
+     "where": "test_pipeline\\.py:\\d+ in test_review_round_scope_tests_only_findings_past_the_cap"
+    },
+    {
+     "file": "tests/test_init.py",
+     "where": "test_init\\.py:\\d+ in (test_detect_python_check_runs_without_python_on_path|test_demo_repo_has_failing_goal)"
+    },
+    {
+     "file": "tests/test_escapes.py",
+     "where": "test_escapes\\.py:\\d+ in test_the_same_regression_is_recorded_once"
+    },
+    {
+     "file": "tests/test_history.py",
+     "where": "test_history\\.py:\\d+ in test_check_milestone_writes_check_and_milestone_rows"
+    },
+    {
+     "file": "tests/test_check_queue.py",
+     "where": "test_check_queue\\.py:\\d+ in test_a_run_on_a_commit_the_branch_left_gives_up_and_frees_its_slot"
+    },
+    {
+     "file": "tests/test_native_loop.py",
+     "where": "test_native_loop\\.py:\\d+ in (test_ask_verdict_uses_the_ask_callback_and_reports_waiting|test_bash_reports_exit_codes_time.uts_and_clips_output)"
+    },
+    {
+     "file": "tests/test_workspaces.py",
+     "where": "test_workspaces\\.py:\\d+ in (test_brindle_merge_filters_message_and_forwards_repository_hooks|test_session_config_setup_comes_from_base_branch)"
+    },
+    {
+     "file": "tests/test_cli.py",
+     "test": "test_pr_runs_the_checks_before_pushing"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "prompt-answer-paths",
+   "name": "The startup-prompt reader knows only POSIX paths",
+   "at_fault": "src/brindle/prompt_answer.py:117 PATH",
+   "reached_in": "a trust prompt brindle doesn't recognise at launch: it is left for the person, and by reading the code the folder's path is not replaced by <path> in what the model is asked",
+   "severity": "degrades",
+   "fix_files": [
+    "src/brindle/prompt_answer.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_prompt_answer.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "codex-hook-launcher",
+   "name": "Codex's permission hook is a /bin/sh script on Windows too",
+   "at_fault": "src/brindle/codex_hook.py: _write_launcher writes <brindle home>/bin/codex-hook with '#!/bin/sh', hook_command puts 'BRINDLE_HOME=... ' in front, and _runnable_script refuses a script whose interpreter is missing",
+   "reached_in": "every tool call of a Codex worker. By reading only: no Codex session was run on the VM. If the hook can't start, brindle's denies for Codex don't run",
+   "severity": "degrades (a security gap if confirmed)",
+   "fix_files": [
+    "src/brindle/codex_hook.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_permission_providers.py",
+     "where": "test_permission_providers\\.py:\\d+ in test_every_brindle_process_names_the_hook_the_same"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "shell-provider",
+   "name": "The plain shell is /bin/sh",
+   "at_fault": "src/brindle/providers.py Shell.command (SHELL or /bin/sh, no Windows branch)",
+   "reached_in": "an agent of the 'shell' provider, whose pane ends at once. The test's cause is inferred from this",
+   "severity": "degrades",
+   "status": "the app's new shell terminal is fixed (2fdc24b5); the shell provider is not",
+   "fix_files": [
+    "src/brindle/providers.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_dashboard_perf.py"
+    },
+    {
+     "file": "tests/test_launch_health.py",
+     "where": "test_launch_health\\.py:\\d+ in test_brindle_start_returns_within_budget"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "local-model-server-stop",
+   "name": "An ollama server brindle started is never stopped",
+   "at_fault": "src/brindle/native/serve.py _is_ollama_serve uses ps and answers no; _stop_group uses process groups",
+   "reached_in": "the sweep after the last session on a local model closes: the server stays up with its model in memory, and its record is dropped",
+   "severity": "degrades",
+   "fix_files": [
+    "src/brindle/native/serve.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_local_models.py",
+     "where": "test_local_models\\.py:\\d+ in test_stop_unused_stops_the_server_and_its_runner_when_no_session_uses_it"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "long-worktree-paths",
+   "name": "git refuses a worktree whose path is very long",
+   "at_fault": "src/brindle/workspaces.py names the worktree folder after the whole branch; git answers \"'$GIT_DIR' too big\"",
+   "reached_in": "a worker or session on a branch with a very long name",
+   "severity": "degrades (a long branch name can't be given a worktree)",
+   "fix_files": [
+    "src/brindle/git.py",
+    "src/brindle/workspaces.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_workspace_sharing.py",
+     "error": "git worktree add"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-git-fakes-long-paths",
+   "name": "Tests fake git or its runner, and brindle's git now starts with -c core.longpaths=true on Windows",
+   "at_fault": "test assumes git's argv starts at the subcommand, and that a fake runner's result has .args (git.run_env reads proc.args); a consequence of the long-paths change in src/brindle/git.py long_paths_config",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_daemon_actions.py",
+    "tests/test_doctor_context.py"
+   ],
+   "match": [
+    {
+     "error": "core\\.longpaths"
+    },
+    {
+     "error": "no attribute 'args'",
+     "where": "git\\.py:\\d+ in run_env"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "replace-onto-open-file",
+   "name": "os.replace onto a file another process has open is refused",
+   "at_fault": "every os.replace site (audit.os_replace); src/brindle/daemon/lifecycle.py:189, src/brindle/db.py:2542",
+   "reached_in": "state files the daemon, the app and the CLI share. The probe: refused while another process holds the file open; rare (0 to 15 of 500) under a busy reader",
+   "severity": "degrades (now and then)",
+   "fix_files": [
+    "src/brindle/private_file.py",
+    "src/brindle/daemon/lifecycle.py",
+    "src/brindle/db.py"
+   ],
+   "match": [
+    {
+     "error": "PermissionError",
+     "where": "daemon/lifecycle\\.py|src/brindle/db\\.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "symlinked-credential-file",
+   "name": "A symlink in place of a credential file is followed",
+   "at_fault": "getattr(os, 'O_NOFOLLOW', 0) is 0 on Windows: src/brindle/pro/_files.py:35, src/brindle/pro/license.py:395, src/brindle/keystore.py:448",
+   "reached_in": "reading the license, the team cache and stored keys. Making a symlink needs a privilege or developer mode",
+   "severity": "cosmetic (hardening)",
+   "fix_files": [
+    "src/brindle/pro/_files.py",
+    "src/brindle/pro/license.py",
+    "src/brindle/keystore.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_pro_license.py",
+     "test": "refuses_a_symlink"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "wall-clock-ticks",
+   "status": "not shown to be fixed: visual_offers.py still compares submitted_at <= invalidated_at. Its 19 failures of 3 December did not happen on the runner, whose clock likely has finer steps",
+   "name": "time.time() moves in steps of 15.6 ms",
+   "at_fault": "src/brindle/visual_offers.py refresh_input and _typed (submitted_at <= invalidated_at). Python 3.12 reads GetSystemTimeAsFileTime: 2,000,000 calls on the VM gave 36 values. Inferred from that and the 409 answers, not traced case by case",
+   "reached_in": "only when the person's Enter comes within a tick of what invalidated their words",
+   "severity": "cosmetic",
+   "fix_files": [
+    "src/brindle/visual_offers.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_visual_offers.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "absolute-citations",
+   "status": "open by reading: pipeline._in_workspace still asks cited.startswith('/')",
+   "name": "A review that cites a Windows absolute path isn't read as citing a file of the workspace",
+   "at_fault": "src/brindle/pipeline.py _in_workspace: cited.startswith('/')",
+   "reached_in": "a tests-only review past the round cap. No test fails on it alone: found by reading",
+   "severity": "cosmetic",
+   "fix_files": [
+    "src/brindle/pipeline.py"
+   ],
+   "match": [
+    {
+     "file": "(none)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "git-hidden-dotgit",
+   "name": "Test helpers rewrite .git, which git hides on Windows",
+   "at_fault": "test assumes POSIX: tests/workspace_template.py:84, tests/fast_repo.py:69 open a hidden file for writing. Both also look for backslash paths in gitdir files that git writes with forward slashes",
+   "reached_in": "tests only, but it hides what 480 tests of permissions, native runners and reviews would say: see unmasked_pass",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/workspace_template.py",
+    "tests/fast_repo.py"
+   ],
+   "match": [
+    {
+     "where": "workspace_template\\.py|fast_repo\\.py"
+    },
+    {
+     "file": "tests/test_idle_spawns_daemon.py",
+     "error": "PermissionError"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "posix-imports",
+   "name": "Test files import fcntl, resource, termios, _curses or use POSIX-only os and signal names",
+   "at_fault": "test assumes POSIX",
+   "reached_in": "tests only, but whole files are lost: daemon API and actions, sessions, reaping, usage events, active ping",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_active_ping.py",
+    "tests/test_daemon_api.py",
+    "tests/test_daemon_actions.py",
+    "tests/test_sessions.py",
+    "tests/test_reap_stale.py",
+    "tests/test_disk_cleanup.py",
+    "tests/test_worktree_cleanup.py"
+   ],
+   "match": [
+    {
+     "error": "No module named '(fcntl|resource|termios|pty|tty|_curses|curses|pwd|grp)'"
+    },
+    {
+     "error": "has no attribute '(getuid|geteuid|getgid|getpgid|getpgrp|killpg|setsid|sysconf|getloadavg|SIGALRM|SIGKILL|SIGSTOP|SIGCONT|mkfifo|fork|openpty|set_blocking|register_at_fork|AF_UNIX|getrlimit|statvfs|uname)'"
+    },
+    {
+     "error": "has no attribute '(wrapper|curs_set|KEY_RESIZE|KEY_DOWN|initscr)'"
+    }
+   ],
+   "failures": 2,
+   "test_files": [
+    "tests/test_daemon_idle_cpu.py",
+    "tests/test_idle_spawns_sidebar.py"
+   ]
+  },
+  {
+   "id": "test-shell-lines",
+   "name": "Tests run or configure POSIX shell lines, which cmd.exe runs",
+   "at_fault": "test assumes POSIX: tests/conftest.py:41 sh, and POSIX lines tests set as a repo's setup, teardown and checks",
+   "reached_in": "tests only: quotes, && after a cd, VAR=x prefixes, true, touch, rm, /bin/sh",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/conftest.py"
+   ],
+   "match": [
+    {
+     "where": "conftest\\.py:\\d+ in sh$"
+    },
+    {
+     "error": "CalledProcessError"
+    },
+    {
+     "file": "tests/test_rewind.py",
+     "error": "'refs/brindle"
+    },
+    {
+     "file": "tests/test_worktree_pool.py",
+     "error": "not enough values to unpack|assert 0 == [12]|list index|0 = len"
+    },
+    {
+     "file": "tests/test_worktree_cleanup.py",
+     "test": "kept_merged_workspace_goes"
+    },
+    {
+     "file": "tests/test_spawn.py",
+     "test": "normal-priority-checks"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-cp1252",
+   "name": "Tests read and write text without naming utf-8",
+   "at_fault": "test assumes POSIX: write_text and read_text use cp1252 (tests/conftest.py:479 and single tests)",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/conftest.py",
+    "tests/test_kb.py",
+    "tests/test_workspaces.py",
+    "tests/test_visual_export.py"
+   ],
+   "match": [
+    {
+     "error": "UnicodeEncodeError|UnicodeDecodeError"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-file-names",
+   "name": "Tests make files whose names Windows can't hold, or under /tmp and /no",
+   "at_fault": "test assumes POSIX",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_permissions.py",
+    "tests/test_inbox_team.py",
+    "tests/test_daemon_lifecycle_lock.py",
+    "tests/test_overhead_fixes.py"
+   ],
+   "match": [
+    {
+     "error": "Invalid argument|WinError 123|syntax is incorrect"
+    },
+    {
+     "error": "'/tmp"
+    },
+    {
+     "error": "/no/such/cache"
+    },
+    {
+     "file": "tests/test_git_sweep_idle.py",
+     "error": "WinError 3\\b"
+    },
+    {
+     "error": "environment variable is longer than 32767"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-rmtree-readonly",
+   "name": "The test snapshots can't replace a repo with read-only objects",
+   "at_fault": "test assumes POSIX: tests/git_snapshots.py:36 after an rmtree that left files. The same happens to the product's shutil.rmtree sites: see audit.rmtree",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/git_snapshots.py"
+   ],
+   "match": [
+    {
+     "where": "git_snapshots\\.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-modes",
+   "name": "Tests check POSIX file modes",
+   "at_fault": "test assumes POSIX. The files are private by their folder's access list on Windows; that each of them is has not been checked one by one",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_cloud_credential.py",
+    "tests/test_signin_pause.py",
+    "tests/test_pro_team.py",
+    "tests/test_ci_client.py"
+   ],
+   "match": [
+    {
+     "error": "^(?!.*would launch)(?=.*(S_IMODE|st_mode|== 384|== 448|== 416|'600'|0o600))"
+    },
+    {
+     "file": "tests/test_keystore.py",
+     "test": "loose_permissions"
+    },
+    {
+     "file": "tests/test_pro_license.py",
+     "test": "loose"
+    },
+    {
+     "file": "tests/test_pro_team.py",
+     "test": "loosened"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-stub-clis",
+   "name": "Tests stand a shell script or an extensionless file in for a CLI",
+   "at_fault": "test assumes POSIX: a '#!/bin/sh' stub or a name with no .exe or .cmd isn't found or run, so the test reaches the real or the guarded CLI",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/conftest.py",
+    "tests/test_doctor_signin.py",
+    "tests/test_provider_install.py",
+    "tests/test_provider_updates.py"
+   ],
+   "match": [
+    {
+     "error": "would launch the real"
+    },
+    {
+     "error": "not a valid Win32 application|isn't inst|couldn't read the version of .*agent-cli-stub"
+    },
+    {
+     "file": "tests/test_doctor_signin.py"
+    },
+    {
+     "file": "tests/test_provider_install.py"
+    },
+    {
+     "file": "tests/test_provider_updates.py"
+    },
+    {
+     "file": "tests/test_codex_credentials.py",
+     "error": "KeyError"
+    },
+    {
+     "file": "tests/test_tmux_hang.py"
+    },
+    {
+     "file": "tests/test_headless.py"
+    },
+    {
+     "file": "tests/test_pr.py"
+    },
+    {
+     "file": "tests/test_services.py",
+     "where": "test_services\\.py:\\d+ in test_started_on_create_and_in_workspace_env"
+    },
+    {
+     "file": "tests/test_provider_switch_idle.py"
+    },
+    {
+     "file": "tests/test_plan_docs.py",
+     "where": "test_plan_docs\\.py:\\d+ in test_a_question_on_a_live_supervisors_plan_is_delivered_to_it"
+    },
+    {
+     "file": "tests/test_session_sync.py",
+     "where": "test_session_sync\\.py:\\d+ in test_a_refused_fetch_tells_the_supervisor_once_until_origin_answers_again"
+    },
+    {
+     "file": "tests/test_cloud_login.py",
+     "test": "issue189"
+    },
+    {
+     "file": "tests/test_init.py",
+     "where": "test_init\\.py:\\d+ in _install_sh"
+    },
+    {
+     "file": "tests/test_baseline.py",
+     "where": "test_baseline\\.py:\\d+ in baseline_repo"
+    },
+    {
+     "error": "WinError 193"
+    },
+    {
+     "file": "tests/test_services.py",
+     "test": "removed_on_remove"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-fakes-tmux",
+   "name": "Test fakes answer as tmux, and the product speaks psmux",
+   "at_fault": "test assumes tmux: the fakes know neither Psmux's buffer arguments, ids, pane_width query nor its launch spec. The sidebar, pane styles and /bin/sh launch lines these tests check are off on Windows by design (decision a7219f63)",
+   "reached_in": "tests only. One thing to look at: tmux.capture's int(width) raises ValueError, not TmuxError, when the pane is gone and the answer is empty; whether real psmux answers so was not tested",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_agents.py",
+    "tests/test_agy_session_start.py",
+    "tests/test_chat_send.py",
+    "tests/test_sidebar_persist.py",
+    "tests/test_tmux.py"
+   ],
+   "match": [
+    {
+     "where": "src/brindle/tmux\\.py:\\d+ in (capture|paste|run|split|_sized)$"
+    },
+    {
+     "error": "bg=default|export ANTHROPIC|-u ANTHROPIC|sidebar's braid"
+    },
+    {
+     "file": "tests/test_tmux_*.py"
+    },
+    {
+     "file": "tests/test_sidebar*.py"
+    },
+    {
+     "file": "tests/test_org_key.py"
+    },
+    {
+     "file": "tests/test_secrets_env.py"
+    },
+    {
+     "file": "tests/test_guardrails_scope.py",
+     "test": "test_a_pane"
+    },
+    {
+     "file": "tests/test_pro_managed_models.py"
+    },
+    {
+     "file": "tests/e2e/test_profiles_guardrails.py"
+    },
+    {
+     "file": "tests/test_overhead_fixes.py",
+     "error": "KeyError: 'tmux'"
+    },
+    {
+     "file": "tests/test_tmux.py",
+     "test": "dead_pane_exits"
+    },
+    {
+     "file": "tests/e2e/test_core_cli.py",
+     "test": "prune_removes_a_finished"
+    },
+    {
+     "file": "tests/test_load_speed_resume.py"
+    },
+    {
+     "file": "tests/test_agents.py",
+     "test": "watch_pane_shares"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-fake-processes",
+   "name": "Test fakes of Popen and of processes have no Windows side, and tests start POSIX programs",
+   "at_fault": "test assumes POSIX: the fakes lack args, stdin and pass_fds, or replace killpg, ps, procs.terminate and agent_pids where Windows goes through procs.table and procs.end; or the test starts a program Windows has not",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_spawn.py",
+    "tests/test_local_models.py",
+    "tests/test_codemap.py",
+    "tests/test_check_queue.py"
+   ],
+   "match": [
+    {
+     "where": "spawn\\.py:\\d+ in start$"
+    },
+    {
+     "file": "tests/test_spawn.py",
+     "error": "WinError 2\\]"
+    },
+    {
+     "file": "tests/test_codemap.py",
+     "error": "tuple index out of range"
+    },
+    {
+     "file": "tests/test_cull.py",
+     "test": "sweep_pauses_agents_whose_window_is_gone|dead_pane_marks_agent_stopped"
+    },
+    {
+     "error": "has no attribute 'stdin'"
+    },
+    {
+     "file": "tests/test_cull.py",
+     "test": "ignoring_sigterm"
+    },
+    {
+     "error": "WinError 2",
+     "where": "spawn\\.py:\\d+ in action$|conftest\\.py:\\d+ in guarded_init$"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-unlink-open",
+   "name": "Tests unlink, replace or remove a file or folder that is open",
+   "at_fault": "test assumes POSIX. In test_cull's lock races the test itself unlinks the held lock file; gates.py is not at fault. The plan locks stay behind as small files, as src/brindle/filelock.py says they must (by reading)",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_cull.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_cull.py",
+     "error": "WinError 32|WinError 5\\b"
+    },
+    {
+     "file": "tests/test_plan_restore.py",
+     "where": "test_plan_restore\\.py:\\d+ in test_a_late_restore_of_a_deleted_plan_leaves_no_lock_file"
+    },
+    {
+     "file": "tests/test_plan_ask_intent.py",
+     "test": "culled_between_open_and_lock"
+    },
+    {
+     "file": "tests/test_remnants.py",
+     "error": "WinError 32"
+    },
+    {
+     "file": "tests/test_tmux.py",
+     "error": "WinError 32"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-scope-quoting",
+   "name": "Tests expect /bin/sh quoting in scoped check commands",
+   "at_fault": "test assumes POSIX: src/brindle/check_scope.py quotes for cmd.exe and prints its note with echo there, by design",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_check_scope.py",
+    "tests/test_scoped_checks.py",
+    "tests/test_coverage_map.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_check_scope.py"
+    },
+    {
+     "file": "tests/test_scoped_checks.py"
+    },
+    {
+     "file": "tests/test_coverage_map.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-asyncio-pipes",
+   "name": "Tests wait on pipe descriptors the Windows event loop can't watch, and hang",
+   "at_fault": "test assumes POSIX: their own clients use anyio.wait_readable ('not a socket', WinError 10038) and os.set_blocking on pipes, and look for lib/python*/site-packages. src/brindle/mcp_stdio.py itself reads and writes its pipes in threads on Windows. test_mcp_stall and test_task_deps are inferred",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_task_deps.py",
+    "tests/test_mcp_stall.py",
+    "tests/test_mcp_stale_engine.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_task_deps.py"
+    },
+    {
+     "file": "tests/test_mcp_stall.py"
+    },
+    {
+     "file": "tests/test_mcp_stale_engine.py"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-shared-origin",
+   "name": "The copied repo still points at the template's origin",
+   "at_fault": "test assumes POSIX, by reading: git writes backslashes in .git/config doubled, so replacing the template's path in it finds nothing and the tests push to one shared origin",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/conftest.py",
+    "tests/test_session_sync.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_session_sync.py",
+     "where": "test_session_sync\\.py:\\d+ in (test_a_sweep_starts_no_git_for_a_session_whose_refs_have_not_moved|test_drift_flag_crossings_and_goal_dto|test_a_new_session_branch_starts_only_at_origin_main_as_just_fetched)"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-separators",
+   "name": "Tests compare paths with forward slashes, or unescaped in JSON text",
+   "at_fault": "test assumes POSIX",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_ci_client.py",
+    "tests/test_build_caches.py",
+    "tests/test_plan_docs.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_ci_client.py",
+     "where": "test_ci_client\\.py:\\d+ in test_init_refuses_a_symlink_where_it_writes"
+    },
+    {
+     "file": "tests/test_build_caches.py",
+     "where": "test_build_caches\\.py:\\d+ in test_no_browser_block_for_sandboxed_codex_worker_not_claude"
+    },
+    {
+     "file": "tests/test_plan_docs.py",
+     "where": "test_plan_docs\\.py:\\d+ in test_the_person_reviews_a_design_doc_through_the_routes"
+    },
+    {
+     "file": "tests/test_visuals.py",
+     "test": "answer_attachments_reach_receiver"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-home-folders",
+   "name": "Tests steer folders with HOME and XDG variables, which Windows doesn't use",
+   "at_fault": "test assumes POSIX, by reading. test_legacy's is inferred",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_build_caches.py",
+    "tests/test_profiles.py",
+    "tests/test_legacy.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_build_caches.py",
+     "where": "test_build_caches\\.py:\\d+ in test_worker_and_check_env_share_build_caches"
+    },
+    {
+     "file": "tests/test_profiles.py",
+     "where": "test_profiles\\.py:\\d+ in test_repo_add_dirs_expand_a_leading_tilde"
+    },
+    {
+     "file": "tests/test_legacy.py"
+    },
+    {
+     "file": "tests/test_provider_homes_mcp.py"
+    },
+    {
+     "file": "tests/test_profiles.py",
+     "test": "unknown_user_in_add_dirs"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "test-other-platform",
+   "name": "Tests of something only macOS, Linux or WSL has",
+   "at_fault": "test assumes POSIX: login shells, TZ and zone files, locale files, WSL's browser, Apple's developer tools, /dev/tty, the load average (fair_share raises its cap by it only where it exists), an unset system git config, niceness, macOS quarantine, and shell scripts run with 'bash', which on the runner is WSL's stub",
+   "reached_in": "tests only",
+   "severity": "test-only",
+   "fix_files": [
+    "tests/test_login_shell_env.py",
+    "tests/test_telemetry_region.py",
+    "tests/test_corporate_usage.py",
+    "tests/test_demo.py",
+    "tests/test_fair_share.py",
+    "tests/test_git_reads.py",
+    "tests/test_picker.py",
+    "tests/test_company_login.py"
+   ],
+   "match": [
+    {
+     "file": "tests/test_login_shell_env.py"
+    },
+    {
+     "file": "tests/test_telemetry_region.py"
+    },
+    {
+     "file": "tests/test_corporate_usage.py"
+    },
+    {
+     "file": "tests/test_demo.py",
+     "error": "uncommitted changes"
+    },
+    {
+     "file": "tests/test_fair_share.py"
+    },
+    {
+     "file": "tests/test_git_reads.py",
+     "error": "ToolsMissing"
+    },
+    {
+     "file": "tests/test_picker.py",
+     "test": "wsl"
+    },
+    {
+     "file": "tests/test_cloud_login.py",
+     "test": "wsl"
+    },
+    {
+     "file": "tests/test_spawn.py",
+     "test": "overload-no-room"
+    },
+    {
+     "file": "tests/test_app_install.py",
+     "test": "quarantine"
+    },
+    {
+     "file": "tests/test_build_caches.py",
+     "test": "cargo_target"
+    },
+    {
+     "file": "tests/test_permission_providers.py",
+     "test": "bundle_smoke_runs_codex_launcher"
+    },
+    {
+     "file": "tests/test_company_login.py",
+     "test": "never_hands_a_probe_the_terminal"
+    }
+   ],
+   "failures": 0,
+   "test_files": []
+  },
+  {
+   "id": "not-traced",
+   "name": "Not traced to a cause",
+   "at_fault": "unknown: each failed on the runner and no cause was confirmed. Not to be read as test-only",
+   "reached_in": "unknown",
+   "severity": "unknown",
+   "fix_files": [],
+   "match": [
+    {}
+   ],
+   "failures": 0,
+   "test_files": []
+  }
+ ],
+ "audit": {
+  "how_to_read": "works: yes, no or unknown, on Windows at 668c84d5. evidence says whether it was run (a probe case of scripts/windows/probe_worktrees.py, or a test on the VM) or only read. 'fixed elsewhere' means commit 053898da, not in this branch and not run here.",
+  "processes": [
+   {
+    "where": "procs.py table, agent_pids, descendants, lineage, birth_of, stop",
+    "works": "no",
+    "evidence": "probe process_table: FileNotFoundError, ps. Known, fixed elsewhere"
+   },
+   {
+    "where": "procs.py cwds",
+    "works": "yes",
+    "evidence": "probes which_folder_each_process_is_in and a_worktree_with_a_powershell_in_it_is_kept_and_an_empty_one_removed: each process's folder read from its PEB (wincwd); bucket worktree-always-in-use fixed"
+   },
+   {
+    "where": "procs.py terminate, kill, alive, probe",
+    "works": "yes",
+    "evidence": "read: they go through pidctl, whose tests (test_pidctl) pass on the VM"
+   },
+   {
+    "where": "pidctl.py exists, terminate, kill, terminate_tree, kill_tree, windows_began",
+    "works": "yes",
+    "evidence": "test_pidctl passes; probe process_tree_is_ended: the child is gone. terminate is an immediate end there, so nothing a process does on SIGTERM runs"
+   },
+   {
+    "where": "agents.py pause, hand_off, _close_failed_launch, _stop, close, running_commands (2435, 2713, 2742, 2939, 3133, 4805, 4876, 7847)",
+    "works": "no",
+    "evidence": "tests fail at procs._ps (bucket process-table). Known, fixed elsewhere"
+   },
+   {
+    "where": "cull.py sweep (134, 205, 213, 218), orphan_sessions 1687, orphan_servers 1709",
+    "works": "no",
+    "evidence": "read and bucket process-table: the table is read first, so the whole sweep ends there. Known, fixed elsewhere. orphan_servers has a Psmux branch; its tests can't run on the VM as written"
+   },
+   {
+    "where": "cull.py clean_locks, _clean_old_locks",
+    "works": "yes",
+    "evidence": "read: Windows branches close the file before the unlink"
+   },
+   {
+    "where": "reap.py _kill (258), _close_all, plan and _apply",
+    "works": "no",
+    "evidence": "read: procs.descendants needs the table. Known, fixed elsewhere. test_reap_stale can't be imported on Windows (bucket posix-imports), so nothing covers it there"
+   },
+   {
+    "where": "disk.py _cwds 225, _its_own 246-255, live_in 262",
+    "works": "no",
+    "evidence": "probe: every worktree counts as in use. Not touched by 053898da"
+   },
+   {
+    "where": "worktree_cleanup.py sweep_workspaces, sweep_loose, _in_use",
+    "works": "no",
+    "evidence": "test_worktree_cleanup: nothing is ever removed (bucket worktree-always-in-use). _tmp_base is None without getuid, so the scratchpad sweep is off"
+   },
+   {
+    "where": "daemon/lifecycle.py _is_daemon 121",
+    "works": "yes",
+    "evidence": "read, and test_daemon_windows passes but for one case: it knows the daemon by when its process began"
+   },
+   {
+    "where": "daemon/lifecycle.py stop 1689, _signal 1682, restart",
+    "works": "unknown",
+    "evidence": "read: it ends the daemon at once, so the daemon's own pause of its sessions and its resume record don't happen. A stop, restart or upgrade with sessions running was not run on the VM"
+   },
+   {
+    "where": "daemon/lifecycle.py serve: SIGTERM and SIGINT handlers 1592, 1604",
+    "works": "no",
+    "evidence": "read: no other process can deliver SIGTERM to them there"
+   },
+   {
+    "where": "daemon/lifecycle.py _write_private 189",
+    "works": "no",
+    "evidence": "test_daemon_windows: PermissionError when the file is open elsewhere; bucket replace-onto-open-file"
+   },
+   {
+    "where": "daemon/process_probe.py, daemon/peer.py",
+    "works": "no",
+    "evidence": "test_peer: os.getuid. Read: Windows serves TCP only, with no peer pid, by design"
+   },
+   {
+    "where": "daemon/pty_view.py 358, 582, 642, 668, 748, 918",
+    "works": "no",
+    "evidence": "read: needs pty and termios. The Windows app draws terminals through its own engine, by design; not run"
+   },
+   {
+    "where": "daemon/routes_actions.py 3636 (a process end)",
+    "works": "unknown",
+    "evidence": "read only; test_daemon_actions can't be imported on Windows"
+   },
+   {
+    "where": "wake.py _gone 310, prune, live 159 (pidctl.exists)",
+    "works": "yes",
+    "evidence": "test_wake: its one failure is the guarded claude stub"
+   },
+   {
+    "where": "wake.py main's SIGTERM handlers 402, 415",
+    "works": "no",
+    "evidence": "read: the waiter is ended at once, so what it took is given back only by a later reclaim"
+   },
+   {
+    "where": "upgrade.py register_reloading 181 (alive)",
+    "works": "yes",
+    "evidence": "read"
+   },
+   {
+    "where": "upgrade.py _exec 140, spawn.py 736 (exec in place)",
+    "works": "no",
+    "evidence": "probe exec_keeps_the_process: the process exits and the successor has another pid. mcp_stdio never asks for it on Windows; bucket mcp-never-reloads"
+   },
+   {
+    "where": "spawn.py read, run, _end_group and the end of a late command",
+    "works": "unknown",
+    "evidence": "terminate_tree works (probe). Six cases of test_spawn fail in not-traced (cancelled and abandoned reads, a stopped git status) and must be looked at"
+   },
+   {
+    "where": "spawn.py 1290-1401 and jobs_executor.py: daemon-owned jobs",
+    "works": "no",
+    "evidence": "read: trusted_sandbox_launcher refuses jobs on Windows, by design. jobs.py and jobs_progress.py also use POSIX open flags"
+   },
+   {
+    "where": "spawn.py detach, orphan, exit_on_hangup",
+    "works": "unknown",
+    "evidence": "read only"
+   },
+   {
+    "where": "autopilot.py 1679, 1707 (alive), 1816 (kill_tree: a check's end)",
+    "works": "yes",
+    "evidence": "read, and terminate_tree in the probe. The test of it uses killpg"
+   },
+   {
+    "where": "ci_client.py 1336, codex_hook.py 629, cloud_login.py 633 (kill_tree, terminate_tree)",
+    "works": "yes",
+    "evidence": "read: the same pidctl calls as the probe. Not run one by one; test_resource_leaks' app server case is in not-traced"
+   },
+   {
+    "where": "model_availability.py 312 _kill_group",
+    "works": "unknown",
+    "evidence": "read: _isolated_discovery refuses Windows first, so it isn't reached"
+   },
+   {
+    "where": "doctor.py 691, 1243",
+    "works": "yes",
+    "evidence": "read: uses the Windows table, read-only"
+   },
+   {
+    "where": "native/serve.py _is_ollama_serve 237, _stop_group 246",
+    "works": "no",
+    "evidence": "test_local_models:116; bucket local-model-server-stop"
+   },
+   {
+    "where": "native/lsp.py 185, 189, 210",
+    "works": "no",
+    "evidence": "signal.SIGHUP is missing: 7 tests; bucket native-lsp-sighup"
+   },
+   {
+    "where": "tmux.py kill_server, reap_server, kill_session on psmux",
+    "works": "unknown",
+    "evidence": "after the tests' own teardown about 290 detached psmux servers and shells were left on the VM (6.4 GB), most from test_sidebar_persist, test_remnants and test_tmux. Whether a session closed by the product leaves any was not looked at. test_agents:668 and test_remnants:158 are in not-traced"
+   }
+  ],
+  "branches_and_worktrees": [
+   {
+    "what": "git.add_worktree, workspaces.create",
+    "works": "yes",
+    "evidence": "probe add_worktree_and_path_spelling: the worktree is made (the case says no for the spelling alone)"
+   },
+   {
+    "what": "finding the workspace of a folder: db.workspace_by_path, workspaces.current, adopt_root",
+    "works": "no",
+    "evidence": "probes workspace_found_by_git_path, worktree_adopted_a_second_time, main_checkout_is_the_root_workspace; bucket path-spelling"
+   },
+   {
+    "what": "workspaces.remove, unforced",
+    "works": "no",
+    "evidence": "refused as in use (tests, probe); bucket worktree-always-in-use"
+   },
+   {
+    "what": "workspaces.remove, forced; git.remove_worktree",
+    "works": "no",
+    "evidence": "probes remove_worktree_unforced and _forced: TypeError at trash.py:98, the folder and trash refs stay"
+   },
+   {
+    "what": "git._remove_in_place, the fallback",
+    "works": "no",
+    "evidence": "probe: a clean one goes. A read-only file in it stops it. With a process in the folder or a file open, git has already dropped the registration and leaves the folder behind"
+   },
+   {
+    "what": "trash.put, trash.restore, trash.retain",
+    "works": "no",
+    "evidence": "probe trash_restore: put raises. restore and retain were never reached; by reading, rmtree at trash.py 259, 342, 344, 360 meets read-only objects"
+   },
+   {
+    "what": "workspaces.merge, git.merge_into, merge_local_base",
+    "works": "yes",
+    "evidence": "probe merge_into_and_sync. With a file of the target open elsewhere the merge is refused, aborted cleanly, with no tracked changes left (merge_into_with_a_file_open_in_the_target)"
+   },
+   {
+    "what": "git.sync: rebase onto the base, and merge of it",
+    "works": "yes",
+    "evidence": "probe sync_by_rebase_and_merge, without a remote"
+   },
+   {
+    "what": "workspaces.checkout_for_check 127: worktree add --detach and remove --force in a temporary folder",
+    "works": "no",
+    "evidence": "probe checkout_for_a_pinned_check: yes with nothing held open. With a file of it open in another process the with block raises PermissionError after the check ran and the folder is left; the registration goes. Bucket rewind-and-pinned-checks-with-a-file-open"
+   },
+   {
+    "what": "baseline.py run 137, 160: worktree add --detach and remove --force",
+    "works": "yes",
+    "evidence": "probe baseline_in_a_scratch_worktree: the command ran on the base and nothing was left. By reading: _environment looks for .venv/bin/python, which is .venv/Scripts there, so 'uv run' isn't given the environment in use and makes one of its own; test_baseline's failures are the tests' stub"
+   },
+   {
+    "what": "workspaces.create's repair of a damaged worktree 341-403 (checkout HEAD, unlink .git, prune, add_worktree, remove_worktree --force, all at the same path)",
+    "works": "unknown",
+    "evidence": "read only: it ends in remove_worktree, which doesn't work (above), and disk.live_in always says in use, so a repair that can't be made in place is refused"
+   },
+   {
+    "what": "pool.fill_one 108: worktree add",
+    "works": "yes",
+    "evidence": "read: the same git command as add_worktree, which works. That the pool's path is stored in another spelling than git's is in path-spelling"
+   },
+   {
+    "what": "pool.rebind 227: checkout -B and branch -m in place",
+    "works": "yes",
+    "evidence": "probe pool_rebind"
+   },
+   {
+    "what": "pool.remove_entry 262, discard and the sweep's removal 408",
+    "works": "no",
+    "evidence": "read: git.remove_worktree forced, which fails (above)"
+   },
+   {
+    "what": "rewind.snapshot, restore, rewind_agent",
+    "works": "no",
+    "evidence": "probe rewind_snapshot_and_restore: yes with nothing held open, though core.autocrlf=true gives an edit written with LF back with CRLF. With a file open in another process git reset --hard is refused, the files stay as the later turn left them. Bucket rewind-and-pinned-checks-with-a-file-open"
+   },
+   {
+    "what": "git.delete_branch 1149, 'git branch -D' in pool.py and ci_client.py",
+    "works": "unknown",
+    "evidence": "read only: plain git commands with no text input"
+   },
+   {
+    "what": "git worktree prune (disk.py 490, worktree_cleanup.py 443, workspaces.py 893, pool.py, git.py)",
+    "works": "unknown",
+    "evidence": "read only. It drops a registration whose folder is gone; a folder left by a refused removal keeps its files and is no longer known to git"
+   },
+   {
+    "what": "session_sync.py 557, 616, 619: merges of the base and 'merge -s ours'",
+    "works": "unknown",
+    "evidence": "merge_local_base works (probe merge_into_and_sync); the rest is read only and the tests' second clone is wrong there"
+   },
+   {
+    "what": "ci_client.py: checkout -B, reset --hard, branch -D of its own setup branch (456-502, 1732-1758)",
+    "works": "unknown",
+    "evidence": "read only: run in a CI checkout"
+   },
+   {
+    "what": "disk.drop_branch, trash._unpin (update-ref --stdin)",
+    "works": "no",
+    "evidence": "probe drop_branch; bucket git-text-input"
+   },
+   {
+    "what": "mktree and other text given to git",
+    "works": "no",
+    "evidence": "probe mktree_with_text_input: the stored name ends in a CR"
+   },
+   {
+    "what": "disk.merged, a squash-merged branch",
+    "works": "yes",
+    "evidence": "probe merged_by_patch"
+   },
+   {
+    "what": "pool.py fill, take, sweep",
+    "works": "unknown",
+    "evidence": "read: the sweep's guard compares two spellings and never matches; see the warning of bucket path-spelling. A latent loss of worktrees that aren't the pool's"
+   },
+   {
+    "what": "session_sync, sess worktrees from origin",
+    "works": "unknown",
+    "evidence": "the tests' second clone is wrong on Windows (bucket test-shared-origin)"
+   },
+   {
+    "what": "branches that differ only in case",
+    "works": "no",
+    "evidence": "probe: Feat/two beside feat/one becomes feat/two; branch_exists('FEAT/ONE') is false, then git refuses it as existing"
+   },
+   {
+    "what": "branches named aux, con, nul, com1",
+    "works": "no",
+    "evidence": "probe branch_named_like_a_device: git's raw lock error reaches the person"
+   },
+   {
+    "what": "two paths that differ only in case",
+    "works": "unknown",
+    "evidence": "a lower-case drive letter isn't found (probe); two files of one repo that clash were not tried"
+   },
+   {
+    "what": "CRLF and core.autocrlf",
+    "works": "yes",
+    "evidence": "probe autocrlf_status_and_saved_patch: a fresh worktree is clean and the saved patch applies, binary included"
+   },
+   {
+    "what": "diffs of files that hold CRLF",
+    "works": "no",
+    "evidence": "probe diff_of_crlf_content: spawn's text mode drops the CRs. test_rule_checks also fails when core.autocrlf is false"
+   },
+   {
+    "what": "long paths",
+    "works": "no",
+    "evidence": "probe long_paths: add_worktree fails at 349 characters without core.longpaths, which brindle doesn't set"
+   },
+   {
+    "what": "symlinks in a repo",
+    "works": "yes",
+    "evidence": "probe symlink_in_the_repo: checked out as text (core.symlinks=false), status clean. With symlinks on it was not tried"
+   },
+   {
+    "what": "git hooks: brindle's attribution hook and the repo's own",
+    "works": "yes",
+    "evidence": "probe attribution_hook_runs_and_chains: Git for Windows brings its own sh"
+   },
+   {
+    "what": "credential helpers: background git asks nobody",
+    "works": "yes",
+    "evidence": "probe background_git_asks_nobody: it fails within a second, with no prompt"
+   },
+   {
+    "what": "credential helpers: git.gh_credential_helper, _background_gh_helper",
+    "works": "unknown",
+    "evidence": "read: the first quotes the program's path for sh, untried; the second needs macOS's sandbox"
+   },
+   {
+    "what": "credentials directory owner",
+    "works": "no",
+    "evidence": "known, fixed by another worker (fix/win-keystore-owner, 39d83893)"
+   }
+  ],
+  "tmux_error_text": {
+   "where": "src/brindle/tmux.py:210 puts a failed command's whole argv in TmuxError, on every platform",
+   "evidence": "seen in test_secrets, which itself sends 'set-environment -g NAME value' with a made-up secret. The product's own set-environment (291) ignores failures, so it doesn't raise. By reading: ensure_session's new-session and split_left pass -e NAME=VALUE and do raise, and the workspace's variables include those of its services (services.env), which can hold a password"
+  },
+  "rmtree": {
+   "works": "no",
+   "evidence": "probe rmtree_of_a_git_repo: PermissionError on read-only objects; with ignore_errors the tree is left",
+   "on_git_trees": [
+    "disk.py 933, 935",
+    "git.py 1116",
+    "trash.py 259, 342, 344, 360",
+    "sessions.py 417 (ignore_errors, after the row is deleted, so a scratch repo is left with nothing to find it)",
+    "demo.py 207",
+    "codemap.py 84, 586"
+   ],
+   "on_plain_files": [
+    "coverage_map.py 169, 177",
+    "cloud_credential.py 151",
+    "ci_federation.py 418",
+    "providers_install.py 374",
+    "build_caches.py 183",
+    "visuals.py 838"
+   ],
+   "note": "which lists a site belongs in is by reading"
+  },
+  "os_replace": {
+   "works": "no while another process holds the target open, else yes",
+   "evidence": "probes replace_onto_a_file_another_process_reads (refused) and replace_under_a_busy_reader (0 of 500 refused in the last run, 6 to 15 in earlier ones)",
+   "shared_between_processes": [
+    "daemon/lifecycle.py 193, 317, 516",
+    "disk.py 871",
+    "autopilot.py 427, 480, 535",
+    "config.py 883",
+    "gates.py 296",
+    "quota.py 109",
+    "providers.py 1605, 2782 (Claude Code's and Codex's own files)",
+    "permissions.py 6637",
+    "agents.py 5604",
+    "wake.py 168",
+    "keystore.py 473, 629",
+    "pro/auth.py 1118",
+    "pro/license.py 460",
+    "pro/_files.py 63",
+    "procs.py 248, 710",
+    "spawn.py 1210",
+    "codex_hook.py 203",
+    "secrets.py 397"
+   ],
+   "others": [
+    "coverage_map.py 210",
+    "cloud_login.py 593",
+    "github_connect.py 212",
+    "company_identity.py 241",
+    "updates.py 49",
+    "ci_federation.py 322",
+    "model_access.py 182",
+    "prompt_answer.py 395",
+    "company_login.py 182",
+    "opencode.py 218",
+    "debuglog.py 124",
+    "providers_install.py 208",
+    "signin_pause.py 135",
+    "visuals.py 117",
+    "provider_health.py 111",
+    "antigravity.py 820",
+    "doctor.py 588",
+    "active_ping.py 247",
+    "pro/team_seat.py 90",
+    "pro/analysis_policy.py 43",
+    "pro/local_library.py 116",
+    "pro/audit_chain.py 216",
+    "native/catalog.py 109",
+    "native/loop.py 197",
+    "daemon/session_review.py 1250",
+    "daemon/routes_actions.py 906"
+   ],
+   "note": "pro/auth.py 1149 falls back to os.pwrite when the replace is refused, which raises AttributeError there"
+  }
+ },
+ "fix_order": {
+  "rule": "Tasks are independent unless shares_files_with names another: those are done one after the other, the lower order first. 'report' fills shares_files_with from the files each task changes (for a task of test-only buckets, its test files too), and test_files from its buckets.",
+  "must_come_first": "Nothing: tasks 0 to 3, which had to land in that order, are done.",
+  "source_chains": [
+   "git.py and workspaces.py: 14",
+   "db.py: 13",
+   "spawn.py: 8",
+   "providers.py: 12",
+   "lifecycle.py: 7, 13",
+   "private_file.py: 9, 13"
+  ],
+  "tests": "Tasks 16 to 23 meet in many test files (test_agents, test_cull, test_spawn). 16 first, then 17, then the others in turn; or split by file instead of by cause."
+ },
+ "fix_split": [
+  {
+   "order": 0,
+   "task": "Merge the two fixes already made: session close and agent stop (053898da), and the credentials directory owner (39d83893)",
+   "buckets": [
+    "process-table"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done"
+  },
+  {
+   "order": 1,
+   "task": "One spelling for a folder: normalise what git answers before it is stored or compared, match existing rows, and keep the pool sweep off worktrees that aren't its own. Must land before tasks 2 and 3",
+   "buckets": [
+    "path-spelling"
+   ],
+   "files": [
+    "src/brindle/git.py",
+    "src/brindle/db.py",
+    "src/brindle/workspaces.py",
+    "src/brindle/pool.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    2,
+    13,
+    14
+   ],
+   "remaining": 0,
+   "status": "done"
+  },
+  {
+   "order": 2,
+   "task": "Worktree removal and trash: a move without libc, a remover that clears read-only, a folder left when something holds it is said and tried again by a sweep, bytes to and from git's stdin. The same for a pinned check's temporary checkout, and a rewind that says what holds a file before it stops the worker. After task 1",
+   "buckets": [
+    "worktree-removal-trash",
+    "git-text-input",
+    "rewind-and-pinned-checks-with-a-file-open"
+   ],
+   "files": [
+    "src/brindle/trash.py",
+    "src/brindle/git.py",
+    "src/brindle/spawn.py",
+    "src/brindle/disk.py",
+    "src/brindle/sessions.py",
+    "src/brindle/workspaces.py",
+    "src/brindle/rewind.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    1,
+    3,
+    8,
+    14
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47599343075 of its ten former test files: none of this part's bucket failures left"
+  },
+  {
+   "order": 3,
+   "task": "Say what uses a worktree on Windows: the working folder of processes, or a rule that goes by panes, agents and a failed exclusive open. Unknown must stay 'in use'. After tasks 0 to 2",
+   "buckets": [
+    "worktree-always-in-use"
+   ],
+   "files": [
+    "src/brindle/procs.py",
+    "src/brindle/disk.py",
+    "src/brindle/worktree_cleanup.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    2
+   ],
+   "remaining": 0,
+   "status": "done"
+  },
+  {
+   "order": 4,
+   "task": "Claude Code's state lock: no descriptor on the folder, and no lock folder left when taking it fails",
+   "buckets": [
+    "claude-state-lock"
+   ],
+   "files": [
+    "src/brindle/providers.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    12
+   ],
+   "remaining": 0,
+   "status": "done"
+  },
+  {
+   "order": 5,
+   "task": "Permission rules and Windows paths, with the credential stores first (Read of .ssh and .aws, cat with backslashes), then globs, relative roots and grants",
+   "buckets": [
+    "windows-paths-in-permissions"
+   ],
+   "files": [
+    "src/brindle/permissions.py",
+    "src/brindle/permission_grants.py",
+    "src/brindle/permission_groups.py",
+    "src/brindle/guardrails.py",
+    "src/brindle/antigravity.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
+   "verified": "history, not current: files-only run 47601858576 found none of this part's bucket failures left; the whole-suite run 47610901598 has 1 again"
+  },
+  {
+   "order": 6,
+   "task": "Codex's permission hook on Windows: try it with a real Codex first, then a launcher that isn't sh",
+   "buckets": [
+    "codex-hook-launcher"
+   ],
+   "files": [
+    "src/brindle/codex_hook.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47585130311: none of this part's bucket failures left"
+  },
+  {
+   "order": 7,
+   "task": "Daemon stop, restart and upgrade with sessions running: a stop request the daemon answers by pausing, and a way for running MCP servers onto the new install",
+   "buckets": [
+    "mcp-never-reloads"
+   ],
+   "files": [
+    "src/brindle/daemon/lifecycle.py",
+    "src/brindle/mcp_stdio.py",
+    "src/brindle/upgrade.py",
+    "src/brindle/wake.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    13
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47588315470: the part's tests pass, the MCP proxy's move to a new install among them"
+  },
+  {
+   "order": 8,
+   "task": "Checks in cmd.exe: refuse a POSIX-only check when it is set rather than let ';' pass it, and tell models which shell runs it",
+   "buckets": [
+    "checks-in-cmd"
+   ],
+   "files": [
+    "src/brindle/spawn.py",
+    "src/brindle/autopilot.py",
+    "src/brindle/milestone_gate.py",
+    "src/brindle/detect.py",
+    "src/brindle/mcp_server.py",
+    "src/brindle/native/tools.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    2
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47614054677: none of this part's bucket failures left"
+  },
+  {
+   "order": 9,
+   "task": "The audit chain and private Pro files without fchmod, pwrite and O_NOFOLLOW",
+   "open_by_reading": "signin-generation-pwrite: no test shows it",
+   "buckets": [
+    "audit-chain",
+    "signin-generation-pwrite",
+    "symlinked-credential-file"
+   ],
+   "files": [
+    "src/brindle/pro/audit_chain.py",
+    "src/brindle/pro/auth.py",
+    "src/brindle/pro/_files.py",
+    "src/brindle/pro/license.py",
+    "src/brindle/keystore.py",
+    "src/brindle/private_file.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    13
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47585148625: none of this part's bucket failures left"
+  },
+  {
+   "order": 10,
+   "task": "Attachments and the app's file edit without directory descriptors",
+   "buckets": [
+    "dir-descriptors"
+   ],
+   "files": [
+    "src/brindle/attachments.py",
+    "src/brindle/daemon/routes_actions.py",
+    "src/brindle/jobs.py",
+    "src/brindle/jobs_progress.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47583730211: none of this part's bucket failures left"
+  },
+  {
+   "order": 11,
+   "task": "Native runner and local models: no SIGHUP, the ollama server known and ended by pid and birth",
+   "buckets": [
+    "native-lsp-sighup",
+    "local-model-server-stop"
+   ],
+   "files": [
+    "src/brindle/native/lsp.py",
+    "src/brindle/native/serve.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47583043360: none of this part's bucket failures left"
+  },
+  {
+   "order": 12,
+   "task": "Small ones: the plain shell, the startup prompt's paths, absolute citations, the clock tick",
+   "open_by_reading": "absolute-citations and wall-clock-ticks: no test shows them on the runner",
+   "buckets": [
+    "shell-provider",
+    "prompt-answer-paths",
+    "absolute-citations",
+    "wall-clock-ticks"
+   ],
+   "files": [
+    "src/brindle/providers.py",
+    "src/brindle/prompt_answer.py",
+    "src/brindle/pipeline.py",
+    "src/brindle/visual_offers.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    4
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
+  },
+  {
+   "order": 13,
+   "task": "One helper for os.replace that waits out a short hold on Windows, used at the sites in audit.os_replace.shared_between_processes",
+   "buckets": [
+    "replace-onto-open-file"
+   ],
+   "files": [
+    "src/brindle/private_file.py",
+    "src/brindle/daemon/lifecycle.py",
+    "src/brindle/db.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    1,
+    7,
+    9
+   ],
+   "remaining": 0,
+   "status": "done"
+  },
+  {
+   "order": 14,
+   "task": "Branch names and long paths: refuse device names and case clashes with a clear message, set core.longpaths for brindle's git",
+   "buckets": [
+    "long-worktree-paths",
+    "test-git-fakes-long-paths"
+   ],
+   "files": [
+    "src/brindle/git.py",
+    "src/brindle/workspaces.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    1,
+    2
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
+   "verified": "long-worktree-paths: files-only run 47607931056 found none left, and the whole-suite run 47610901598 none. The core.longpaths prefix broke 7 tests that fake git (bucket test-git-fakes-long-paths), so the part is open"
+  },
+  {
+   "order": 15,
+   "task": "Install pinned psmux 3.4.0 in the test-windows job, then turn the needs-psmux lines of the allowlist into plain ones",
+   "open_by_reading": "ci.yml's test-windows job still does not install psmux; only the windows-suite job does",
+   "buckets": [],
+   "files": [
+    ".github/workflows/ci.yml",
+    "tests/windows_allowlist.txt"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47649475556: none of this part's bucket failures left"
+  },
+  {
+   "order": 16,
+   "task": "Test helpers that hide the most: the hidden .git, utf-8, sh lines, read-only snapshots, the origin path. unmasked_pass shows what waits behind them",
+   "buckets": [
+    "git-hidden-dotgit",
+    "test-cp1252",
+    "test-shell-lines",
+    "test-rmtree-readonly",
+    "test-shared-origin"
+   ],
+   "files": [
+    "tests/conftest.py",
+    "tests/workspace_template.py",
+    "tests/fast_repo.py",
+    "tests/git_snapshots.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    18
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
+   "verified": "history, not current: files-only run 47591576815 found none of this part's bucket failures left; the whole-suite run 47610901598 has 17 again"
+  },
+  {
+   "order": 17,
+   "task": "Test files that can't be imported or that use POSIX names (every file in test_files; 27 of them don't import at all). First test_daemon_api, test_daemon_actions, test_sessions, test_reap_stale, test_disk_cleanup and test_procs: they cover core flows. test_active_ping held the most tests on 3 December",
+   "buckets": [
+    "posix-imports"
+   ],
+   "files": [],
+   "test_files": [
+    "tests/test_daemon_idle_cpu.py",
+    "tests/test_idle_spawns_sidebar.py"
+   ],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47653731993: tests/test_daemon_idle_cpu.py and tests/test_idle_spawns_sidebar.py pass whole (3 passed, none skipped)"
+  },
+  {
+   "order": 18,
+   "task": "Stub CLIs and fake processes with a Windows side: one helper in conftest.py that writes a .cmd or .exe stub, and fakes of Popen with args and stdin",
+   "buckets": [
+    "test-stub-clis",
+    "test-fake-processes"
+   ],
+   "files": [
+    "tests/conftest.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [
+    16
+   ],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
+  },
+  {
+   "order": 19,
+   "task": "Tests whose fakes answer as tmux: give them a Psmux side, or keep to POSIX what is off on Windows by design. After task 15, which puts psmux in CI",
+   "buckets": [
+    "test-fakes-tmux"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47618490046: none of this part's bucket failures left"
+  },
+  {
+   "order": 20,
+   "task": "Test clients that wait on pipes, and hang there: read them in threads, as mcp_stdio does",
+   "buckets": [
+    "test-asyncio-pipes"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47587640479: none of this part's bucket failures left"
+  },
+  {
+   "order": 21,
+   "task": "Scoped check commands: expect cmd.exe's quoting on Windows",
+   "buckets": [
+    "test-scope-quoting"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47587413611: none of this part's bucket failures left"
+  },
+  {
+   "order": 22,
+   "task": "Tests of file names, separators, modes, home folders and open files: names Windows can hold, compared as paths, with the access list looked at instead of the mode. test-modes also has a question to answer: that each private file really is private there",
+   "buckets": [
+    "test-file-names",
+    "test-separators",
+    "test-modes",
+    "test-home-folders",
+    "test-unlink-open"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47617921392: none of this part's bucket failures left"
+  },
+  {
+   "order": 23,
+   "task": "Tests of what only macOS, Linux or WSL has: skip them on Windows with the reason, after looking at each for a Windows counterpart the product lacks",
+   "buckets": [
+    "test-other-platform"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left",
+   "verified": "history, not current: files-only run 47603102746 found none of this part's bucket failures left; the whole-suite run 47610901598 has 1 again"
+  },
+  {
+   "order": 24,
+   "task": "Trace the not-traced failures: test_spawn's deadline cases (one has Windows' process list unreadable, 'Extra data'), test_company_login, test_load_speed_startup, then the single ones; and what psmux leaves behind when a session is closed",
+   "buckets": [
+    "not-traced"
+   ],
+   "files": [],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done",
+   "verified": "files-only Windows run 47637793963: none of this part's bucket failures left"
+  },
+  {
+   "order": 25,
+   "task": "Not only Windows: keep the values of -e NAME=VALUE and set-environment out of TmuxError's text (audit.tmux_error_text)",
+   "buckets": [],
+   "files": [
+    "src/brindle/tmux.py"
+   ],
+   "test_files": [],
+   "shares_files_with": [],
+   "remaining": 0,
+   "status": "done"
+  }
+ ],
+ "totals": {
+  "files": 431,
+  "fully_passing_files": 429,
+  "passed": 6248,
+  "failed": 2,
+  "skipped": 204,
+  "errored": 0,
+  "hung": 0
+ },
+ "unbucketed": [],
+ "files": {
+  "tests/core/test_flows.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 15.28
+  },
+  "tests/e2e/test_analysis_docs_e2e.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 7,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/e2e/test_ci.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.4
+  },
+  "tests/e2e/test_core_cli.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 22.67
+  },
+  "tests/e2e/test_cost.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.64
+  },
+  "tests/e2e/test_orchestration.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 11.96
+  },
+  "tests/e2e/test_paid_tiers.py": {
+   "passed": 44,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.55
+  },
+  "tests/e2e/test_plan_share_hotfix_walkthrough.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.87
+  },
+  "tests/e2e/test_profiles_guardrails.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.51
+  },
+  "tests/test_account_seats.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_account_upgrade_enterprise.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_active_ping.py": {
+   "passed": 304,
+   "failed": 0,
+   "skipped": 21,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.53
+  },
+  "tests/test_agent_cli_stubs.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_agent_setup_client.py": {
+   "passed": 48,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_agent_waiting.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.41
+  },
+  "tests/test_agents.py": {
+   "passed": 58,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.31
+  },
+  "tests/test_agy_gemini_key.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.33
+  },
+  "tests/test_agy_session_start.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_airgap.py": {
+   "passed": 37,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.94
+  },
+  "tests/test_analysis_brief.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.46
+  },
+  "tests/test_analysis_docs.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.47
+  },
+  "tests/test_analysis_docs_policy.py": {
+   "passed": 18,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.7
+  },
+  "tests/test_analysis_editing.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.94
+  },
+  "tests/test_antigravity.py": {
+   "passed": 31,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.26
+  },
+  "tests/test_antigravity_routing.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.68
+  },
+  "tests/test_api_key_approval.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 13.41
+  },
+  "tests/test_app_install.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 6,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_app_replace_scenarios.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 6,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.83
+  },
+  "tests/test_approve_when_signed.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.37
+  },
+  "tests/test_ask_user_question.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.29
+  },
+  "tests/test_assembler.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_attach.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.18
+  },
+  "tests/test_attachments.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.62
+  },
+  "tests/test_audit_chain.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.87
+  },
+  "tests/test_audit_export.py": {
+   "passed": 28,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.61
+  },
+  "tests/test_auth_failure_handling.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.27
+  },
+  "tests/test_autopilot.py": {
+   "passed": 106,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.45
+  },
+  "tests/test_available_models_report.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.06
+  },
+  "tests/test_baseline.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.47
+  },
+  "tests/test_bench_recovery.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.31
+  },
+  "tests/test_budgets.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.54
+  },
+  "tests/test_build_caches.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.14
+  },
+  "tests/test_bump_version.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_bus.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_busy_spawns_daemon.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.14
+  },
+  "tests/test_cascade.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.53
+  },
+  "tests/test_chat_ctrl_c.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_chat_selection.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.45
+  },
+  "tests/test_chat_send.py": {
+   "passed": 29,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.96
+  },
+  "tests/test_check_docs.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.09
+  },
+  "tests/test_check_folder_spelling.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_check_new_tests.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.16
+  },
+  "tests/test_check_posix_only.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_check_private_files.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_check_queue.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.2
+  },
+  "tests/test_check_scope.py": {
+   "passed": 45,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.62
+  },
+  "tests/test_check_test_quality.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.7
+  },
+  "tests/test_ci_adapters.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.16
+  },
+  "tests/test_ci_client.py": {
+   "passed": 34,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.21
+  },
+  "tests/test_ci_cloud_init.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.09
+  },
+  "tests/test_ci_cloud_tokens.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_ci_federation.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_ci_gitlab.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.72
+  },
+  "tests/test_cleanup_leftovers.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.15
+  },
+  "tests/test_cli.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.78
+  },
+  "tests/test_cloud_credential.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_cloud_credential_windows.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_cloud_login.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.02
+  },
+  "tests/test_codemap.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.32
+  },
+  "tests/test_codemap_docs.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.73
+  },
+  "tests/test_codex_credentials.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_codex_notify.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.56
+  },
+  "tests/test_company.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_company_identity.py": {
+   "passed": 24,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.39
+  },
+  "tests/test_company_login.py": {
+   "passed": 34,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.34
+  },
+  "tests/test_compliance_guards.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_config.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.38
+  },
+  "tests/test_conflict_resolve.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.83
+  },
+  "tests/test_coordinator.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.16
+  },
+  "tests/test_corporate_usage.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.53
+  },
+  "tests/test_cost_centers.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.14
+  },
+  "tests/test_cost_estimate.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.59
+  },
+  "tests/test_cost_visibility.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_coverage_map.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.7
+  },
+  "tests/test_crdt.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.48
+  },
+  "tests/test_cross_session_dependency_base.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.98
+  },
+  "tests/test_cull.py": {
+   "passed": 32,
+   "failed": 0,
+   "skipped": 2,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.92
+  },
+  "tests/test_daemon_actions.py": {
+   "passed": 156,
+   "failed": 0,
+   "skipped": 24,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.2
+  },
+  "tests/test_daemon_api.py": {
+   "passed": 93,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 11.09
+  },
+  "tests/test_daemon_cull_sweep.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.85
+  },
+  "tests/test_daemon_events.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.04
+  },
+  "tests/test_daemon_idle_cpu.py": {
+   "passed": 1,
+   "failed": 1,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 1,
+   "passes": false,
+   "slowest_seconds": 0.06,
+   "failures": [
+    {
+     "test": "test_a_second_sidebar_for_a_session_does_not_start_while_one_runs",
+     "outcome": "failed",
+     "error": "AttributeError: None has no attribute 'wrapper'",
+     "where": "tests/test_daemon_idle_cpu.py:72 in test_a_second_sidebar_for_a_session_does_not_start_while_one_runs",
+     "bucket": "posix-imports"
+    }
+   ]
+  },
+  "tests/test_daemon_install_match.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.06
+  },
+  "tests/test_daemon_lifecycle_lock.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.46
+  },
+  "tests/test_daemon_pty_view.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 5,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_daemon_soak.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 2,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_daemon_stop_request.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.28
+  },
+  "tests/test_daemon_sweep_timing.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.27
+  },
+  "tests/test_daemon_threads.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.14
+  },
+  "tests/test_daemon_windows.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.14
+  },
+  "tests/test_dashboard_perf.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.4
+  },
+  "tests/test_db_reader.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_db_schema_compat.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.52
+  },
+  "tests/test_db_schema_transaction.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.29
+  },
+  "tests/test_debuglog.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.49
+  },
+  "tests/test_decision_own_answers.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.2
+  },
+  "tests/test_delegation.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.2
+  },
+  "tests/test_demo.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.66
+  },
+  "tests/test_deploy_templates.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 5,
+   "passes": true,
+   "slowest_seconds": 0
+  },
+  "tests/test_disk_cleanup.py": {
+   "passed": 79,
+   "failed": 0,
+   "skipped": 14,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.05
+  },
+  "tests/test_doc_history.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.31
+  },
+  "tests/test_doc_requests.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.57
+  },
+  "tests/test_doc_templates.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.32
+  },
+  "tests/test_doctor.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_doctor_context.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 3,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.15
+  },
+  "tests/test_doctor_signin.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.19
+  },
+  "tests/test_duplicate_supervisors.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.86
+  },
+  "tests/test_duration_guard.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_efficiency_fast_path.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.94
+  },
+  "tests/test_efficiency_handoff.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.61
+  },
+  "tests/test_efficiency_prompt_cache.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.32
+  },
+  "tests/test_efficiency_review.py": {
+   "passed": 27,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.68
+  },
+  "tests/test_efficiency_routing.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.93
+  },
+  "tests/test_efficiency_split.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 16.6
+  },
+  "tests/test_efficiency_supervisor.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.05
+  },
+  "tests/test_entitlement_providers.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_entry.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_escapes.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.31
+  },
+  "tests/test_fair_share.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.33
+  },
+  "tests/test_filelock.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.05
+  },
+  "tests/test_find_redundant_tests.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_gates.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.8
+  },
+  "tests/test_git_reads.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 4,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.96
+  },
+  "tests/test_git_sweep_idle.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.1
+  },
+  "tests/test_github_connect.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.35
+  },
+  "tests/test_goals_sync.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.89
+  },
+  "tests/test_guardrails_scope.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.69
+  },
+  "tests/test_handover.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.6
+  },
+  "tests/test_headless.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.16
+  },
+  "tests/test_heavy_escalation.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.4
+  },
+  "tests/test_history.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.27
+  },
+  "tests/test_hook_permissions.py": {
+   "passed": 70,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.41
+  },
+  "tests/test_identity_isolation.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.64
+  },
+  "tests/test_idle_spawns_daemon.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.43
+  },
+  "tests/test_idle_spawns_sidebar.py": {
+   "passed": 0,
+   "failed": 1,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 1,
+   "passes": false,
+   "slowest_seconds": 0.61,
+   "failures": [
+    {
+     "test": "test_an_unchanged_sidebar_refresh_starts_no_process",
+     "outcome": "failed",
+     "error": "AttributeError: None has no attribute 'curs_set'",
+     "where": "tests/test_idle_spawns_sidebar.py:63 in test_an_unchanged_sidebar_refresh_starts_no_process",
+     "bucket": "posix-imports"
+    }
+   ]
+  },
+  "tests/test_import_upload.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.38
+  },
+  "tests/test_inbox_stale.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.28
+  },
+  "tests/test_inbox_team.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.35
+  },
+  "tests/test_init.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.33
+  },
+  "tests/test_jobs_executor.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.05
+  },
+  "tests/test_jobs_history.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.48
+  },
+  "tests/test_jobs_kill.py": {
+   "passed": 31,
+   "failed": 0,
+   "skipped": 3,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.27
+  },
+  "tests/test_jobs_mcp.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.13
+  },
+  "tests/test_jobs_progress.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.25
+  },
+  "tests/test_jobs_waits.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.01
+  },
+  "tests/test_joined_team_seat.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.7
+  },
+  "tests/test_kb.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.48
+  },
+  "tests/test_keys_cli.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.06
+  },
+  "tests/test_keystore.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.32
+  },
+  "tests/test_keystore_windows.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_knowledge.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.85
+  },
+  "tests/test_launch_health.py": {
+   "passed": 55,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.32
+  },
+  "tests/test_launch_room.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_learned_rules.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.12
+  },
+  "tests/test_learning_plugin.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.67
+  },
+  "tests/test_learning_share.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_learning_signals.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.83
+  },
+  "tests/test_legacy.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_library_bulk.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.22
+  },
+  "tests/test_library_delete_shared.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.18
+  },
+  "tests/test_library_error_mapping.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.04
+  },
+  "tests/test_library_folders.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_library_location.py": {
+   "passed": 23,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.85
+  },
+  "tests/test_limit_report.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.09
+  },
+  "tests/test_live_docs.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.22
+  },
+  "tests/test_live_route.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.43
+  },
+  "tests/test_load_speed.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_load_speed_doctor.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_load_speed_new_session.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.8
+  },
+  "tests/test_load_speed_pages.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_load_speed_resume.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.5
+  },
+  "tests/test_load_speed_review.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_load_speed_startup.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_local_model_guard.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.74
+  },
+  "tests/test_local_models.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.46
+  },
+  "tests/test_local_setup.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_login_pause.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.51
+  },
+  "tests/test_login_shell_env.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 15,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_mcp_reload_windows.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.21
+  },
+  "tests/test_mcp_server.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.0
+  },
+  "tests/test_mcp_servers_kept.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.17
+  },
+  "tests/test_mcp_stale_engine.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 9,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.42
+  },
+  "tests/test_mcp_stall.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.55
+  },
+  "tests/test_mcp_stdio_pipes.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_merge_lock.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.63
+  },
+  "tests/test_merge_order.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.88
+  },
+  "tests/test_merge_sync.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.84
+  },
+  "tests/test_message_pull.py": {
+   "passed": 18,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.41
+  },
+  "tests/test_milestone_gate.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.3
+  },
+  "tests/test_milestone_profiles.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.44
+  },
+  "tests/test_model_access_errors.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.63
+  },
+  "tests/test_model_availability.py": {
+   "passed": 31,
+   "failed": 0,
+   "skipped": 5,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.67
+  },
+  "tests/test_model_names.py": {
+   "passed": 21,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.99
+  },
+  "tests/test_model_tier_ceilings.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.03
+  },
+  "tests/test_model_versions.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.84
+  },
+  "tests/test_models_catalog.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_multi_repo.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 18.12
+  },
+  "tests/test_mux_windows.py": {
+   "passed": 57,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.23
+  },
+  "tests/test_mvp_demo.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_native_config.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.65
+  },
+  "tests/test_native_fold.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.8
+  },
+  "tests/test_native_loop.py": {
+   "passed": 20,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.21
+  },
+  "tests/test_native_lsp.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.06
+  },
+  "tests/test_native_provider.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.67
+  },
+  "tests/test_native_stream.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.31
+  },
+  "tests/test_native_subagents.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.47
+  },
+  "tests/test_needs_you.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.27
+  },
+  "tests/test_new_session_speed.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.74
+  },
+  "tests/test_new_tests.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_no_commit_report.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.06
+  },
+  "tests/test_notices.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.26
+  },
+  "tests/test_open_pr_button.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.26
+  },
+  "tests/test_open_session_resume_speed.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.57
+  },
+  "tests/test_opencode_provider.py": {
+   "passed": 23,
+   "failed": 0,
+   "skipped": 5,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.26
+  },
+  "tests/test_org_key.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.27
+  },
+  "tests/test_org_permissions.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.36
+  },
+  "tests/test_org_settings.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.56
+  },
+  "tests/test_org_status.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_org_task_budget.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_overhead_fixes.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.73
+  },
+  "tests/test_packaging.py": {
+   "passed": 0,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 5,
+   "passes": true,
+   "slowest_seconds": 0
+  },
+  "tests/test_peer.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_periodic_cost_events.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.12
+  },
+  "tests/test_permission_asks.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.48
+  },
+  "tests/test_permission_grants.py": {
+   "passed": 45,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.75
+  },
+  "tests/test_permission_groups.py": {
+   "passed": 37,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.1
+  },
+  "tests/test_permission_policy.py": {
+   "passed": 57,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.33
+  },
+  "tests/test_permission_presets.py": {
+   "passed": 169,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.99
+  },
+  "tests/test_permission_providers.py": {
+   "passed": 155,
+   "failed": 0,
+   "skipped": 3,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.55
+  },
+  "tests/test_permission_routing.py": {
+   "passed": 18,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.27
+  },
+  "tests/test_permission_substitution.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_permission_wakes_supervisor.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.43
+  },
+  "tests/test_permissions.py": {
+   "passed": 432,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.68
+  },
+  "tests/test_permissions_check.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.57
+  },
+  "tests/test_permissions_shell_regression.py": {
+   "passed": 68,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_permissions_windows_paths.py": {
+   "passed": 44,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.71
+  },
+  "tests/test_picker.py": {
+   "passed": 46,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.71
+  },
+  "tests/test_pidctl.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.11
+  },
+  "tests/test_pipeline.py": {
+   "passed": 54,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.17
+  },
+  "tests/test_pipeline_idempotent.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.89
+  },
+  "tests/test_pipeline_merge_race.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.75
+  },
+  "tests/test_pipeline_scratch_files.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.72
+  },
+  "tests/test_pipeline_verdict_replay.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.75
+  },
+  "tests/test_plan_ask_intent.py": {
+   "passed": 27,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.28
+  },
+  "tests/test_plan_cancel.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.71
+  },
+  "tests/test_plan_comments_resolved.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.16
+  },
+  "tests/test_plan_decision_picks.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.21
+  },
+  "tests/test_plan_design_doc.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_plan_docs.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.31
+  },
+  "tests/test_plan_drafts.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.22
+  },
+  "tests/test_plan_first.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.16
+  },
+  "tests/test_plan_governance.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.27
+  },
+  "tests/test_plan_hold_scope.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.18
+  },
+  "tests/test_plan_holds.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.56
+  },
+  "tests/test_plan_outbox.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.2
+  },
+  "tests/test_plan_person_edits.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.32
+  },
+  "tests/test_plan_query_counts.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.11
+  },
+  "tests/test_plan_rebase.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_plan_restore.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.36
+  },
+  "tests/test_plan_session_closed.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.34
+  },
+  "tests/test_plan_share_link.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.21
+  },
+  "tests/test_plan_text_diff_speed.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.05
+  },
+  "tests/test_plan_writing_exit.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_plans.py": {
+   "passed": 45,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.45
+  },
+  "tests/test_plugins.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.3
+  },
+  "tests/test_policy_audit.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.98
+  },
+  "tests/test_pool_cleanup_reservations.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.05
+  },
+  "tests/test_pr.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.55
+  },
+  "tests/test_pr_check.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.13
+  },
+  "tests/test_pricing.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.7
+  },
+  "tests/test_private_files_windows.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.26
+  },
+  "tests/test_pro_auth.py": {
+   "passed": 41,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.34
+  },
+  "tests/test_pro_features.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.07
+  },
+  "tests/test_pro_learners.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.64
+  },
+  "tests/test_pro_learning_surface.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.32
+  },
+  "tests/test_pro_license.py": {
+   "passed": 33,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.2
+  },
+  "tests/test_pro_login_browser.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.98
+  },
+  "tests/test_pro_managed_models.py": {
+   "passed": 44,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.1
+  },
+  "tests/test_pro_org_profiles.py": {
+   "passed": 17,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_pro_remote_learning.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.34
+  },
+  "tests/test_pro_repo_key.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.68
+  },
+  "tests/test_pro_rollout.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.88
+  },
+  "tests/test_pro_settings_sync.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_pro_team.py": {
+   "passed": 33,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.06
+  },
+  "tests/test_pro_transport_keepalive.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.16
+  },
+  "tests/test_procs.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.56
+  },
+  "tests/test_profile_auth.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.28
+  },
+  "tests/test_profiles.py": {
+   "passed": 25,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.39
+  },
+  "tests/test_prompt_answer.py": {
+   "passed": 40,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.72
+  },
+  "tests/test_provider_closing.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.59
+  },
+  "tests/test_provider_health.py": {
+   "passed": 20,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.6
+  },
+  "tests/test_provider_homes_mcp.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_provider_install.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.5
+  },
+  "tests/test_provider_switch.py": {
+   "passed": 54,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.6
+  },
+  "tests/test_provider_switch_idle.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.92
+  },
+  "tests/test_provider_updates.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.31
+  },
+  "tests/test_providers.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_pytest_shard.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_queue_dead_sessions.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.52
+  },
+  "tests/test_quota.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.04
+  },
+  "tests/test_read_lane_fairness.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.11
+  },
+  "tests/test_readiness_idle.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.18
+  },
+  "tests/test_reap_stale.py": {
+   "passed": 46,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.42
+  },
+  "tests/test_recipient_access.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.03
+  },
+  "tests/test_redact.py": {
+   "passed": 38,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.34
+  },
+  "tests/test_relaunch_parallel.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.89
+  },
+  "tests/test_release_workflow.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_reliability.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.48
+  },
+  "tests/test_remnants.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 10.31
+  },
+  "tests/test_remote_control.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.31
+  },
+  "tests/test_repo_checks.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.67
+  },
+  "tests/test_resource_leaks.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.94
+  },
+  "tests/test_restart_speed_regression.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_review_after_checks.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.36
+  },
+  "tests/test_review_efficiency.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.01
+  },
+  "tests/test_review_policies.py": {
+   "passed": 26,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.82
+  },
+  "tests/test_review_provider.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.6
+  },
+  "tests/test_review_queue_delivery.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.4
+  },
+  "tests/test_reviewer_and_audit_guidance.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.52
+  },
+  "tests/test_reviewer_dedupe.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.93
+  },
+  "tests/test_rewind.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.82
+  },
+  "tests/test_role_policy.py": {
+   "passed": 28,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.04
+  },
+  "tests/test_route_health.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_routing.py": {
+   "passed": 24,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 11.96
+  },
+  "tests/test_routing_goal.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.5
+  },
+  "tests/test_rule_checks.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.85
+  },
+  "tests/test_scoped_checks.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.72
+  },
+  "tests/test_scratch_identity.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.46
+  },
+  "tests/test_secrets.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.68
+  },
+  "tests/test_secrets_env.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.5
+  },
+  "tests/test_self_serve_setup.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.05
+  },
+  "tests/test_service_inbox.py": {
+   "passed": 18,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.6
+  },
+  "tests/test_service_sessions.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.5
+  },
+  "tests/test_services.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.4
+  },
+  "tests/test_session_and_worktree_safety.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.77
+  },
+  "tests/test_session_close_keeps_goal.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.81
+  },
+  "tests/test_session_move.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.82
+  },
+  "tests/test_session_pr_ready_notice.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.9
+  },
+  "tests/test_session_pr_tracking.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.33
+  },
+  "tests/test_session_sync.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.72
+  },
+  "tests/test_sessions.py": {
+   "passed": 75,
+   "failed": 0,
+   "skipped": 3,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 14.2
+  },
+  "tests/test_settings_load_speed.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.91
+  },
+  "tests/test_share_add_background.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.52
+  },
+  "tests/test_share_compat.py": {
+   "passed": 18,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.62
+  },
+  "tests/test_share_delivery.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.22
+  },
+  "tests/test_share_grants_access.py": {
+   "passed": 11,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.17
+  },
+  "tests/test_share_panel.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.5
+  },
+  "tests/test_share_panel_access.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.29
+  },
+  "tests/test_share_people_regression.py": {
+   "passed": 13,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.39
+  },
+  "tests/test_share_people_search.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.17
+  },
+  "tests/test_share_refusals.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_share_revoke_after_approval.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.45
+  },
+  "tests/test_share_speed.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.46
+  },
+  "tests/test_shared_plan_docs.py": {
+   "passed": 61,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.56
+  },
+  "tests/test_shared_profile.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.68
+  },
+  "tests/test_shared_reader.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.32
+  },
+  "tests/test_sidebar_close.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 7.91
+  },
+  "tests/test_sidebar_follow_fast.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_sidebar_logo.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.23
+  },
+  "tests/test_sidebar_nav.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 2,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.18
+  },
+  "tests/test_sidebar_persist.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 8,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.9
+  },
+  "tests/test_signin.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.31
+  },
+  "tests/test_signin_pause.py": {
+   "passed": 21,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.23
+  },
+  "tests/test_silent_wake.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.15
+  },
+  "tests/test_snapshot_after_create_speed.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 9.46
+  },
+  "tests/test_snapshot_render_speed.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 3.52
+  },
+  "tests/test_spawn.py": {
+   "passed": 23,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.14
+  },
+  "tests/test_stale_supervisors.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.26
+  },
+  "tests/test_stats_profiles.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.37
+  },
+  "tests/test_stuck_workers.py": {
+   "passed": 19,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.98
+  },
+  "tests/test_subagent.py": {
+   "passed": 9,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 10.51
+  },
+  "tests/test_suite_triage.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_supervisor_launch_speed.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.84
+  },
+  "tests/test_supervisor_live.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.54
+  },
+  "tests/test_supervisor_restart_history.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.51
+  },
+  "tests/test_supervisor_restart_policy.py": {
+   "passed": 5,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_supervisor_restart_scale.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 13.2
+  },
+  "tests/test_supervisor_restart_seed.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.36
+  },
+  "tests/test_supervisor_rules.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.39
+  },
+  "tests/test_supervisor_visibility.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.51
+  },
+  "tests/test_task_deps.py": {
+   "passed": 32,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 11.4
+  },
+  "tests/test_tasks.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 2.12
+  },
+  "tests/test_team_events_by_model.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.01
+  },
+  "tests/test_teammate_names.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_telemetry_region.py": {
+   "passed": 16,
+   "failed": 0,
+   "skipped": 19,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_tmux.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 3,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.02
+  },
+  "tests/test_tmux_env_argv.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.48
+  },
+  "tests/test_tmux_hang.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 9,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.6
+  },
+  "tests/test_tmux_long_command.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.41
+  },
+  "tests/test_tmux_panes_shared.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_unreported_commits.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.18
+  },
+  "tests/test_update_resume.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.15
+  },
+  "tests/test_update_swap_speed.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.25
+  },
+  "tests/test_updates.py": {
+   "passed": 10,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.0
+  },
+  "tests/test_upgrade.py": {
+   "passed": 7,
+   "failed": 0,
+   "skipped": 2,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.44
+  },
+  "tests/test_usage.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.15
+  },
+  "tests/test_usage_events.py": {
+   "passed": 53,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.65
+  },
+  "tests/test_usage_pause.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.67
+  },
+  "tests/test_usage_tracking.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.62
+  },
+  "tests/test_visual_export.py": {
+   "passed": 42,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.18
+  },
+  "tests/test_visual_offers.py": {
+   "passed": 188,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.83
+  },
+  "tests/test_visuals.py": {
+   "passed": 44,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.36
+  },
+  "tests/test_visuals_order.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.08
+  },
+  "tests/test_wake.py": {
+   "passed": 12,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.9
+  },
+  "tests/test_warm_token.py": {
+   "passed": 15,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.23
+  },
+  "tests/test_watch.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 1,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 8.6
+  },
+  "tests/test_watch_costs.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.02
+  },
+  "tests/test_web_chat.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.34
+  },
+  "tests/test_web_diff.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.67
+  },
+  "tests/test_web_server.py": {
+   "passed": 4,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.15
+  },
+  "tests/test_windows_agent_launch.py": {
+   "passed": 41,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.46
+  },
+  "tests/test_windows_file_routes.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.42
+  },
+  "tests/test_windows_import.py": {
+   "passed": 1,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 1.57
+  },
+  "tests/test_work_item_links.py": {
+   "passed": 8,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.16
+  },
+  "tests/test_worker_goal_loop.py": {
+   "passed": 3,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.96
+  },
+  "tests/test_worker_prompt_inbox.py": {
+   "passed": 20,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.48
+  },
+  "tests/test_worker_wake.py": {
+   "passed": 2,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 0.19
+  },
+  "tests/test_workspace_sharing.py": {
+   "passed": 14,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 4.87
+  },
+  "tests/test_workspaces.py": {
+   "passed": 69,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 6.14
+  },
+  "tests/test_worktree_cleanup.py": {
+   "passed": 6,
+   "failed": 0,
+   "skipped": 4,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.75
+  },
+  "tests/test_worktree_pool.py": {
+   "passed": 23,
+   "failed": 0,
+   "skipped": 0,
+   "errored": 0,
+   "hung": 0,
+   "exit": 0,
+   "passes": true,
+   "slowest_seconds": 5.01
+  }
+ }
+}
