@@ -2542,45 +2542,40 @@ APPROVED_KIND = "plan_approved"     # the Inbox kind of a teammate's approval of
 
 def approval_inbox_items(db: DB, repo_root: str | None, me: str | None) -> list:
     """The Inbox's "Maya approved Version 2" notices (InboxItemDTO, kind ``plan_approved``) for
-    account ``me``, the author of the plans they are about: one per teammate's sign-off on a
-    shared plan's latest version while it is asking or approved, read from the review state
-    the Library last answered with (plan_shares.review). Nothing is stored for them: a
-    sign-off the Library withdrew, a version a later one replaced and a plan that is building
-    or closed have no notice, and ``request_id`` (``<version>:<approver>``) is what a
-    dismissal is kept under (service.inbox._dismiss_key)."""
+    account ``me``, the author of the plans they are about: one per teammate and version they
+    signed off, read from the plan's kept history (plan_history_events, which the Library sync
+    and the live channel write: shared_docs._record_signatures). A notice stays until the
+    person dismisses it: through Build, a later version and a sign-off the Library withdrew.
+    ``request_id`` (``<version>:<approver>``) is what a dismissal is kept under
+    (service.inbox._dismiss_key)."""
     from brindle import plan_docs
     from brindle.service.dto import InboxItemDTO, PersonDTO
 
     if me is None or not visuals.enabled():
         return []
-    out = []
+    out: list = []
+    plan: dict = {}
     for r in db.conn.execute(
-            "SELECT s.plan_id, s.review, p.root_id, v.version, v.library_rev FROM plan_shares s"
-            " JOIN plans p ON p.id=s.plan_id JOIN plan_versions v ON v.plan_id=p.id"
-            " AND v.version=(SELECT MAX(version) FROM plan_versions WHERE plan_id=p.id)"
-            " WHERE s.owner=? AND s.doc_id IS NOT NULL AND v.library_rev IS NOT NULL AND v.state IN (?,?)"
-            f" AND p.state IN ({','.join('?' * len(HOLDING))}) ORDER BY p.created_at",
-            (me, V_ASKING, V_APPROVED, *HOLDING)).fetchall():
-        try:
-            rows = json.loads(r["review"] or "{}").get("sign_offs")
-        except ValueError:
-            continue
-        signed = {s["sub"]: s["at"] if isinstance(s.get("at"), (int, float)) else 0
-                  for s in (rows if isinstance(rows, list) else [])
-                  if isinstance(s, dict) and isinstance(s.get("sub"), str) and s["sub"] != me
-                  and s.get("rev") == r["library_rev"]}
+            "SELECT e.plan_id, e.actor, v.version, p.root_id, MIN(e.at) AS at FROM plan_history_events e"
+            " JOIN plan_shares s ON s.plan_id=e.plan_id JOIN plans p ON p.id=e.plan_id"
+            " JOIN plan_versions v ON v.plan_id=e.plan_id AND v.library_rev=e.version"
+            " WHERE s.owner=? AND e.kind='sign_off' AND e.actor LIKE ?"
+            " GROUP BY e.plan_id, v.version, e.actor ORDER BY at, e.plan_id, e.actor",
+            (me, plan_docs.TEAMMATE + "%")).fetchall():
+        sub = r["actor"][len(plan_docs.TEAMMATE):]
         root = db.get_agent(r["root_id"])
         ws = db.get_workspace(root.workspace_id) if root else None
-        if not signed or ws is None or (repo_root and ws.repo_root != repo_root):
+        if sub == me or ws is None or (repo_root and ws.repo_root != repo_root):
             continue
-        names = plan_docs.teammate_names(db, r["plan_id"])
-        title = db.conn.execute("SELECT title FROM visuals WHERE id=?", (r["plan_id"],)).fetchone()
-        for sub in sorted(signed, key=lambda s: (signed[s], s)):
-            out.append(InboxItemDTO(
-                kind=APPROVED_KIND, reason=f"{names.get(sub) or 'A teammate'} approved Version {r['version']}",
-                detail=title[0] if title else None, from_person=PersonDTO(sub=sub, name=names.get(sub)),
-                plan_version=r["version"], request_id=f"{r['version']}:{sub}", visual_id=r["plan_id"],
-                visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
+        if r["plan_id"] not in plan:
+            title = db.conn.execute("SELECT title FROM visuals WHERE id=?", (r["plan_id"],)).fetchone()
+            plan[r["plan_id"]] = (plan_docs.teammate_names(db, r["plan_id"]), title[0] if title else None)
+        names, title = plan[r["plan_id"]]
+        out.append(InboxItemDTO(
+            kind=APPROVED_KIND, reason=f"{names.get(sub) or 'A teammate'} approved Version {r['version']}",
+            detail=title, from_person=PersonDTO(sub=sub, name=names.get(sub)),
+            plan_version=r["version"], request_id=f"{r['version']}:{sub}", visual_id=r["plan_id"],
+            visual_kind="plan", agent_id=root.id, workspace_id=root.workspace_id, root_id=root.id))
     return out
 
 

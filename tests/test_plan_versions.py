@@ -455,7 +455,8 @@ def test_build_next_version_resumes_and_archives_the_paused_one(db, plan, clock)
 def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(db, parts, backend, monkeypatch):  # noqa: F811
     """The sign-off a teammate makes on the author's version arrives by the Library sync and is one
     Inbox item naming the version and the approver; syncing again adds none, the author's own approval
-    is none, and a sign-off the Library withdrew takes its item away."""
+    is none, and the item stays (it is the person's to dismiss) once the version is building and the
+    Library no longer lists the sign-off."""
     from brindle.pro import analysis_docs as ad
 
     pid, _, net = parts
@@ -481,7 +482,8 @@ def test_a_teammates_approval_notifies_the_author_once_per_version_and_approver(
 
     lib.sign_offs[:] = [s for s in lib.sign_offs if s["sub"] != "u_a"]      # withdrawn at the Library
     shared_docs.sync(db, pid, **net)
-    assert notices() == []
+    db.conn.execute("UPDATE plan_versions SET state=? WHERE plan_id=?", (plans.V_BUILDING, pid))
+    assert notices() == [(1, "u_a", pid, "plan_approved")]
 
 
 def test_plan_flow_end_to_end_keeps_one_library_row(db, plan, clock, library):
