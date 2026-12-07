@@ -1385,7 +1385,10 @@ jobs:
           # NSIS: /S silent, /D= the folder (last, unquoted).
           powershell -NoProfile -NonInteractive -Command "\$ErrorActionPreference = 'Stop'; \$p = Start-Process -FilePath '$(cygpath -w "$setup")' -ArgumentList '/S','/D=$(cygpath -w "$dir")' -Wait -PassThru; exit \$p.ExitCode" \
             || { echo "::error::the installer failed"; exit 1; }
-          engine="$dir/engine"
+          # Each build's engine is in its own folder, engine\<BUILD>, which engine\BUILD names:
+          # an update then never writes over an engine that agents are running from.
+          [ -f "$dir/engine/BUILD" ] || { echo "::error::the installed app has no engine/BUILD naming its engine"; ls -la "$dir" "$dir/engine" || true; exit 1; }
+          engine="$dir/engine/$(tr -d '\r\n' < "$dir/engine/BUILD")"
           # The app's exe by what the installer put there, not by a name assumed here (as the
           # signature check below finds it). What is there is shown when something is missing.
           app_exe="$(find "$dir" -maxdepth 1 -iname '*.exe' ! -iname 'uninstall*.exe' 2>/dev/null | head -n 1)"
