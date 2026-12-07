@@ -10,8 +10,14 @@ import { DocPresence } from "./DocPresence";
 import { SharedDesignReader } from "./SharedDesignReader";
 import { PlanReader } from "./PlanReader";
 import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
+import { savePlanDraft } from "./planDrafts";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  // Unsent drafts last as long as the window: don't leave one test's suggestion on the next one's "doc".
+  savePlanDraft({ app: null, doc: JSON.stringify(["doc", null]) }, "comment", null);
+});
 
 const settle = async () => {
   for (let i = 0; i < 10; i++) await act(async () => {});
