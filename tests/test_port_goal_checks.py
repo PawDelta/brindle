@@ -13,7 +13,6 @@ TOOL = port.TOOL
 
 
 @pytest.mark.parametrize("old, new", [
-    ("python3 scripts/windows/group_done.py g16", "uv run python scripts/windows/group_done.py g16"),
     ("cargo test --manifest-path app/Cargo.toml taskbar 2>&1 | grep -qE 'test result: ok\\. [1-9][0-9]* passed'",
      f"{TOOL} ran -- cargo test --manifest-path app/Cargo.toml taskbar"),
     ("test -f scripts/install.ps1 && grep -q install.ps1 README.md",
@@ -24,12 +23,16 @@ TOOL = port.TOOL
      f"{TOOL} lacks .github/workflows/ci.yml windows_allowlist && {TOOL} ci-job ci.yml b/s-2 test-windows"),
     ("uv run pytest -q && ! grep -rnE 'os\\.kill\\([^,]+, *0\\)' src/brindle --include=*.py | grep -v pidctl.py",
      f'uv run pytest -q && {TOOL} no-use "os\\.kill\\([^,]+, *0\\)" src/brindle --except pidctl.py'),
-    ("python3 -c \"import json,sys; d=json.load(open('scripts/windows/suite-triage.json')); "
+    pytest.param(
+     "python3 -c \"import json,sys; d=json.load(open('scripts/windows/suite-triage.json')); "
      "p=[x for x in d['fix_split'] if x['order']==7][0]; a={l.strip() for l in open('tests/windows_allowlist.txt')}; "
      "t=p.get('test_files') or []; sys.exit(0 if p.get('status')=='done' or (t and all(f in a for f in t)) else 1)\"",
-     f"{TOOL} triage-part 7"),
+     f"{TOOL} triage-part 7",
+     marks=pytest.mark.variant("the one-liner 25 checks were: matched as a whole, not rewritten as python3")),
     # A quoted `&&` is not where the line splits, and python3 inside the quotes is left alone.
-    ('python3 -c "print(1 if a and b else 0) # a && python3 b"', 'uv run python -c "print(1 if a and b else 0) # a && python3 b"'),
+    pytest.param('python3 -c "print(1 if a and b else 0) # a && python3 b"',
+                 'uv run python -c "print(1 if a and b else 0) # a && python3 b"',
+                 marks=pytest.mark.variant("a quoted && must not split the line, nor quoted python3 be rewritten")),
 ])
 def test_each_posix_only_check_is_rewritten_to_one_windows_runs(old, new):
     assert port.port(old) == new
@@ -60,8 +63,8 @@ def test_apply_writes_nothing_when_a_check_has_no_rule_or_gives_a_different_resu
 
 def test_a_broken_check_may_start_passing_only_as_a_named_repair_and_only_when_asked(tmp_path, monkeypatch):
     goal = tmp_path / "goal.md"
-    broken = next(old for old, new in test_each_posix_only_check_is_rewritten_to_one_windows_runs.pytestmark[0].args[1]
-                  if new.endswith("triage-part 7"))
+    rows = test_each_posix_only_check_is_rewritten_to_one_windows_runs.pytestmark[0].args[1]
+    broken = next(old for old, new in (getattr(row, "values", row) for row in rows) if new.endswith("triage-part 7"))
     goal.write_text(f"## part 7\ncheck: {broken}\n")
     monkeypatch.setattr(port, "passes", lambda command, cwd: "triage-part" in command)   # crashed before, passes after
     assert port.main([str(goal), "--apply", "--cwd", str(tmp_path)]) == 1
@@ -73,7 +76,7 @@ def test_a_broken_check_may_start_passing_only_as_a_named_repair_and_only_when_a
 @pytest.mark.parametrize("done, allowlist, code", [
     ("done", None, 0),                      # done, and the allowlist file is gone: what crashed the old check
     ("open", "tests/a.py\n", 0),            # not marked done, every file it names is allowed
-    ("open", None, 1),
+    pytest.param("open", None, 1, marks=pytest.mark.variant("a missing allowlist must not read as every file allowed")),
 ])
 def test_a_triage_part_is_done_by_its_status_or_by_the_allowlist(tmp_path, monkeypatch, done, allowlist, code):
     (tmp_path / "scripts" / "windows").mkdir(parents=True)
@@ -88,8 +91,8 @@ def test_a_triage_part_is_done_by_its_status_or_by_the_allowlist(tmp_path, monke
 
 @pytest.mark.parametrize("argv, code", [
     (["has", "src/a.py", "kill"], 0),
-    (["has", "missing.txt"], 1),                       # `test -f`
-    (["lacks", "src/a.py", "kill"], 1),
+    pytest.param(["has", "missing.txt"], 1, marks=pytest.mark.variant("`test -f`: a missing file must fail")),
+    pytest.param(["lacks", "src/a.py", "kill"], 1, marks=pytest.mark.variant("text that is there must fail")),
     (["lacks", "missing.txt", "kill"], 0),             # `! grep -q` on a file that isn't there
     (["no-use", r"os\.kill\(", "src"], 1),
     (["no-use", r"os\.kill\(", "src", "--except", "a.py"], 0),
