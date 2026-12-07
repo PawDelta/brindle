@@ -1,6 +1,8 @@
 """The desktop app's latest.json (scripts/desktop_manifest.py, which the
 release workflow's macos-publish job runs): both Macs and Windows when the
-Windows job published its signed updater bundle, the Macs alone otherwise."""
+Windows job published its signed updater bundle, the Macs alone otherwise.
+And a staff build's (release-publish, --stage-windows): the Mac and the
+installer the Windows job handed over, by the staff key, or the Mac alone."""
 import base64
 import importlib.util
 import json
@@ -79,6 +81,72 @@ def test_a_windows_bundle_that_is_missing_or_unusable_leaves_a_valid_mac_only_ma
     assert code == 0
     assert set(manifest["platforms"]) == {"darwin-aarch64", "darwin-x86_64"}
     assert all(entry["signature"] == signature(PRODUCTION) for entry in manifest["platforms"].values())
+    assert "::warning::" in capsys.readouterr().out
+
+
+STAFF_VERSION = "0.4.0+release.42.0123456789ab"
+STAFF_NAME = "0.4.0-release.42.0123456789ab"   # the published names have no '+'
+STAFF_BASE = "https://getbrindle.io/downloads/desktop/release/42.1-0123456789ab"
+STAFF = bytes.fromhex("11a10b5b25f94474")       # app/src-tauri/staff-updater.pub's key id
+
+
+def staff_release(tmp_path, *, windows_kid=STAFF, signed=True, installer=True):
+    """A staff build: the Mac's files, and the windows job's hand-over (the
+    installer itself, unpublished) when windows_kid is set."""
+    mac = tmp_path / "desktop" / STAFF_NAME
+    mac.mkdir(parents=True)
+    (mac / dm.mac_bundle(STAFF_NAME, "aarch64")).write_bytes(b"bundle")
+    (mac / f"{dm.mac_bundle(STAFF_NAME, 'aarch64')}.sig").write_text(signature(STAFF))
+    windows = tmp_path / "windows"
+    if windows_kid is not None:
+        windows.mkdir()
+        status = {"version": STAFF_VERSION, "published": False, "signed": signed}
+        (windows / dm.WINDOWS_STATUS).write_text(json.dumps(status))
+        if installer:
+            (windows / dm.windows_installer(STAFF_NAME)).write_bytes(b"installer")
+        (windows / f"{dm.windows_installer(STAFF_NAME)}.sig").write_text(signature(windows_kid))
+    return mac, windows
+
+
+def run_staff(mac, windows):
+    """release-publish's call: the manifest beside the Mac files it uploads first."""
+    out = mac / "latest.json"
+    code = dm.main(["--version", STAFF_VERSION, "--name", STAFF_NAME, "--notes", "brindle desktop staff",
+                    "--pub-date", "2026-12-06T00:00:00Z", "--base", STAFF_BASE, "--pubkey", pubkey(STAFF),
+                    "--mac-dir", str(mac), "--arch", "aarch64", "--windows-dir", str(windows), "--stage-windows",
+                    "--out", str(out)])
+    return code, (json.loads(out.read_text()) if out.exists() else None)
+
+
+def test_staff_manifest_names_the_mac_and_the_windows_installer_beside_it(tmp_path):
+    mac, windows = staff_release(tmp_path)
+    code, manifest = run_staff(mac, windows)
+    assert code == 0
+    assert manifest["version"] == STAFF_VERSION
+    installer = f"brindle_{STAFF_NAME}_x64-setup.exe"
+    assert manifest["platforms"] == {
+        "darwin-aarch64": {"signature": signature(STAFF), "url": f"{STAFF_BASE}/brindle_{STAFF_NAME}_aarch64.app.tar.gz"},
+        "windows-x86_64": {"signature": signature(STAFF), "url": f"{STAFF_BASE}/{installer}"},
+    }
+    # Every file the manifest names is in the directory uploaded before it.
+    assert all((mac / entry["url"].rsplit("/", 1)[1]).is_file() for entry in manifest["platforms"].values())
+    assert (mac / f"{installer}.sig").read_text() == signature(STAFF)
+
+
+@pytest.mark.parametrize("windows", [
+    # The Windows job failed or handed nothing over: nothing is staged beside the Mac.
+    pytest.param({"windows_kid": None}, marks=pytest.mark.variant("a staff feed with no Windows hand-over stays Mac-only")),
+    {"signed": False},              # its Authenticode signature did not verify
+    {"installer": False},           # the signature without the installer it is for
+    # Updater-signed with the production key: a staff build must be by the staff key.
+    pytest.param({"windows_kid": PRODUCTION}, marks=pytest.mark.variant("the production key is refused for a staff Windows build")),
+])
+def test_staff_windows_missing_or_unusable_leaves_a_mac_only_staff_manifest(tmp_path, windows, capsys):
+    mac, windows_dir = staff_release(tmp_path, **windows)
+    code, manifest = run_staff(mac, windows_dir)
+    assert code == 0
+    assert set(manifest["platforms"]) == {"darwin-aarch64"}
+    assert not (mac / dm.windows_installer(STAFF_NAME)).exists()
     assert "::warning::" in capsys.readouterr().out
 
 

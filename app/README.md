@@ -603,15 +603,28 @@ the app runs `app-release.yml`:
    `<package.json version>+release.<run number>.<12-hex commit>` (e.g.
    `0.1.0-rc.9+release.42.0123456789ab`): Info.plist's
    `CFBundleShortVersionString` and `CFBundleVersion`, and the version the
-   updater compares, all carry it. No Linux or Windows build.
-3. `release-publish` (`release_publish.mjs verify`) refuses unless both
-   builds are signed, notarized, have their updater bundle, and their signed
+   updater compares, all carry it. Beside it the `windows` job builds the
+   NSIS installer with that version (in the Windows config overlay), the
+   same Windows steps as a tag's: Authenticode-signed and verified, its
+   updater signature by the staff key (the build fails if
+   `staff-updater.pub` is the production key), smoke-tested. It publishes
+   nothing itself; once its signature verified it hands the installer, its
+   `.sig` and its status to `release-publish`. No Linux build.
+3. `release-publish` (`release_publish.mjs verify`) refuses unless the
+   Mac build is signed, notarized, has its updater bundle, and its signed
    Info.plist and binary (`--version`) both say that version. It writes
    `release/<run>.<attempt>-<12-hex>/` with
    `brindle_<package version>-release.<run>.<12-hex>_<arch>.dmg`, `.app.tar.gz`
    and `.sig` (no `+` in published names), `latest.json` (Tauri's format,
    signed with the staff updater key, notes naming the full commit) and `build.json` (commit,
-   run, attempt, versions). Then `release_publish.mjs promote` decides whether
+   run, attempt, versions). `scripts/desktop_manifest.py --stage-windows`
+   then adds `windows-x86_64` and copies
+   `brindle_<package version>-release.<run>.<12-hex>_x64-setup.exe` and its
+   `.sig` into that directory, only when the windows job handed them over
+   and the signature is by the staff key; otherwise the feed names the Mac
+   alone (a failed or unsigned Windows build never stops the Mac). The
+   directory's files are uploaded first, then its `latest.json`, then the
+   feed. Then `release_publish.mjs promote` decides whether
    `release/latest.json`, the channel's feed, moves to it: only to a strictly
    later run, of a version no lower (semver precedence), at a descendant of
    the commit the feed names. It is written with an S3 conditional put
@@ -664,8 +677,13 @@ to admit release tags (`v*` / `app-v*`) with no required reviewers: downstream
 jobs retain its secrets and OIDC subject after the single approval.
 Configure `desktop-staff-release` to admit
 `main` pushes. Provision the same Apple signing and notarization credentials
-there as in `desktop-release`, plus the separate staff updater key matching
-`src-tauri/staff-updater.pub`. Set
+there as in `desktop-release`, the same Azure Artifact Signing secrets
+(`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`;
+the app registration needs a federated credential for this environment's
+subject too), plus the separate staff updater key matching
+`src-tauri/staff-updater.pub`. Without the Azure secrets the staff Windows
+build is unsigned and the feed stays Mac-only. Set
 `AWS_DESKTOP_STAFF_RELEASE_ROLE_ARN` in that environment to `StaffRoleArn`
 from `deploy/aws/desktop-release.json`.
 

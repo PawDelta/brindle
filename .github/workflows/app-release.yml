@@ -74,7 +74,8 @@
 # holds the Apple, Tauri and Azure secrets and the TAURI_UPDATER_PUBKEY variable,
 # admits only app-v* tags, with no required reviewers. The release role's
 # OIDC trust accepts that environment's subject.
-# Staff builds use desktop-staff-release and AWS_DESKTOP_STAFF_RELEASE_ROLE_ARN
+# Staff builds (macos, windows, release-publish on a main push) use
+# desktop-staff-release and AWS_DESKTOP_STAFF_RELEASE_ROLE_ARN
 # instead. Its role writes only release/*; GitHub must reject staff refs in
 # desktop-release even if a pushed workflow requests it (app/README.md).
 #
@@ -91,16 +92,23 @@
 # .deb names. Only a final app-v<X.Y.Z> tag updates those.
 #
 # Staff builds: a push to main that touches the app (the
-# paths app.yml runs for) builds the Macs only, at that commit, as soon as
-# `staff-identity` has its version, while `staff-gate` waits beside it until
+# paths app.yml runs for) builds the Apple Silicon Mac and the Windows
+# installer, at that commit, as soon as `staff-identity` has its version,
+# while `staff-gate` waits beside them until
 # it finds the commit on main with the newest matching App run passed, and
 # the newest matching CI run passed when one exists; nothing is published
-# unless it does. The build carries
-# the version <package.json version>+release.<run>.<sha12>, its updater
-# bundle signed with the staff key (app/src-tauri/staff-updater.pub), and
-# `release-publish` publishes it under brindle/downloads/desktop/release/
-# only (an immutable directory per build, then release/latest.json, which
-# only moves forward), from the `desktop-staff-release` environment. It never
+# unless it does. Both builds carry
+# the version <package.json version>+release.<run>.<sha12>, their updater
+# bundles signed with the staff key (app/src-tauri/staff-updater.pub), both
+# in the `desktop-staff-release` environment, and `release-publish`, the
+# only job that publishes staff and writes its manifest, publishes them under
+# brindle/downloads/desktop/release/ only, from that environment: the Mac's
+# files and the Windows installer (when the windows job handed it over,
+# Authenticode-verified) into an immutable directory per build, then that
+# directory's latest.json (scripts/desktop_manifest.py --stage-windows names
+# windows-x86_64 only when the installer is in it), then release/latest.json,
+# which only moves forward. A Windows build that failed or is unsigned
+# leaves a Mac-only feed; it never stops the Mac's publish. It never
 # touches latest.json, rc/ or the stable names. app/README.md,
 # "Staff builds", has the contract and what to do when the gate
 # refuses.
@@ -891,13 +899,19 @@ jobs:
           echo "Published brindle desktop $VERSION (macOS aarch64 + x86_64) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
 
   # A release-branch build's publish: its Apple Silicon Mac build, signed,
-  # notarized, past Gatekeeper and carrying the build's version, go to their
+  # notarized, past Gatekeeper and carrying the build's version, and the
+  # Windows installer when the windows job handed one over (Authenticode
+  # signature verified, signed with the staff updater key), go to their
   # own immutable release/<run>.<attempt>-<sha12>/; then release/latest.json
   # moves to them only if they are a later run, of a version no lower, at a
   # descendant of the commit it names, written with an S3 conditional put so
-  # an older or concurrent run can never put it back.
+  # an older or concurrent run can never put it back. The only job that
+  # writes the staff manifest, and the only one that publishes staff.
   release-publish:
-    needs: [staff-identity, staff-gate, macos]
+    # It waits for windows so the manifest can name its installer; whatever
+    # windows' result, only macos's and staff-gate's decide this job: a
+    # Windows build that failed or is unsigned leaves a Mac-only feed.
+    needs: [staff-identity, staff-gate, macos, windows]
     if: >-
       !cancelled() && needs.macos.result == 'success' && needs.staff-gate.outputs.go == 'true'
       && github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -931,11 +945,39 @@ jobs:
           path: ${{ runner.temp }}/desktop
           merge-multiple: true
 
+      # The windows job's hand-over: the signed installer, its updater
+      # signature and status, uploaded only once its Authenticode signature
+      # verified. Missing (Windows failed or is unsigned), the manifest names
+      # the Mac alone; a failed download never stops it.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.windows.result == 'success' && needs.windows.outputs.updater == 'true'
+        continue-on-error: true
+        with:
+          name: brindle-desktop-windows-updater-${{ needs.staff-identity.outputs.name }}
+          path: ${{ runner.temp }}/windows
+
       - name: Verify (latest.json, build.json)
         id: collect
         env:
           DEST_PATH: ${{ steps.identity.outputs.path }}
         run: node app/scripts/release_publish.mjs verify "$RUNNER_TEMP/desktop"
+
+      # The manifest again, with Windows when it was handed over, through
+      # scripts/desktop_manifest.py (the tag's manifest's code): every
+      # signature by the staff key, the installer copied beside the Mac files
+      # only when the manifest names it, and otherwise the Mac alone, with a
+      # warning saying why.
+      - name: Windows (latest.json)
+        env:
+          DIR: ${{ steps.collect.outputs.dir }}
+          DEST_PATH: ${{ steps.identity.outputs.path }}
+        run: |
+          set -euo pipefail
+          manifest="$DIR/$NAME/latest.json"
+          python3 scripts/desktop_manifest.py --version "$VERSION" --name "$NAME" \
+            --notes "$(jq -r .notes "$manifest")" --pub-date "$(jq -r .pub_date "$manifest")" \
+            --base "$SITE_DOWNLOADS/$DEST_PATH" --pubkey "$(tr -d '[:space:]' < app/src-tauri/staff-updater.pub)" \
+            --mac-dir "$DIR/$NAME" --arch aarch64 --windows-dir "$RUNNER_TEMP/windows" --stage-windows --out "$manifest"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -998,9 +1040,14 @@ jobs:
         run: |
           set -euo pipefail
           key="$S3_PREFIX/release/latest.json"
-          # The build's own directory first (immutable: its path is per run and attempt).
-          aws s3 cp --recursive "$DIR/$NAME" "s3://$BUCKET/$S3_PREFIX/$DEST_PATH" \
+          # The build's own directory first (immutable: its path is per run and attempt):
+          # the Mac files and the Windows installer it names, then its latest.json (not
+          # part of the recursive copy, which uploads files in no set order).
+          aws s3 cp --recursive "$DIR/$NAME" "s3://$BUCKET/$S3_PREFIX/$DEST_PATH" --exclude latest.json \
             --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "$DIR/$NAME/latest.json" "s3://$BUCKET/$S3_PREFIX/$DEST_PATH/latest.json" \
+            --cache-control "public, max-age=31536000, immutable" --content-type application/json
+          platforms="$(jq -r '.platforms | keys | join(", ")' "$DIR/$NAME/latest.json")"
           # Then the channel's pointer, only forward, and only if nobody moved it since we read it.
           current="$RUNNER_TEMP/current.json"
           if out="$(aws s3api get-object --bucket "$BUCKET" --key "$key" "$current" 2>&1)"; then
@@ -1016,12 +1063,12 @@ jobs:
           node app/scripts/release_publish.mjs promote "$current" "$DIR/$NAME/latest.json" > "$RUNNER_TEMP/promote"
           cat "$RUNNER_TEMP/promote"
           if ! grep -qx 'go=true' "$RUNNER_TEMP/promote"; then
-            echo "Published brindle desktop $VERSION to $SITE_DOWNLOADS/$DEST_PATH/ (release/latest.json not moved)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Published brindle desktop $VERSION ($platforms) to $SITE_DOWNLOADS/$DEST_PATH/ (release/latest.json not moved)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           aws s3api put-object --bucket "$BUCKET" --key "$key" --body "$DIR/$NAME/latest.json" \
             --cache-control no-cache --content-type application/json "${condition[@]}"
-          echo "Published brindle desktop $VERSION (release build, macOS) to $SITE_DOWNLOADS/$DEST_PATH/ and release/latest.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published brindle desktop $VERSION (release build: $platforms) to $SITE_DOWNLOADS/$DEST_PATH/ and release/latest.json" >> "$GITHUB_STEP_SUMMARY"
 
   linux:
     needs: release-gate
@@ -1187,22 +1234,33 @@ jobs:
           echo "Published brindle desktop $VERSION (Linux) to $SITE_DOWNLOADS/" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
-    needs: release-gate
+    # A staff build (a main push) starts once its identity is known, as the
+    # macos job does, beside staff-gate's wait; it publishes nothing itself:
+    # release-publish, which needs staff-gate's go, publishes its installer.
+    needs: [staff-identity, release-gate]
     if: >-
-      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly))
+      !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success')
+      || (github.event_name == 'workflow_dispatch' && !inputs.nightly)
+      || needs.staff-identity.result == 'success')
     runs-on: windows-latest
-    # Only a pushed app-v* tag runs in the environment that holds the secrets.
-    environment: ${{ github.event_name == 'push' && 'desktop-release' || '' }}
+    # The macos job's environments: a pushed app-v* tag runs in the one that
+    # holds the production secrets, a main push in the staff one.
+    environment: ${{ github.event_name == 'push' && (github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release') || '' }}
     # The engine's build, its signing and the installer's smoke test included.
     timeout-minutes: 75
     permissions:
       contents: read
       id-token: write   # the downloads bucket's role, and Azure signing without a client secret, through GitHub's OIDC
-    # 'true' once the installer is published and its updater signature handed
-    # over (brindle-desktop-windows-updater-<version>): macos-publish then
-    # names it in latest.json.
+    # 'true' once its updater signature is handed over
+    # (brindle-desktop-windows-updater-<name>): for a tag once the installer
+    # is published, and macos-publish names it in latest.json; for a staff
+    # build with the signed installer itself, which release-publish uploads
+    # before it names it in release/'s latest.json.
     outputs:
       updater: ${{ steps.updater.outputs.ready }}
+    env:
+      # Set for a release-branch (staff) build only: the version it is built with.
+      RELEASE_VERSION: ${{ needs.staff-identity.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -1214,6 +1272,7 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          RELEASE_NAME: ${{ needs.staff-identity.outputs.name }}
         run: |
           version="$(node -p "require('./app/package.json').version")"
           if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "app-v$version" ]; then
@@ -1222,7 +1281,11 @@ jobs:
           fi
           # A release candidate (app-v*-rc*) publishes under rc/<version>/ only.
           case "$version" in *-rc*) rc=true path="rc/$version" ;; *) rc=false path="$version" ;; esac
-          { echo "version=$version"; echo "rc=$rc"; echo "path=$path"; } >> "$GITHUB_OUTPUT"
+          # The files' names: the version, or for a release-branch build its
+          # identity without the '+' (staff-identity's name), as the macos job's.
+          name="$version"
+          if [ -n "$RELEASE_VERSION" ]; then version="$RELEASE_VERSION" name="$RELEASE_NAME" rc=false path=""; fi
+          { echo "version=$version"; echo "rc=$rc"; echo "path=$path"; echo "name=$name"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1317,11 +1380,14 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       # Whether the build signs its installer for the updater, under the macos
-      # job's rules for a tag: the public key is the committed production one
-      # (tauri.conf.json's plugins.updater.pubkey), the optional
-      # TAURI_UPDATER_PUBKEY variable must be that same key, and only with
-      # TAURI_SIGNING_PRIVATE_KEY set. The key itself reaches only this check
-      # and the Updater signature step (their env), never $GITHUB_ENV.
+      # job's rules: the public key is the committed one, tauri.conf.json's
+      # plugins.updater.pubkey for a tag and for a release-branch build
+      # app/src-tauri/staff-updater.pub (never the production key), the
+      # optional TAURI_UPDATER_PUBKEY variable must be that same key, and only
+      # with TAURI_SIGNING_PRIVATE_KEY set. The key itself reaches only this
+      # check and the Updater signature step (their env), never $GITHUB_ENV.
+      # A release-branch build also gets its identity as the app's version,
+      # in the Windows config overlay (the updater's current version).
       - name: Updater key
         id: updater_key
         env:
@@ -1329,12 +1395,23 @@ jobs:
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
         run: |
           production="$(jq -r '.plugins.updater.pubkey // empty' app/src-tauri/tauri.conf.json)"
-          if [ -n "$TAURI_UPDATER_PUBKEY" ] && [ "$TAURI_UPDATER_PUBKEY" != "$production" ]; then
-            echo "::error::the TAURI_UPDATER_PUBKEY variable differs from tauri.conf.json's plugins.updater.pubkey"
+          pubkey="$production" from="tauri.conf.json's plugins.updater.pubkey"
+          if [ -n "$RELEASE_VERSION" ]; then
+            pubkey="$(tr -d '[:space:]' < app/src-tauri/staff-updater.pub)" from="app/src-tauri/staff-updater.pub"
+            if [ -z "$pubkey" ] || [ "$pubkey" = "$production" ]; then
+              echo "::error::a release-branch build must be signed with the staff updater key, never the production one"
+              exit 1
+            fi
+            conf=app/src-tauri/tauri.windows.conf.json
+            jq --arg v "$RELEASE_VERSION" '.version = $v' "$conf" > "$conf.new"
+            mv "$conf.new" "$conf"
+          fi
+          if [ -n "$TAURI_UPDATER_PUBKEY" ] && [ "$TAURI_UPDATER_PUBKEY" != "$pubkey" ]; then
+            echo "::error::the TAURI_UPDATER_PUBKEY variable differs from $from"
             exit 1
           fi
           updater=false
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$production" ]; then
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$pubkey" ]; then
             updater=true
           else
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set: no Windows updater bundle (latest.json names the Macs only)"
@@ -1461,33 +1538,37 @@ jobs:
           cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- native_engine:: wsl:: pty_bridge::
 
       # The installer, and with the updater key its updater signature, which
-      # is published beside it.
+      # is published beside it, named by the version (a release-branch build's
+      # without its '+': staff-identity's name, as the Mac files are).
       - name: Collect
         id: collect
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.version.outputs.name }}
           UPDATER: ${{ steps.updater_key.outputs.updater }}
         run: |
           bundle=app/src-tauri/target/release/bundle
-          out="$RUNNER_TEMP/desktop/$VERSION"
+          out="$RUNNER_TEMP/desktop/$NAME"
           mkdir -p "$out"
           setup="$bundle/nsis/brindle_${VERSION}_x64-setup.exe"
-          cp "$setup" "$out/"
+          cp "$setup" "$out/brindle_${NAME}_x64-setup.exe"
           if [ "$UPDATER" = true ]; then
             [ -s "$setup.sig" ] || { echo "::error::no updater signature $setup.sig"; exit 1; }
-            cp "$setup.sig" "$out/"
+            cp "$setup.sig" "$out/brindle_${NAME}_x64-setup.exe.sig"
           fi
           echo "dir=$RUNNER_TEMP/desktop" >> "$GITHUB_OUTPUT"
           ls -lR "$RUNNER_TEMP/desktop"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: brindle-desktop-windows-${{ steps.verify.outputs.verified == 'true' && 'signed' || 'unsigned' }}-${{ steps.version.outputs.version }}
+          name: brindle-desktop-windows-${{ steps.verify.outputs.verified == 'true' && 'signed' || 'unsigned' }}-${{ steps.version.outputs.name }}
           path: ${{ steps.collect.outputs.dir }}
           if-no-files-found: error
 
       # The macOS job's gate for the Windows installer: only a pushed tag, a
-      # signature that verified, and the bucket's role and name set.
+      # signature that verified, and the bucket's role and name set. A
+      # release-branch build never publishes here (not a tag, and the staff
+      # environment has no production role): release-publish does.
       - name: Publish?
         id: publish
         env:
@@ -1563,27 +1644,39 @@ jobs:
           fi
           echo "published=true" >> "$GITHUB_OUTPUT"
 
-      # The hand-over to macos-publish, only once the installer is published
-      # and only with its updater signature: the signature and this build's
-      # status, outside the published files. macos-publish names the installer
-      # in latest.json only when this job succeeded with it (job output updater).
+      # The hand-over, only with its updater signature: the signature and this
+      # build's status, outside the published files. For a tag, to
+      # macos-publish once the installer is published. For a release-branch
+      # build, which publishes nothing here, to release-publish once its
+      # Authenticode signature verified, with the installer itself: that job
+      # uploads it before the manifest that names it (desktop_manifest.py
+      # --stage-windows). Either names the installer only when this job
+      # succeeded with it (job output updater).
       - name: Updater entry (for latest.json)
         id: updater
-        if: steps.published.outputs.published == 'true' && steps.updater_key.outputs.updater == 'true'
+        if: >-
+          steps.updater_key.outputs.updater == 'true'
+          && (steps.published.outputs.published == 'true' || (env.RELEASE_VERSION != '' && steps.verify.outputs.verified == 'true'))
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.version.outputs.name }}
           DIR: ${{ steps.collect.outputs.dir }}
+          PUBLISHED: ${{ steps.published.outputs.published == 'true' }}
+          SIGNED: ${{ steps.verify.outputs.verified == 'true' }}
         run: |
           out="$RUNNER_TEMP/windows-updater"
           mkdir -p "$out"
-          cp "$DIR/$VERSION/brindle_${VERSION}_x64-setup.exe.sig" "$out/"
-          jq -n --arg version "$VERSION" '{version: $version, published: true}' > "$out/windows.status.json"
+          setup="$DIR/$NAME/brindle_${NAME}_x64-setup.exe"
+          cp "$setup.sig" "$out/"
+          [ "$PUBLISHED" = true ] || cp "$setup" "$out/"
+          jq -n --arg version "$VERSION" --argjson published "$PUBLISHED" --argjson signed "$SIGNED" \
+            '{version: $version, published: $published, signed: $signed}' > "$out/windows.status.json"
           { echo "dir=$out"; echo "ready=true"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.updater.outputs.ready == 'true'
         with:
-          name: brindle-desktop-windows-updater-${{ steps.version.outputs.version }}
+          name: brindle-desktop-windows-updater-${{ steps.version.outputs.name }}
           path: ${{ steps.updater.outputs.dir }}
           if-no-files-found: error
 

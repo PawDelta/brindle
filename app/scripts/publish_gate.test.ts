@@ -200,8 +200,10 @@ describe("app-release publish gate", () => {
       const start = text.indexOf(`\n  ${name}:\n`);
       return text.slice(start + 1, text.indexOf("\n  ", text.indexOf("steps:", start)));
     };
-    for (const name of ["macos-publish", "linux", "windows"]) expect(job(name), name).toContain(env);
-    expect(job("macos")).toContain("(github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release')");
+    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(env);
+    for (const name of ["macos", "windows"]) {
+      expect(job(name), name).toContain("(github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release')");
+    }
     const staff = jobOf(text, "release-publish");
     expect(staff).toContain("environment: desktop-staff-release\n");
     expect(staff).not.toContain("secrets.AWS_DESKTOP_RELEASE_ROLE_ARN");
@@ -230,7 +232,7 @@ describe("app-release publish gate", () => {
     ];
     for (const [env, staffFile, key] of keys) expect(updaterKey(env, staffFile), JSON.stringify(env)).toBe(key);
     // A scheduled run builds no release (and so signs and publishes nothing): only the nightly smoke runs.
-    // A release-branch push builds the Macs only, beside staff-gate's wait, and publishes them only from release-publish, past staff-gate's go.
+    // A release-branch push builds the Apple Silicon Mac and Windows, beside staff-gate's wait, and publishes them only from release-publish, past staff-gate's go.
     // A pushed tag builds only past release-gate: its commit on main, approved in the secret-free release-gate environment.
     const release = "(github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly)";
     for (const name of ["macos", "macos-publish", "linux", "windows"]) {
@@ -240,9 +242,11 @@ describe("app-release publish gate", () => {
     expect(job("release-gate")).toContain("if: github.event_name == 'push' && github.ref_type == 'tag'\n");
     expect(job("release-gate")).toContain("environment: release-gate\n");
     expect(jobOf(text, "release-gate")).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
-    for (const name of ["macos-publish", "linux", "windows"]) expect(job(name), name).toContain(release);
-    expect(job("macos")).toContain("|| needs.staff-identity.result == 'success')");
-    expect(job("macos")).toContain("    needs: [staff-identity, release-gate]\n");
+    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(release);
+    for (const name of ["macos", "windows"]) {
+      expect(job(name), name).toContain("|| needs.staff-identity.result == 'success')");
+      expect(job(name), name).toContain("    needs: [staff-identity, release-gate]\n");
+    }
     expect(job("release-publish")).toContain("needs.staff-gate.outputs.go == 'true'");
     for (const name of ["staff-identity", "staff-gate"]) {
       expect(job(name), name).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");

@@ -3,6 +3,7 @@ import json
 import plistlib
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,43 @@ def test_single_release_approval_precedes_credentials(workflow, gate_condition):
             assert "needs.release-gate.result == 'success'" in job["if"], name
         if "secrets." in yaml.safe_dump(job):
             assert "desktop-release" in environment or environment == "desktop-staff-release", name
+
+
+@pytest.mark.variant("the staff Windows build's gates and key rules are workflow shell, outside Python coverage")
+def test_windows_staff_build_has_the_macs_gates_and_refuses_the_production_key(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.safe_load((root / ".github/workflows/app-release.yml").read_text())["jobs"]
+    mac, win, publish = jobs["macos"], jobs["windows"], jobs["release-publish"]
+    # Built on the Mac's staff gate, in its environment; published only by
+    # release-publish, which waits for it but whose go never depends on it.
+    assert win["environment"] == mac["environment"]
+    assert "staff-identity" in win["needs"] and "needs.staff-identity.result == 'success'" in win["if"]
+    assert "windows" in publish["needs"] and "windows" not in publish["if"]
+
+    step = next(s for s in win["steps"] if s.get("id") == "updater_key")["run"]
+    src = tmp_path / "app/src-tauri"
+    src.mkdir(parents=True)
+    production = "cHJvZHVjdGlvbg=="
+    (src / "tauri.conf.json").write_text(json.dumps({"plugins": {"updater": {"pubkey": production}}}))
+    (src / "tauri.windows.conf.json").write_text("{}")
+    version = "0.4.0+release.42.0123456789ab"
+
+    def updater_key(staff_key):
+        (src / "staff-updater.pub").write_text(staff_key + "\n")
+        (tmp_path / "out").write_text("")
+        env = {"RELEASE_VERSION": version, "TAURI_SIGNING_PRIVATE_KEY": "key", "TAURI_UPDATER_PUBKEY": "",
+               "GITHUB_OUTPUT": "out"}
+        exports = "".join(f"export {k}={shlex.quote(v)}; " for k, v in env.items())
+        try:
+            sh(f"bash --noprofile --norc -eo pipefail -c {shlex.quote(exports + step)}", tmp_path)
+        except subprocess.CalledProcessError:
+            return None
+        return (tmp_path / "out").read_text()
+
+    assert updater_key(production) is None
+    assert json.loads((src / "tauri.windows.conf.json").read_text()) == {}
+    assert "updater=true" in updater_key("c3RhZmY=")
+    assert json.loads((src / "tauri.windows.conf.json").read_text())["version"] == version
 
 
 @pytest.mark.variant("release workflow and shell build assets are outside Python coverage")
