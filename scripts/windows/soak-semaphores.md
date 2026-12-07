@@ -1,6 +1,6 @@
 # Semaphore growth in the daemon soak on Windows
 
-**Cause (proven on macOS, to be confirmed by a Windows run): the test's own fixture, not the daemon.**
+**Cause (proven on macOS, confirmed by a Windows run): the test's own fixture, not the daemon.**
 
 ## Evidence
 
@@ -32,7 +32,7 @@
 - Nothing under `src/` changed: with the fixture fixed, the real read routes hold no finished
   thread (`stopped Thread` stays flat).
 
-## To confirm on Windows
+## Confirmed on Windows
 
-The next Windows run should show Semaphore flat across the three counts, and the
-`locks_after_*` properties identical from round to round.
+CI run 47915761185, with the fixture change: Semaphore 186, 185, 185 and 404, 402, 402 handles
+in all across the three counts; live locks 125, 124, 124. Nothing grows from round to round.
