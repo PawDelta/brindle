@@ -13,9 +13,12 @@ as app/scripts/build_engine.sh builds the Mac app's:
                   as python\python.exe -I -B -X brindle-build=<BUILD> -m brindle
                   (native_engine::start_command), so it knows a daemon of this
                   build from an older one's
-  licenses\       Python's and psmux's licenses, for the app's third-party
-                  notices (app/scripts/notices.mjs); the Python packages keep
-                  theirs in their *.dist-info
+  licenses\       Python's and psmux's licenses, and the license texts of the
+                  Rust crates psmux.exe links (psmux's Cargo.lock at its tag,
+                  each crate fetched and checked against the lock's checksum;
+                  a license not on the permissive allowlist fails the build),
+                  for the app's third-party notices (app/scripts/notices.mjs);
+                  the Python packages keep theirs in their *.dist-info
 
 The app takes the engine for its own when engine\python\python.exe is there
 (native_engine::bundled_engine_at), puts engine\bin first on the daemon's PATH
@@ -46,14 +49,17 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,6 +104,43 @@ PSMUX = Download(
     "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721",
 )
 DOWNLOADS = (PYTHON, PSMUX)
+
+# psmux.exe statically links the Rust crates its Cargo.lock names; MIT and
+# Apache-2.0 want each one's copyright and license text to ship with the binary.
+# The lock is psmux's own, at the tag the release zip was built from (its
+# sha256 pinned like the zip's), and it can't be told which of those crates a
+# Windows build leaves out without cargo resolving it (cargo tree --target), so
+# every registry crate in it gets its text.
+PSMUX_LOCK = Download(
+    "psmux-cargo-lock", PSMUX_VERSION,
+    f"https://raw.githubusercontent.com/psmux/psmux/v{PSMUX_VERSION}/Cargo.lock",
+    "36d4f0b7c3a141c1baab7b9d1a1810a654d2438a7d084e4ff28a9657a97b6164",
+)
+# The two crates the lock has no source for are psmux's own vendored forks of
+# other people's work; their license files are in psmux's repo at that tag.
+PSMUX_VENDORED = (
+    Download("portable-pty-psmux", PSMUX_VERSION,
+             f"https://raw.githubusercontent.com/psmux/psmux/v{PSMUX_VERSION}/crates/portable-pty-psmux/LICENSE.md",
+             "191c46fcf52061382b1c51a70311eb9081381cc158e5899f3739473a9432185b"),
+    Download("vt100-psmux", PSMUX_VERSION,
+             f"https://raw.githubusercontent.com/psmux/psmux/v{PSMUX_VERSION}/crates/vt100-psmux/LICENSE",
+             "53a04b0a11073f3d0183c31a4b7bdf9a3f68d453adeec136e59e5a9d9a554370"),
+)
+CRATES_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
+CRATE_URL = "https://static.crates.io/crates/{name}/{name}-{version}.crate"
+# The licenses a linked crate may be under (an SPDX expression passes when one
+# OR side does and every AND side does): permissive ones only, no copyleft.
+ALLOWED_LICENSES = frozenset({
+    "MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unlicense", "0BSD", "CC0-1.0",
+    "BSL-1.0", "Unicode-3.0", "Unicode-DFS-2016", "WTFPL",
+})
+ALLOWED_EXCEPTIONS = frozenset({"LLVM-exception"})
+# The standard text of a license, for a crate that ships none (one file per SPDX id).
+STANDARD_TEXTS = Path(__file__).resolve().parent / "engine_licenses"
+# Where a standard text has the crate's copyright line.
+COPYRIGHT_MARK = "@@COPYRIGHT@@"
+CRATE_LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)", re.IGNORECASE)
+CRATE_FETCHES = 8
 
 # The files a complete engine has, from its root (the app needs the first two
 # and BUILD; the notices need the licenses).
@@ -166,6 +209,174 @@ def fetch(download: Download, into: Path, open_url: Callable = _open_url) -> Pat
     finally:
         part.unlink(missing_ok=True)
     return file
+
+
+def lock_crates(lock_text: str) -> list[Download]:
+    """The crates.io crates a Cargo.lock names, each as the download of its
+    published crate with the lock's checksum. The workspace's own crates have
+    no source and are left out; any other source can't be fetched from here."""
+    crates = []
+    for package in tomllib.loads(lock_text).get("package", []):
+        name, version, source = package["name"], package["version"], package.get("source")
+        if source is None:
+            continue
+        if source != CRATES_REGISTRY or not package.get("checksum"):
+            raise BuildError(f"{name} {version}: its source {source!r} is not crates.io with a checksum")
+        crates.append(Download(name, version, CRATE_URL.format(name=name, version=version), package["checksum"]))
+    return crates
+
+
+def parse_spdx(expression: str):
+    """An SPDX license expression as ("id", license, exception | None),
+    ("or", [nodes]) or ("and", [nodes]). The old "MIT/Apache-2.0" crates.io
+    spelling means OR."""
+    tokens = re.findall(r"[()]|[^\s()]+", expression.replace("/", " OR "))
+    at = 0
+
+    def peek() -> str | None:
+        return tokens[at] if at < len(tokens) else None
+
+    def take() -> str:
+        nonlocal at
+        if at >= len(tokens):
+            raise BuildError(f"the license expression {expression!r} ends too soon")
+        at += 1
+        return tokens[at - 1]
+
+    def chain(word: str, operand: Callable):
+        nodes = [operand()]
+        while peek() == word:
+            take()
+            nodes.append(operand())
+        return nodes[0] if len(nodes) == 1 else (word.lower(), nodes)
+
+    def either():
+        return chain("OR", lambda: chain("AND", atom))
+
+    def atom():
+        token = take()
+        if token == "(":
+            node = either()
+            if take() != ")":
+                raise BuildError(f"the license expression {expression!r} has an unclosed parenthesis")
+            return node
+        if token in (")", "AND", "OR", "WITH"):
+            raise BuildError(f"the license expression {expression!r} has a stray {token!r}")
+        exception = None
+        if peek() == "WITH":
+            take()
+            exception = take()
+        return ("id", token, exception)
+
+    node = either()
+    if at != len(tokens):
+        raise BuildError(f"the license expression {expression!r} has a stray {tokens[at]!r}")
+    return node
+
+
+def spdx_allowed(node) -> bool:
+    """Whether the licenses the expression leaves a user to choose from include
+    an allowlisted way of using the crate."""
+    kind = node[0]
+    if kind == "id":
+        return node[1] in ALLOWED_LICENSES and (node[2] is None or node[2] in ALLOWED_EXCEPTIONS)
+    return (any if kind == "or" else all)(spdx_allowed(n) for n in node[1])
+
+
+def standard_text(license_id: str) -> str | None:
+    file = STANDARD_TEXTS / f"{license_id}.txt"
+    return file.read_text(encoding="utf-8").strip() if file.is_file() else None
+
+
+def standard_license_ids(node) -> list[str] | None:
+    """The licenses of the first way through the expression whose every license
+    has a standard text here (and no exception to it), or None."""
+    kind = node[0]
+    if kind == "id":
+        return [node[1]] if node[2] is None and node[1] in ALLOWED_LICENSES and standard_text(node[1]) else None
+    if kind == "or":
+        return next((ids for ids in map(standard_license_ids, node[1]) if ids), None)
+    parts = [standard_license_ids(n) for n in node[1]]
+    return None if any(p is None for p in parts) else [i for p in parts for i in p]
+
+
+def crate_license_texts(crate: Download, archive: Path) -> list[tuple[str, str]]:
+    """The license texts to ship for a published crate: (file name, text) of
+    each license file at the root of the crate, else (if it says its license
+    is an allowlisted one) the standard text of it, headed with the crate and
+    its authors. A BuildError names a crate whose license isn't allowlisted."""
+    top = f"{crate.name}-{crate.version}/"
+    with tarfile.open(archive, "r:gz") as tar:
+        members = {m.name: m for m in tar.getmembers() if m.isfile() and m.name.startswith(top)}
+        manifest = members.get(top + "Cargo.toml")
+        if manifest is None:
+            raise BuildError(f"{crate.name} {crate.version}: the published crate has no Cargo.toml")
+        package = tomllib.loads(tar.extractfile(manifest).read().decode("utf-8")).get("package", {})
+        expression = package.get("license")
+        who = f"{crate.name} {crate.version}"
+        if not isinstance(expression, str) or not expression.strip():
+            raise BuildError(f"{who}: states no SPDX license (so none can be checked against the allowlist)")
+        node = parse_spdx(expression)
+        if not spdx_allowed(node):
+            raise BuildError(f"{who}: license {expression!r} is not on the allowlist of permissive licenses")
+        wanted = {package["license-file"]} if isinstance(package.get("license-file"), str) else set()
+        files = sorted(rel for rel in (n[len(top):] for n in members)
+                       if "/" not in rel and (rel in wanted or CRATE_LICENSE_FILE.match(rel)))
+        texts = [(rel, tar.extractfile(members[top + rel]).read().decode("utf-8", errors="replace").strip())
+                 for rel in files]
+    texts = [(rel, text) for rel, text in texts if text]
+    if texts:
+        return texts
+    ids = standard_license_ids(node)
+    if ids is None:
+        raise BuildError(f"{who}: ships no license file and there is no standard text here for {expression!r}")
+    authors = ", ".join(a for a in package.get("authors", []) if isinstance(a, str)) or f"the authors of {crate.name}"
+    head = (f"{who} (crates.io), by {authors}, is licensed under {expression}.\n"
+            "The published crate ships no license file; this is the standard text of ")
+    return [(f"standard-{i}", f"{head}{i}.\n\n" + (standard_text(i) or "").replace(COPYRIGHT_MARK,
+                                                                                f"Copyright (c) {authors}"))
+            for i in ids]
+
+
+def _notice_file(dest: Path, crate: str, version: str, rel: str) -> Path:
+    stem = re.sub(r"[^A-Za-z0-9._-]", "_", f"rust-{crate}-{version}-{rel.removesuffix('.txt')}")
+    return dest / f"{stem}.txt"
+
+
+def write_crate_licenses(lock_text: str, dest: Path, cache: Path, open_url: Callable = _open_url) -> int:
+    """For each registry crate of `lock_text`, its published crate fetched
+    (checked against the lock's checksum, kept in `cache`) and its license texts
+    written into `dest`, one file each, for the app's notices. Every crate is
+    looked at before the build fails, so the error names all of the ones
+    whose license isn't allowed. How many files it wrote."""
+    crates = lock_crates(lock_text)
+    with ThreadPoolExecutor(CRATE_FETCHES) as pool:
+        archives = list(pool.map(lambda c: fetch(c, cache, open_url), crates))
+    dest.mkdir(parents=True, exist_ok=True)
+    written, refused = 0, []
+    for crate, archive in zip(crates, archives):
+        try:
+            for rel, text in crate_license_texts(crate, archive):
+                _notice_file(dest, crate.name, crate.version, rel).write_text(text + "\n", encoding="utf-8")
+                written += 1
+        except BuildError as e:
+            refused.append(str(e))
+    if refused:
+        raise BuildError("the crates' licenses can't be shipped: " + "; ".join(refused))
+    return written
+
+
+def add_psmux_crate_licenses(dest: Path, downloads: Path, open_url: Callable = _open_url) -> int:
+    """Into `dest` (the engine's licenses folder): the license texts of every
+    crate psmux.exe links (its Cargo.lock's crates.io crates and its two vendored
+    forks). How many files."""
+    lock = fetch(PSMUX_LOCK, downloads / "psmux-lock", open_url).read_text(encoding="utf-8")
+    count = write_crate_licenses(lock, dest, downloads / "crates", open_url)
+    for vendored in PSMUX_VENDORED:
+        file = fetch(vendored, downloads / "psmux-vendored" / vendored.name, open_url)
+        _notice_file(dest, vendored.name, vendored.version, file.name).write_bytes(file.read_bytes())
+        count += 1
+    return count
 
 
 def merge(base: dict, patch: dict) -> dict:
@@ -376,6 +587,8 @@ def build(force: bool) -> None:
         (stage / "bin" / "psmux.exe").write_bytes(z.read("psmux.exe"))
         (stage / "licenses" / "psmux.txt").write_bytes(z.read("LICENSE"))
     shutil.copyfile(stage / "python" / "LICENSE.txt", stage / "licenses" / "python.txt")
+    say("fetching the license texts of the crates psmux.exe links")
+    say(f"{add_psmux_crate_licenses(stage / 'licenses', downloads)} crate license files")
 
     # brindle's dependencies as its uv.lock pins them (with their hashes), then brindle.
     brindle_src, wheel = WORK / "brindle-src", WORK / "wheel"

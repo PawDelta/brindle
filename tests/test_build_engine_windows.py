@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,123 @@ def test_pruning_keeps_a_complete_engine_and_a_gap_is_named(tmp_path):
         assert not (tmp_path / gone).exists(), gone
     (tmp_path / "bin/psmux.exe").unlink()
     assert bew.missing_parts(tmp_path) == ["bin/psmux.exe"]
+
+
+def _crate(name, version, license=None, files=None, authors=()):
+    """A published .crate (a gzipped tar) as crates.io serves one, and its url, lock entry and sha256."""
+    manifest = ["[package]", f'name = "{name}"', f'version = "{version}"', f"authors = {json.dumps(list(authors))}"]
+    if license:
+        manifest.append(f"license = {json.dumps(license)}")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for rel, text in {"Cargo.toml": "\n".join(manifest), "src/lib.rs": "", **(files or {})}.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"{name}-{version}/{rel}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    body = buf.getvalue()
+    digest = hashlib.sha256(body).hexdigest()
+    lock = (f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+            f'source = "{bew.CRATES_REGISTRY}"\nchecksum = "{digest}"\n')
+    return bew.CRATE_URL.format(name=name, version=version), body, lock
+
+
+def _serving(pages):
+    def open_url(url):
+        return io.BytesIO(pages[url])
+    return open_url
+
+
+def test_crate_licence_files_of_each_locked_crate_are_fetched_checked_and_written(tmp_path, monkeypatch):
+    a_url, a_body, a_lock = _crate("alpha", "1.2.3", "MIT OR Apache-2.0",
+                                   {"LICENSE-MIT": "alpha MIT text", "LICENSE-APACHE": "Apache text", "README.md": "x"})
+    b_url, b_body, b_lock = _crate("beta", "0.4.0", "Zlib", {"license.txt": "beta zlib text"})
+    own = '[[package]]\nname = "psmux"\nversion = "3.4.0"\n'   # the workspace's own: no source, not fetched
+    lock = "version = 3\n\n" + "\n".join([own, a_lock, b_lock])
+    pages = {a_url: a_body, b_url: b_body}
+
+    dest = tmp_path / "licenses"
+    assert bew.write_crate_licenses(lock, dest, tmp_path / "cache", _serving(pages)) == 3
+    assert {p.name: p.read_text() for p in dest.iterdir()} == {
+        "rust-alpha-1.2.3-LICENSE-MIT.txt": "alpha MIT text\n",
+        "rust-alpha-1.2.3-LICENSE-APACHE.txt": "Apache text\n",
+        "rust-beta-0.4.0-license.txt": "beta zlib text\n",
+    }
+
+    # A crate that isn't the one the lock's checksum names is refused, and writes nothing.
+    pages[b_url] = _crate("beta", "0.4.0", "Zlib", {"license.txt": "swapped"})[1]
+    again = tmp_path / "again"
+    with pytest.raises(bew.BuildError, match="beta-0.4.0.crate: its sha256 is"):
+        bew.write_crate_licenses(lock, again, tmp_path / "cache2", _serving(pages))
+    assert not again.exists()
+
+    # The same for psmux's own pinned lock and vendored forks, which land beside them.
+    lock_url = "https://example.invalid/Cargo.lock"
+    vendored_url = "https://example.invalid/vt100-psmux/LICENSE"
+    monkeypatch.setattr(bew, "PSMUX_LOCK", bew.Download("lock", "1", lock_url, hashlib.sha256(lock.encode()).hexdigest()))
+    monkeypatch.setattr(bew, "PSMUX_VENDORED", (
+        bew.Download("vt100-psmux", "3.4.0", vendored_url, hashlib.sha256(b"Jesse Luehrs MIT").hexdigest()),))
+    pages = {a_url: a_body, b_url: b_body, lock_url: lock.encode(), vendored_url: b"Jesse Luehrs MIT"}
+    out = tmp_path / "engine-licenses"
+    assert bew.add_psmux_crate_licenses(out, tmp_path / "dl", _serving(pages)) == 4
+    assert (out / "rust-vt100-psmux-3.4.0-LICENSE.txt").read_text() == "Jesse Luehrs MIT"
+    assert (out / "rust-alpha-1.2.3-LICENSE-MIT.txt").is_file()
+
+
+def test_crate_licence_standard_text_names_the_crate_and_authors_when_it_ships_no_file(tmp_path):
+    mit_url, mit_body, mit_lock = _crate("vtp", "0.6.2", "MIT/Apache-2.0", authors=["Wez Furlong <wez@example.invalid>"])
+    # Not the first license that has a text: Zlib comes before an Apache exception, and one OR side is enough.
+    exc_url, exc_body, exc_lock = _crate("exc", "1.0.0", "Apache-2.0 WITH LLVM-exception OR Zlib")
+    asis_url, asis_body, asis_lock = _crate("asis", "2.0.0", "BSL-1.0", {"LICENSE_1_0.txt": "Boost text"})
+    lock = "\n".join([mit_lock, exc_lock, asis_lock])
+    pages = {mit_url: mit_body, exc_url: exc_body, asis_url: asis_body}
+
+    dest = tmp_path / "licenses"
+    assert bew.write_crate_licenses(lock, dest, tmp_path / "cache", _serving(pages)) == 3
+    mit = (dest / "rust-vtp-0.6.2-standard-MIT.txt").read_text()
+    assert "vtp 0.6.2" in mit and "MIT/Apache-2.0" in mit
+    assert "Copyright (c) Wez Furlong <wez@example.invalid>" in mit and "Permission is hereby granted" in mit
+    assert bew.COPYRIGHT_MARK not in mit
+    zlib = (dest / "rust-exc-1.0.0-standard-Zlib.txt").read_text()
+    assert "the authors of exc" in zlib and "Altered source versions" in zlib
+    assert (dest / "rust-asis-2.0.0-LICENSE_1_0.txt").read_text() == "Boost text\n"
+
+
+def test_crate_licence_outside_the_allowlist_fails_the_build_naming_every_crate(tmp_path):
+    gpl_url, gpl_body, gpl_lock = _crate("copyleft", "1.0.0", "MIT AND GPL-3.0-only", {"LICENSE": "x"})
+    mpl_url, mpl_body, mpl_lock = _crate("weak", "2.1.0", "MPL-2.0", {"LICENSE": "x"})
+    none_url, none_body, none_lock = _crate("unstated", "0.1.0", None, {"LICENSE": "x"})
+    fine_url, fine_body, fine_lock = _crate("fine", "1.0.0", "MIT OR GPL-3.0-only", {"LICENSE": "ok"})
+    # An unlisted license with no standard text here can't be given a text at all.
+    odd_url, odd_body, odd_lock = _crate("odd", "1.0.0", "Unicode-3.0")
+    lock = "\n".join([gpl_lock, mpl_lock, none_lock, fine_lock, odd_lock])
+    pages = {gpl_url: gpl_body, mpl_url: mpl_body, none_url: none_body, fine_url: fine_body, odd_url: odd_body}
+
+    with pytest.raises(bew.BuildError) as refused:
+        bew.write_crate_licenses(lock, tmp_path / "licenses", tmp_path / "cache", _serving(pages))
+    message = str(refused.value)
+    for named in ("copyleft 1.0.0", "weak 2.1.0", "unstated 0.1.0", "odd 1.0.0"):
+        assert named in message, named
+    assert "fine 1.0.0" not in message
+
+
+def test_crate_licence_expressions_pass_when_a_permissive_way_through_them_exists():
+    # (expression, allowed): OR needs one allowed side, AND needs every side, an exception must be a listed one.
+    table = [
+        ("MIT", True), ("MIT/Apache-2.0", True), ("Apache-2.0 / MIT", True),
+        ("(MIT OR Apache-2.0) AND Unicode-3.0", True), ("Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", True),
+        ("MIT OR Apache-2.0 OR LGPL-2.1-or-later", True), ("Unlicense OR MIT", True),
+        ("GPL-3.0-only", False), ("MIT AND GPL-3.0-only", False), ("(MIT OR Apache-2.0) AND MPL-2.0", False),
+        ("Apache-2.0 WITH GCC-exception-3.1", False),
+    ]
+    assert [(e, bew.spdx_allowed(bew.parse_spdx(e))) for e, _ in table] == table
+
+
+def test_crate_licence_lock_with_a_source_other_than_crates_io_is_refused():
+    git = ('[[package]]\nname = "forked"\nversion = "1.0.0"\n'
+           'source = "git+https://example.invalid/forked#abc"\n')
+    with pytest.raises(bew.BuildError, match="forked 1.0.0"):
+        bew.lock_crates(git)
 
 
 @pytest.mark.variant("the release workflow and the Windows config overlay are outside Python coverage")
