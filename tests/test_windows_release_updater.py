@@ -68,6 +68,7 @@ def run(tmp_path, mac, windows):
     return code, (json.loads(out.read_text()) if out.exists() else None)
 
 
+@pytest.mark.variant("the main path: every entry's name, URL and signature (the failure tests run the same lines)")
 def test_latest_json_names_both_macs_and_both_windows_installers_x64_and_arm64(tmp_path):
     code, manifest = run(tmp_path, *release(tmp_path, arm64_kid=PRODUCTION))
     assert code == 0
@@ -89,9 +90,11 @@ def test_an_unusable_arm64_windows_build_leaves_x64_and_the_macs(tmp_path):
 
 
 @pytest.mark.parametrize("windows", [
-    {"windows_kid": None},                       # the Windows job failed or never handed a bundle over
+    # The Windows job failed or never handed a bundle over.
+    pytest.param({"windows_kid": None}, marks=pytest.mark.variant("a tagged feed with no Windows hand-over stays Mac-only")),
     {"published": False},                        # built, not published (unsigned installer)
-    {"windows_kid": OTHER},                      # signed with a key the installed apps don't trust
+    # Signed with a key the installed apps don't trust.
+    pytest.param({"windows_kid": OTHER}, marks=pytest.mark.variant("no Windows build usable at all still leaves a valid Mac feed")),
 ])
 def test_a_windows_bundle_that_is_missing_or_unusable_leaves_a_valid_mac_only_manifest(tmp_path, windows, capsys):
     code, manifest = run(tmp_path, *release(tmp_path, **windows))
