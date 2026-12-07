@@ -1530,6 +1530,36 @@ jobs:
         if: always() && steps.signing.outputs.signed == 'true'
         run: az logout || true
 
+      # Uninstalling (app/src-tauri/installer-hooks.nsh, scripts/uninstall_windows.py) stops
+      # this install's daemon and psmux, removes every engine folder (an update's older one
+      # too) and keeps the person's data: a silent uninstall never ticks "delete app data".
+      - name: Smoke test the uninstaller
+        if: steps.smoke.outputs.dir != ''
+        env:
+          INSTALLED: ${{ steps.smoke.outputs.dir }}
+        run: |
+          dir="$INSTALLED"
+          engine="$dir/engine/$(tr -d '\r\n' < "$dir/engine/BUILD")"
+          build="$(tr -d '\r\n' < "$engine/BUILD")"
+          # What an update leaves behind: an older build's folder and a removal cut short.
+          mkdir -p "$dir/engine/0ld0/python" "$dir/engine/.sweep-0ld1-1/python"
+          touch "$dir/engine/0ld0/python/python.exe" "$dir/engine/.sweep-0ld1-1/python/python312.dll"
+          mkdir -p "$USERPROFILE/.brindle" && echo keep > "$USERPROFILE/.brindle/smoke-keep"
+          # A daemon and a psmux server running from the engine, holding its files.
+          PATH="$engine/bin:$PATH" "$engine/python/python.exe" -I -B -X "brindle-build=$build" -m brindle daemon --idle-exit > "$RUNNER_TEMP/daemon.log" 2>&1 &
+          for _ in $(seq 600); do "$engine/python/python.exe" -I -B -m brindle daemon status > /dev/null 2>&1 && break; done
+          "$engine/python/python.exe" -I -B -m brindle daemon status || { echo "::error::the smoke daemon didn't start"; cat "$RUNNER_TEMP/daemon.log"; exit 1; }
+          "$engine/bin/psmux.exe" new-session -d -s uninstall-smoke || { echo "::error::no psmux server to hold the engine"; exit 1; }
+          # _?= runs the uninstaller in place and waits for it (else it copies itself to %TEMP% and
+          # returns at once); it then can't delete itself, so uninstall.exe alone may stay.
+          powershell -NoProfile -NonInteractive -Command "\$p = Start-Process -FilePath '$(cygpath -w "$dir/uninstall.exe")' -ArgumentList '/S','_?=$(cygpath -w "$dir")' -Wait -PassThru; exit \$p.ExitCode" \
+            || { echo "::error::the uninstaller failed"; exit 1; }
+          left="$(find "$dir" -mindepth 1 ! -iname 'uninstall.exe' 2>/dev/null)"
+          [ -z "$left" ] || { echo "::error::the uninstall left files behind:"; echo "$left"; exit 1; }
+          running="$(powershell -NoProfile -NonInteractive -Command "Get-Process | Where-Object { \$_.Path -like '$(cygpath -w "$dir")\\*' } | ForEach-Object { \"\$(\$_.Id) \$(\$_.Path)\" }")"
+          [ -z "$running" ] || { echo "::error::still running from the install: $running"; exit 1; }
+          [ "$(cat "$USERPROFILE/.brindle/smoke-keep")" = keep ] || { echo "::error::a default uninstall removed ~/.brindle"; exit 1; }
+
       # The native engine's and the WSL client's tests (finding the daemon, and
       # the pane views' bridge), with their Windows-only code compiled in (the
       # build above left the front end's dist/ that the shell embeds).

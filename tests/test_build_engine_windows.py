@@ -290,7 +290,8 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
         assert check in smoke, check
     assert "engine" in steps["Verify signatures"]["run"]
     assert (names.index("Build (NSIS installer)") < names.index("Smoke test the installer")
-            < names.index("Verify signatures") < names.index("Publish?"))
+            < names.index("Verify signatures") < names.index("Smoke test the uninstaller")
+            < names.index("Publish?"))
 
 
 class _FakeWindows:
