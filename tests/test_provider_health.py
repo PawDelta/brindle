@@ -197,24 +197,38 @@ def test_limit_states(health, setup, model, expected):
 def _agy_profiles(repo):
     for name, model in (("gemini-pro", "gemini-3-pro"), ("gemini-flash", "gemini-3-flash")):
         _profile(repo, name, f"---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: {model}\n---\n")
+    _profile(repo, "gemini-default", "---\nextends: developer\nprovider: antigravity\n---\n")
 
 
-@pytest.mark.parametrize("profile,began,pro,flash", [
-    pytest.param("gemini-pro", NOW - HOUR / 2, "ok", "ok", id="same model after the limit lifts it"),
-    pytest.param("gemini-flash", NOW - HOUR / 2, "limited", "ok",
+@pytest.mark.parametrize("limit_model,profile,began,pro,flash,default", [
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - HOUR / 2, "ok", "ok", "ok",
+                 id="same model after the limit lifts it"),
+    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok",
                  id="another model after the limit holds only the limit's model",
                  marks=pytest.mark.variant("the Stop hook's success on another model, from a limit the "
                                            "stop-failure hook recorded")),
-    pytest.param("gemini-pro", NOW - 2 * HOUR, "limited", "limited",
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - 2 * HOUR, "limited", "limited", "limited",
                  id="a turn begun before the limit proves nothing",
                  marks=pytest.mark.variant("a success from a turn begun before the limit must not lift it")),
+    pytest.param(None, "gemini-flash", NOW - HOUR / 2, "limited", "limited", "limited",
+                 id="unknown_model limit outlasts a named model's success",
+                 marks=pytest.mark.variant("the CLI's default may be another model than the one that "
+                                           "succeeded")),
+    pytest.param("gemini-3-pro", "gemini-default", NOW - HOUR / 2, "limited", "limited", "limited",
+                 id="unknown_model success leaves a named limit whole",
+                 marks=pytest.mark.variant("the CLI's default may be the limit's own model, so its "
+                                           "success neither lifts nor narrows the limit")),
+    pytest.param(None, "gemini-default", NOW - HOUR / 2, "ok", "ok", "ok",
+                 id="unknown_model success lifts an unknown_model limit",
+                 marks=pytest.mark.variant("the same default model's success lifts its limit")),
 ])
-def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profile, began, pro, flash):
+def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, limit_model, profile, began,
+                                                         pro, flash, default):
     """Regression 2026-12-06: a limit recorded with no reset time held every
     model of the provider for five hours after credits were added, though
     turns were completing again."""
     _agy_profiles(repo)
-    quota.record_limit("antigravity", now=NOW - HOUR, model="gemini-3-pro")
+    quota.record_limit("antigravity", now=NOW - HOUR, model=limit_model)
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("w", ws.id, profile, "antigravity", None,
                        "interactive", "processing", "@1", None, NOW - DAY, status_since=began))
@@ -222,7 +236,28 @@ def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profi
     agents.handle_hook(db, "w", "stop", {})
 
     assert (health.limit("antigravity", "gemini-3-pro").state,
-            health.limit("antigravity", "gemini-3-flash").state) == (pro, flash)
+            health.limit("antigravity", "gemini-3-flash").state,
+            health.limit("antigravity", None).state) == (pro, flash, default)
+
+
+def test_quota_cooldown_concurrent_limit_survives_a_lift(health, monkeypatch):
+    """A limit another agent records while a success is lifting an older one
+    is kept: the lift applies only to the limit it judged."""
+    quota.record_limit("antigravity", now=NOW - HOUR)
+    load, armed = quota._load, [True]
+
+    def load_then_newer_limit():
+        data = load()
+        if armed:
+            armed.clear()
+            quota.record_limit("antigravity", now=NOW - 60)
+        return data
+
+    monkeypatch.setattr(quota, "_load", load_then_newer_limit)
+
+    quota.note_success("antigravity", began_at=NOW - HOUR / 2)
+
+    assert health.limit("antigravity", None).state == "limited"
 
 
 def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkeypatch):

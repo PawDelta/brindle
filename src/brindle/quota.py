@@ -20,6 +20,9 @@ import re
 import stat
 import threading
 import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -107,10 +110,20 @@ def _load() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+@contextmanager
+def _store_lock() -> Iterator[None]:
+    """Held across every read-modify-write of quota.json, by every process
+    of this brindle home, so one writer never puts back what it read over
+    another's newer entry."""
+    p = path()
+    with filelock.locked(p.with_name(p.name + ".lock")):
+        yield
+
+
 def _save(data: dict) -> None:
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         tmp.write_text(json.dumps(data), encoding="utf-8")
         tmp.replace(p)
@@ -203,9 +216,31 @@ def record(provider: str, windows: list[Window] | None = None, *,
     key = identity_key or subscription_usage.cache_key(provider)
     if key is None:
         return
+    now = time.time()
+    with _store_lock():
+        unlimited = _record_entry(provider, key, windows, now, limited_until=limited_until, source=source,
+                                  keep_limit=keep_limit, overage_unlimited=overage_unlimited,
+                                  event_seen=event_seen, limit_meta=limit_meta)
+    if windows is not None:
+        w = fullest(Quota(provider, windows, overage_unlimited=unlimited), now=now)
+        if w is not None:
+            # The readings the provider-health projection of a closing window runs on.
+            from brindle import provider_health
+
+            try:
+                provider_health.record_reading(provider, w.used, w.resets_at, key=key)
+            except OSError:
+                pass
+
+
+def _record_entry(provider: str, key: str, windows: list[Window] | None, now: float, *,
+                  limited_until: float | None, source: str, keep_limit: bool,
+                  overage_unlimited: bool | None, event_seen: dict[str, float] | None,
+                  limit_meta: dict | None) -> bool:
+    """``record``'s change to quota.json, made under its lock; returns
+    whether the entry's overage is unlimited."""
     data = _load()
     old = data.get(key) if isinstance(data.get(key), dict) else {}
-    now = time.time()
     if windows is None:
         ser_windows = old.get("windows", [])
         unlimited = bool(old.get("overage_unlimited")) if overage_unlimited is None else overage_unlimited
@@ -250,16 +285,7 @@ def record(provider: str, windows: list[Window] | None = None, *,
             entry[_HOLDS] = holds
     data[key] = entry
     _save(data)
-    if windows is not None:
-        w = fullest(Quota(provider, windows, overage_unlimited=unlimited), now=now)
-        if w is not None:
-            # The readings the provider-health projection of a closing window runs on.
-            from brindle import provider_health
-
-            try:
-                provider_health.record_reading(provider, w.used, w.resets_at, key=key)
-            except OSError:
-                pass
+    return unlimited
 
 
 def _limit_store_key(provider: str, *, repo_root: str | None = None,
@@ -340,44 +366,80 @@ def note_success(provider: str, *, began_at: float | None, model: str | None = N
     """A turn on ``provider`` that began at ``began_at`` completed without a
     provider error: positive evidence for the limit stored on the same route
     (account or route key), if the turn began after that limit was recorded.
-    On ``model`` the limit was recorded for (or for an unknown model) the
-    limit is dropped; on another model the provider is no longer held and
-    only the limit's model stays held, until the same time, as a one-model
-    cap. A hold is dropped by such a success on its own model. A turn begun
-    before the limit, a turn on another route, or a limit stored without its
-    evidence changes nothing. Returns whether anything was lifted."""
+    On ``model`` the limit was recorded for the limit is dropped; on another
+    model the provider is no longer held and only the limit's model stays
+    held, until the same time, as a one-model cap. ``model`` None is the
+    CLI's default, which may be any model: it drops only a limit recorded on
+    an unknown model too, and a limit recorded on an unknown model is lifted
+    by nothing else. A hold is dropped by such a success on its own model.
+    A turn begun before the limit, a turn on another route, or a limit stored
+    without its evidence changes nothing. Returns whether anything was
+    lifted.
+
+    What to lift is judged on a read without the lock (most turns find
+    nothing), then the store is read again under it and only the limit that
+    was judged (recorded at the same time) is lifted: one another agent
+    recorded since is kept."""
     if began_at is None:
         return False
-    from brindle.provider_health import _cap_applies
-
     cur = time.time() if now is None else now
     key, _ = _limit_store_key(provider, repo_root=repo_root, env=env)
-    data = _load()
-    e = data.get(key)
+    e = _load().get(key)
     if not isinstance(e, dict):
         return False
-    changed = False
-    holds = _live_holds(e, cur)
-    until = _number(e.get("limited_until"))
-    at = _number(e.get(_LIMIT_AT))
-    if until is not None and until > cur and at is not None and began_at > at:
-        limit_model = e.get(_LIMIT_MODEL) if isinstance(e.get(_LIMIT_MODEL), str) else None
-        if limit_model and not _cap_applies(limit_model, model):
-            holds.append({"name": limit_model, "until": until, "at": at})
-        e["limited_until"] = None
-        for k in _LIMIT_META:
-            e.pop(k, None)
-        changed = True
-    kept = [h for h in holds if not (began_at > float(h["at"]) and _cap_applies(h["name"], model))]
-    changed = changed or len(kept) != len(holds)
+    changed, judged = _apply_success(e, began_at, model, cur)
     if not changed:
         return False
-    if kept:
-        e[_HOLDS] = kept
-    else:
-        e.pop(_HOLDS, None)
-    _save(data)
+    with _store_lock():
+        data = _load()
+        e = data.get(key)
+        if not isinstance(e, dict):
+            return False
+        changed, _ = _apply_success(e, began_at, model, cur, only_at=judged)
+        if not changed:
+            return False
+        _save(data)
     return True
+
+
+def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
+                   only_at: float | None | bool = True) -> tuple[bool, float | None]:
+    """``note_success``'s change to the stored entry ``e``, made in place.
+    ``only_at``: True lifts whichever limit ``e`` holds; a time, only a limit
+    recorded then; None, no limit (holds only). Returns whether ``e``
+    changed and when the limit it lifted was recorded (None: none)."""
+    from brindle.provider_health import _cap_applies
+
+    lifted = None
+    holds = _live_holds(e, now)
+    until = _number(e.get("limited_until"))
+    at = _number(e.get(_LIMIT_AT))
+    if until is not None and until > now and at is not None and began_at > at \
+            and (only_at is True or only_at == at):
+        limit_model = e.get(_LIMIT_MODEL) if isinstance(e.get(_LIMIT_MODEL), str) else None
+        if not limit_model or not model:
+            # The CLI's default model may be any model: only the default's own
+            # success lifts a limit it hit, and its success says nothing of a
+            # named model's.
+            lift, hold = not limit_model and not model, False
+        else:
+            lift = True
+            hold = not _cap_applies(limit_model, model)
+        if lift:
+            if hold:
+                holds.append({"name": limit_model, "until": until, "at": at})
+            e["limited_until"] = None
+            for k in _LIMIT_META:
+                e.pop(k, None)
+            lifted = at
+    kept = [h for h in holds if not (began_at > float(h["at"]) and _cap_applies(h["name"], model))]
+    changed = lifted is not None or len(kept) != len(holds)
+    if changed:
+        if kept:
+            e[_HOLDS] = kept
+        else:
+            e.pop(_HOLDS, None)
+    return changed, lifted
 
 
 def _from_entry(provider: str, e: dict) -> Quota:
