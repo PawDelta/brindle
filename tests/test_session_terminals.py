@@ -36,7 +36,10 @@ def test_closing_a_session_ends_the_idle_terminal_of_its_kept_workspace(db, kept
     assert db.get_workspace("proj/feat") is not None    # the workspace itself stays
 
 
-@pytest.mark.parametrize("use", ["a command running", "a background job", "a client attached"])
+@pytest.mark.parametrize("use", [
+    pytest.param("a command running",
+                 marks=pytest.mark.variant("a command in front when the close plans, not only on the re-read")),
+    "a background job", "a client attached"])
 def test_closing_a_session_leaves_an_idle_terminal_in_use(db, kept_worker, use):
     [s] = kept_worker.sessions
     if use == "a command running":
