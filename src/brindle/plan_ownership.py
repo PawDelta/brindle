@@ -9,9 +9,11 @@ progress. Requests to the server are plain dicts, as every other Library call
 here; the reply's ownership block is one DTO (``service.dto.PlanOwnershipDTO``).
 
 This module fixes the contract: the routes on both hops, the request bodies,
-the refusal codes, the local state ``taken`` and the ``plans.origin`` shape.
-The functions that do the work are stubs until their tasks replace them; the
-spec's stub table lists each one and the task that replaces it.
+the refusal codes, the local state ``taken`` and the ``plans.origin`` shape;
+and does the work: the board's actions, the import of a plan this machine
+builds, a copy this machine no longer owns (``apply_ownership``), a build given
+up (``release_build``) and the owner's first sync (``sync_owner``). The spec's
+stub table names the task that wrote each one.
 """
 
 from __future__ import annotations
@@ -66,6 +68,10 @@ SHIPPED = "shipped"                           # 409: a shipped plan is finished
 NOT_SHARED = "not_shared"                     # 409: release of a plan nobody else can see
 INVALID_WORKER = "invalid_worker"             # 422: a worker id not in the split of the built revision
 NOT_CLONED = "not_cloned"                     # local only, 409: Build with no checkout of the plan's repository
+UNPUSHED = "unpushed"                         # local only, 409: release or assign of a build held here whose
+                                              # merged work hasn't reached the remote; extra workers (their
+                                              # ids). Sent again with push true (push the session branch
+                                              # first) or false (record them unfinished)
 # TAKEN (409, extra holder and since) is also the server's code for a take that lost.
 
 # Refusals every server route may give (fixtures common.<code>.json); the server's
@@ -81,12 +87,12 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     ASSIGN: (FORBIDDEN, NOT_FOUND, TASK_RUNNING, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER),
     BUILD: (FORBIDDEN, CLAIMED, SHIPPED, STALE, NOT_A_VERSION, NOT_APPROVED, AWAITING_OWNER_SYNC),
     RELEASE: (FORBIDDEN, TASK_RUNNING, SHIPPED, NOT_SHARED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER),
-    ADMIN_RELEASE: (FORBIDDEN, SHIPPED, INVALID_REQUEST),
+    ADMIN_RELEASE: (FORBIDDEN, SHIPPED, NOT_APPROVED, INVALID_REQUEST),
     PROGRESS: (FORBIDDEN, INVALID_WORKER),
     SYNC: (FORBIDDEN,),
 }
 # Refusals the daemon gives before it calls the server, by local route.
-LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,)}
+LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,), ASSIGN: (UNPUSHED,), RELEASE: (UNPUSHED,)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
                  STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",)}
@@ -131,31 +137,51 @@ class Origin(TypedDict):
     from_owner: str | None   # account id that owned it before the Build; None when unassigned
 
 
-# -- the board's actions; those still raising NotImplementedError are stubs, replaced by the
-# -- tasks named in the spec's stub table ---------------------------------------------------
+# -- the board's actions --------------------------------------------------------------------
 
 
 def take(db, doc_id: str, *, client=None, store=None) -> dict:
     """The person's Take on the board: POST take, and the block applied to a local copy of the
     plan, if one links the document. Answers ``PlanOwnershipReplyDTO``'s fields."""
     block = _server(TAKE, doc_id, client=client, store=store)
-    _apply(db, doc_id, block)
+    _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
-def assign(db, doc_id: str, to: str, *, client=None, store=None) -> dict:
+def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool | None = None, client=None,
+           store=None) -> dict:
     """The person's Assign on the board: POST assign ``{to}``, and the block applied to a local
-    copy of the plan, if one links the document. The server checks ``to`` (422 without it)."""
+    copy of the plan, if one links the document. The server checks ``to`` (422 without it).
+    Of a build this machine holds, assigned to someone else, the work done is gathered and sent
+    with ``to`` as ``release_build`` gathers it (``stop_workers``, ``push`` as there). A plan
+    still ``awaiting_owner_sync`` that this account owns is synced first (``sync_owner``). A
+    ``to`` that names nobody is refused here (422 ``invalid_request``), before anything is
+    synced, stopped or pushed."""
+    if not isinstance(to, str) or not to.strip():
+        raise ServiceError(INVALID_REQUEST, "Say who to assign this plan to.", 422, fields=["to"])
+    pid = _synced_first(db, doc_id, client=client, store=store)
+    if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
+        return _give_up(db, pid, ASSIGN, {"to": to}, stop_workers=stop_workers, push=push, client=client,
+                        store=store)
     block = _server(ASSIGN, doc_id, {"to": to}, client=client, store=store)
-    _apply(db, doc_id, block)
+    _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
-def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = False, client=None,
-            store=None) -> dict:
-    """The person's Release: of an unbuilt plan, a pass-through; of a build this machine
-    holds, ``release_build``. Replaced by w7."""
-    raise NotImplementedError("plan_ownership.release: w7")
+def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = False, push: bool | None = None,
+            client=None, store=None) -> dict:
+    """The person's Release: of a build this machine holds, ``release_build``; of any other
+    plan, POST release ``{note?}`` and the block applied to a local copy, if one links the
+    document. A plan still ``awaiting_owner_sync`` that this account owns is synced first
+    (``sync_owner``), so a build this machine runs without a claim is claimed, and then given up
+    as a build, before the plan changes hands. A note holding a secret is refused first."""
+    _refuse_secret_note(note)
+    pid = _synced_first(db, doc_id, client=client, store=store)
+    if pid is not None and _holds_build(db, pid):
+        return release_build(db, pid, note, stop_workers=stop_workers, push=push, client=client, store=store)
+    block = _server(RELEASE, doc_id, {"note": note}, client=client, store=store)
+    _apply(db, doc_id, block, client=client, store=store)
+    return _reply(block)
 
 
 def admin_release(db, doc_id: str, reason: str, *, client=None, store=None) -> dict:
@@ -167,7 +193,7 @@ def admin_release(db, doc_id: str, reason: str, *, client=None, store=None) -> d
     if isinstance(reason, str):
         visuals._refuse_secrets([("your reason", reason)])
     block = _server(ADMIN_RELEASE, doc_id, {"reason": reason}, client=client, store=store)
-    _apply(db, doc_id, block)
+    _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
@@ -407,12 +433,14 @@ def _content(view: dict) -> dict:
         raise ServiceError("unreadable", str(e), 422) from e
 
 
-def _apply(db, doc_id: str, block: dict) -> None:
-    """The block, on the local copy of the plan that links ``doc_id``, if there is one."""
+def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:
+    """The block, on the local copy of the plan that links ``doc_id``, if there is one; and an
+    import of a build this account holds resumed (``resume_import``)."""
     row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
                           (doc_id,)).fetchone()
     if row is not None:
         apply_ownership(db, row["id"], block)
+    resume_import(db, doc_id, block, client=client, store=store)
 
 
 def _author_picks(view: dict, decisions: list[dict], author: str) -> dict[str, str]:
@@ -576,28 +604,654 @@ def _brief(db, plan_id: str, doc_id: str, block: dict, *, reply=None) -> None:
         log.warning("brindle: couldn't brief %s on plan %s now; it stays queued", root, plan_id, exc_info=True)
 
 
-def release_build(db, plan_id: str, note: str | None = None, *, client=None, store=None) -> dict:
-    """Refused while a task runs; records merged workers and branch names; POST release;
-    the local plan becomes ``taken``. Replaced by w7."""
-    raise NotImplementedError("plan_ownership.release_build: w7")
+# -- w7: a copy this machine no longer owns, giving up a build, the owner's first sync -------
+
+# The ownership block's fields a share keeps in plan_shares.review, beside the review state.
+OWNERSHIP_KEYS = ("owner", "assigned", "build", "last_release", "awaiting_owner_sync")
+# plans.state of a copy a change of owner takes away: in review, approved, or building.
+LIVE = ("open", "redirected", "approved")
+# plan_history_events of a copy taken (event_key taken:<since>:<the state it left>, which is
+# the state it comes back to), and of a copy handed back (returned:<since>).
+TAKEN_KEY, PASSED, RELEASED, RETURNED = "taken:", "passed", "released", "returned"
+RUNNING = ("working", "in review")      # plans._task_state of a worker a Release must stop first
+
+
+def _loads(text: Any) -> dict:
+    try:
+        got = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _owner_id(block: dict) -> str | None:
+    owner = block.get("owner")
+    sub = owner.get("id") if isinstance(owner, dict) else None
+    return sub if isinstance(sub, str) and sub else None
+
+
+def _share_owner(db, plan_id: str) -> str | None:
+    row = db.conn.execute("SELECT owner FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    return row["owner"] if row else None
+
+
+def _local(db, doc_id: str) -> str | None:
+    """The local copy of the plan that links ``doc_id`` (the newest), if any."""
+    row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
+                          (doc_id,)).fetchone()
+    return row["id"] if row else None
+
+
+def _holds_build(db, plan_id: str) -> bool:
+    """Whether this machine holds plan ``plan_id``'s build: its share's account is the stored
+    claim's builder and the copy is still live."""
+    from brindle import plan_progress
+
+    row = db.conn.execute("SELECT s.owner, s.review, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                          " WHERE s.plan_id=?", (plan_id,)).fetchone()
+    if row is None or row["state"] not in LIVE:
+        return False
+    review = _loads(row["review"])
+    return plan_progress.builder_of(review) == row["owner"] and plan_progress.claim_of(review) is not None
+
+
+def _synced_first(db, doc_id: str, *, client=None, store=None) -> str | None:
+    """The local copy linking ``doc_id``, synced by its owner first (``sync_owner``) while the
+    stored block says it awaits that sync and this account owns it."""
+    pid = _local(db, doc_id)
+    if pid is None:
+        return None
+    row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()
+    review = _loads(row["review"]) if row else {}
+    if row is not None and review.get("awaiting_owner_sync") is True and _owner_id(review) == row["owner"]:
+        sync_owner(db, pid, client=client, store=store)
+    return pid
+
+
+def _refuse_secret_note(note: Any) -> None:
+    from brindle import visuals
+
+    if isinstance(note, str):
+        visuals._refuse_secrets([("your note", note)])
+
+
+def _work(db, p: dict) -> list[dict]:
+    """Each worker of the built split: ``{id, task, state}`` (``plans._task_state``; queued
+    while no task was assigned for it)."""
+    from brindle import plan_progress, plans
+
+    out = []
+    for w in plan_progress._built_split(db, p):
+        link = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=? AND worker_id=?",
+                               (p["id"], w["id"])).fetchone()
+        task = db.get_task(link["task_id"]) if link else None
+        out.append({"id": w["id"], "task": task, "state": plans._task_state(db, task) if task else "queued"})
+    return out
+
+
+def _stop(db, task) -> None:
+    """Stop one running worker, its branch kept (``plans._remove_started``): read again first,
+    so a worker that ended meanwhile is left alone."""
+    from brindle import plans
+
+    task = db.get_task(task.id)
+    if task is not None and plans._task_state(db, task) in RUNNING:
+        plans._remove_started(db, task)
+
+
+def _session_ws(db, p: dict):
+    root = db.get_agent(p["root_id"])
+    ws = db.get_workspace(root.workspace_id) if root else None
+    if ws is None:
+        raise ServiceError("not_found", "the session building this plan is gone", 404)
+    return ws
+
+
+def _where(ws) -> str:
+    from pathlib import Path
+
+    return ws.path if Path(ws.path).is_dir() else ws.repo_root
+
+
+def _git_says(ask, *args) -> bool:
+    """A git read's answer; False when git can't give one, which is the safe side here: work
+    not known to be on the remote is recorded unfinished, never done."""
+    from brindle import git
+
+    try:
+        return bool(ask(*args))
+    except git.GitError:
+        return False
+
+
+def _on_remote(ws, sha: str) -> bool:
+    """Whether commit ``sha`` has reached the remote: on the pushed session branch, or on its
+    base there (its PR landed), as the remote-tracking refs say (F4)."""
+    from brindle import git
+
+    where = _where(ws)
+    base = ws.base_branch or ("" if not _git_says(git.has_remote, where) else git.default_branch(ws.repo_root))
+    return any(_git_says(git.remote_branch_exists, where, b)
+               and _git_says(git.is_ancestor, where, sha, f"refs/remotes/origin/{b}")
+               for b in dict.fromkeys((ws.branch, base)) if b)
+
+
+def _branch_of(db, task, kept: str | None = None) -> str | None:
+    """The branch ``task``'s worker works on: the one it was given, else its workspace's (made
+    at its launch), else the one kept for it (``plan_task_work``) once its workspace is gone."""
+    if task.branch:
+        return task.branch
+    agent = db.get_agent(task.agent_id) if task.agent_id else None
+    ws = db.get_workspace(agent.workspace_id) if agent else None
+    return ws.branch if ws and ws.id != task.caller_ws_id else kept
+
+
+def _kept(db, plan_id: str) -> dict[str, dict]:
+    """What plan ``plan_id``'s workers left that outlives their workspaces, by worker:
+    ``{branch, landed}`` (``plan_task_work``)."""
+    return {r["worker_id"]: {"branch": r["branch"], "landed": r["landed"]} for r in db.conn.execute(
+        "SELECT worker_id, branch, landed FROM plan_task_work WHERE plan_id=?", (plan_id,))}
+
+
+def _keep(db, plan_id: str, worker_id: str, *, branch: str | None = None, landed: str | None = None) -> None:
+    """Keep a plan worker's branch, or the commit its merge landed at, past its workspace."""
+    if branch is None and landed is None:
+        return
+    with db.tx() as c:
+        c.execute("INSERT INTO plan_task_work (plan_id, worker_id, branch, landed) VALUES (?,?,?,?)"
+                  " ON CONFLICT(plan_id, worker_id) DO UPDATE SET branch=COALESCE(excluded.branch, branch),"
+                  " landed=COALESCE(excluded.landed, landed)", (plan_id, worker_id, branch, landed))
+
+
+def keep_work(db, ws, landed: str | None = None) -> None:
+    """What workspace ``ws`` leaves for each plan worker whose task its worker ran, kept past
+    the workspace (F4): its branch, whenever the workspace goes (``workspaces.remove``: a Stop,
+    a cleanup after merging), and ``landed``, the commit its merge landed at on the session
+    branch (``workspaces.merge_back``; a squash merge's own commit, not the branch's tip), so
+    a build given up still names the branch and counts the worker done once ``landed`` is on
+    the remote. Never raises: the merge or removal stands."""
+    try:
+        # Any agent of the workspace: a worker handed over to another provider leaves its task on the new agent.
+        ids = [a.id for a in db.list_agents(ws.id)]
+        if not ids or ws.kind == "main":
+            return
+        for r in db.conn.execute("SELECT pt.plan_id, pt.worker_id FROM plan_tasks pt JOIN tasks t ON t.id=pt.task_id"
+                                 f" WHERE t.agent_id IN ({','.join('?' * len(ids))})", ids).fetchall():
+            _keep(db, r["plan_id"], r["worker_id"], branch=ws.branch, landed=landed)
+    except Exception:  # noqa: BLE001 - a build given up then counts this worker unfinished, never done
+        log.warning("brindle: couldn't keep what %s leaves for its plan", ws.branch, exc_info=True)
+
+
+def _pushed(ws, branch: str) -> bool:
+    """Whether ``branch`` is on the remote with its local tip, if it has one here."""
+    from brindle import git
+
+    where = _where(ws)
+    if not _git_says(git.remote_branch_exists, where, branch):
+        return False
+    return not _git_says(git.branch_exists, where, branch) or _git_says(
+        git.is_ancestor, where, f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
+
+
+def _merges(db, p: dict, ws, work: list[dict]) -> tuple[set[str], list[tuple[dict, str | None]]]:
+    """Of the merged workers: ``(done, unpushed)``. Done: its merge's commit on the session
+    branch (``plan_task_work.landed``, kept past its workspace; the merged tip for a merge
+    recorded before that was kept) has reached the remote (``_on_remote``). Unpushed: the
+    others, each with that commit (None when none is known: it stays unfinished)."""
+    kept = _kept(db, p["id"])
+    done, unpushed = set(), []
+    for w in work:
+        if w["state"] != "merged":
+            continue
+        sha = (kept.get(w["id"]) or {}).get("landed")
+        if not sha:
+            agent = db.get_agent(w["task"].agent_id) if w["task"].agent_id else None
+            sha = db.merged_sha(agent.workspace_id) if agent else None
+        if sha and _on_remote(ws, sha):
+            done.add(w["id"])
+        else:
+            unpushed.append((w, sha))
+    return done, unpushed
+
+
+def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[dict]:
+    """``{worker, name, pushed}`` of each worker left unfinished with a branch: started and not
+    merged (its branch still here or on the remote), or merged but not on the remote
+    (``unfinished``). Each name found is kept (``plan_task_work``) for a Release repeated after
+    its workspace is gone."""
+    from brindle import git
+
+    where, kept, out = _where(ws), _kept(db, p["id"]), []
+    for w in work:
+        task = w["task"]
+        if task is None or task.state == "pending" or (w["state"] == "merged" and w["id"] not in unfinished):
+            continue
+        name = _branch_of(db, task, (kept.get(w["id"]) or {}).get("branch"))
+        if not name:
+            continue
+        _keep(db, p["id"], w["id"], branch=name)
+        if w["state"] == "merged" or _git_says(git.branch_exists, where, name) or _git_says(
+                git.remote_branch_exists, where, name):
+            out.append({"worker": w["id"], "name": name, "pushed": _pushed(ws, name)})
+    return out
+
+
+def _still_running() -> ServiceError:
+    return ServiceError(TASK_RUNNING, "A worker of this build is still running: stop it first, or let it finish.",
+                        409)
+
+
+def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, push: bool | None, client=None,
+             store=None) -> dict:
+    """Give up the build this machine holds (F4), its callers having checked what they send:
+    refused while a worker runs (409 ``task_running``) unless ``stop_workers``; a merge not on
+    the remote yet refused (409 ``unpushed``) while ``push`` is None, before anything is stopped
+    or pushed; each running worker's branch kept, then the worker stopped (its branch stays),
+    and refused again if one still runs; the session branch pushed when ``push``; ``done`` and
+    ``branches`` gathered (``_merges``, ``_branches``) and refused if a worker started meanwhile;
+    ``action`` (release, or assign with ``to``) sent with them; the block applied, so the local
+    copy becomes ``taken``. Each step can stop and be repeated (spec 5.3): what a step needs
+    later is kept before it acts, and the server answers a repeated release as a repeat."""
+    from brindle import git, plans
+
+    p = plans._row(db, plan_id)
+    row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    work = _work(db, p)
+    running = [w for w in work if w["state"] in RUNNING]
+    if running and not stop_workers:
+        raise _still_running()
+    ws = _session_ws(db, p)
+    where = _where(ws)
+    if _git_says(git.has_remote, where):
+        git.background_fetch(where, ["--prune", "origin"], git.QUICK_FETCH_SECONDS)
+    done, unpushed = _merges(db, p, ws, work)
+    if unpushed and push is None:
+        raise ServiceError(UNPUSHED, "Some merged work hasn't been pushed, so the next builder can't see it: push "
+                           "the session branch first, or release it as unfinished.", 409,
+                           workers=[w["id"] for w, _ in unpushed])
+    for w in running:
+        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]))   # before its workspace goes
+        _stop(db, w["task"])
+    if running:
+        work = _work(db, p)
+        if any(w["state"] in RUNNING for w in work):
+            raise _still_running()
+    if unpushed and push:
+        try:
+            git.push(where, ws.branch)
+        except git.GitError as e:
+            raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
+                               workers=[w["id"] for w, _ in unpushed]) from e
+        done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
+    review = _loads(row["review"])
+    before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
+    done |= {w for w in before or [] if isinstance(w, str)}
+    branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
+    if any(w["state"] in RUNNING for w in _work(db, p)):
+        raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
+    order = [w["id"] for w in work]
+    body = {**body, "done": [i for i in order if i in done],
+            "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}
+    block = _server(action, row["doc_id"], body, client=client, store=store)
+    apply_ownership(db, plan_id, block)
+    return _reply(block)
+
+
+def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,
+                  push: bool | None = None, client=None, store=None) -> dict:
+    """Release the build this machine holds of plan ``plan_id``: refused while a worker runs
+    (409 ``task_running``) unless ``stop_workers``; records each worker done only once its merge
+    has reached the remote and each unfinished branch with ``pushed`` (F4), offering to push the
+    session branch first (``push``); POST release ``{note?, done, branches}``; the local plan
+    becomes ``taken`` (``apply_ownership``), its queued tasks held for the supervisor. Stopped
+    after the server's release, the next sync, or this again, marks it (spec 5.3)."""
+    _refuse_secret_note(note)
+    return _give_up(db, plan_id, RELEASE, {"note": note}, stop_workers=stop_workers, push=push, client=client,
+                    store=store)
+
+
+def _stamp(block: Any) -> float:
+    """When the ownership ``block`` last changed hands, as the server dates it: the latest of
+    the owner's ``since``, the assignment's, the last release's and the claim's ``at``."""
+    if not isinstance(block, dict):
+        return 0
+    times = [part.get(field) for key, field in (("owner", "since"), ("assigned", "at"), ("last_release", "at"),
+                                                 ("build", "at"))
+             if isinstance(part := block.get(key), dict)]
+    return max((t for t in times if isinstance(t, (int, float)) and not isinstance(t, bool)), default=0)
+
+
+def older(block: Any, stored: dict) -> bool:
+    """Whether ``block`` was read before the ownership ``stored`` holds (``plan_shares.review``):
+    a sync's GET that a Release, Take or Assign applied here overtook. Such a block is never
+    applied: it would hand a released copy back, or a taken one to its old owner."""
+    return _stamp(block) < _stamp(stored)
+
+
+def _taken_text(plan_id: str, block: dict, held: list) -> str:
+    owner = block.get("owner") if isinstance(block.get("owner"), dict) else None
+    who = f"is now owned by {owner.get('name') or 'a teammate'}" if owner else "was released on the Library board"
+    text = (f"Plan {plan_id} {who}: this copy can no longer be built, revised or withdrawn here, and it builds "
+            "nothing. Its running workers, if any, run on.")
+    if held:
+        text += (" The tasks you assigned behind it are held: decide each with start_now or cancel_task: "
+                 + ", ".join(t["id"] for t in held) + ".")
+    return text
 
 
 def apply_ownership(db, plan_id: str, block: dict) -> None:
-    """At sync: stores ``block`` in ``plan_shares.review``; moves a copy this account no
-    longer owns to ``taken``; resumes a build this account holds but has not imported.
-    Replaced by w7."""
-    raise NotImplementedError("plan_ownership.apply_ownership: w7")
+    """The ownership block the Library answered with, on local plan ``plan_id``: its fields kept
+    in ``plan_shares.review`` (``OWNERSHIP_KEYS``); a live copy whose share's account no longer
+    owns the plan (someone else owns it, or it was released) becomes ``taken``: closed, not
+    approvable, buildable, revisable or withdrawable, its queued tasks held for the supervisor
+    (``plans._hold_for_supervisor``), its share kept. A ``taken`` copy comes back, in the state it
+    left, once its account owns the plan again. One transaction; applying the same block again
+    changes nothing. A copy with no share is left as it is."""
+    from brindle import agents, bus, plan_docs, plans
+
+    if not isinstance(block, dict):
+        return
+    at = time.time()
+    queued = root = None
+    with db.tx() as c:
+        share = c.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+        if share is None:
+            return
+        review = _loads(share["review"])
+        if older(block, review):
+            return      # read before a change already applied here (a Release landing mid-sync)
+        review.update({k: block[k] for k in OWNERSHIP_KEYS if k in block})
+        c.execute("UPDATE plan_shares SET review=? WHERE plan_id=?", (json.dumps(review, sort_keys=True), plan_id))
+        p = c.execute("SELECT state, root_id, rev FROM plans WHERE id=?", (plan_id,)).fetchone()
+        if "owner" not in block or p is None:
+            return
+        owner, root = _owner_id(block), p["root_id"]
+        last = block.get("last_release") if isinstance(block.get("last_release"), dict) else {}
+        if owner != share["owner"] and p["state"] in LIVE:
+            since = (block["owner"] or {}).get("since") if owner else last.get("at")
+            by = owner or ((last.get("by") or {}).get("id") if isinstance(last.get("by"), dict) else None)
+            actor = plan_docs.PERSON if by in (None, share["owner"]) else plan_docs.TEAMMATE + by
+            held = plans._hold_for_supervisor(c, root, plan_id, at)
+            c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (TAKEN, at, plan_id))
+            plan_docs.record_event(c, plan_id, f"{TAKEN_KEY}{since if since is not None else int(at)}:{p['state']}",
+                                   PASSED if owner else RELEASED, actor, at, rev=p["rev"])
+            queued = plans._queue_message(c, root, _taken_text(plan_id, block, held))
+        elif owner == share["owner"] and p["state"] == TAKEN:
+            left = c.execute("SELECT event_key FROM plan_history_events WHERE plan_id=? AND event_key LIKE ?"
+                             " ORDER BY at DESC, rowid DESC LIMIT 1", (plan_id, TAKEN_KEY + "%")).fetchone()
+            state = left["event_key"].rsplit(":", 1)[1] if left else "open"
+            c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=?", (state if state in LIVE else "open", at,
+                                                                            plan_id))
+            since = (block["owner"] or {}).get("since")
+            plan_docs.record_event(c, plan_id, f"{RETURNED}:{since if since is not None else int(at)}", RETURNED,
+                                   plan_docs.PERSON, at, rev=p["rev"])
+            queued = plans._queue_message(c, root, f"Plan {plan_id} is yours again on the Library board: you can "
+                                          "build, revise or withdraw it here.")
+    if queued is None:
+        return
+    bus.publish_agent(db, "visual.plan_changed", root, visual=plan_id, rev=p["rev"])
+    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
+    try:
+        agents.flush(db, root)
+    except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
+        log.warning("brindle: couldn't tell %s that plan %s changed hands; it stays queued", root, plan_id,
+                    exc_info=True)
+
+
+def apply_view(db, plan_id: str, view: dict) -> None:
+    """A sync's first part in ownership, before it sends anything: the design's block applied
+    (``apply_ownership``), so a send that fails never keeps a copy from becoming ``taken``.
+    Never raises; ``at_sync`` after the send applies it again and goes on."""
+    block = view.get("ownership") if isinstance(view, dict) else None
+    if not isinstance(block, dict):
+        return
+    try:
+        apply_ownership(db, plan_id, block)
+    except Exception:  # noqa: BLE001 - at_sync, after the send, tries again
+        log.info("brindle: couldn't apply plan %s's ownership from the Library", plan_id, exc_info=True)
+
+
+def at_sync(db, plan_id: str, view: dict, *, client=None, store=None) -> None:
+    """A sync's part in ownership: the design's block applied (``apply_ownership``, which skips
+    one read before a change applied here) and, for the plan's owner, ``sync_owner`` while the
+    plan awaits it, the Library holds no repository key for it, or this machine owes it the
+    claim of a build or the sign-off of an approval (``_owed``); and an import of a build this
+    account holds resumed (``resume_import``). Never fails the sync: what fails runs again at
+    the next one."""
+    block = view.get("ownership") if isinstance(view, dict) else None
+    if not isinstance(block, dict):
+        return
+    try:
+        apply_ownership(db, plan_id, block)
+        # What the share holds now decides, not the block: one read before a change applied here was skipped.
+        row = db.conn.execute("SELECT s.doc_id, s.owner, s.review, p.state FROM plan_shares s JOIN plans p"
+                              " ON p.id=s.plan_id WHERE s.plan_id=?", (plan_id,)).fetchone()
+        stored = _loads(row["review"]) if row else {}
+        if row is None or not row["doc_id"] or row["state"] == TAKEN:
+            return
+        if _owner_id(stored) == row["owner"] and (
+                stored.get("awaiting_owner_sync") is True or ("repo_key" in view and view["repo_key"] is None)
+                or _owed(db, plan_id)):
+            sync_owner(db, plan_id, client=client, store=store)
+        resume_import(db, row["doc_id"], stored, client=client, store=store)
+    except Exception:  # noqa: BLE001 - offline, refused: the next sync sends it
+        log.info("brindle: couldn't sync plan %s's ownership with the Library", plan_id, exc_info=True)
+
+
+def _approved_version(db, plan_id: str) -> tuple[dict | None, int | None]:
+    """The latest approved or building version of the plan, and its Library revision."""
+    from brindle import plan_progress, plans
+
+    approved = [v for v in db.plan_versions(plan_id) if v["state"] in (plans.V_APPROVED, *plan_progress.BUILDING)]
+    v = approved[-1] if approved else None
+    return v, (v["library_rev"] if v and type(v["library_rev"]) is int else None)
+
+
+def _sign_off_owed(review: dict, me: str, rev: int | None) -> bool:
+    """Whether the approval of Library revision ``rev`` owes the Library this account's
+    sign-off: none is stored and no review gate stands (a gated plan is signed by its
+    reviewers' sign-offs)."""
+    from brindle import plans
+
+    return rev is not None and not plans.demands_review(review) and not any(
+        isinstance(s, dict) and s.get("sub") == me and s.get("rev") == rev for s in review.get("sign_offs") or [])
+
+
+def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
+    from brindle import plan_progress
+
+    return (v is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
+            and plan_progress.claim_of(review) is None)
+
+
+def _owed(db, plan_id: str) -> bool:
+    """Whether this machine owes the Library a step of a plan it owns: the claim of a version it
+    builds with no claim stored (a Build here that couldn't reach the Library), or its sign-off
+    of an approved version (``_sign_off_owed``)."""
+    from brindle import plans
+
+    row = db.conn.execute("SELECT owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    v, rev = _approved_version(db, plan_id)
+    if row is None or rev is None:
+        return False
+    review = _loads(row["review"])
+    return _building_unclaimed(db, plans._row(db, plan_id), v, review) or _sign_off_owed(review, row["owner"], rev)
+
+
+def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None = None, client=None,
+                   store=None) -> None:
+    """The person's Build of Version ``version`` of a shared plan written here (use case 19),
+    before ``plans.build`` claims it locally: the Library's claim at the version's revision
+    (POST build ``{rev}``), its block applied. A refusal from the Library (claimed by someone
+    else, not the owner, a stale revision) refuses the Build with its reason. A Library that
+    can't be reached (offline, a server error, signed out) leaves the Build to go ahead: the
+    next sync claims it (``_owed``). Nothing is asked for a plan not shared, a version not
+    approved or already building, or a claim already stored for that revision, nor for a Build
+    ``plans.build`` would refuse here (a newer version, a shut gate, a held approval that
+    changed: ``expected_hold``). A gateless approval this account hasn't signed on the Library
+    is signed first, its votes before it (``_sign_approval``): the Library counts such a plan
+    approved only then. Only a refusal of the build route itself refuses the Build; any other
+    (an org's switch, a rate limit) leaves it to the next sync too, and so does the route's
+    ``not_approved`` when that sign-off couldn't be sent."""
+    from brindle import plan_progress, plans
+
+    row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    if row is None or not row["doc_id"]:
+        return
+    p = plans._row(db, plan_id)
+    try:
+        v = plans._latest_of(db.conn, p, version)
+    except ServiceError:
+        return          # plans.build refuses it
+    if (v["state"] != plans.V_APPROVED or p["state"] != "open" or type(v["library_rev"]) is not int
+            or plans._draft_open(p, v)):
+        return          # plans.build refuses it, or repeats a Build already started
+    shut = plans._gate(db.conn, p, v)
+    if (shut is not None and shut["state"] in plans.GATE_SHUT) or (expected_hold is not None and not db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? AND approve_wanted=?", (plan_id, expected_hold)).fetchone()):
+        return
+    review, rev = _loads(row["review"]), v["library_rev"]
+    build = review.get("build") if isinstance(review.get("build"), dict) else {}
+    if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev:
+        return
+    unsigned = False
+    if _sign_off_owed(review, row["owner"], rev):
+        try:
+            _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
+        except Exception:  # noqa: BLE001 - the build route answers for itself; the next sync signs it
+            unsigned = True
+            log.info("brindle: couldn't sign plan %s's approval before its Build", plan_id, exc_info=True)
+    passes = (AWAITING_OWNER_SYNC, *((NOT_APPROVED,) if unsigned else ()))  # unsigned: what the route can't know
+    try:
+        block = _server(BUILD, row["doc_id"], {"rev": rev}, client=client, store=store)
+    except Exception as e:
+        if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code not in passes:
+            raise           # the build route's own refusal
+        log.info("brindle: plan %s builds without the Library's claim for now (%s); the next sync claims it",
+                 plan_id, getattr(e, "code", type(e).__name__))
+        return
+    apply_ownership(db, plan_id, block)
+
+
+def _sign_approval(db, p: dict, doc_id: str, rev: int, *, client=None, store=None) -> None:
+    """This account's sign-off of Library revision ``rev`` of an approved gateless plan, the
+    author's votes sent first (F1: the picks cast at approval, ``cast_picks``), each answer
+    kept (``_remember``)."""
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import review_policies, shared_docs
+
+    head = shared_docs._Head(db, p, doc_id, _read_design(doc_id, client=client, store=store), client, store)
+    shared_docs._send_votes(db, p["id"], head)
+    answer = review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/design/sign-offs"), {"rev": rev},
+                                 document=False, client=client, store=store)
+    shared_docs._remember(db, p["id"], answer)
+
+
+def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> None:
+    """Recovery of a Build from the board that stopped after the server's claim (spec 5.3): a
+    block whose claim (state ``claimed``) is this account's, of a document not written here,
+    with no import of that revision here or a live one whose supervisor has had no brief,
+    resumes it (``build_from_board``, which skips each step done). An import the person
+    closed (its session or the plan) is left closed: only their Build imports afresh. Never
+    raises: the next sync or a Build pressed again tries again."""
+    build = block.get("build") if isinstance(block, dict) else None
+    by = build.get("by") if isinstance(build, dict) else None
+    if not isinstance(by, dict) or build.get("state") != "claimed" or type(build.get("rev")) is not int:
+        return
+    me = _account(client, store)[0]
+    if me is None or by.get("id") != me or _written_here(db, doc_id):
+        return
+    pid = _imported(db.conn, doc_id, me, build["rev"])
+    if pid is None and db.conn.execute(
+            "SELECT 1 FROM plans WHERE json_extract(origin, '$.doc_id')=? AND json_extract(origin, '$.rev')=?",
+            (doc_id, build["rev"])).fetchone() is not None:
+        return          # imported, then closed by the person (its session or the plan): only a Build starts afresh
+    if pid is not None and db.conn.execute(
+            "SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=? AND a.task=?",
+            (pid, BUILDER_TASK.format(doc_id=doc_id))).fetchone() is None:
+        return          # imported and briefed: nothing left to resume
+    try:
+        build_from_board(db, doc_id, build["rev"], client=client, store=store)
+    except Exception:  # noqa: BLE001 - not cloned here, offline: the card's Build resumes it
+        log.info("brindle: couldn't resume the import of Library plan %s", doc_id, exc_info=True)
+
+
+def resume_imports(db, *, client=None, store=None) -> None:
+    """The background pass's part of that recovery for a Build that stopped after making its
+    supervisor and before its import: each supervisor a Build made that holds no plan
+    (``BUILDER_TASK``) has its document read and its import resumed (``resume_import``)."""
+    head, _, tail = BUILDER_TASK.partition("{doc_id}")
+    for row in db.conn.execute("SELECT DISTINCT a.task FROM agents a WHERE a.parent_id IS NULL AND a.task LIKE ?"
+                               " AND a.dismissed_at IS NULL AND NOT EXISTS (SELECT 1 FROM plans p"
+                               " WHERE p.root_id=a.id)", (head + "%" + tail,)).fetchall():
+        doc_id = row["task"][len(head):len(row["task"]) - len(tail)]
+        try:
+            resume_import(db, doc_id, _read_design(doc_id, client=client, store=store).get("ownership"),
+                          client=client, store=store)
+        except Exception:  # noqa: BLE001 - offline: the next pass reads it again
+            log.info("brindle: couldn't read Library plan %s to resume its import", doc_id, exc_info=True)
+
+
+def refresh_taken(db, *, client=None, store=None) -> None:
+    """The background pass's look at each ``taken`` copy: its design read and its block applied
+    (``at_sync``), so a copy handed back to its account comes back. Only the ownership is
+    read: a taken copy takes no revisions or review from the Library. A copy whose session the
+    person closed is no longer read."""
+    for row in db.conn.execute("SELECT s.plan_id, s.doc_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
+                               " JOIN agents a ON a.id=p.root_id WHERE p.state=? AND s.doc_id IS NOT NULL"
+                               " AND a.dismissed_at IS NULL", (TAKEN,)).fetchall():
+        try:
+            at_sync(db, row["plan_id"], _read_design(row["doc_id"], client=client, store=store), client=client,
+                    store=store)
+        except Exception:  # noqa: BLE001 - offline: the next pass reads it again
+            log.info("brindle: couldn't read plan %s's owner from the Library", row["plan_id"], exc_info=True)
+
+
+def cast_picks(c, p: dict, picks: dict, rev: int, at: float) -> None:
+    """At approval of a shared plan, in its transaction: each decision's pick (the supervisor's
+    own, ``mine``, where the person picked none, as the approval record reads it) cast as the
+    person's vote, so the sync sends it (``shared_docs._send_votes``) and a builder on another
+    machine imports the author's picks (F1)."""
+    from brindle import plan_docs
+
+    if c.execute("SELECT 1 FROM plan_shares WHERE plan_id=? AND doc_id IS NOT NULL", (p["id"],)).fetchone() is None:
+        return
+    votes = [(p["id"], d["id"], plan_docs.PERSON, picks.get(d["id"]) or d.get("mine"), rev, at) for d in p["decisions"]]
+    c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at) VALUES (?,?,?,?,?,?)"
+                  " ON CONFLICT(plan_id, decision_id, voter) DO UPDATE SET option_id=excluded.option_id,"
+                  " rev=excluded.rev, at=excluded.at", [v for v in votes if isinstance(v[3], str) and v[3]])
 
 
 def sync_owner(db, plan_id: str, *, client=None, store=None) -> dict:
-    """The owner's first sync of a shared plan on an upgraded app: the approval sign-off if
-    the plan has no gate and was approved here, the build claim and progress if this machine
-    builds it, then POST sync ``{repo_key?}`` (the key of the plan's primary repository while
-    the server holds none). Replaced by w7."""
-    raise NotImplementedError("plan_ownership.sync_owner: w7")
+    """The owner's first sync of a shared plan on an upgraded app: the approval sign-off if the
+    plan has no gate, was approved here, and the Library has no sign-off of its account on that
+    version; the build claim if this machine builds it and the Library holds none, and its
+    progress; then POST sync ``{repo_key?}`` (the key of the plan's primary repository: the
+    server stores it only while it holds none). Each block is applied. Returns the last."""
+    from brindle import plan_progress, plans
+
+    p = plans.get(db, plan_id)
+    row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    if row is None or not row["doc_id"]:
+        raise ServiceError(NOT_SHARED, "This plan isn't shared.", 409)
+    doc_id, me, review = row["doc_id"], row["owner"], _loads(row["review"])
+    v, rev = _approved_version(db, plan_id)
+    if _sign_off_owed(review, me, rev):
+        _sign_approval(db, plans._row(db, plan_id), doc_id, rev, client=client, store=store)
+    building = rev is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
+    if _building_unclaimed(db, p, v, review):
+        apply_ownership(db, plan_id, _server(BUILD, doc_id, {"rev": rev}, client=client, store=store))
+    if building:
+        publish_progress(db, plan_id, client=client, store=store)
+    block = _server(SYNC, doc_id, {"repo_key": share_repo_key(p, client=client, store=store)}, client=client,
+                    store=store)
+    apply_ownership(db, plan_id, block)
+    return block
 
 
 def publish_progress(db, plan_id: str, *, client=None, store=None) -> bool:
     """PUT progress with ``plans._board``'s states, the claim they belong to (``build.at``,
-    unchanged) and the supervisor's agent id as ``session``. Replaced by w8."""
-    raise NotImplementedError("plan_ownership.publish_progress: w8")
+    unchanged) and the supervisor's agent id as ``session`` (``plan_progress.publish_progress``)."""
+    from brindle import plan_progress
+
+    return plan_progress.publish_progress(db, plan_id, client=client, store=store)

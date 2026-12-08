@@ -1790,6 +1790,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                                 (p["id"], rev)).fetchone() is not None and _approve_in(c, db, p, approves, at, version)
             if claimed:
                 c.execute("UPDATE plans SET decision=?, updated_at=? WHERE id=?", (record, at, p["id"]))
+                from brindle import plan_ownership
+
+                plan_ownership.cast_picks(c, p, picks, rev, at)     # a shared plan's picks reach the Library (F1)
         else:
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
@@ -2289,6 +2292,9 @@ def approve_version(db: DB, plan_id: str, version: Any, *, approval: Any, now: f
             c.execute("UPDATE plan_versions SET state=?, approved_at=? WHERE plan_id=? AND version=? AND state=?",
                       (V_APPROVED, at, p["id"], n, V_ASKING))
             plan_docs.record_event(c, p["id"], f"verdict:{v['rev']}", "sign_off", plan_docs.PERSON, at, rev=v["rev"])
+            from brindle import plan_ownership
+
+            plan_ownership.cast_picks(c, p, plan_docs.confirmed(db, p), v["rev"], at)  # F1: the person's votes kept
         elif v["state"] != V_APPROVED:
             raise ServiceError("decided", f"version {n} is already {v['state']}", 409)
     if approved:
@@ -2347,6 +2353,9 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     at = time.time() if now is None else now
     archived: list[int] = []
     paused = None
+    from brindle import plan_ownership
+
+    plan_ownership.claim_at_build(db, p["id"], n, expected_hold=expected_hold)  # the Library's claim first (use case 19)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
         p = _row(db, p["id"])

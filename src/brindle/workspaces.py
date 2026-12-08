@@ -834,11 +834,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
     and the worktree go; a reason it returns keeps the worktree
     (``WorkspaceError``): for a sweep that forces past changes it saved, so
     the checks force skips are made at the last moments."""
-    from brindle import agents
+    from brindle import agents, plan_ownership
 
     def stop_them():
         for a in stop or ():
             agents._stop(db, a)
+
+    plan_ownership.keep_work(db, ws)    # a plan worker's branch, named past its workspace (never raises)
 
     # Before anything is torn down: the goal file may sit in the worktree, and
     # the branch may go. Deleting the rows (_forget) archives again.
@@ -1433,4 +1435,12 @@ def merge_back(db: DB, ws: Workspace, squash: bool = False) -> str:
     if git.dirty_files(ws.path, tracked_only=True):
         raise WorkspaceError(f"{ws.name} has uncommitted changes; commit them first")
     git.merge_into(ws.repo_root, target, ws.branch, squash)
+    from brindle import plan_ownership
+
+    try:
+        landed = git.head(target)
+    except git.GitError:
+        landed = None
+    if landed:      # where a plan worker's merge landed, kept past its workspace (never raises)
+        plan_ownership.keep_work(db, ws, landed)
     return target

@@ -480,6 +480,14 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
                 kept["draft"] = None
             elif "draft" in old:
                 kept["draft"] = old["draft"]
+            # The ownership block's fields (plan_ownership): as the Library answered them, else as kept.
+            from brindle.plan_ownership import OWNERSHIP_KEYS, older
+
+            block = view.get("ownership")
+            if older(block, old):
+                block = None        # read before a change of hands applied here: what is kept stands
+            kept.update({k: block[k] if isinstance(block, dict) and k in block else old[k]
+                         for k in OWNERSHIP_KEYS if (isinstance(block, dict) and k in block) or k in old})
             _record_signatures(c, plan_id, share_, view)
         review = json.dumps(kept, sort_keys=True)
         c.execute("UPDATE plan_shares SET unconfirmed=NULL, access_refused=CASE WHEN ? THEN NULL ELSE access_refused"
@@ -2391,6 +2399,9 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
         if p["rev"] != share_["local_rev"]:
             raise ServiceError("stale", "The plan changed during sync.", 409)
     changes = _pull(db, p, share_, view, doc_id=doc_id, owner=names_share["owner"])
+    from brindle import plan_ownership
+
+    plan_ownership.apply_view(db, p["id"], view)    # who owns it now, whatever the send below does (never raises)
     if not include_access and share_["doc_id"] == doc_id and (changes or imported or share_["names_pending"]):
         names_share = share_
         names = member_names(doc_id, client=client, store=store)
@@ -2402,7 +2413,12 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     changes += bool(names_changed)
     if changes:
         plan_docs._changed(db, p, p["rev"])
-    pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked, background)
+    try:
+        pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked,
+                                   background)
+    finally:
+        # The owner's steps once the answers and votes went (an approval's sign-off and claim). Never raises.
+        plan_ownership.at_sync(db, p["id"], view, client=client, store=store)
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
     if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])
@@ -2756,4 +2772,8 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         except Exception:  # noqa: BLE001 - it stays held: the next pass looks again
             log.warning("brindle: couldn't settle plan %s's held approval", row["plan_id"], exc_info=True)
     plan_progress.sweep(db, ent.sub, getattr(ent, "org_id", None), client=client, store=store)   # never raises
+    from brindle import plan_ownership
+
+    plan_ownership.refresh_taken(db, client=client, store=store)    # a copy handed back comes back (never raises)
+    plan_ownership.resume_imports(db, client=client, store=store)   # a Build from the board that stopped
     return done

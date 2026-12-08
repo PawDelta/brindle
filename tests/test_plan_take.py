@@ -115,6 +115,47 @@ def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session
     assert board.started == ["schema"]
 
 
+@pytest.mark.parametrize("stops_in", ["import_plan", pytest.param("_brief", marks=pytest.mark.variant(
+    "imported, never briefed: the resume goes through at_sync on the plan, not the orphan supervisor pass"))])
+def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, monkeypatch, stops_in):
+    real, replay = getattr(po, stops_in), ad._call
+    held = {}
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, stops_in, real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, stops_in, crash_once)
+    with pytest.raises(Crash):
+        po.build_from_board(db, DOC, 3)
+    if stops_in == "import_plan":
+        po.resume_imports(db)
+    else:
+        pid = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0]
+        po.at_sync(db, pid, {"rev": 3, "ownership": held})
+    pid, root = db.conn.execute("SELECT id, root_id FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()
+    assert board.sessions == [root] and briefs(db, root) == 1
+    po.resume_imports(db)                        # nothing left to resume: nothing done twice
+    po.at_sync(db, pid, {"rev": 3, "ownership": held})
+    assert (len(board.sessions), briefs(db, root)) == (1, 1)
+
+
+def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board):
+    got = po.build_from_board(db, DOC, 3)
+    pid, root = got["plan_id"], got["session"]
+    db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    po.at_sync(db, pid, {"rev": 3, "ownership": got["ownership"]})       # the claim is still this account's
+    po.resume_imports(db)
+    assert board.sessions == [root]
+    assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0] == 1
+
+
 def closed(db, board, pid, root):
     db.update_agent(root, dismissed_at=time.time())
 
