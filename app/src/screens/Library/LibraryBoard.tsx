@@ -5,19 +5,23 @@
    briefs it went into once shipped. A card that waits on you has an orange foot saying what for.
    Cards are not dragged: a stage is a fact about the design, not something set by hand. */
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
+import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /* The plan's tasks as a bar: green once merged, violet while in review. */
 function TaskBar({ record }: { record?: DesignRecord | null }) {
-  const tasks = (record?.tasks ?? []).filter((t) => t.state !== "cancelled");
   const p = taskProgress(record);
+  // A plan built elsewhere has only its builder's counts: merged first, then the rest.
+  const local = (record?.tasks ?? []).filter((t) => t.state !== "cancelled");
+  const tasks = local.length || !p ? local.map((t) => ({ id: t.id, state: t.state }))
+    : Array.from({ length: p.total }, (_, i) => ({ id: String(i), state: i < p.merged ? "merged" : "queued" }));
   return (
     <span className="flex flex-1 gap-0.5" title={p ? `${plural(p.total, "task")}: ${p.merged} merged, ${p.review} in review` : undefined}>
       {tasks.map((t) => <i key={t.id} className={`h-[3px] flex-1 rounded-[1px] ${t.state === "merged" ? "bg-pass" : t.state === "in review" ? "bg-branch" : "bg-line-strong"}`} />)}
@@ -44,6 +48,9 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
       </span>
     );
   }
+  if (stage === "building" && record?.design?.ownership?.build) {
+    return <span className="text-[11.5px] text-ink-3" data-state="claimed">build claimed, not started</span>;
+  }
   const s = signOffs(record?.design);
   if (s) {
     const said = stage === "approved" && record?.design?.rev ? `approved version ${record.design.rev}` : s.required ? `${s.signed} of ${s.required} approvals` : "optional reviewers";
@@ -68,14 +75,16 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
 
 /* The article draws the card; the button that opens the plan lies over its border (-m-px), so its
    click target and focus ring are the card's own. A footer's controls sit outside that button. */
-export function Card({ doc, record, queue, folder, onOpen, footer }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void; footer?: ReactNode }) {
+export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine = false }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void; footer?: ReactNode;
+  /* Who owns a shared plan (PlanOwnership.OwnerLine); `mine` outlines the card of the viewer's own. */
+  owner?: ReactNode; mine?: boolean }) {
   const stage = stageOf(doc.id, queue, record);
   const need = needsYou(doc.id, queue);
   const work = record?.work_item ?? doc.work_item;
   const decide = openItems(doc, record).decide;
   const briefs = doc.used_in_briefs ?? 0;
   return (
-    <article className={`flex flex-col rounded-md border bg-canvas-2 transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : "border-line-strong"}`}>
+    <article data-mine={mine || undefined} className={`flex flex-col rounded-md border bg-canvas-2 transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : mine ? "border-branch" : "border-line-strong"}`}>
       <button
         type="button"
         data-doc={doc.id}
@@ -92,6 +101,7 @@ export function Card({ doc, record, queue, folder, onOpen, footer }: { doc: Anal
         <span className="text-[13.5px] font-semibold leading-[1.3] text-ink">{doc.title || doc.id}</span>
         {isPlanDoc(doc, record) && <VersionTag line={versionLine(doc, record)} />}
         {doc.summary && <span className="line-clamp-2 text-xs leading-[1.4] text-ink-3">{doc.summary}</span>}
+        {owner}
         <Meta doc={doc} stage={stage} record={record} />
         {(work || (stage === "shipped" && briefs > 0)) && (
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
@@ -106,12 +116,40 @@ export function Card({ doc, record, queue, folder, onOpen, footer }: { doc: Anal
           </span>
         )}
       </button>
-      {footer && <div className="px-3 py-2">{footer}</div>}
+      {footer && <div className="border-t border-line px-3 py-2">{footer}</div>}
     </article>
   );
 }
 
-export function LibraryBoard({ docs, queue, records, folderOf, onOpen }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void }) {
+/* A record with the board's own replies laid over its ownership block, until the record is read again. */
+function withApplied(records: Map<string, DesignRecord>, means?: Ownership | null): Map<string, DesignRecord> {
+  if (!means) return records;
+  const out = new Map(records);
+  for (const [id, record] of records) {
+    const ownership = means.effective(id, record.design?.ownership);
+    if (record.design && ownership !== record.design.ownership) out.set(id, { ...record, design: { ...record.design, ownership } });
+  }
+  return out;
+}
+
+export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
+  /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
+  ownership?: Ownership | null }) {
+  const records = useMemo(() => withApplied(read, means), [read, means]);
+  const parts = (d: AnalysisDoc) => {
+    const record = records.get(d.id);
+    const ownership = record?.design?.ownership;
+    if (!means || !ownership) return {};
+    // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
+    const stage = stageOf(d.id, queue, record);
+    const approved = showsOwner(stage);
+    return {
+      owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
+      mine: approved && isMine(ownership, means.viewer),
+      footer: needsFooter(ownership, stage, means.request(d.id))
+        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} /> : undefined,
+    };
+  };
   const sorted = newestFirst(latestRows(docs, records));
   return (
     <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[repeat(5,minmax(244px,1fr))] overflow-auto border-t border-line" data-testid="library-board">
@@ -124,7 +162,7 @@ export function LibraryBoard({ docs, queue, records, folderOf, onOpen }: { docs:
               {column.label}
               <small className="ml-auto font-mono text-[11px] tracking-normal">{cards.length}</small>
             </h5>
-            {cards.map((d) => <Card key={d.id} doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} />)}
+            {cards.map((d) => <Card key={d.id} doc={d} record={records.get(d.id)} queue={queue} folder={folderOf(d.id)} onOpen={() => onOpen(d.id)} {...parts(d)} />)}
           </section>
         );
       })}

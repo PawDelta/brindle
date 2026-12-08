@@ -35,6 +35,8 @@ export class DaemonError extends Error {
   repo?: string;
   /* Set on a 503 "busy" from the read lane: the kind of read it waits to free (busyLane). */
   lane?: string;
+  /* Set on a plan ownership refusal (taken, claimed, awaiting_owner_sync): who has the plan. */
+  holder?: { id: string; name: string | null };
 
   constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
     super(message);
