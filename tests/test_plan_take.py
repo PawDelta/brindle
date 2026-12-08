@@ -30,7 +30,9 @@ VIEW = {"rev": 3, "title": "Org presets", "markdown": PLAN, "ask": "Presets per 
 # A view with no title of its own (the Library names none for a plan saved without one) is named by
 # the text's heading.
 @pytest.mark.parametrize("view", [
-    pytest.param(VIEW, id="titled"),
+    pytest.param(VIEW, id="titled", marks=pytest.mark.variant(
+        "the import's own checks: the copy's origin (doc, rev, author), the author's picks (F1), its title and that "
+        "the app can open it; the inherited-done test imports a titled plan too but checks none of these")),
     pytest.param({k: v for k, v in VIEW.items() if k != "title"}, id="untitled", marks=pytest.mark.variant(
         "the Library's design view has no title: the plan is named by its heading instead of failing or 'Plan'")),
 ])
@@ -123,8 +125,11 @@ def briefs(db, root: str) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("stops_in", ["_start_session", "import_plan", pytest.param("_brief", marks=pytest.mark.variant(
-    "imported but never briefed: a resume that skips the brief once the plan exists leaves the session idle"))])
+@pytest.mark.parametrize("stops_in", ["_start_session", pytest.param("import_plan", marks=pytest.mark.variant(
+    "claimed and its session started, never imported: the repeat must import into that session, not start a "
+    "second one or claim again; the sync's resume of the same stop goes through at_sync, not the Build")),
+    pytest.param("_brief", marks=pytest.mark.variant(
+        "imported but never briefed: a resume that skips the brief once the plan exists leaves the session idle"))])
 def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session(db, board, monkeypatch, stops_in):
     real = getattr(po, stops_in)
 

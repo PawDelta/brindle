@@ -82,6 +82,9 @@ def round_trip(monkeypatch, action: str) -> None:
     passed_on(server, local)
 
 
+@pytest.mark.variant("the contract itself: every route's request and reply fixtures round-trip through brindle's and "
+                     "the server's models, and each local route's refusal fixtures are exactly its refusal codes; "
+                     "the route tests read only some fixtures, so a fixture or DTO that drifted passes them")
 def test_take_request_and_reply_round_trip_between_brindle_and_server_models(monkeypatch):
     # Take first, then every other route: each holds what take's fixtures lack (an assignment,
     # a build claim, a release, an unassigned owner, a stale rev, a local-only refusal, progress

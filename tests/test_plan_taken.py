@@ -378,8 +378,14 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("answer", ["claims", "claimed", pytest.param("offline", marks=pytest.mark.variant(
-    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned",
+@pytest.mark.parametrize("answer", [pytest.param("claims", marks=pytest.mark.variant(
+    "no review gate: votes, sign-off and claim go out at the Build; a sign-off owed only to gated plans fails here, "
+    "one owed only to ungated ones fails the gated row")), "claimed",
+    pytest.param("offline", marks=pytest.mark.variant(
+        "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")),
+    pytest.param("unsigned", marks=pytest.mark.variant(
+        "the sign-off refused once (429, an answer, not a lost request): the Build goes ahead and the sign-off stays "
+        "owed for the next sync instead of counting as sent")),
     pytest.param("gated", marks=pytest.mark.variant(
         "a plan with required reviewers still needs its owner's sign-off: the Library no longer approves on the gate alone"))])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
