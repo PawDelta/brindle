@@ -143,8 +143,9 @@ brindle reads only `owner: null` in the block, never the marker.
 | `plan_shares.review` | gains `owner`, `assigned`, `build` (as in the block) | `_remember` via `apply_ownership` | `release`, `publish_progress`, reader | keys absent = unknown, treated as "owned by the share's owner" |
 | `plan_shares` row of an import | `owner` = builder's account, `org_id`, `doc_id`, `remote_rev` = imported rev | `import_plan` | `_own` `shared_docs.py:169` requires owner = this account | n/a |
 | `plan_history_events` | lines "built by", "passed to", "released" | `import_plan`, `apply_ownership`, `release_build` | reader timeline | none |
+| `plan_progress` (table) | per plan: `claim` (`build.at`), `sent` and `tried` (progress bodies), `owed` (`failed`: sent again at the next pass; `refused`: once the board changes), `error`, `stopped` (403 `forbidden` for this claim: nothing more sent) | `plan_progress.publish_progress` / `publish_due` (w8) | the same, from `shared_docs.sync_open`'s pass | none (a new table; a newer claim starts its row afresh) |
 
-One additive migration in `db.py`: the `origin` column. No new table.
+One additive migration in `db.py`: the `origin` column; and one new table, `plan_progress` (w8), so a progress publish that did not land is sent again at the next event.
 
 ## 4. Front-end specification
 
