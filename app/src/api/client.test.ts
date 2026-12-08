@@ -11,6 +11,7 @@ import releaseRequest from "../../../tests/fixtures/plan_ownership/local/release
 import adminReleaseRequest from "../../../tests/fixtures/plan_ownership/local/admin-release.request.json";
 import takeReply from "../../../tests/fixtures/plan_ownership/local/take.reply.json";
 import takeTaken from "../../../tests/fixtures/plan_ownership/local/take.taken.json";
+import releaseUnpushed from "../../../tests/fixtures/plan_ownership/local/release.unpushed.json";
 
 describe("DaemonClient", () => {
   it("posts each milestone name once for simultaneous reports of the same step", async () => {
@@ -61,6 +62,9 @@ describe("DaemonClient", () => {
     ["build", (c: DaemonClient) => c.buildFromBoard("doc_plan1", 3), buildRequest],
     ["release", (c: DaemonClient) => c.releasePlan("doc_plan1", { note: "w3 is half done on its branch, pushed.", stopWorkers: true }), releaseRequest],
     ["admin-release", (c: DaemonClient) => c.adminReleasePlan("doc_plan1", "Sam has left the team."), adminReleaseRequest],
+    // An assign answering a 409 "unpushed": `push: false` is sent, not dropped as absent.
+    ["assign of a build held here", (c: DaemonClient) => c.assignPlan("doc_plan1", "u_jon", { stopWorkers: true, push: false }),
+      { method: "POST", path: "/v1/library/designs/doc_plan1/ownership/assign", body: { to: "u_jon", stop_workers: true, push: false } }],
   ])("plan ownership %s sends the contract's request", async (_route, call, request) => {
     const sent: { method?: string; path: string; body: unknown }[] = [];
     const client = new DaemonClient({
@@ -75,11 +79,14 @@ describe("DaemonClient", () => {
     expect(sent).toEqual([request]);
   });
 
-  it("a plan ownership refusal keeps its code and who holds the plan", async () => {
-    const client = new DaemonClient({ baseUrl: BASE_URL, token: "t", fetch: async () => Response.json(takeTaken.body, { status: takeTaken.status }) });
+  it.each([
+    ["who holds the plan", takeTaken, (e: DaemonError) => [e.code, e.holder], ["taken", { id: "u_sam", name: "Sam" }]],
+    ["the workers whose merge isn't pushed", releaseUnpushed, (e: DaemonError) => [e.code, e.workers], ["unpushed", ["w2"]]],
+  ] as const)("a plan ownership refusal keeps its code and %s", async (_what, fixture, read, expected) => {
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: "t", fetch: async () => Response.json(fixture.body, { status: fixture.status }) });
     const refused = await client.takePlan("doc_plan1").catch((e: unknown) => e);
     expect(refused).toBeInstanceOf(DaemonError);
-    expect([(refused as DaemonError).code, (refused as DaemonError).holder]).toEqual(["taken", { id: "u_sam", name: "Sam" }]);
+    expect(read(refused as DaemonError)).toEqual(expected);
   });
 
   it("sends the token and the repo, and returns the route's JSON", async () => {

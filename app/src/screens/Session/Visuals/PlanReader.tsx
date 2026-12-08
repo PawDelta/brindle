@@ -273,8 +273,10 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere, onPlanState }: {
   client: Client;
+  /* The plan's state as last read (a copy that changed hands reads `taken`), for the Library's ownership strip. */
+  onPlanState?(plan: string, state: Plan["state"]): void;
   /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
   buildElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
@@ -336,6 +338,8 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
   const source = useMemo(() => planSource(client, visual.id), [client, visual.id]);
   const { doc: shown, error, writes } = useDoc(source, `${changed}|${updates}`);
   currentPlan.current = shown;
+  const shownState = shown?.id === visual.id ? shown.state : null;
+  useEffect(() => { if (shownState) onPlanState?.(visual.id, shownState); }, [visual.id, shownState, onPlanState]);
   // An earlier version, read-only (GET one version): picked in the reader, or opened from the Library.
   // The reply names its plan and version; one for a pick the reader has moved on from is dropped.
   const [viewing, setViewing] = useState<{ plan: string; version: number; doc: PlanVersion | null; error: string | null } | null>(

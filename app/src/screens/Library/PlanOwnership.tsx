@@ -10,10 +10,10 @@
    or a board re-listed under a scope, keeps them. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnalysisDocDetail, DaemonClient } from "../../api/client";
+import type { AnalysisDocDetail, DaemonClient, Plan, PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
-import type { PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
+import type { PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
 import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
 import { stageOf } from "./libraryStages";
@@ -28,7 +28,12 @@ const METHODS = ["meta", "account", "takePlan", "assignPlan", "buildFromBoard", 
 
 export type Viewer = { id: string | null; org: string | null };
 export type Action = "take" | "assign" | "build" | "release" | "admin_release";
-export type Refusal = { action: Action; code: string; holder: string | null };
+/* What a release or an assign sent, so a refusal's choice (stop the workers, push or not) sends it again with that one change. */
+export type Sent = PlanHandOver & { to?: string };
+/* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed). */
+export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent };
+/* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
+const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* A card's request: the action out (its buttons disabled) and the last refusal, said on the card. */
 export type CardRequest = { busy: Action | null; refused: Refusal | null };
 const IDLE: CardRequest = { busy: null, refused: null };
@@ -49,7 +54,7 @@ export interface Ownership {
   /* The plan's block as this view shows it: a reply applied over the record it answered. */
   effective(docId: string, recorded?: PlanOwnershipDTO | null): PlanOwnershipDTO | null | undefined;
   request(docId: string): CardRequest;
-  run(docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>): void;
+  run(docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent): void;
 }
 
 const viewerKey = (v: Viewer | null) => JSON.stringify(v ? [v.id, v.org] : null);
@@ -97,7 +102,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
   const current = (docId: string) => effectiveOwnership(appliedNow.current, docId, recordedNow.current(docId));
   const setRequest = (docId: string, r: CardRequest) => setRequests((had) => new Map(had).set(docId, r));
 
-  const run = (docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>) => {
+  const run = (docId: string, action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent: Sent = {}) => {
     if (out.current.has(docId)) return;
     out.current.add(docId);
     const base = ownershipKey(current(docId));
@@ -121,12 +126,15 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
         libraryChanged();
         return;
       }
-      const code = error instanceof DaemonError ? error.code : "failed";
-      setRequest(docId, { busy: null, refused: { action, code, holder: error instanceof DaemonError ? error.holder?.name ?? null : null } });
-      // Show the plan as it now is; a missing checkout changed nothing on the server, so the block on screen is already its answer.
+      const daemonError = error instanceof DaemonError ? error : null;
+      const code = daemonError?.code ?? "failed";
+      setRequest(docId, { busy: null, refused: { action, code, holder: daemonError?.holder?.name ?? null, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent } });
+      // Show the plan as it now is. A missing checkout or unpushed work is refused on this machine before
+      // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
-      refusedAt.current.set(docId, { read: block, seen: code === "not_cloned" ? ownershipKey(current(docId)) : null });
-      if (code !== "not_cloned") libraryChanged();
+      const local = code === "not_cloned" || code === "unpushed";
+      refusedAt.current.set(docId, { read: block, seen: local ? ownershipKey(current(docId)) : null });
+      if (!local) libraryChanged();
     });
   };
 
@@ -229,6 +237,13 @@ function refusalText(r: Refusal): string {
     case "awaiting_owner_sync": return `Waiting for ${who}'s app to update before this plan can change hands.`;
     case "not_cloned": return "Clone this plan's repository on this machine, then press Build again.";
     case "task_running": return "Refused while a task is running. Stop the workers first.";
+    case "unpushed": {
+      const named = r.workers.length ? r.workers.join(", ") : "Some workers";
+      const them = r.workers.length === 1 ? "it" : "them";
+      const verb = r.action === "assign" ? "assign" : "release";
+      if (pushFailed(r)) return `${r.message || "The session branch couldn't be pushed."} ${named} still merged only on this machine. Try the push again, or ${verb} without ${them} (recorded unfinished).`;
+      return `${named}: merged only on this machine's session branch, so the next builder can't see ${them}. Push the branch first, or ${verb} without ${them} (recorded unfinished).`;
+    }
     default: return "That didn't go through: the plan has changed or this isn't allowed now.";
   }
 }
@@ -266,12 +281,28 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   const state = ownershipState(ownership);
   const mine = isMine(ownership, viewer);
   const buildRev = ownership.build?.rev ?? rev ?? null;
-  const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>) => means.run(docId, action, call);
+  const run = (action: Action, call: () => Promise<PlanOwnershipReplyDTO>, sent?: Sent) => means.run(docId, action, call, sent);
 
   const take = () => run("take", () => client.takePlan(docId));
   const build = () => { if (buildRev != null) run("build", () => client.buildFromBoard(docId, buildRev)); };
-  const release = (stopWorkers = false) => run("release", () => client.releasePlan(docId, stopWorkers ? { stopWorkers } : {}));
-  const assign = () => { if (to) run("assign", () => client.assignPlan(docId, to)); };
+  // A release or an assign sends only the options it has: a refusal's choice adds one to what was sent.
+  const release = (options: PlanHandOver = {}) => run("release", () => client.releasePlan(docId, options), options);
+  const assignTo = (who: string, options: PlanHandOver = {}) =>
+    run("assign", () => client.assignPlan(docId, who, options), { ...options, to: who });
+  const assign = () => { if (to) assignTo(to); };
+  /* Send the refused release or assign again, with `change` over what it sent. */
+  const again = (r: Refusal, change: PlanHandOver) => {
+    const { to: who, ...sent } = r.sent;
+    if (r.action === "release") release({ ...sent, ...change });
+    else if (r.action === "assign" && who) assignTo(who, { ...sent, ...change });
+  };
+  const handsOver = !!refused && (refused.action === "release" || (refused.action === "assign" && !!refused.sent.to));
+  // A refused assign's choices go to the teammate it was refused for, named, whatever the picker shows since.
+  const refusedTo = refused?.action === "assign" ? refused.sent.to : undefined;
+  const refusedName = refusedTo && (viewer.id === refusedTo ? "me"
+    : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
+  const verb = refusedTo ? `assign to ${refusedName}` : "release";
+  const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
   const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim())); };
   const loadPeople = () => {
     setPeople("loading");
@@ -309,11 +340,19 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
-        <span role="status" data-state="refused" data-code={refused.code} className="basis-full text-sap">
+        <span role="status" data-state="refused" data-code={refused.code} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
+          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-sap">
           {refusalText(refused)}
-          {/* The holder of a running build may release once its workers stop: offered from the refusal itself. */}
-          {refused.code === "task_running" && refused.action === "release" && (
-            <button type="button" data-action="release-stop-workers" disabled={disabled} className={`${quiet} ml-1`} onClick={() => release(true)}>Stop workers and release</button>
+          {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
+          {handsOver && refused.code === "task_running" && (
+            <button type="button" data-action={`${refused.action}-stop-workers`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { stopWorkers: true })}>{`Stop workers and ${verb}`}</button>
+          )}
+          {/* Merged work only on this machine's branch: push it first (again, after a failed push), or give the build up without it. */}
+          {handsOver && refused.code === "unpushed" && (
+            <>
+              <button type="button" data-action={`${refused.action}-push`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: true })}>{`${pushFailed(refused) ? "Push again" : "Push"} and ${verb}`}</button>
+              <button type="button" data-action={`${refused.action}-without`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: false })}>{without}</button>
+            </>
           )}
         </span>
       )}
@@ -356,11 +395,16 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
    same actions as the board's card. Reads the design's detail for the block; nothing on a daemon
    without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
    author's reader offers this Build and not its own. */
-export function ReaderOwnership({ client, docId, repo, onActive }: {
+export function ReaderOwnership({ client, docId, repo, onActive, localState, onLastRelease }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
   docId: string;
   repo?: string;
   onActive?(active: boolean): void;
+  /* The state of this machine's own copy of the plan, when it has one: the "taken" banner follows
+     it (brindle closes a copy it no longer owns as `taken`). Without a copy, the server's block decides. */
+  localState?: Plan["state"] | null;
+  /* The plan's last release as this strip shows it: the reader's timeline names an admin's reason from it. */
+  onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
   const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
@@ -379,6 +423,9 @@ export function ReaderOwnership({ client, docId, repo, onActive }: {
   const active = !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
+  const lastRelease = (means && ownership?.last_release) || null;
+  const releaseKey = lastRelease ? `${lastRelease.at}:${lastRelease.reason ?? ""}` : "";
+  useEffect(() => { onLastRelease?.(lastRelease); }, [releaseKey, onLastRelease]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!means || !ownership || !read) return null;
   const { viewer } = means;
   const approved = showsOwner(read.stage);
@@ -389,7 +436,7 @@ export function ReaderOwnership({ client, docId, repo, onActive }: {
   const owner = ownership.owner;
   const builder = ownership.build?.by;
   const builtHere = !!builder && builder.id === viewer.id && author.id !== viewer.id;
-  const authorsCopy = author.id === viewer.id && !!owner && owner.id !== viewer.id;
+  const authorsCopy = localState != null ? localState === "taken" : author.id === viewer.id && !!owner && owner.id !== viewer.id;
   return (
     <div data-testid="plan-ownership" data-state={ownershipState(ownership)} className="flex flex-col gap-1.5 border-b border-line px-s3 py-2 text-xs text-ink-2">
       {approved && (
@@ -401,7 +448,7 @@ export function ReaderOwnership({ client, docId, repo, onActive }: {
           </span>
           {authorsCopy && (
             <span role="note" data-state="taken" className="text-ink-2">
-              {`Owned by ${owner.name || "a teammate"} now. Your copy stays readable, with its history; it can no longer be revised or built here.`}
+              {`${owner ? `Owned by ${nameOf(owner, viewer)} now.` : "Released: nobody owns it now."} Your copy stays readable, with its history; it can no longer be revised or built here.`}
             </span>
           )}
           <OwnerLine ownership={ownership} viewer={viewer} />
