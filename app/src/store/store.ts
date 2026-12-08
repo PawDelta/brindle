@@ -18,7 +18,7 @@ export const RECENT_EVENTS = 50;
 
 type InboxActionState =
   | { decision: string; phase: "pending"; hide: boolean }
-  | { decision: string; phase: "settled"; after: number; dismissed: boolean };
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -204,18 +204,23 @@ export function reduce(state: AppState, action: Action): AppState {
 
 function reconcileInboxActions(actions: AppState["inboxActions"], inbox: InboxItemDTO[], began?: number): AppState["inboxActions"] {
   if (actions.size === 0) return actions;
-  // Reads begun before acknowledgment can still carry the dismissed version.
-  // A current read retires a dismissal once that version leaves the Inbox.
+  // A read begun before acknowledgment can still carry the original item.
+  // A current read can also confirm a dismissal or mark a replied comment read.
   const next = new Map([...actions].filter(([key, entry]) =>
     entry.phase === "pending" || (began !== undefined && began <= entry.after) ||
-    (entry.dismissed && inbox.some((item) => itemKey(item) === key && itemDecision(item) === entry.decision)),
+    (entry.until !== "snapshot" && inbox.some((item) => itemKey(item) === key && hidesInboxItem(entry, item))),
   ));
   return next.size === actions.size ? actions : next;
 }
 
 export function inboxActionHidden(actions: AppState["inboxActions"], item: InboxItemDTO): boolean {
   const entry = actions.get(itemKey(item));
-  return entry !== undefined && entry.decision === itemDecision(item) && (entry.phase === "settled" || entry.hide);
+  return entry !== undefined && hidesInboxItem(entry, item);
+}
+
+function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
+  return entry.decision === itemDecision(item) &&
+    (entry.phase === "pending" ? entry.hide : entry.until !== "read" || item.read === false);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put

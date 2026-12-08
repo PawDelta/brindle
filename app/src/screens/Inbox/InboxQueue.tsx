@@ -941,7 +941,7 @@ function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowPro
     <>
       {threads.map((t, i) => <Thread key={t.id} thread={t} doc={doc} rev={design!.rev} repo={repo} client={client} after={i === threads.length - 1 ? rest : null}
         onSent={(text) => {
-          for (const item of row.items) actions.settle(item);
+          for (const item of row.items) actions.settle(item, "read");
           markRead();
           settle({ what: "Replied", text, where: titleOf(row), back: false });
         }} />)}

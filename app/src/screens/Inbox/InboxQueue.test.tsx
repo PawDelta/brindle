@@ -5,6 +5,7 @@ import { DaemonClient } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
 import { Sidebar } from "../../components/Sidebar";
+import type { AppStore } from "../../store/store";
 import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, question, root, worker } from "../../test/fixtures";
@@ -44,6 +45,14 @@ function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDae
   const view = (session?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} />, { client, store }, { daemon: true, sessions: true }));
   const { unmount } = view(inboxSession);
   return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
+}
+
+function mountSidebar(client: DaemonClient, store: AppStore) {
+  render(inTestContext(
+    <UsageProvider client={client}>
+      <Sidebar route={{ screen: "inbox" }} navigate={vi.fn()} />
+    </UsageProvider>, { client, store }, { daemon: true, sessions: true, providers: true },
+  ));
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
@@ -236,7 +245,9 @@ describe("the Inbox queue", () => {
   });
 
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
-    const { client } = mount([comment(11, "u_chen", "c:11")]);
+    const item = comment(11, "u_chen", "c:11");
+    const { client, daemon, store, sync } = mount([item]);
+    mountSidebar(client, store);
     const design = {
       id: "ad_7", rev: 3,
       threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "Chen Wei", text: "Count retries against the limit?", anchor: { kind: "text", quote: "Retry up to 5 times" },
@@ -244,12 +255,25 @@ describe("the Inbox queue", () => {
     } as unknown as SharedDesignDTO;
     vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
     const write = vi.spyOn(client, "writeSharedDesign").mockResolvedValue(design);
+    vi.spyOn(client, "markInboxRead").mockRejectedValue(new Error("Library refused the read mark"));
+    await screen.findByTestId("inbox-news");
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
+    await waitFor(() => expect(row("shared_doc_comment")).toBeNull());
+    expect(screen.queryByTestId("inbox-news")).toBeNull();
+
+    await act(async () => sync.refresh());
+    expect(row("shared_doc_comment")).toBeNull();
+    expect(screen.queryByTestId("inbox-news")).toBeNull();
+
+    daemon.data.inbox = [{ ...item, excerpt: "What if the cap is per project?" }];
+    await act(async () => sync.refresh());
+    expect(row("shared_doc_comment")).toBeTruthy();
+    expect(screen.getByTestId("inbox-news")).toBeTruthy();
   });
 
   it("shows the brindle identity on a supervisor-authored plan thread", async () => {
@@ -364,11 +388,7 @@ describe("the Inbox queue", () => {
 
   it("setting rows aside clears Inbox alerts until they return, even after leaving the Inbox", async () => {
     const { client, store, sync, unmount, view } = mount([asked, progress]);
-    render(inTestContext(
-      <UsageProvider client={client}>
-        <Sidebar route={{ screen: "inbox" }} navigate={vi.fn()} />
-      </UsageProvider>, { client, store }, { daemon: true, sessions: true, providers: true },
-    ));
+    mountSidebar(client, store);
     const counts: number[] = [];
     onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));

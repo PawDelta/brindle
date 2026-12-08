@@ -35,9 +35,9 @@ export interface InboxActions {
   notes: Record<string, Note>;
   /* Forget an item's note (a refusal, once read). */
   dismiss(key: string): void;
-  /* An item settled another way than POST /inbox (a setup fix's job ended
-     well): leave it out until the next inbox says what became of it. */
-  settle(item: InboxItemDTO): void;
+  /* An item settled outside POST /inbox, such as a setup fix or a reply.
+     Replied comments stay hidden until read, removed, or changed. */
+  settle(item: InboxItemDTO, until?: "snapshot" | "read"): void;
   /* One line on an item's card (such a job's failure, in the engine's words). */
   report(item: InboxItemDTO, text: string, failed?: boolean): void;
 }
@@ -68,7 +68,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       }
       store.dispatch({ type: "inbox_action", key, entry: { decision: chosen, phase: "pending", hide: action === "pr-not-now" } });
       const acknowledge = () => store.dispatch({ type: "inbox_action", key, entry: {
-        decision: chosen, phase: "settled", after: snapshotTicket(), dismissed: action === "dismiss" || action === "pr-not-now",
+        decision: chosen, phase: "settled", after: snapshotTicket(), until: action === "dismiss" || action === "pr-not-now" ? "removed" : "snapshot",
       } });
       const requestId = action === "pr-not-now" ? prDecision(item) : null;
       void client
@@ -99,7 +99,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     });
   }, []);
 
-  const settle = useCallback((item: InboxItemDTO) => {
+  const settle = useCallback<InboxActions["settle"]>((item, until = "snapshot") => {
     const key = itemKey(item);
     const chosen = itemDecision(item);
     setNotes((n) => {
@@ -108,7 +108,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
     });
     if (store.getState().inboxActions.get(key)?.phase === "pending") return;
     store.dispatch({ type: "inbox_action", key, entry: {
-      decision: chosen, phase: "settled", after: snapshotTicket(), dismissed: false,
+      decision: chosen, phase: "settled", after: snapshotTicket(), until,
     } });
   }, [store]);
 
