@@ -281,7 +281,7 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("answer", ["claims", "claimed", "offline"])
+@pytest.mark.parametrize("answer", ["claims", "claimed", "offline", "unsigned"])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
     boss, started = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
@@ -289,7 +289,7 @@ def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, sessio
     pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA)["id"]
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})      # no review gate
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    replay, offline = ad._call, [answer == "offline"]
+    replay, offline, limited = ad._call, [answer == "offline"], [answer == "unsigned"]
 
     def call(method, path, body=None, **kw):
         if answer == "claimed" and path.endswith("/ownership/build"):
@@ -297,6 +297,9 @@ def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, sessio
             return reply["status"], reply["body"]
         if offline[0]:
             raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
+        if limited[0] and path.endswith("/sign-offs"):     # rate-limited once: the build route says not_approved
+            limited[0] = False
+            return 429, {"error": "rate_limited"}
         return replay(method, path, body, **kw)
     monkeypatch.setattr(ad, "_call", call)
     # The app's Approve: the approval, then its Build. The Library counts the plan approved only once signed.
@@ -307,10 +310,11 @@ def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, sessio
         return
     plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert plans.get(db, pid)["state"] == "approved" and db.plan_versions(pid)[-1]["state"] == "building"
-    if answer == "offline":     # built without the claim; the next sync signs and claims it
-        assert library == []
-        offline[0] = False
+    if answer in ("offline", "unsigned"):     # built without the claim; the next sync signs and claims it
+        assert library == [] or answer == "unsigned"
+        offline[0], before = False, len(library)
         po.at_sync(db, pid, {"rev": 1, "ownership": mine(ownership("sync"))})
+        del library[:before]
     sent = [c[:2] for c in library if c[1] != "design"]
     # The author's votes, the sign-off, then the claim (F1, spec 2.1).
     assert sent[:3] == [("POST", "votes"), ("POST", "sign-offs"), ("POST", "build")]

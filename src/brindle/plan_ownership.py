@@ -998,6 +998,19 @@ def apply_ownership(db, plan_id: str, block: dict) -> None:
                     exc_info=True)
 
 
+def apply_view(db, plan_id: str, view: dict) -> None:
+    """A sync's first part in ownership, before it sends anything: the design's block applied
+    (``apply_ownership``), so a send that fails never keeps a copy from becoming ``taken``.
+    Never raises; ``at_sync`` after the send applies it again and goes on."""
+    block = view.get("ownership") if isinstance(view, dict) else None
+    if not isinstance(block, dict):
+        return
+    try:
+        apply_ownership(db, plan_id, block)
+    except Exception:  # noqa: BLE001 - at_sync, after the send, tries again
+        log.info("brindle: couldn't apply plan %s's ownership from the Library", plan_id, exc_info=True)
+
+
 def at_sync(db, plan_id: str, view: dict, *, client=None, store=None) -> None:
     """A sync's part in ownership: the design's block applied (``apply_ownership``, which skips
     one read before a change applied here) and, for the plan's owner, ``sync_owner`` while the
@@ -1078,7 +1091,8 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
     changed: ``expected_hold``). A gateless approval this account hasn't signed on the Library
     is signed first, its votes before it (``_sign_approval``): the Library counts such a plan
     approved only then. Only a refusal of the build route itself refuses the Build; any other
-    (an org's switch, a rate limit) leaves it to the next sync too."""
+    (an org's switch, a rate limit) leaves it to the next sync too, and so does the route's
+    ``not_approved`` when that sign-off couldn't be sent."""
     from brindle import plan_progress, plans
 
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
@@ -1100,15 +1114,18 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
     build = review.get("build") if isinstance(review.get("build"), dict) else {}
     if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev:
         return
+    unsigned = False
     if _sign_off_owed(review, row["owner"], rev):
         try:
             _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
         except Exception:  # noqa: BLE001 - the build route answers for itself; the next sync signs it
+            unsigned = True
             log.info("brindle: couldn't sign plan %s's approval before its Build", plan_id, exc_info=True)
+    passes = (AWAITING_OWNER_SYNC, *((NOT_APPROVED,) if unsigned else ()))  # unsigned: what the route can't know
     try:
         block = _server(BUILD, row["doc_id"], {"rev": rev}, client=client, store=store)
     except Exception as e:
-        if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code != AWAITING_OWNER_SYNC:
+        if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code not in passes:
             raise           # the build route's own refusal
         log.info("brindle: plan %s builds without the Library's claim for now (%s); the next sync claims it",
                  plan_id, getattr(e, "code", type(e).__name__))
