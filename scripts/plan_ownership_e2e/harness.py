@@ -59,13 +59,27 @@ def owner_alive(run_dir: Path) -> bool:
 
 # A daemon trusts only entitlement keys pinned in brindle/pro/keys.py: each test
 # daemon pins this run's local Library key in its own process, in memory only
-# (as scripts/live_two_daemons.py does).
+# (as scripts/live_two_daemons.py does). Its agents' brindle processes (the MCP
+# server, hooks, the CLI) are processes of their own: PIN_SITE pins the key in them.
 PINNED_DAEMON = (
     "import sys\n"
     "from brindle.pro import keys\n"
     "keys.PINNED_KEYS[sys.argv[1]] = sys.argv[2]\n"
     "from brindle.cli import app\n"
     "app(sys.argv[3:], prog_name='brindle')\n")
+
+# sitecustomize.py in a folder first on an installation's PYTHONPATH, which its daemon passes on to every
+# agent: each Python process it starts trusts this run's local Library key too. Without it an agent's MCP
+# server verifies no entitlement: read_analysis_doc says it isn't signed in, and every tool that checks
+# the entitlement fetches another (which fails the same way) on each call, so assign takes minutes.
+PIN_SITE = (
+    "# The plan-ownership e2e harness's: this run's local Library key, trusted in every brindle process.\n"
+    "try:\n"
+    "    from brindle.pro import keys as _keys\n"
+    "except ImportError:\n"
+    "    pass\n"
+    "else:\n"
+    "    _keys.PINNED_KEYS[{kid!r}] = {key!r}\n")
 
 # Run in an installation's home (its env), for what has no daemon route.
 HELPER = (
@@ -708,6 +722,11 @@ class Installation:
         return self.root / "home"
 
     @property
+    def pin_dir(self) -> Path:
+        """Where its ``sitecustomize.py`` (PIN_SITE) is: first on its PYTHONPATH."""
+        return self.root / "pin"
+
+    @property
     def tmux_socket(self) -> str:
         return f"pe2e-{self.tag}-{self.root.name}"     # root: people/<name>, or extra/<key> for an extra one
 
@@ -722,7 +741,7 @@ class Installation:
             "BRINDLE_PRO_DEV": "1",
             "BRINDLE_VISUALS": "1",
             "BRINDLE_CLAUDE_CONFIG_HOME": str(claude_home()),
-            "PYTHONPATH": str(self.source or BRINDLE_ROOT / "src"),
+            "PYTHONPATH": os.pathsep.join([str(self.pin_dir), str(self.source or BRINDLE_ROOT / "src")]),
             "PATH": checkout_path(env.get("PATH", "")),
         })
         return env
@@ -730,6 +749,9 @@ class Installation:
     def prepare(self, repo: TestRepo) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
         (self.root / "cache").mkdir(parents=True, exist_ok=True)
+        self.pin_dir.mkdir(parents=True, exist_ok=True)
+        seed = self.server.seed
+        (self.pin_dir / "sitecustomize.py").write_text(PIN_SITE.format(kid=seed["kid"], key=seed["public_key_hex"]))
         acct = self.server.account(self.person.name)
         if self.source is not None:            # a second machine of this person's: its own sign-in
             acct = {**acct, **acct["spare"]}
