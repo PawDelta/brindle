@@ -291,6 +291,29 @@ def test_license_cached(backend, token, monkeypatch):
             license.current()
 
 
+def test_license_cache_a_process_could_not_remove_is_not_read_past_its_generation(backend, token, monkeypatch):
+    """Windows refuses to remove a file someone else has open: a login's invalidation then
+    bumps the generation but leaves the old cache file, which no other process may answer from."""
+    os.mkdir(os.environ["BRINDLE_HOME"])
+    logged_in(backend, token(sub="user_1"))
+    license.clear_cache()
+    license.current()                                   # cached on disk for user_1
+    unlink = os.unlink
+
+    def held_open(path, **kw):
+        if os.path.basename(path) == license.DISK_CACHE_FILE:
+            raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+        unlink(path, **kw)
+
+    monkeypatch.setattr(os, "unlink", held_open)
+    logged_in(backend, token(sub="user_2"))
+    license.clear_cache()                               # another process's login: the file stays
+    assert os.path.exists(license._disk_cache_path())
+    monkeypatch.setattr(license, "_cache", None)        # this process: nothing of its own cached,
+    monkeypatch.setattr(license, "_disk_cache_distrusted", None, raising=False)   # nor a failed clear
+    assert license.current().sub == "user_2"
+
+
 def test_features_fail_closed_on_a_loose_credentials_file(backend, token):
     store = logged_in(backend, token())
     make_readable_by_others(store.path)
