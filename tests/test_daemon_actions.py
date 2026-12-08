@@ -1763,7 +1763,9 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
                    str(tmp_path), None, "session", 0)
     db.add_workspace(ws)
     scenario = getattr(request, "param", None)
-    configured_upstream = scenario in ("upstream", "upstream-diff", "repo-override")
+    configured_upstream = scenario in ("upstream", "upstream-diff", "repo-override", "ssh-alias")
+    upstream_url = ("git@work-github:o/ssh-upstream.git" if scenario == "ssh-alias"
+                    else "https://github.example.com/o/r.git")
     host = "github.example.com" if scenario in ("upstream", "upstream-diff", "mixed-hosts") else "github.com"
     viewer = "supervisor" if host == "github.com" else "enterprise-supervisor"
     gh_config = tmp_path / "gh"
@@ -1776,7 +1778,7 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
         hosts += "github.example.com:\n    user: enterprise-supervisor\n"
     gh_hosts.write_text(hosts, encoding="utf-8")
     monkeypatch.setenv("GH_CONFIG_DIR", str(gh_config))
-    repo_name = "o/override" if scenario == "repo-override" else "o/r"
+    repo_name = {"repo-override": "o/override", "ssh-alias": "o/ssh-upstream"}.get(scenario, "o/r")
     if scenario in ("implicit-host", "repo-override"):
         monkeypatch.setenv("GH_REPO", repo_name)
     url = f"https://{host}/{repo_name}/pull/42"
@@ -1806,6 +1808,9 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
             if "--get-regexp" in argv:
                 selected = "remote.upstream.gh-resolved base\n" if configured_upstream else ""
                 return done(argv, 0 if selected else 1, selected, "", text)
+            if "get-url" in argv:
+                remote_url = upstream_url if argv[-1] == "upstream" else "https://github.com/o/r.git"
+                return done(argv, 0, remote_url + "\n", "", text)
             return done(argv, 0, "", "", text)
         if argv[:3] == ["gh", "config", "get"]:
             if scenario == "local-config-busy" and not forge.identity_available:
@@ -1821,8 +1826,14 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
             return done(argv, 0, "null", "", text)
         if argv[:3] == ["gh", "pr", "list"]:
             repo_override = kwargs.get("env", os.environ).get("GH_REPO")
-            selected_repo = (argv[argv.index("--repo") + 1] if "--repo" in argv else
-                             f"github.com/{repo_override or 'o/r'}" if configured_upstream else f"{host}/o/r")
+            if "--repo" in argv:
+                selected_repo = argv[argv.index("--repo") + 1]
+                if selected_repo.startswith("work-github/"):
+                    return done(argv, 1, "", "SSH alias is not an API host", text)
+            elif configured_upstream and scenario != "ssh-alias":
+                selected_repo = f"github.com/{repo_override or 'o/r'}"
+            else:
+                selected_repo = f"{host}/{repo_name}"
             if scenario == "upstream-diff" and "--search" in argv and selected_repo == f"{host}/o/r":
                 return done(argv, 0, "[]", "", text)
             found = {"number": 42, "url": f"https://{selected_repo}/pull/42", "headRefName": ws.branch,
@@ -1865,16 +1876,13 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
                 return "remote.origin.url https://github.example.com/o/r\n"
             origin = "remote.origin.url https://github.com/o/r\n"
             if configured_upstream:
-                return origin + "remote.upstream.url https://github.example.com/o/r\nremote.upstream.gh-resolved base\n"
+                return origin + f"remote.upstream.url {upstream_url}\nremote.upstream.gh-resolved base\n"
             if scenario == "mixed-hosts":
                 return origin + f"remote.upstream.url https://{host}/o/r\n"
             return origin
         return "0" if args[0] == "rev-list" else forge.local_head
 
     monkeypatch.setattr(git, "out", git_out)
-    monkeypatch.setattr(git, "remote_web_url", lambda cwd, remote="origin": (
-        "https://github.example.com/o/r" if scenario == "implicit-host" or remote == "upstream" else
-        "https://github.com/o/r"))
     if scenario == "upstream-diff":
         monkeypatch.setattr(workspaces, "_pr_patch", lambda *_: "matching changes")
     with monkeypatch.context() as launch:
@@ -2029,6 +2037,7 @@ def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, sessio
     pytest.param("repo-override", marks=pytest.mark.variant("GH_REPO takes precedence over the configured upstream")),
     pytest.param("implicit-host", marks=pytest.mark.variant("A bare GH_REPO can resolve on a different host from origin")),
     pytest.param("mixed-hosts", marks=pytest.mark.variant("gh can select a host from mixed remotes without an override")),
+    pytest.param("ssh-alias", marks=pytest.mark.variant("gh resolves the SSH hostname alias before selecting the upstream")),
 ], indirect=True)
 def test_auto_merge_adopts_the_gh_target_on_a_different_host(db, session_pr_forge, monkeypatch):
     from brindle.daemon import session_review

@@ -1348,15 +1348,18 @@ def _configured_pr_repository(cwd: str) -> str | None:
     if not selection:
         return None
     remote, repo = selection.groups()
-    url = git.remote_web_url(cwd, remote)
-    if not url:
+    url = git.run(["remote", "get-url", "--", remote], cwd, check=False)
+    if url.returncode:
         return None
-    upstream = urlsplit(url)
+    upstream = urlsplit(url.stdout.strip())
+    # gh resolves SSH aliases itself. Only an HTTPS URL supplies the API host directly.
+    if upstream.scheme != "https" or upstream.port not in (None, 443):
+        return None
     host = upstream.hostname
     requested_host = os.environ.get("GH_HOST")
     if not host or requested_host and host != requested_host.casefold():
         return None
-    name = upstream.path.strip("/") if repo == "base" else repo
+    name = upstream.path.strip("/").removesuffix(".git") if repo == "base" else repo
     if re.fullmatch(r"[\w.-]+/[\w.-]+", name):
         return f"{host}/{name}"
     return None
