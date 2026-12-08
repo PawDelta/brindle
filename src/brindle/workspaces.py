@@ -1161,20 +1161,35 @@ def pull_request_checks(url: str, cwd: str) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
-def pull_request_authored_by_viewer(url: str, cwd: str, author: object) -> bool:
-    """Check the PR author against the GitHub CLI account for its host."""
-    login = author.get("login") if isinstance(author, dict) else None
-    if not isinstance(login, str) or not login:
-        return False
+def github_viewer_identity(cwd: str) -> str | None:
+    """The authenticated account's node ID, scoped to the checkout's forge host."""
+    from brindle import airgap
+
+    if not shutil.which("gh") or airgap.enabled():
+        return None
+    try:
+        remote = git.remote_web_url(cwd)
+        host = urlsplit(remote).hostname if remote else None
+        if not host:
+            return None
+        out = spawn.read(["gh", "api", "graphql", "--hostname", host,
+                          "-f", "query={viewer{id}}", "--jq", ".data.viewer.id"],
+                         cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
+    except (OSError, subprocess.SubprocessError, spawn.Busy, git.GitError, ValueError):
+        return None
+    node_id = out.stdout.strip()
+    return f"{host}/{node_id}" if out.returncode == 0 and node_id and node_id != "null" else None
+
+
+def pull_request_author_identity(url: str, author: object) -> str | None:
+    node_id = author.get("id") if isinstance(author, dict) else None
+    if not isinstance(node_id, str) or not node_id:
+        return None
     try:
         host = urlsplit(url).hostname
-        if not host:
-            return False
-        out = spawn.read(["gh", "api", "user", "--hostname", host, "--jq", ".login"],
-                         cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
-    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
-        return False
-    return out.returncode == 0 and out.stdout.strip().casefold() == login.casefold()
+    except ValueError:
+        return None
+    return f"{host}/{node_id}" if host else None
 
 
 def merge_pull_request(url: str, cwd: str, head: str) -> None:

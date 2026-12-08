@@ -678,6 +678,10 @@ def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
         return
     if not load_repo_config(ws.repo_root).auto_merge_session_prs:
         return
+    created_here = row["auto"] == SESSION_PR_CREATED
+    supervisor = db.mark(row["root_id"], agents.SESSION_GITHUB_IDENTITY_MARK) if not created_here else None
+    if not created_here and not supervisor:
+        return
     current = ("SELECT 1 FROM session_prs WHERE root_id = ? AND branch = ? AND url = ?"
                " AND pushed_sha IS ? AND merged_at IS NULL AND auto = ?")
     identity = (row["root_id"], row["branch"], url, row["pushed_sha"], row["auto"])
@@ -700,13 +704,14 @@ def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
                 return
             # A failed create can return an existing PR URL. That PR needs the
             # same evidence of authorship and timing as any other adopted PR.
-            if row["auto"] != SESSION_PR_CREATED and (
-                not _pr_created_during_session(payload.get("createdAt"), root)
-                or not workspaces.pull_request_authored_by_viewer(url, ws.path, payload.get("author"))
-            ):
-                db.conn.execute("UPDATE session_prs SET auto = -1 WHERE root_id = ? AND branch = ? AND url = ?"
-                                " AND pushed_sha IS ? AND merged_at IS NULL AND auto = ?", identity)
-                return
+            if not created_here:
+                author = workspaces.pull_request_author_identity(url, payload.get("author"))
+                if author is None:
+                    return  # A later checks refresh can supply the missing author.
+                if author != supervisor or not _pr_created_during_session(payload.get("createdAt"), root):
+                    db.conn.execute("UPDATE session_prs SET auto = -1 WHERE root_id = ? AND branch = ? AND url = ?"
+                                    " AND pushed_sha IS ? AND merged_at IS NULL AND auto = ?", identity)
+                    return
             current_root = db.get_agent(root.id)
             if (not current_root or current_root.created_at != root.created_at
                     or db.get_workspace(current_root.workspace_id) != ws

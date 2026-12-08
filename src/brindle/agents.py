@@ -166,6 +166,7 @@ When you have finished:
 
 
 SUPERVISOR = "supervisor"   # the only profile a launch starts
+SESSION_GITHUB_IDENTITY_MARK = "session-github-identity"
 
 
 class AgentError(RuntimeError):
@@ -770,7 +771,11 @@ def spawn(
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
+    github_identity = (workspaces.github_viewer_identity(ws.path)
+                       if parent_id is None and mode == "interactive" and agent.profile == SUPERVISOR else None)
     db.add_agent(agent)
+    if github_identity:
+        db.set_mark(agent.id, SESSION_GITHUB_IDENTITY_MARK, github_identity)
     _count_usage(agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions

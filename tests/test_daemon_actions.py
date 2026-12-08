@@ -1753,21 +1753,19 @@ def test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered(db, repo, a
 def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
     from concurrent.futures import Future
 
-    from brindle import git, spawn
+    from brindle import codemap, git, spawn
     from brindle.daemon import session_review
     from brindle.service import inbox
 
     ws = Workspace("session", str(tmp_path), "session", "worktree", "sess", "main",
                    str(tmp_path), None, "session", 0)
     db.add_workspace(ws)
-    db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     url = "https://github.com/o/r/pull/42"
-    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
-                    " VALUES ('lead', 'sess', ?, 'head', 1)", (url,))
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
+                            viewer="supervisor",
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
                                      "createdAt": "2024-01-01T00:00:00Z",
-                                     "author": {"login": "supervisor"},
+                                     "author": {"login": "supervisor", "id": "U_supervisor"},
                                      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
     class Inline:
@@ -1787,7 +1785,10 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
         if argv[0] == "git":
             return done(argv, 0, "", "", text)
         if argv[:2] == ["gh", "api"]:
-            return done(argv, 0, "supervisor\n", "", text)
+            if not forge.viewer:
+                return done(argv, 1, "", "forge unavailable", text)
+            identity = f"U_{forge.viewer}" if argv[2] == "graphql" else forge.viewer
+            return done(argv, 0, identity + "\n", "", text)
         if forge.payload is None:
             return done(argv, 0, "null", "", text)
         if argv[:3] == ["gh", "pr", "list"]:
@@ -1823,6 +1824,17 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
     monkeypatch.setattr(session_review, "_head_flights", set())
     monkeypatch.setattr(session_review, "_head_roots", {})
     monkeypatch.setattr(git, "out", lambda args, *a, **kwargs: "0" if args[0] == "rev-list" else forge.local_head)
+    with monkeypatch.context() as launch:
+        launch.setattr(agents, "new_id", lambda: "lead")
+        launch.setattr(agents, "_launch", lambda *a, **kw: None)
+        launch.setattr(agents, "model_problem", lambda *a, **kw: None)
+        launch.setattr(autopilot, "enable", lambda *a, **kw: None)
+        launch.setattr(codemap, "seed_session", lambda *_: None)
+        launch.setattr(git, "remote_web_url", lambda _: "https://github.com/o/r")
+        agents.spawn(db, ws, "supervisor", provider_name="shell")
+    db.conn.execute("UPDATE agents SET created_at = 0, status = 'idle' WHERE id = 'lead'")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('lead', 'sess', ?, 'head', 1)", (url,))
     forge.items = lambda: inbox._pr_items(db, "lead", "sess", ws, {"root_id": "lead"})
     return forge
 
@@ -1881,7 +1893,7 @@ def test_auto_merge_session_pr_rechecks_forge_and_record(db, session_pr_forge):
     pytest.param("2023-12-31T23:59:59Z", "supervisor", True, False, id="before-session"),
     pytest.param("2024-01-01T00:00:01Z", "supervisor", True, True, id="during-session"),
     pytest.param("2024-01-01T00:00:01Z", "collaborator", True, False, id="collaborator",
-                 marks=pytest.mark.variant("A collaborator can open a PR on the session HEAD after it starts")),
+                 marks=pytest.mark.variant("Switching to a collaborator's GitHub account must not transfer the session")),
     pytest.param("2024-01-01T00:00:00Z", "supervisor", True, False, id="ambiguous-same-second",
                  marks=pytest.mark.variant("An external timestamp at session start does not establish ordering")),
     pytest.param("2023-12-31T23:59:59Z", "supervisor", False, False, id="legacy-record"),
@@ -1894,7 +1906,8 @@ def test_auto_merge_adopted_pr_respects_session_origin(db, session_pr_forge, mon
     forge = session_pr_forge
     db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")  # 2024-01-01 UTC
     forge.payload["createdAt"] = created_at
-    forge.payload["author"] = {"login": author}
+    forge.payload["author"] = {"login": author, "id": f"U_{author}"}
+    forge.viewer = author
     if adopt:
         db.conn.execute("DELETE FROM session_prs WHERE root_id = 'lead'")
         monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head")
@@ -1911,6 +1924,23 @@ def test_auto_merge_adopted_pr_respects_session_origin(db, session_pr_forge, mon
     session_review.refresh_pr_states(db)
 
     assert bool(forge.merges) == merges
+
+
+def test_auto_merge_rechecks_an_unavailable_pr_author(db, session_pr_forge):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    session_review.session_pr_state(db, "lead", forge.url)  # Seed the cache so the next read is the merge recheck.
+    author = forge.payload.pop("author")
+    forge.viewer = None
+    session_review.refresh_pr_states(db)
+    assert session_review.session_pr_state(db, "lead", forge.url)["state"] == "ready"
+    assert not forge.merges
+
+    forge.payload["author"] = author
+    forge.viewer = author["login"]
+    session_review.refresh_pr_states(db)
+    assert len(forge.merges) == 1
 
 
 def test_session_pr_unknown_mergeability_keeps_last_conflict(db, session_pr_forge):
