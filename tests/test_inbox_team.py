@@ -127,6 +127,34 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
     assert (comment["reason"], comment["read"]) == ("2 comments", False)
 
 
+@pytest.mark.parametrize("kind,owner,group", [
+    ("plan_taken", ANA, "from_team"),
+    ("plan_released", None, "from_team"),
+    ("plan_assigned", {"sub": ME, "name": "Me"}, "needs_you"),
+    ("plan_moved", CHEN, "from_team"),
+    ("plan_admin_released", None, "from_team"),
+])
+def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daemon, kind, owner, group):
+    # As the Library's analysis_inbox._shown returns an ownership row: who did it, the owner now (None: unassigned).
+    library.items = [{"item_key": "ownership:ad_9", "kind": kind, "created_at": 40, "doc_id": "ad_9",
+                      "title": "Rate limits", "by": ANA, "owner": owner}]
+    # The plan's ownership block as last synced here: an admin release's reason lives in it, not in the feed.
+    db.conn.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
+                    " VALUES ('v_000000000009', 'r1', 1, '# Plan', '[]', '[]', 'open', 1, 1)")
+    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, review) VALUES ('v_000000000009', 'ad_9', ?, ?)",
+                    (ME, json.dumps({"last_release": {"by": {"id": "u_ana"}, "reason": "Left the team"}})))
+    lifecycle._poll_review_queue()
+
+    [notice] = _inbox(daemon, kind)
+    assert (notice["doc"], notice["detail"], notice["item_key"], notice["inbox_group"], notice["read"]) == (
+        "ad_9", "Rate limits", "ownership:ad_9", group, False)
+    assert notice["from_person"] == ANA and notice["to_person"] == owner
+    assert notice["excerpt"] == ("Left the team" if kind == "plan_admin_released" else None)
+
+    assert daemon.post("/v1/inbox/read", json={"item_keys": ["ownership:ad_9"]}).json() == {"read": ["ownership:ad_9"]}
+    assert [i["read"] for i in _inbox(daemon, kind)] == [True]
+
+
 @pytest.mark.variant("a comment invitation arrives through the feed without a review queue entry")
 def test_a_share_for_feedback_adds_one_waiting_item(library, daemon):
     library.queue = library.queue[:1]

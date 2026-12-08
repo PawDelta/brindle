@@ -775,6 +775,7 @@ export interface InboxItemDTO {
   share_role?: ("view" | "comment" | "edit" | "reviewer") | null;
   signoff?: SignoffDTO | null;
   thread_id?: number | null;
+  to_person?: PersonDTO | null;
   url?: string | null;
   visual_id?: string | null;
   visual_kind?: ("plan" | "visual") | null;
