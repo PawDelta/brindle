@@ -1,0 +1,14 @@
+{
+  "method": "PUT",
+  "path": "/analysis-docs/doc_plan1/design/ownership/progress",
+  "body": {
+    "claim": 1796000300.0,
+    "workers": [
+      {"id": "w1", "state": "merged"},
+      {"id": "w2", "state": "in review"},
+      {"id": "w3", "state": "working"},
+      {"id": "w4", "state": "queued"}
+    ],
+    "session": "Plan ownership"
+  }
+}

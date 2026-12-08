@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": {"id": "u_priya", "name": "Priya", "member": true},
+      "assigned": null,
+      "build": {"by": {"id": "u_priya", "name": "Priya"}, "at": 1796000300.0, "state": "building", "rev": 3,
+                "merged": 1, "total": 4, "last_heard": 1796000600.0},
+      "last_release": null,
+      "awaiting_owner_sync": false,
+      "can": {"take": false, "assign": false, "build": false, "release": false, "admin_release": false}
+    }
+  }
+}

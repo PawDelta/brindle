@@ -1,0 +1,20 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": null,
+      "assigned": null,
+      "build": null,
+      "last_release": {
+        "by": {"id": "u_priya", "name": "Priya"},
+        "at": 1796000400.0,
+        "note": "w3 is half done on its branch, pushed.",
+        "done": ["w1", "w2"],
+        "branches": [{"worker": "w3", "name": "feat/plan-w3", "pushed": true}]
+      },
+      "awaiting_owner_sync": false,
+      "can": {"take": true, "assign": true, "build": true, "release": false, "admin_release": false}
+    }
+  }
+}

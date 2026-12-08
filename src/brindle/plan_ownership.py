@@ -1,0 +1,165 @@
+"""Plan ownership (docs/specs/plan-ownership.md): who owns a shared plan and
+who builds it, as the Library records them.
+
+The server's plan record holds the owner and the build claim; every change of
+either is one conditional write there. brindle passes the person's take,
+assign, build and release through to the server (``review_policies.ask`` or
+``analysis_docs._call``), imports a plan this machine builds, and publishes its
+progress. Requests to the server are plain dicts, as every other Library call
+here; the reply's ownership block is one DTO (``service.dto.PlanOwnershipDTO``).
+
+This module fixes the contract: the routes on both hops, the request bodies,
+the refusal codes, the local state ``taken`` and the ``plans.origin`` shape.
+The functions that do the work are stubs until their tasks replace them; the
+spec's stub table lists each one and the task that replaces it.
+"""
+
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+from brindle.service.errors import ServiceError
+
+# The local plan state of a copy this machine's person no longer owns (the author's
+# copy once someone else owns the plan, or it was released; a builder's copy once they
+# release or hand over its build): closed, not approvable, holds nothing, share kept.
+TAKEN = "taken"
+
+# plan_revisions.source of the revision an import brings in.
+IMPORT = "import"
+# decision.via on an imported plan: approved on the board, not in this machine's reader.
+VIA_BOARD = "board"
+
+# -- routes -------------------------------------------------------------------------------
+
+TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE, PROGRESS = (
+    "take", "assign", "build", "release", "admin-release", "progress")
+
+# The server's routes, under the design's existing prefix.
+SERVER_PATH = "/analysis-docs/{doc_id}/design/ownership/{action}"
+SERVER_METHOD = {TAKE: "POST", ASSIGN: "POST", BUILD: "POST", RELEASE: "POST", ADMIN_RELEASE: "POST",
+                 PROGRESS: "PUT"}
+# The daemon's routes for the app, addressed by Library document (the person may have no
+# local plan). Progress has none: only brindle publishes it.
+LOCAL_PATH = "/v1/library/designs/{doc_id}/ownership/{action}"
+LOCAL_ACTIONS = (TAKE, ASSIGN, BUILD, RELEASE, ADMIN_RELEASE)
+
+# -- refusals -----------------------------------------------------------------------------
+# The server answers in its one error format, {"error": code, "error_description": text,
+# **extra}; the daemon answers the app in its own, {"error": {"code", "message", **extra}}.
+
+FORBIDDEN = "forbidden"                       # 403: the caller may not do this to this plan
+NOT_FOUND = "not_found"                       # 404: assign to someone who cannot read the plan
+CLAIMED = "claimed"                           # 409: someone else holds the build; extra holder, since
+STALE = "stale"                               # 409: build of a revision that is not the current one; extra rev
+NOT_APPROVED = "not_approved"                 # 409
+AWAITING_OWNER_SYNC = "awaiting_owner_sync"   # 409: approved before the release, owner's app not synced yet
+TASK_RUNNING = "task_running"                 # 409: a task of the build is running
+SHIPPED = "shipped"                           # 409: a shipped plan is finished
+INVALID = "invalid"                           # 422: admin release without a reason
+NOT_CLONED = "not_cloned"                     # local only, 409: Build with no checkout of the plan's repository
+# TAKEN (409, extra holder and since) is also the server's code for a take that lost.
+
+REFUSALS: dict[str, tuple[str, ...]] = {
+    TAKE: (FORBIDDEN, TAKEN, NOT_APPROVED, AWAITING_OWNER_SYNC),
+    ASSIGN: (FORBIDDEN, NOT_FOUND, TASK_RUNNING, NOT_APPROVED, AWAITING_OWNER_SYNC),
+    BUILD: (FORBIDDEN, CLAIMED, STALE, NOT_APPROVED),
+    RELEASE: (FORBIDDEN, TASK_RUNNING, SHIPPED),
+    ADMIN_RELEASE: (FORBIDDEN, INVALID),
+    PROGRESS: (FORBIDDEN,),
+}
+# Refusals the daemon gives before it calls the server, by local route.
+LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,)}
+# What a refusal carries besides its code and text, by code.
+REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), STALE: ("rev",)}
+
+
+def request(action: str, doc_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The server request for ``action`` on Library document ``doc_id``: ``{method, path, body}``.
+    Bodies (absent fields are left out, never sent as null):
+    take ``{}``; assign ``{to}``; build ``{rev}``; release ``{note?, done?, branches?}``;
+    admin-release ``{reason}``; progress ``{claim, workers: [{id, state}], session?}``."""
+    return {"method": SERVER_METHOD[action], "path": SERVER_PATH.format(doc_id=doc_id, action=action),
+            "body": {k: v for k, v in (body or {}).items() if v is not None}}
+
+
+def refusal(status: int, resp: dict[str, Any]) -> ServiceError:
+    """The server's refusal of an ownership write as the daemon's error to the app:
+    the same status and code, its text as the message, and the extra fields its code
+    carries (``REFUSAL_EXTRA``), so the loser of a race is shown who won."""
+    code = resp.get("error") if isinstance(resp.get("error"), str) and resp.get("error") else "http"
+    text = resp.get("error_description")
+    extra = {k: resp[k] for k in REFUSAL_EXTRA.get(code, ()) if k in resp}
+    return ServiceError(code, text if isinstance(text, str) and text.strip() else f"HTTP {status}", status, **extra)
+
+
+# -- stored shapes --------------------------------------------------------------------------
+
+
+class Origin(TypedDict):
+    """``plans.origin`` (JSON, NULL for a plan written on this machine): where an imported
+    plan came from. Shown as "written by <author>, built by you"; a second import of the
+    same Library document finds the plan by ``doc_id``."""
+
+    doc_id: str
+    rev: int            # the Library revision imported (the approved version's)
+    author: str         # account id of the plan's author (created_by)
+    built_at: float     # when this machine's Build claimed it
+    from_owner: str | None   # account id that owned it before the Build; None when unassigned
+
+
+# -- stubs: replaced by the tasks named in the spec's stub table ----------------------------
+
+
+def take(db, doc_id: str, *, client=None, store=None) -> dict:
+    """POST take; stores the returned ownership block. Replaced by w6."""
+    raise NotImplementedError("plan_ownership.take: w6")
+
+
+def assign(db, doc_id: str, to: str, *, client=None, store=None) -> dict:
+    """POST assign ``{to}``; stores the returned ownership block. Replaced by w6."""
+    raise NotImplementedError("plan_ownership.assign: w6")
+
+
+def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = False, client=None,
+            store=None) -> dict:
+    """The person's Release: of an unbuilt plan, a pass-through; of a build this machine
+    holds, ``release_build``. Replaced by w7."""
+    raise NotImplementedError("plan_ownership.release: w7")
+
+
+def admin_release(db, doc_id: str, reason: str, *, client=None, store=None) -> dict:
+    """POST admin-release ``{reason}``. Replaced by w6."""
+    raise NotImplementedError("plan_ownership.admin_release: w6")
+
+
+def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, store=None) -> dict:
+    """Local checks, the server's build at ``rev``, ``import_plan``, a new session; each step
+    skipped when already done, so calling it again resumes. Replaced by w6."""
+    raise NotImplementedError("plan_ownership.build_from_board: w6")
+
+
+def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str) -> str:
+    """The local plan, already approved, for Library document ``doc_id``, held by the session
+    whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
+    one transaction: its row with ``origin``, its revision (source ``import``) and its
+    ``plan_shares`` row. Returns the plan id. Replaced by w6."""
+    raise NotImplementedError("plan_ownership.import_plan: w6")
+
+
+def release_build(db, plan_id: str, note: str | None = None, *, client=None, store=None) -> dict:
+    """Refused while a task runs; records merged workers and branch names; POST release;
+    the local plan becomes ``taken``. Replaced by w7."""
+    raise NotImplementedError("plan_ownership.release_build: w7")
+
+
+def apply_ownership(db, plan_id: str, block: dict) -> None:
+    """At sync: stores ``block`` in ``plan_shares.review``; moves a copy this account no
+    longer owns to ``taken``; resumes a build this account holds but has not imported.
+    Replaced by w7."""
+    raise NotImplementedError("plan_ownership.apply_ownership: w7")
+
+
+def publish_progress(db, plan_id: str, *, client=None, store=None) -> bool:
+    """PUT progress with ``plans._board``'s states and the claim they belong to. Replaced by w8."""
+    raise NotImplementedError("plan_ownership.publish_progress: w8")

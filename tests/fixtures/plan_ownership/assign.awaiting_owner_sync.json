@@ -1,0 +1,1 @@
+{"status": 409, "body": {"error": "awaiting_owner_sync", "error_description": "Waiting for the owner's app to update."}}
