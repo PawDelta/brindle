@@ -14,25 +14,36 @@ Every check is on the VM's real install (%LOCALAPPDATA%\\brindle), with the buil
 --new (both unsigned NSIS installers of one version from different commits, so their engines are in
 different engine\\<BUILD> folders):
 
-- prep: copy %LOCALAPPDATA%\\brindle to the work folder's app-backup first; stop the psmux servers left
-  from the VM owner's earlier sessions (LEFTOVERS, by their names, after reading their process trees
-  again); install OLD; open the app with a home of this run's own (BRINDLE_HOME in the work folder, its
-  own psmux server); start a session whose Claude Code agent writes count.txt, one line a tool call.
-- update (update_while_running, old_engine_gone): the session's supervisor assigns a worker (a reporting
-  agent writing worker-update.txt, one line a tool call) and writes count.txt itself; while it does, a
-  message for it is sent, which its chat queues. Then NEW is installed over OLD as the updater does
-  (/S /UPDATE): the session's processes and every process running from OLD's engine folder must be the
-  same running processes after it (the command line of any gone is recorded), no file of that folder
-  changed, and both files grow meanwhile. Then the app is opened again (as the updater's restart does) and
-  hands the session over to NEW's daemon: the worker's work must go on and the queued message be delivered.
-  The supervisor's own turn, cut short, waits at its prompt by design (agents.resume, _needs_a_turn): its
-  count.txt is recorded, not required. OLD's folder must have no process left and be gone after the next
-  launch.
-- daemon_stop (daemon_stop_pauses): a new worker and a queued message as for update; with the app closed,
-  the bundled engine's `brindle daemon stop`; no agent or session process may outlive the daemon, and
-  opening the app resumes the session: the worker's work goes on and the queued message is delivered.
-- uninstall (uninstall_keeps_data): uninstall.exe /S (its delete-data box unticked): the app and every
-  engine folder are gone, ~/.brindle's listing is as before, and nothing the app started is left.
+- prep: copy %LOCALAPPDATA%\\brindle to the work folder's app-backup first, unless the first runs' backup
+  (EARLIER's, kept read only) is there; refuse to go on while the psmux servers the VM owner's earlier
+  sessions left (LEFTOVERS) run (they are the owner's: nothing is ended); install OLD; open the app with a
+  home of this run's own (BRINDLE_HOME in the work folder, its own psmux server); start a session whose
+  Claude Code agent writes count.txt, one line a tool call.
+- update (update_while_running, silent_update_over_ssh, old_engine_gone): the session's supervisor assigns
+  a worker (a reporting agent writing worker-update.txt, one line a tool call) and writes count.txt itself;
+  while it does, a message for it is sent, which its chat queues. Then NEW is installed over OLD with
+  /S /UPDATE from this ssh session, with the app open on the desktop (another Windows session): the
+  installer must end the app and update, or stop with a message naming the app's session (then the app is
+  closed and the install run again). The worker must not have finished when it lands. The session's
+  processes and every process running from OLD's engine folder (those running in two listings a few seconds
+  apart: a one-shot command is not watched) must be the same running processes after it (the command line
+  of every process of the app's and the engine's that is gone is recorded), no file
+  of that folder changed, and both files grow meanwhile. Then the app is opened again (as the updater's
+  restart does) and hands the session over to NEW's daemon: the worker's work must go on and the queued
+  message be delivered. The supervisor's own turn, cut short, waits at its prompt by design
+  (agents.resume, _needs_a_turn): its count.txt is recorded, not required. OLD's psmux spare (seen before
+  the install) and anything else that is not a live session's server must stop running from OLD's folder,
+  and the folder be gone at the first launch at which nothing runs from it. The psmux files of this run's
+  server are recorded before the install and after NEW's daemon starts, for the race of a spare a client
+  claims as NEW's daemon ends it.
+- daemon_stop (daemon_stop_pauses): a new worker (not finished when the stop lands) and a queued message
+  as for update; with the app closed, the bundled engine's `brindle daemon stop`; no agent or session
+  process may outlive the daemon, and opening the app resumes the session: the worker's work goes on and
+  the queued message is delivered.
+- uninstall (uninstall_keeps_data, silent_uninstall_over_ssh): uninstall.exe /S (its delete-data box
+  unticked) from this ssh session with the app open on the desktop; only if that does not finish, from
+  the desktop, then with the app closed: the app and every engine folder are gone, ~/.brindle's listing is
+  as before, and nothing the app started is left.
 - arm64 (arm64_in_use): NEW installed again; the app's start-up, a supervisor's worker branch reviewed
   and merged in a throwaway repo, and a fixed command on the engine, timed.
 - restore: the sessions, the daemon, the app, this run's psmux server and scheduled task stopped; NEW
@@ -65,25 +76,27 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 REPORT = HERE / "release-proof.json"
-ID = "92dc8188"                          # this run's folder in the VM: C:\bw\<ID>
+ID = "3c927442"                          # this run's folder in the VM: C:\bw\<ID>
 WORK = f"C:\\bw\\{ID}"
+# The first runs' folder: its app-backup (the app as the VM owner had it before any run) is kept, read only.
+EARLIER = "C:\\bw\\92dc8188"
 MARK = "REAL-MACHINE-PROOF "
 PHASES = ("probe", "prep", "update", "daemon_stop", "uninstall", "arm64", "restore")
 EXTRA_PHASES = ("reset",)          # run only by name
 MIN_FREE_GB = 1                    # the throwaway repo's free-disk floor for a new worker (the VM's disk is small)
 VM_PYTHON = "cpython-3.12-windows-aarch64-none"
 LOGS = Path.home() / ".brindle-vm" / "real-machine-proof"
-# The psmux servers the VM owner's earlier sessions left (the owner closed their agents): stopped in prep.
+# The psmux servers the VM owner's earlier sessions left (the first runs stopped them): prep refuses to go
+# on while one runs.
 LEFTOVERS = ("brindle_brindle_main", "brindle_brindle_brindle-session-2", "__warm__")
-# What may run in those servers' trees: anything else there stops prep with nothing ended.
-LEFTOVER_PROGRAMS = {"psmux.exe", "powershell.exe", "conhost.exe", "pwsh.exe", "cmd.exe"}
 NOT_RUN = {
     "uninstall_deletes_data": "the VM's data is the person's; not authorized",
     "signed_x64": "needs a release candidate tag / staff signing secrets",
     "signed_arm64": "needs a release candidate tag / staff signing secrets",
     "staff_build": "needs a release candidate tag / staff signing secrets",
 }
-CHECKS = ("update_while_running", "old_engine_gone", "daemon_stop_pauses", "uninstall_keeps_data",
+CHECKS = ("update_while_running", "old_engine_gone", "silent_update_over_ssh", "daemon_stop_pauses",
+          "uninstall_keeps_data", "silent_uninstall_over_ssh",
           "uninstall_deletes_data", "arm64_in_use", "signed_x64", "signed_arm64", "staff_build")
 
 # The agent's task while the app is updated: many short turns, each leaving a line behind.
@@ -110,7 +123,7 @@ def stamp() -> str:
 # -- in the VM ------------------------------------------------------------------------------------
 
 LIST = ("$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,"
-        "ExecutablePath,CommandLine,@{n='Began';e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} | "
+        "ExecutablePath,CommandLine,SessionId,@{n='Began';e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} | "
         "ConvertTo-Json -Compress")
 
 
@@ -121,7 +134,9 @@ class Stop(Exception):
 def vm_paths() -> dict[str, Path]:
     work = Path(WORK)
     local = Path(os.environ["LOCALAPPDATA"])
-    return {"work": work, "install": local / "brindle", "backup": work / "app-backup", "home": work / "home",
+    earlier = Path(EARLIER) / "app-backup"
+    backup = earlier if earlier.exists() else work / "app-backup"
+    return {"work": work, "install": local / "brindle", "backup": backup, "home": work / "home",
             "state": work / "state.json", "proof": work / "proof.json", "profile_home": Path.home() / ".brindle",
             "old": work / "old-setup.exe", "new": work / "new-setup.exe", "app_cmd": work / "open-app.cmd"}
 
@@ -409,6 +424,37 @@ class Vm:
         wrote = any(tag in f.read_text(encoding="utf-8", errors="replace") for f in files)
         return not queued and wrote
 
+    def psmux_files(self, listed: dict | None = None) -> dict[str, dict]:
+        """This run's psmux server's ``.pid`` files (~/.psmux/<server>__<session>.pid, ``pid:start``), by
+        session (``__warm__`` is psmux's spare): the process each names, if it runs, and whether that
+        process started as a spare (``server -s __warm__``: a session in one is a spare a client claimed)."""
+        listed = listed or procs()
+        found = {}
+        for path in sorted((Path.home() / ".psmux").glob(f"{self.socket}__*.pid")):
+            session = path.stem.partition("__")[2]
+            try:
+                pid_text, _, began = path.read_text(encoding="utf-8").strip().partition(":")
+                pid, began = int(pid_text), int(began or 0)
+            except (OSError, ValueError):
+                found[session] = {"pid": None, "runs": None}
+                continue
+            # The process list keeps a start to the microsecond, psmux's file to a tenth of one.
+            proc = next((p for (k, b), p in listed.items() if k == pid and abs(b - began) < 10), None)
+            found[session] = {"pid": pid, "runs": proc is not None, "name": proc and proc["Name"],
+                              "image": proc and proc["ExecutablePath"],
+                              "started_as_spare": bool(proc and "__warm__" in (proc["CommandLine"] or ""))}
+        return found
+
+    def session_pids(self, files: dict[str, dict]) -> set[int]:
+        """The running session servers' pids among ``files`` (psmux_files), spares left out."""
+        return {f["pid"] for s, f in files.items() if s != "__warm__" and f.get("runs")}
+
+    def spares(self, folder: Path, listed: dict) -> dict:
+        """psmux spare servers (``-s __warm__``) running from ``folder`` that serve no session."""
+        sessions = self.session_pids(self.psmux_files(listed))
+        return {k: p for k, p in self.in_folder(folder, listed).items() if p["Name"].lower() == "psmux.exe"
+                and "__warm__" in (p["CommandLine"] or "") and k[0] not in sessions}
+
     def snapshot(self, folder: Path) -> dict[str, tuple[int, int, str]]:
         import hashlib
         files = {}
@@ -497,43 +543,18 @@ class Vm:
         self.save()
         print(json.dumps(results, indent=2), flush=True)
 
-    def stop_leftovers(self) -> list[str]:
-        """The VM owner's three leftover psmux servers (LEFTOVERS), by name, then by pid what is left of
-        their trees, each read again right before; anything else in a tree stops it all."""
-        said = []
+    def check_leftovers(self) -> list[str]:
+        """The VM owner's leftover psmux servers (LEFTOVERS) and anything running from the install: none
+        is this run's, so while any runs the run stops with nothing ended."""
         listed = procs()
         # The default server name's only (no -L): a spare (__warm__) of another server name is not one of them.
         roots = {k for k, p in listed.items() if p["Name"].lower() == "psmux.exe" and " -L " not in (p["CommandLine"] or "")
                  and any(f"server -s {name} " in f"{p['CommandLine'] or ''} " for name in LEFTOVERS)}
-        found = tree(roots, listed)
-        others = {p["Name"] for p in found.values()} - LEFTOVER_PROGRAMS
-        if others:
-            raise Stop(f"the leftover psmux servers run {sorted(others)}: left as they are")
-        said.append(f"found {len(roots)} leftover psmux servers, {len(found)} processes in their trees")
-        if not roots:
-            return said
-        for name in LEFTOVERS:
-            done = subprocess.run(["psmux", "kill-session", "-t", name], capture_output=True, encoding="utf-8",
-                                  errors="replace")
-            said.append(f"psmux kill-session -t {name}: exit {done.returncode} {done.stderr.strip()[:120]}")
-        wait_for("leftover servers to exit", 15, lambda: not (set(found) & set(procs())))
-        for key in sorted(roots):
-            now = procs()
-            if key not in now:
-                continue
-            still = tree({key}, now)
-            if {p["Name"] for p in still.values()} - LEFTOVER_PROGRAMS:
-                raise Stop(f"psmux server {key[0]} now runs something else: left as it is")
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(key[0])], capture_output=True)
-            said.append(f"ended psmux {key[0]}'s tree by pid: {shown(still)}")
-        left = set(found) & set(procs())
-        for key in sorted(left):
-            now = procs()
-            if key in now and now[key]["Name"] in LEFTOVER_PROGRAMS:
-                subprocess.run(["taskkill", "/F", "/PID", str(key[0])], capture_output=True)
-        left = set(found) & set(procs())
-        said.append(f"left of their trees: {shown({k: found[k] for k in left}) or 'nothing'}")
-        return said
+        running = self.in_folder(self.p["install"], listed)
+        if roots or running:
+            raise Stop(f"not this run's, and running: leftover psmux servers {shown(tree(roots, listed))}, from "
+                       f"the install {shown(running)}: left as they are")
+        return ["no leftover psmux server of the VM owner's runs, and nothing runs from the install"]
 
     def start_count_session(self) -> dict:
         got = self.call("/v1/sessions", {"repo": self.state["repo1"], "prompt": COUNT_TASK, "name": "update proof",
@@ -557,11 +578,11 @@ class Vm:
             shutil.copytree(install, self.p["backup"])
             self.state["backup_made"] = stamp()
         count = sum(1 for f in self.p["backup"].rglob("*") if f.is_file())
-        how = "copied to" if copied else f"already copied (at {self.state.get('backup_made', 'an earlier run')}) to"
-        notes.append(f"{install} {how} {self.p['backup']} first ({count} files): the app installed before any "
-                     f"run was version {self.state.setdefault('before_version', self.version())}; installed now: "
-                     f"{self.version() or 'none'}")
-        notes += self.stop_leftovers()
+        how = ("copied to" if copied else "not copied again: the app as it was before any run is kept, read only, in")
+        notes.append(f"{install} {how} {self.p['backup']} ({count} files); installed when this run began: "
+                     f"version {self.state.setdefault('before_version', self.version())}, engine\\"
+                     f"{self.state.setdefault('before_build', self.build())}")
+        notes += self.check_leftovers()
         self.state["old_install_seconds"] = self.install(self.p["old"])
         old = self.build()
         if not old:
@@ -572,9 +593,13 @@ class Vm:
         # This run's home: no update offers from the site's feed in the middle of the checks.
         (self.p["home"] / "config.json").write_text(json.dumps({"app_updates": False}) + "\n", encoding="utf-8")
         repo = work / "repo1"
+        demo = demo_for(repo, self.p["home"])
         if not repo.exists():
-            demo = demo_for(repo, self.p["home"])
             demo.make_repo()
+        # Else the workers update and daemon_stop ask for wait for disk and never start (run of 2026-12-08).
+        lower_disk_floor(demo, repo)
+        notes.append(f"{repo}'s config sets min_free_disk_gb {MIN_FREE_GB} (the VM had "
+                     f"{round(shutil.disk_usage(repo).free / 2**30, 1)} GB free; brindle's default floor is 10 GB)")
         self.state["repo1"] = str(repo)
         self.save()
         opened = self.open_app()
@@ -607,30 +632,76 @@ class Vm:
         self.say(busy)
         queued_text, queued = self.queue_message("QUEUED-update")
         self.say(queued_text)
+        # Two listings a few seconds apart: only what runs in both is watched across the install, so a one-shot
+        # command (a daemon's `psmux list-panes`, a hook's python) that ends by itself is not counted as lost.
+        first = procs()
+        threading.Event().wait(5)
         listed = procs()
         before_files = self.snapshot(old_folder)
-        from_old = self.in_folder(old_folder, listed)
-        agent = self.agents(listed)
+        from_old = {k: p for k, p in self.in_folder(old_folder, listed).items() if k in first}
+        agent = {k: p for k, p in self.agents(listed).items() if k in first}
         daemon = self.daemon_of(old_folder)
         lines_before = self.counted()
         if not agent or not daemon:
             raise Stop(f"nothing to update under: daemon {daemon}, agents {shown(agent)}")
         keep = {**from_old, **agent}
+        app = {k: p for k, p in self.apps(listed).items() if self.ours(k)}
+        # Every process of the app's and the engine's, for gone_command_lines: what the app started (its views)
+        # and what runs from the engine folders (the daemon, psmux servers, panes, agents, hooks).
+        watched = {**tree(set(app) | set(self.in_folder(self.p["install"] / "engine", listed)), listed), **agent}
+        spares_before = self.spares(old_folder, listed)
+        files_before = self.psmux_files(listed)
         self.say(f"before: {len(from_old)} processes from engine\\{old} ({shown(from_old)}), agent {shown(agent)}, "
-                 f"count.txt {lines_before} lines")
-        # The updater's app exits before its installer runs (an installer run over the open app, silently, stops
-        # if Windows' Restart Manager can't end the app; a stopped run is listed in the report's run.stopped).
+                 f"count.txt {lines_before} lines; OLD's psmux spares {shown(spares_before) or 'none'}; psmux files "
+                 f"{files_before}")
         earlier = [s for s in self.proof.get("stopped", []) if s["phase"] == "update"]
-        # The message must still wait in the chat's queue as the update lands: else nothing is tested.
-        still_queued = bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'",
-                                      root))
-        closed = self.close_app()
-        installed_at = stamp()
-        try:
-            seconds = self.install(self.p["new"], "/UPDATE")
-        except Stop as e:
-            raise Stop(f"{e}; right after it engine\\BUILD names {self.build()}, the app "
-                       f"{shown(self.apps()) or 'is not running'}") from None
+
+        def landing() -> tuple[bool, int]:
+            """Read right before the install that lands: whether the message still waits in the chat's queue,
+            and the worker's lines (it must still be at its task): else nothing of them is tested."""
+            return (bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'", root)),
+                    self.counted(worker_file))
+
+        still_queued, worker_at = landing()
+        # NEW's installer, silently, from this ssh session, with the app open on the desktop (another Windows
+        # session): its hook ends the app there, or the run stops naming the app's session.
+        mine = int(powershell("(Get-Process -Id $PID).SessionId"))
+        app_sessions = sorted({p["SessionId"] for p in app.values()})
+        installed_at = silent_at = stamp()
+        began = time.monotonic()
+        done = subprocess.run([str(self.p["new"]), "/S", "/UPDATE"], capture_output=True, encoding="utf-8",
+                              errors="replace")
+        silent_seconds = round(time.monotonic() - began, 1)
+        message = (done.stdout + done.stderr).strip()
+        silent_build, app_left = self.build(), {k: p for k, p in self.apps().items() if k in app}
+        if done.returncode == 0:
+            silent_ok = bool(app) and silent_build != old and not app_left
+            silent_said = (f"from ssh (Windows session {mine}) with the app {shown(app)} open in session(s) "
+                           f"{app_sessions}: NEW's /S /UPDATE exited 0 after {silent_seconds} s; engine\\BUILD "
+                           f"{old} -> {silent_build}; the app {shown(app_left) or 'was ended'}")
+            closed, seconds = "the installer's hook ended it", silent_seconds
+        else:
+            named = bool(app_sessions) and all(str(s) in message for s in app_sessions)
+            silent_ok = named and silent_build == old
+            silent_said = (f"from ssh (Windows session {mine}) with the app {shown(app)} open in session(s) "
+                           f"{app_sessions}: NEW's /S /UPDATE exited {done.returncode} after {silent_seconds} s "
+                           f"saying {message[:400]!r} ({'naming' if named else 'not naming'} the app's session); "
+                           f"engine\\BUILD then {silent_build}; the app {shown(app_left) or 'not running'}")
+        # Recorded now, with its own start: kept whatever the install after it does.
+        self.record("silent_update_over_ssh", silent_ok, silent_said, silent_at, exit_code=done.returncode,
+                    installer_output=message[:600])
+        if done.returncode:
+            closed = self.close_app()
+            # The install that lands is this one: what it must find is read again right before it.
+            still_queued, worker_at = landing()
+            installed_at = stamp()
+            try:
+                seconds = self.install(self.p["new"], "/UPDATE")
+            except Stop as e:
+                raise Stop(f"{e}; right after it engine\\BUILD names {self.build()}, the app "
+                           f"{shown(self.apps()) or 'is not running'}") from None
+            closed = f"the installer stopped, then the app closed as the updater's does ({closed})"
+        unfinished = 0 < worker_at < WORKER_LINES
         new = self.build()
         listed = procs()
         after_files = self.snapshot(old_folder) if old_folder.exists() else {}
@@ -638,7 +709,8 @@ class Vm:
         lost = {k: p for k, p in keep.items() if k not in listed}
         app_after = self.apps(listed)
         # What each gone process was, so the record shows whose it was (a hook's, a view's, the session's).
-        gone_lines = {f"{pid} {p['Name']}": (p["CommandLine"] or "")[:240] for (pid, _), p in sorted(lost.items())}
+        gone_lines = {f"{pid} {p['Name']}": (p["CommandLine"] or "")[:240]
+                      for (pid, b), p in sorted(watched.items()) if (pid, b) not in listed}
         grew = self.samples(30, worker_file)
         lines_after = max(n for _, n, _ in grew)
         worker_during = grew[-1][2] > grew[0][2]
@@ -646,15 +718,17 @@ class Vm:
         self.save()
         part_a = ("".join(f"An earlier run of this phase at {s['at']} stopped: {s['why']}. "
                           for s in earlier)
-                  + f"The app closed as the updater's does ({closed}), then "
-                  f"NEW installed over OLD with /S /UPDATE in {seconds} s at {installed_at}: engine\\BUILD {old} -> "
+                  + f"The app open ({closed}), NEW installed over OLD with /S /UPDATE from ssh in {seconds} s at "
+                  f"{installed_at}: engine\\BUILD {old} -> "
                   f"{new}; of the {len(keep)} processes running from engine\\{old} and the agent, "
                   f"{len(keep) - len(lost)} are the same running processes after it"
-                  + (f", gone: {gone_lines}" if lost else "")
-                  + f"; files of engine\\{old} changed: {changed[:10] if changed else 'none'} (of {len(before_files)}); "
-                  f"the app {'was running after it' if app_after else 'was not running after it (closed before it)'}; count.txt "
-                  f"{lines_before} lines before, {lines_after} 30 s after; {worker_file} {grew[0][2]} -> {grew[-1][2]} "
-                  f"lines over those 30 s; the queued message "
+                  + (f", gone: {shown(lost)}" if lost else "")
+                  + f"; of the {len(watched)} processes of the app's and the engine's, gone: "
+                  f"{gone_lines or 'none'}; files of engine\\{old} changed: {changed[:10] if changed else 'none'} "
+                  f"(of {len(before_files)}); the app {'was running after it' if app_after else 'was not running after it'}; "
+                  f"count.txt {lines_before} lines before, {lines_after} 30 s after; {worker_file} had {worker_at} of "
+                  f"{WORKER_LINES} lines as it began ({'the worker had not finished' if unfinished else 'the worker was not mid-task'}), "
+                  f"{grew[0][2]} -> {grew[-1][2]} over those 30 s; the queued message "
                   f"{'still waited in the queue as the update began' if still_queued else 'was no longer queued as the update began'}")
         self.say(part_a)
         # The updater restarts the app: it hands the session over to NEW's daemon.
@@ -664,6 +738,7 @@ class Vm:
         handed = {"new_daemon": None}
         if new_daemon:
             handed["new_daemon"] = f"pid {new_daemon['pid']} from engine\\{new}, answering {answered} s after the app opened"
+        files_after = self.psmux_files()
         old_gone = wait_for("old daemon exit", 120, lambda: daemon["pid"] not in {pid for pid, _ in procs()})
         # Once OLD's daemon has gone, whichever Claude Code runs the session: the same (adopted) or a resumed one.
         new_agent = wait_for("agent under NEW's daemon", 300,
@@ -679,15 +754,15 @@ class Vm:
         # The session carries on: its worker's work, through the install and after the hand-over, and the message
         # queued for its chat is delivered. The chat's own cut-short turn waits at its prompt by design (observed).
         ok = (not lost and not changed and lines_after > lines_before and worker_during and bool(new) and new != old
-              and resumed and carried
+              and resumed and carried and unfinished
               and queued.get("status") == "queued" and still_queued and came)
         self.record("update_while_running", ok, part_a + ". Then: " + part_b, started,
                     old_build=old, new_build=new, count_samples=grew,
-                    gone_command_lines=gone_lines,
+                    gone_command_lines=gone_lines, worker_lines_at_install=worker_at,
                     work_continued_during_install=worker_during, worker_continued_after_handover=carried,
                     queued_message_delivered_after_handover=came,
                     chat_count_continued_during_install=lines_after > lines_before)
-        self.old_engine_gone(old_folder)
+        self.old_engine_gone(old_folder, spares_before, files_before, files_after)
 
     def reset(self) -> None:
         """OLD again, with the session live, after an update run that was cut short (for a clean rerun of
@@ -730,15 +805,39 @@ class Vm:
         self.save()
         print("\n".join(said), flush=True)
 
-    def old_engine_gone(self, old_folder: Path) -> None:
+    def old_engine_gone(self, old_folder: Path, spares_before: dict, files_before: dict, files_after: dict) -> None:
+        """After the hand-over nothing but a live session's psmux server may run from OLD's folder (OLD's
+        spare must be ended by NEW), and the folder must be gone at the first launch at which nothing runs
+        from it. The race of a spare a client claims as NEW ends it is recorded as far as it shows."""
         started = stamp()
-        left = wait_for(f"nothing running from {old_folder.name}", 120, lambda: not self.in_folder(old_folder)) is not None
-        running = self.in_folder(old_folder)
+
+        def others(listed: dict | None = None) -> dict:
+            listed = listed or procs()
+            sessions = self.session_pids(self.psmux_files(listed))
+            return {k: p for k, p in self.in_folder(old_folder, listed).items() if k[0] not in sessions}
+
+        settled = wait_for(f"nothing but live sessions running from {old_folder.name}", 120,
+                           lambda: not others()) is not None
+        listed = procs()
+        running, other = self.in_folder(old_folder, listed), others(listed)
+        # Still a spare (serving no session): one a client has claimed since is a live session's, not left.
+        spare_left = {k: p for k, p in spares_before.items() if k in self.spares(old_folder, listed)}
+        claimed_before = {s: f for s, f in files_before.items() if s != "__warm__" and f.get("started_as_spare")}
+        claimed_after = {s: files_after.get(s, {"runs": False}) for s in claimed_before}
         exists_first = old_folder.exists()
-        said = [f"after the hand-over: {'nothing' if left else shown(running)} runs from engine\\{old_folder.name}; "
-                f"the folder {'is still there' if exists_first else 'is gone'} after the launch that updated"]
+        said = [f"OLD's psmux spares before the install: {shown(spares_before) or 'none seen'}; still running after "
+                f"the hand-over: {shown(spare_left) or 'none'}",
+                f"after the hand-over (waited up to 120 s): running from engine\\{old_folder.name}: "
+                f"{shown(running) or 'nothing'}, of which not a live session's server: {shown(other) or 'none'}; "
+                f"the folder {'is still there' if exists_first else 'is gone'} after the launch that updated",
+                f"race (a spare a client claims as NEW's daemon ends it): this run's psmux files before the install "
+                f"{files_before}, right after NEW's daemon answered {files_after}; sessions running in a claimed spare "
+                f"before: {sorted(claimed_before) or 'none'}"
+                + (f", after NEW's daemon started: {claimed_after}" if claimed_before else "")
+                + "; a claim at the very moment NEW's daemon ends the spare could not be brought about or seen"]
+        nothing_runs = not running
         gone = not exists_first
-        if exists_first:
+        if exists_first and nothing_runs:
             before = (self.info() or {}).get("pid")
             self.say(f"closing the app ({self.close_app()}) and opening it again")
             opened = self.open_app()
@@ -750,9 +849,20 @@ class Vm:
                      else f"answering {answered} s after the app opened")
             said.append(f"next launch: daemon {daemon and daemon['pid']} ({which}), "
                         f"engine\\{old_folder.name} {'gone' if gone else 'still there: ' + str(sorted(os.listdir(old_folder))[:8])}")
+        elif exists_first:
+            said.append("live sessions' servers still run from it, so no launch at which nothing ran from it was seen: "
+                        "its removal is not shown")
         engines = sorted(os.listdir(self.p["install"] / "engine"))
         said.append(f"engine folder now holds {engines}")
-        self.record("old_engine_gone", left and gone, "; ".join(said), started)
+        if not settled or spare_left:
+            ok = False
+        elif not spares_before:
+            said.append("no OLD spare was seen before the install, so NEW ending one is not shown")
+            ok = None
+        else:
+            ok = gone if nothing_runs or not exists_first else None
+        self.record("old_engine_gone", ok, "; ".join(said), started, spares_before=shown(spares_before),
+                    spares_left=shown(spare_left), psmux_files_before=files_before, psmux_files_after=files_after)
 
     def daemon_stop(self) -> None:
         started = stamp()
@@ -767,6 +877,11 @@ class Vm:
         still_queued = bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'",
                                       root))
         closed = self.close_app()      # so the app starts no daemon while this one stops
+        # The worker must still be at its task as the stop lands.
+        worker_at = self.counted(worker_file)
+        unfinished = 0 < worker_at < WORKER_LINES
+        busy += (f"; {worker_file} had {worker_at} of {WORKER_LINES} lines as the stop began "
+                 f"({'the worker had not finished' if unfinished else 'the worker was not mid-task'})")
         listed = procs()
         before = self.engine_tree(listed)
         sessions = {k: p for k, p in before.items() if k[0] != daemon["pid"]}
@@ -803,9 +918,10 @@ class Vm:
         said += (f". App opened again: daemon {new and new['pid']} answering after {answered} s, the session's "
                  f"agents {shown(resumed or {}) or 'not back'}, status {row.get('status')}; {on}")
         # The session carries on after the resume: its worker's work goes on and the queued message is delivered.
-        ok = (bool(exited) and not real and bool(resumed) and done.returncode == 0 and carried
+        ok = (bool(exited) and not real and bool(resumed) and done.returncode == 0 and carried and unfinished
               and queued.get("status") == "queued" and still_queued and came)
-        self.record("daemon_stop_pauses", ok, said, started, worker_continued_after_resume=carried,
+        self.record("daemon_stop_pauses", ok, said, started, worker_lines_at_stop=worker_at,
+                    worker_continued_after_resume=carried,
                     queued_message_delivered_after_resume=came, queued_at_stop=still_queued,
                     psmux_spare_outlived=shown(warm))
 
@@ -818,12 +934,7 @@ class Vm:
         home_before = self.listing(self.p["profile_home"])
         listed = procs()
         ours = tree(set(app) | set(self.in_folder(install / "engine", listed)), listed)
-        # An earlier run's uninstaller, started over ssh with the app open, may have quit doing nothing.
-        earlier = self.proof.get("uninstall_keeps_data", {}).get("attempts", [])
-        if not earlier and "had not finished" in self.proof.get("uninstall_keeps_data", {}).get("observed", ""):
-            earlier = [{"how": "uninstall.exe /S over ssh, the app open", "at": self.proof["uninstall_keeps_data"]["started"],
-                        "result": self.proof["uninstall_keeps_data"]["observed"][:600]}]
-        attempts = list(earlier)
+        attempts = []
 
         def finished():
             now = procs()
@@ -831,19 +942,41 @@ class Vm:
             return not running and not install.exists() and not self.version()
 
         began = time.monotonic()
-        # As a person would: from the signed-in desktop, silently (no box ticked, no dialog).
-        script, task = self.p["work"] / "uninstall.cmd", f"{self.task}-uninstall"
-        script.write_text(f'@"{install / "uninstall.exe"}" /S\r\n', encoding="utf-8")
-        powershell(f"Register-ScheduledTask -TaskName '{task}' -Force -Action (New-ScheduledTaskAction -Execute '{script}') "
-                   "-Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) | Out-Null; "
-                   f"Start-ScheduledTask -TaskName '{task}'")
+        # From this ssh session, silently (no box ticked), with the app open on the desktop (another Windows
+        # session). The uninstaller starts a copy of itself and exits: its output goes to a file, not a pipe
+        # that copy would hold open.
+        mine = int(powershell("(Get-Process -Id $PID).SessionId"))
+        app_sessions = sorted({p["SessionId"] for k, p in app.items() if self.ours(k)})
+        out = self.p["work"] / "uninstall-output.txt"
+        silent_at = stamp()
+        with out.open("w", encoding="utf-8") as sink:
+            first = subprocess.run([str(install / "uninstall.exe"), "/S"], stdout=sink, stderr=subprocess.STDOUT)
         done = wait_for("uninstaller to finish", 300, finished)
-        powershell(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue; exit 0")
-        attempts.append({"how": "uninstall.exe /S from the signed-in desktop (a scheduled task), the app open",
-                         "at": stamp(), "result": "finished" if done else
-                         f"not finished after 300 s: {install} {'there' if install.exists() else 'gone'}, app "
-                         f"{shown(self.apps()) or 'not running'}"})
-        if not done:
+        message = out.read_text(encoding="utf-8", errors="replace").strip()
+        silent_said = (f"from ssh (Windows session {mine}) with the app {shown(app)} open in session(s) {app_sessions}: "
+                       f"uninstall.exe /S exited {first.returncode}"
+                       + (f" saying {message[:400]!r}" if message else "")
+                       + ("; the uninstall finished" if done else
+                          f"; not finished after 300 s: {install} {'there' if install.exists() else 'gone'}, the app "
+                          f"{shown(self.apps()) or 'not running'}"))
+        self.record("silent_uninstall_over_ssh", bool(app) and bool(done), silent_said, silent_at,
+                    exit_code=first.returncode, uninstaller_output=message[:600])
+        attempts.append({"how": "uninstall.exe /S over ssh, the app open on the desktop", "at": stamp(),
+                         "result": "finished" if done else silent_said[-300:]})
+        if not done and install.exists():
+            # As a person would: from the signed-in desktop, silently (no box ticked, no dialog).
+            script, task = self.p["work"] / "uninstall.cmd", f"{self.task}-uninstall"
+            script.write_text(f'@"{install / "uninstall.exe"}" /S\r\n', encoding="utf-8")
+            powershell(f"Register-ScheduledTask -TaskName '{task}' -Force -Action (New-ScheduledTaskAction -Execute '{script}') "
+                       "-Principal (New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive) | Out-Null; "
+                       f"Start-ScheduledTask -TaskName '{task}'")
+            done = wait_for("uninstaller to finish", 300, finished)
+            powershell(f"Unregister-ScheduledTask -TaskName '{task}' -Confirm:$false -ErrorAction SilentlyContinue; exit 0")
+            attempts.append({"how": "uninstall.exe /S from the signed-in desktop (a scheduled task)",
+                             "at": stamp(), "result": "finished" if done else
+                             f"not finished after 300 s: {install} {'there' if install.exists() else 'gone'}, app "
+                             f"{shown(self.apps()) or 'not running'}"})
+        if not done and install.exists():
             closed = self.close_app()
             subprocess.run([str(install / "uninstall.exe"), "/S"])
             done = wait_for("uninstaller to finish", 300, finished)
@@ -906,13 +1039,7 @@ class Vm:
         demo = demo_for(repo, self.p["home"])
         demo.info = self.info()
         demo.make_repo()
-        # The VM's disk has less free than brindle's default floor for a new worker (min_free_disk_gb, 10 GB):
-        # the throwaway repo's own config lowers it, and says so in the record.
-        cfg_path = repo / ".brindle" / "config.json"
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        cfg["min_free_disk_gb"] = MIN_FREE_GB
-        cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        demo.git("commit", "-q", "-am", "a lower free-disk floor for this VM")
+        lower_disk_floor(demo, repo)
         free_gb = round(shutil.disk_usage(repo).free / 2**30, 1)
         flow = time.monotonic()
         steps = []
@@ -1019,6 +1146,18 @@ def writable(remove, path: str, error: Exception) -> None:
         print(f"left {path}: {error}")
 
 
+def lower_disk_floor(demo, repo: Path) -> None:
+    """The VM's disk has less free than brindle's default floor for a new worker (min_free_disk_gb, 10 GB):
+    the throwaway repo's own config lowers it to MIN_FREE_GB, and the record says so."""
+    cfg_path = repo / ".brindle" / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    if cfg.get("min_free_disk_gb") == MIN_FREE_GB:
+        return
+    cfg["min_free_disk_gb"] = MIN_FREE_GB
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    demo.git("commit", "-q", "-am", "a lower free-disk floor for this VM")
+
+
 def demo_for(repo: Path, home: Path):
     """mvp_demo's Demo for its repo, its supervisor's assign-review-merge steps and their checks, on
     this run's home and repo (its own folders, daemon and psmux server aren't used)."""
@@ -1100,6 +1239,10 @@ def scrub(value, names: list[str]):
         return value
     for name in names:
         value = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "<user>", value, flags=re.I)
+        # A text cut short (a command line kept to its first characters) can end in part of the name, at the
+        # end of the string or of a quoted one inside it.
+        for k in range(len(name) - 1, 0, -1):
+            value = re.sub(rf"(?<=[\\/]){re.escape(name[:k])}(?=$|['\"])", "<user>", value, flags=re.I)
     return re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", value)
 
 
@@ -1130,11 +1273,13 @@ def main() -> int:
         return in_vm(sys.argv[2])
     args = sys.argv[1:]
     setups = {}
-    for flag in ("--old", "--new"):
+    for flag in ("--old", "--new", "--builds"):
         if flag in args:
             i = args.index(flag)
             setups[flag[2:]] = Path(args[i + 1])
             del args[i:i + 2]
+    # --builds: a JSON file saying which build each installer is (version, workflow run, commit), for the report.
+    builds_file = setups.pop("builds", None)
     phases = list(PHASES) if args == ["all"] else args
     if not phases or any(p not in PHASES + EXTRA_PHASES for p in phases):
         sys.exit(f"phases: {' '.join(PHASES + EXTRA_PHASES)} or all")
@@ -1146,7 +1291,8 @@ def main() -> int:
         scp(setup, f"{WORK}\\{which}-setup.exe")
     python = ssh_out(f"uv python find {VM_PYTHON}").splitlines()[-1].strip()
     names = [n for n in ssh_out("$env:USERNAME; Split-Path -Leaf $env:USERPROFILE").splitlines() if n.strip()]
-    builds = json.loads(os.environ.get("REAL_MACHINE_PROOF_BUILDS") or "{}")
+    builds = json.loads(builds_file.read_text(encoding="utf-8") if builds_file
+                        else os.environ.get("REAL_MACHINE_PROOF_BUILDS") or "{}")
     for phase in phases:
         log = LOGS / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{phase}.log"
         print(f"== {phase} (log: {log})", flush=True)
