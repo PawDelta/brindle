@@ -131,7 +131,16 @@ def taken(db, board, pid, root):
     db.conn.execute("UPDATE plans SET state=? WHERE id=?", (po.TAKEN, pid))
 
 
-@pytest.mark.parametrize("since", [closed, other_account, newer_revision, taken])
+def _clause(since, why):
+    return pytest.param(since, marks=pytest.mark.variant(f"guards _imported's {why}, one clause of one SQL query"))
+
+
+@pytest.mark.parametrize("since", [
+    _clause(closed, "session-not-closed check"),
+    _clause(other_account, "owner check: one account never gets another's plan"),
+    _clause(newer_revision, "revision check"),
+    _clause(taken, "approved-state check"),
+])
 def test_a_later_build_imports_afresh_when_the_earlier_import_cant_be_resumed(db, board, since):
     first = po.build_from_board(db, DOC, 3)
     since(db, board, first["plan_id"], first["session"])
