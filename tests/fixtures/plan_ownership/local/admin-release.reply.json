@@ -1,0 +1,22 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": null,
+      "assigned": null,
+      "build": null,
+      "last_release": {
+        "by": {"id": "u_alex", "name": "Alex"},
+        "at": 1796000500.0,
+        "note": "Sam has left the team.",
+        "done": ["w1"],
+        "branches": []
+      },
+      "awaiting_owner_sync": false,
+      "can": {"take": true, "assign": true, "build": true, "release": false, "admin_release": false}
+    },
+    "plan_id": null,
+    "session": null
+  }
+}
