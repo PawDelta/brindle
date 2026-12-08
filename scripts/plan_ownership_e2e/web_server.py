@@ -280,6 +280,12 @@ def main() -> None:
         s = seeded[person["name"]]
         role = person["role"]
         s["entitlement"] = service.sign_entitlement(rt, s["sub"], team, role, LOCAL)["entitlement"]
+        # Signed in to the team org, as a member who picked it signs in: the server files what the caller
+        # does under the token's org where the access names none (an author on their own plan, say).
+        tokens = service.issue_tokens(rt, s["sub"], team)
+        web = service.issue_tokens(rt, s["sub"], team)
+        s.update(access_token=tokens["access_token"], refresh_token=tokens["refresh_token"],
+                 web={"access_token": web["access_token"], "refresh_token": web["refresh_token"]})
 
     raw_pub = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     seed = {"server_url": server_url, "base_url": api_base, "store": store_kind, "org_id": team,

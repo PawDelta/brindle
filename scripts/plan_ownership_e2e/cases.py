@@ -693,18 +693,26 @@ def audited(event: str, count: int = 1, detail: dict | None = None) -> Step:
         want = {k: ctx.sub(_who(ctx, v)) if v in EVERYONE + (WINNER, LOSER) else v for k, v in (detail or {}).items()}
 
         def entries() -> list[dict]:
-            got = ctx.view("admin").audit(full)
+            got = ctx.view("admin").audit(full, since=ctx.state["t0"] - 2)
             if got and "error" in got[0]:
                 raise Failed(f"the admin couldn't read the audit log: {got[0]}")
             return [r for r in got if r.get("event") == full and (r.get("detail") or {}).get("doc_id") == ctx.doc
                     and _when(r.get("ts")) >= ctx.state["t0"] - 2
                     and all((r.get("actor") if k == "actor" else (r.get("detail") or {}).get(k)) == v
                             for k, v in want.items())]
-        if count:
-            until(f"{count} audit entries {full}", lambda: len(entries()) >= count, QUICK, 2.0)
+        def near() -> str:
+            every = [r for r in ctx.view("admin").audit() if (r.get("detail") or {}).get("doc_id") == ctx.doc]
+            return json.dumps([{k: r.get(k) for k in ("ts", "event", "actor", "detail")} for r in every
+                               if not str(r.get("event", "")).endswith("read")])[:3000]
+        try:
+            if count:
+                until(f"{count} audit entries {full}", lambda: len(entries()) >= count, QUICK, 2.0)
+        except Failed as e:
+            raise Failed(f"{e}; the plan's entries (reads left out), from t0 {ctx.state['t0']:.0f}: {near()}") from e
         got = entries()
         if len(got) != count:
-            raise Failed(f"{len(got)} audit entries {full}{shown}, not {count}: {_short(got)}")
+            raise Failed(f"{len(got)} audit entries {full}{shown}, not {count}: {_short(got)}; the plan's entries: "
+                         f"{near()}")
         return f"{count} x {event} audited"
     return Step(f"the admin's audit log holds {count} '{event}' entr{'y' if count == 1 else 'ies'} for the plan"
                 f"{shown}", do)

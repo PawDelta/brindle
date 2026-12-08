@@ -126,10 +126,20 @@ class View:
     def plan(self, plan_id: str) -> dict:
         return self.inst.call("GET", f"/plans/{plan_id}")
 
-    def audit(self, kind: str | None = None) -> list[dict]:
-        """The team org's audit log, as an admin's account page reads it from the server."""
-        path = f"/orgs/{self.server.seed['org_id']}/audit?limit=200" + (f"&kind={kind}" if kind else "")
-        status, got = self.server.api("GET", path, self.inst.person.name)
-        if status != 200:
-            return [{"error": status, "detail": got}]
-        return got.get("items") or []   # {"org_id", "items": [{"ts", "event", "actor", "ip", "detail"}], "next_cursor"}
+    def audit(self, kind: str | None = None, since: float | None = None) -> list[dict]:
+        """The team org's audit log (from ``since``, epoch seconds), as an admin's account page reads it
+        from the server, every page: the log pages oldest first, and on DynamoDB ``kind`` filters each
+        page after its limit, so one page can be empty while later ones hold the entries."""
+        from urllib.parse import urlencode
+
+        query = {"limit": 200, **({"kind": kind} if kind else {}), **({"since": int(since)} if since else {})}
+        items: list[dict] = []
+        while True:
+            path = f"/orgs/{self.server.seed['org_id']}/audit?{urlencode(query)}"
+            status, got = self.server.api("GET", path, self.inst.person.name)
+            if status != 200:
+                return [{"error": status, "detail": got}]
+            items += got.get("items") or []   # {"org_id", "items": [{"ts", "event", "actor", "ip", "detail"}], ...}
+            if not got.get("next_cursor"):
+                return items
+            query["cursor"] = got["next_cursor"]
