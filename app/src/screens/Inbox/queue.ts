@@ -129,6 +129,26 @@ const today = (now = Date.now()) => new Date(now).toDateString();
 /* Read from storage on first use, not at import. */
 let triage: Triage | null = null;
 const listeners = new Set<() => void>();
+let dueTimer: ReturnType<typeof setTimeout> | undefined;
+
+/* The queue, sidebar and tray observe the same deadline, even when the Inbox is closed. */
+function scheduleTriage() {
+  clearTimeout(dueTimer);
+  if (listeners.size === 0) return;
+  const now = Date.now();
+  const due = Math.min(...Object.values(triageState().later)
+    .filter((entry) => entry.sig === undefined && entry.until > now)
+    .map((entry) => entry.until));
+  if (Number.isFinite(due)) {
+    const delay = Math.min(due - now, 2 ** 31 - 1);
+    dueTimer = setTimeout(triageChanged, delay);
+  }
+}
+
+function triageChanged() {
+  scheduleTriage();
+  for (const listener of listeners) listener();
+}
 
 function load(): Triage {
   const empty: Triage = { day: today(), done: [], later: {}, cleared: {} };
@@ -150,7 +170,7 @@ function save(next: Triage) {
   } catch {
     // Storage blocked: the triage lasts as long as this window.
   }
-  for (const l of listeners) l();
+  triageChanged();
 }
 
 export const triageState = (): Triage => {
@@ -160,7 +180,11 @@ export const triageState = (): Triage => {
 };
 export const onTriage = (l: () => void) => {
   listeners.add(l);
-  return () => void listeners.delete(l);
+  if (listeners.size === 1) scheduleTriage();
+  return () => {
+    listeners.delete(l);
+    if (listeners.size === 0) clearTimeout(dueTimer);
+  };
 };
 
 export function recordDone(entry: DoneEntry) {
@@ -192,6 +216,14 @@ export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   const later = t.later[row.key];
   if (later && (later.sig !== undefined ? later.sig === signoffSig(row) : now < later.until)) return true;
   return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
+}
+
+export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null): Row[] {
+  const now = Date.now();
+  return rowsOf(items, part).filter((row) => {
+    const sig = settled?.get(row.key);
+    return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
+  });
 }
 
 /* A sign-off row's progress: Later "when the last sign-off lands" lasts while it reads the same. */

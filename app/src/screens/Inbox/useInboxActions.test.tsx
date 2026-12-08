@@ -110,7 +110,7 @@ describe("inbox actions", () => {
     const inbox = [plan];   // one array: a new one each render would read as a fresh snapshot
     function Probe() {
       out.actions = useInboxActions(client, () => Promise.resolve(void refreshes++), 0, inbox);
-      return <p data-testid="note">{out.actions.notes["plan:sup1:proj"]?.text ?? ""}|{[...out.actions.hidden].join()}</p>;
+      return <p data-testid="note">{out.actions.notes["plan:sup1:proj"]?.text ?? ""}|{[...out.actions.hidden.keys()].join()}</p>;
     }
     render(<Probe />);
     act(() => out.actions!.run(plan, "approve", {}));

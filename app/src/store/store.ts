@@ -39,6 +39,9 @@ export interface AppState {
   libraryPlanEvent: number;
   workspaces: WorkspaceDTO[];
   inbox: InboxItemDTO[];
+  /* Local Inbox actions and the settled lines shown while the daemon catches up. */
+  inboxHidden: ReadonlyMap<string, string> | null;
+  inboxSettledRows: ReadonlyMap<string, string> | null;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -82,6 +85,8 @@ export interface AppState {
 export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
+  | { type: "inbox_hidden"; hidden: AppState["inboxHidden"] }
+  | { type: "inbox_settled_rows"; rows: AppState["inboxSettledRows"] }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number }
@@ -103,6 +108,8 @@ export const initialState: AppState = {
   libraryPlanEvent: 0,
   workspaces: [],
   inbox: [],
+  inboxHidden: null,
+  inboxSettledRows: null,
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -139,6 +146,10 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan };
     case "app_update":
       return { ...state, appUpdate: action.status };
+    case "inbox_hidden":
+      return state.inboxHidden === action.hidden ? state : { ...state, inboxHidden: action.hidden };
+    case "inbox_settled_rows":
+      return state.inboxSettledRows === action.rows ? state : { ...state, inboxSettledRows: action.rows };
     case "connection":
       return { ...state, connection: action.state,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),

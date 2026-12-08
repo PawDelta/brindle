@@ -1,12 +1,15 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
+import { Sidebar } from "../../components/Sidebar";
+import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, question, root, worker } from "../../test/fixtures";
 import { InboxScreen } from "./InboxScreen";
+import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
 
 afterEach(() => {
@@ -39,8 +42,8 @@ function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDae
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
   const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} />, { client, store }, { daemon: true, sessions: true }));
-  view();
-  return { daemon, client, sync, view, onOpen, onNavigate, openUrl };
+  const { unmount } = view();
+  return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
@@ -265,13 +268,24 @@ describe("the Inbox queue", () => {
   });
 
   it("Done (E) clears the open row and keeps it under Done today", async () => {
-    const { daemon, view } = mount([asked, review]);
+    const { client, daemon, store, sync, view } = mount([asked, review]);
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    await act(async () => sync.idle());
+    let finishRead!: (items: InboxItemDTO[]) => void;
+    const pendingRead = new Promise<InboxItemDTO[]>((resolve) => { finishRead = resolve; });
+    vi.spyOn(client, "inbox").mockReturnValue(pendingRead);
     fireEvent.keyDown(window, { key: "j" });
     expect(row("review_requested").dataset.open).toBe("true");
     fireEvent.keyDown(window, { key: "e" });
     await waitFor(() => expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(1));
     await waitFor(() => expect(row("review_requested")).toBeNull());
+    expect(counts).toEqual([2, 1]);
+    await act(async () => {
+      finishRead(daemon.data.inbox);
+      await sync.idle();
+    });
     // Leaving the Inbox and coming back: the line is under Done today.
     cleanup();
     view();
@@ -337,12 +351,52 @@ describe("the Inbox queue", () => {
       mount([progress]);
       await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
       fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
-      fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);   // In an hour
+      fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
       expect(row("signoff_progress")).toBeNull();
       await act(async () => {
         vi.advanceTimersByTime(61 * 60 * 1000);
       });
       await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("setting rows aside clears Inbox alerts until they return, even after leaving the Inbox", async () => {
+    const { client, store, sync, unmount, view } = mount([asked, progress]);
+    render(inTestContext(
+      <UsageProvider client={client}>
+        <Sidebar route={{ screen: "inbox" }} navigate={vi.fn()} />
+      </UsageProvider>, { client, store }, { daemon: true, sessions: true, providers: true },
+    ));
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
+    await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
+    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(counts).toEqual([1]);
+
+    vi.useFakeTimers();
+    try {
+      for (const kind of ["question", "signoff_progress"]) {
+        fireEvent.click(within(row(kind)).getByTestId("row-later"));
+        fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+        expect(row(kind)).toBeNull();
+      }
+      expect(screen.queryByTestId("inbox-badge")).toBeNull();
+      expect(screen.queryByTestId("inbox-news")).toBeNull();
+      expect(counts).toEqual([1, 0]);
+
+      unmount();
+      sync.stop();
+      act(() => vi.advanceTimersByTime(60 * 60 * 1000 - 1));
+      expect(counts).toEqual([1, 0]);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByTestId("inbox-badge").textContent).toBe("1");
+      expect(screen.getByTestId("inbox-news")).toBeTruthy();
+      expect(counts).toEqual([1, 0, 1]);
+      view();
+      expect(row("question")).toBeTruthy();
+      expect(row("signoff_progress")).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

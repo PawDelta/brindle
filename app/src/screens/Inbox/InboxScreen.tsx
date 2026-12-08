@@ -18,7 +18,7 @@
    brindle X" once. On the whole Inbox, a quiet line (StorageNudge.tsx)
    when brindle could give back over 5 GB of disk, to Settings › Storage. */
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { DaemonClient } from "../../api/client";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { AppUpdates } from "../../api/tauri";
@@ -28,7 +28,7 @@ import type { SheetRef } from "../../routes";
 import { alert, button, quiet } from "../../components/ui";
 import { agentName, rootOf } from "../../store/overview";
 import { useSessions } from "../../store/sessions";
-import { useAppState } from "../../store/useStore";
+import { useAppState, useStore } from "../../store/useStore";
 import type { Route } from "../../routes";
 import { appUpdateItem } from "../../store/appUpdates";
 import { AppUpdateCard } from "./AppUpdateItem";
@@ -59,6 +59,7 @@ export interface InboxScreenProps {
 }
 
 export function InboxScreen({ client, refresh, onOpen, onNavigate, session = null, onShowAll, onOpenRule, appUpdates, openUrl = openExternal }: InboxScreenProps) {
+  const store = useStore();
   const updateStatus = useAppState((s) => s.appUpdate);
   // The app's own item belongs to no session: shown on the whole Inbox only.
   const update = session === null && appUpdates ? appUpdateItem(updateStatus) : null;
@@ -70,6 +71,11 @@ export function InboxScreen({ client, refresh, onOpen, onNavigate, session = nul
   const { find, repoOf, hidden, repos } = useSessions();
   const actions = useInboxActions(client, refresh, 0, inbox);
   const asks = usePermissionAsks(client, inbox);
+
+  useLayoutEffect(() => {
+    store.dispatch({ type: "inbox_hidden", hidden: actions.hidden.size ? actions.hidden : null });
+  }, [store, actions.hidden]);
+  useLayoutEffect(() => () => store.dispatch({ type: "inbox_hidden", hidden: null }), [store]);
 
   useEffect(() => forgetGone(inbox), [inbox]);
 

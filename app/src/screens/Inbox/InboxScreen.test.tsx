@@ -1,6 +1,6 @@
 import { connectDaemon, inTestContext, inTestStore } from "../../test/harness";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient, type Plan, type VisualDTO } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import { providerLabel } from "../../api/providers";
@@ -180,14 +180,18 @@ describe("inbox", () => {
   it("inbox dismiss clears the PR card while a read from before Dismiss finishes", async () => {
     const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root], inbox: [prReady, { ...prReady, kind: "pr_failed" }] });
     const client = daemon.client(), reads: ((items: InboxItemDTO[]) => void)[] = [];
-    const { sync } = mount(daemon, client);
+    const { store, sync } = mount(daemon, client);
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(card("pr_ready")).toBeTruthy()); await act(async () => sync.idle()); vi.spyOn(client, "inbox").mockImplementation(() => new Promise((resolve) => reads.push(resolve))); act(() => { void sync.refresh(); });
     expect(within(card("pr_failed")).getByTestId("row-done")).toBeTruthy();
     done("pr_ready");
     await waitFor(() => expect(posts(daemon)).toEqual([{ method: "POST", path: "/inbox/sup1/pr-not-now", query: {}, body: {} }]));
     await waitFor(() => expect(card("pr_ready")).toBeNull());
+    expect(counts).toEqual([2, 1]);
     await act(async () => reads[0]([prReady, { ...prReady, kind: "pr_failed" }])); expect(card("pr_ready")).toBeNull(); await act(async () => { reads[1](daemon.data.inbox); await sync.idle(); });
     expect(card("pr_failed")).toBeTruthy();
+    expect(counts).toEqual([2, 1]);
   });
 
   it("dismisses a failed PR and opens an existing PR on GitHub", async () => {

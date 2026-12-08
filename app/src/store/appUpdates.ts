@@ -6,7 +6,8 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { partOf } from "../screens/Inbox/queue";
+import { itemDecision, itemKey } from "../screens/Inbox/items";
+import { activeRows, onTriage, unread, type Part } from "../screens/Inbox/queue";
 import type { AppState, AppStore } from "./store";
 
 export interface AppUpdateItem {
@@ -22,12 +23,27 @@ export function appUpdateItem(status: AppUpdateStatus | null): AppUpdateItem | n
   return null;
 }
 
+function attentionRows(state: AppState, part: Part) {
+  const { inbox, inboxHidden, inboxSettledRows } = state;
+  const items = inboxHidden ? inbox.filter((item) => inboxHidden.get(itemKey(item)) !== itemDecision(item)) : inbox;
+  return activeRows(items, part, inboxSettledRows);
+}
+
 /* Everything waiting on the person: the engine's inbox and the app's own item. What the team did that
    stops nothing (the Inbox's From the team) isn't waiting, so the count can reach zero; it shows as a dot. */
-export const waitingCount = (state: AppState): number => state.inbox.filter((i) => partOf(i) === "wait").length + (appUpdateItem(state.appUpdate) ? 1 : 0);
+export const waitingCount = (state: AppState): number => attentionRows(state, "wait").length + (appUpdateItem(state.appUpdate) ? 1 : 0);
 
 /* A team row the person hasn't read: the sidebar's dot beside the count. */
-export const teamNews = (state: AppState): boolean => state.inbox.some((i) => partOf(i) === "team" && i.read === false);
+export const teamNews = (state: AppState): boolean => attentionRows(state, "team").some(unread);
+
+export function subscribeInboxAttention(store: AppStore, listener: () => void): () => void {
+  const unsubscribe = store.subscribe(listener);
+  const stopTriage = onTriage(listener);
+  return () => {
+    unsubscribe();
+    stopTriage();
+  };
+}
 
 /* Keep the store's status current. The shell is listened to first, and only
    then asked for the status now, which counts only when no announcement came

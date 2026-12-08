@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DaemonError, type DaemonClient, type InboxAction } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
-import { actionId, itemKey, prDecision } from "./items";
+import { actionId, itemDecision, itemKey, prDecision } from "./items";
 
 /* The engine's 409 wording for "nothing waits on that any more" (service/inbox.answer_permission, agents.approve_plan,
    routes_actions.inbox_action), as against a refusal about the action itself. */
@@ -29,8 +29,8 @@ export interface InboxActions {
   run(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>, acked?: (ok: boolean) => void): void;
   /* The same (kept for the callers that say so). */
   now(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>): void;
-  /* Keys of items acted on, to leave out of the list until the next inbox. */
-  hidden: Set<string>;
+  /* Keys and versions of items acted on, to leave out of the list until the next inbox. */
+  hidden: ReadonlyMap<string, string>;
   busy: Set<string>;
   notes: Record<string, Note>;
   /* Forget an item's note (a refusal, once read). */
@@ -47,13 +47,6 @@ const without = (set: Set<string>, key: string) => {
   next.delete(key);
   return next;
 };
-
-/* Stable identity alone does not identify the decision: a worker can ask
-   again under the same card key while its previous answer is pending. */
-const decision = (item: InboxItemDTO) => prDecision(item) ?? JSON.stringify([
-  item.detail, item.reason, item.request_id, item.permission?.request_id,
-  item.permission?.digest, item.plan_offer,
-]);
 
 export function useInboxActions(client: DaemonClient, refresh: () => Promise<void>, _undoMs: number, inbox: InboxItemDTO[]): InboxActions {
   const [busy, setBusy] = useState<Set<string>>(new Set());
@@ -74,7 +67,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
   const run = useCallback<InboxActions["run"]>(
     (item, action, body = {}, acked) => {
       const key = itemKey(item);
-      const chosen = decision(item);
+      const chosen = itemDecision(item);
       if (inFlight.current.has(key)) return;
       setNotes((n) => {
         const { [key]: _, ...rest } = n;
@@ -83,7 +76,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       // The decision binds to what the card showed: an item the engine has since replaced (another plan, other
       // checks, a different request) isn't acted on from the old card; it says so and shows the new one.
       const now = latest.current.find((i) => itemKey(i) === key);
-      if (!now || decision(now) !== chosen) {
+      if (!now || itemDecision(now) !== chosen) {
         setNotes((n) => ({ ...n, [key]: { text: "This changed while you decided; have another look.", failed: true } }));
         acked?.(false);
         return;
@@ -135,7 +128,7 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
 
   const settle = useCallback((item: InboxItemDTO) => {
     const key = itemKey(item);
-    const chosen = decision(item);
+    const chosen = itemDecision(item);
     setNotes((n) => {
       const { [key]: _, ...rest } = n;
       return rest;
@@ -148,11 +141,11 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
   }, []);
 
   const hidden = useMemo(() => {
-    const keys = new Set<string>();
+    const keys = new Map<string, string>();
     for (const item of inbox) {
       const key = itemKey(item);
-      const shown = decision(item);
-      if (settled.get(key) === shown || dismissing.get(key) === shown) keys.add(key);
+      const shown = itemDecision(item);
+      if (settled.get(key) === shown || dismissing.get(key) === shown) keys.set(key, shown);
     }
     return keys;
   }, [inbox, settled, dismissing]);
