@@ -127,11 +127,15 @@ def test_each_row_kind_carries_its_fields(db, repo, library, daemon):
     assert (comment["reason"], comment["read"]) == ("2 comments", False)
 
 
+def _kept(kind, owner, group):
+    return pytest.param(kind, owner, group, marks=pytest.mark.variant(f"{kind} dropped from the feed's kinds or grouped wrong"))
+
+
 @pytest.mark.parametrize("kind,owner,group", [
-    ("plan_taken", ANA, "from_team"),
-    ("plan_released", None, "from_team"),
-    ("plan_assigned", {"sub": ME, "name": "Me"}, "needs_you"),
-    ("plan_moved", CHEN, "from_team"),
+    _kept("plan_taken", ANA, "from_team"),
+    _kept("plan_released", None, "from_team"),
+    _kept("plan_assigned", {"sub": ME, "name": "Me"}, "needs_you"),
+    _kept("plan_moved", CHEN, "from_team"),
     ("plan_admin_released", None, "from_team"),
 ])
 def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daemon, kind, owner, group):
