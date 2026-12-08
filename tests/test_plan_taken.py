@@ -191,8 +191,8 @@ def merge_and_clean_up(db, ws, wid: str) -> None:
     workspaces.remove(db, db.get_workspace(ws.id))
 
 
-@pytest.mark.parametrize("push", [False, pytest.param(True, marks=pytest.mark.variant(
-    "pushes the session branch first: worker b's merge then counts done"))])
+@pytest.mark.parametrize("push", [True, pytest.param(False, marks=pytest.mark.variant(
+    "released as unfinished: a squash merge not on the remote is sent as an unpushed branch, never as done"))])
 def test_a_build_given_up_records_only_merges_that_reached_the_remote(db, session, library, checkout, push):
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "abc"])
