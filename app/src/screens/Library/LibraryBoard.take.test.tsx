@@ -181,14 +181,14 @@ it("an unapproved plan's card shows no owner, only the actions its block allows"
   expect(card().querySelector("[data-field=ownership-actions] > span[data-state]")).toBeNull();
 });
 
-it("after the viewer switches org, the board's replies still apply", async () => {
+it("after the viewer switches org, the board still says what its requests met", async () => {
   const d = daemon(UNASSIGNED);
+  d.client.takePlan.mockImplementationOnce(async () => { throw refusal(takeTaken); });
   await board(d);
   d.state.account = { ...ME, org_id: "org_2" };
   act(() => libraryChanged());
   press("take");
-  await waitFor(() => expect(owner().getAttribute("data-owner")).toBe("u_priya"));
-  expect(card().querySelector("[role=status]")).toBeNull();
+  expect((await within(card()).findByRole("status")).getAttribute("data-code")).toBe("taken");
 });
 
 it("names the server's build state, whatever its progress", () => {
@@ -203,7 +203,7 @@ it("assigns through the teammate picker, and an admin releases with a reason", a
   await board(d);
   press("assign");
   expect((await within(card()).findByRole("status")).getAttribute("data-state")).toBe("people-failed");
-  press("people-retry");
+  press("people-reload");
   const picker = await within(card()).findByRole("combobox");
   await waitFor(() => expect(within(picker).getAllByRole("option").length).toBe(2));
   fireEvent.change(picker, { target: { value: "u_jon" } });

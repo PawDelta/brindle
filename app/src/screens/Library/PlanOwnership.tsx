@@ -309,7 +309,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
           {people === "failed" ? (
             <span role="status" data-state="people-failed" className="text-sap">
               Couldn't load your teammates.
-              <button type="button" data-action="people-retry" className={`${quiet} ml-1`} onClick={loadPeople}>Try again</button>
+              <button type="button" data-action="people-reload" className={`${quiet} ml-1`} onClick={loadPeople}>Try again</button>
             </span>
           ) : (
             <select aria-label="Teammate to assign this to" className={field} value={to} disabled={disabled || !Array.isArray(people)} onChange={(e) => setTo(e.target.value)}>
