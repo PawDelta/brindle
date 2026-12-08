@@ -202,9 +202,12 @@ def _agy_profiles(repo):
 @pytest.mark.parametrize("profile,began,pro,flash", [
     pytest.param("gemini-pro", NOW - HOUR / 2, "ok", "ok", id="same model after the limit lifts it"),
     pytest.param("gemini-flash", NOW - HOUR / 2, "limited", "ok",
-                 id="another model after the limit holds only the limit's model"),
+                 id="another model after the limit holds only the limit's model",
+                 marks=pytest.mark.variant("the Stop hook's success on another model, from a limit the "
+                                           "stop-failure hook recorded")),
     pytest.param("gemini-pro", NOW - 2 * HOUR, "limited", "limited",
-                 id="a turn begun before the limit proves nothing"),
+                 id="a turn begun before the limit proves nothing",
+                 marks=pytest.mark.variant("a success from a turn begun before the limit must not lift it")),
 ])
 def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profile, began, pro, flash):
     """Regression 2026-12-06: a limit recorded with no reset time held every
