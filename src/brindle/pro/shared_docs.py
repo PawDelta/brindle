@@ -824,12 +824,14 @@ def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> t
     title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
     body = {"scope": {"kind": "user", "id": owner}, "files": [{"name": f"plan-{p['id']}.md", "md": cur["markdown"]}],
             **({"title": title.strip()[:TITLE_MAX]} if isinstance(title, str) and title.strip() else {}),
-            "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent,
-            **({"repo_key": repo_key} if repo_key else {})}
-    status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store)
+            "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent}
+    # The key is an HMAC, which masking would take for a secret: sent beside the masked body, and only
+    # when there is one.
+    keys = {"keys": {"repo_key": repo_key}} if repo_key else {}
+    status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
     if _refused_section(status, made, sent):
         body = {**body, "design": _without_section(sent)}
-        status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store)
+        status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
         if status == 200:
             _no_decision_section.add(_server_key(client))
     return status, made, body

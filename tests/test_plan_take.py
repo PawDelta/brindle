@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, mcp_server, plan_docs, plans
+from brindle import agents, mcp_server, plan_docs, plans, visual_offers
 from brindle import plan_ownership as po
 from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
@@ -36,6 +36,7 @@ def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session)
     assert (origin["doc_id"], origin["rev"], origin["author"]) == (DOC, 3, "u_maya")
     # The author's approval picks reach the build (F1), not the builder's own vote.
     assert plan_docs.confirmed(db, plans.get(db, pid)) == {"d1": "repo"}
+    plans.to_dto(db, plans.get(db, pid))        # the app can open it
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert started == ["schema"]
 
@@ -51,16 +52,19 @@ def board(db, session, monkeypatch):
     builder at the same revision with the claim it holds (spec 5.2). Sessions are recorded."""
     boss, started = session
     line = type("Board", (), {})()
-    line.calls, line.sessions = [], []
+    line.calls, line.sessions, line.me, line.rev = [], [], "u_priya", 3     # who presses Build, at which rev
     reply = json.loads((FIXTURES / "build.reply.json").read_text())
     line.claim = reply["body"]["ownership"]["build"]["at"]
 
     def call(method, path, body=None, **kw):
         line.calls.append((method, path))
         if (method, path) == ("GET", f"/analysis-docs/{DOC}/design"):
-            return 200, {**VIEW, "repo_key": KEY}
-        assert (method, path, body) == ("POST", f"/analysis-docs/{DOC}/design/ownership/build", {"rev": 3})
-        return reply["status"], reply["body"]
+            return 200, {**VIEW, "rev": line.rev, "repo_key": KEY}
+        assert (method, path, body) == ("POST", f"/analysis-docs/{DOC}/design/ownership/build", {"rev": line.rev})
+        block = reply["body"]["ownership"]
+        builder = {**block["build"]["by"], "id": line.me}
+        return reply["status"], {"ownership": {**block, "owner": {**block["owner"], "id": line.me},
+                                               "build": {**block["build"], "by": builder, "rev": line.rev}}}
 
     def start_session(db_, repo_root):
         root = Agent(f"sup{len(line.sessions) + 1}", boss.workspace_id, "supervisor", "claude", None, "interactive",
@@ -70,7 +74,7 @@ def board(db, session, monkeypatch):
         return root.id
 
     monkeypatch.setattr(ad, "_call", call)
-    monkeypatch.setattr(po, "_org_id", lambda client=None, store=None: "org_1")
+    monkeypatch.setattr(po, "_account", lambda client=None, store=None: (line.me, "org_1"))
     monkeypatch.setattr(po, "repo_key_of", lambda root, org, **kw: KEY if root == db.get_workspace(
         boss.workspace_id).repo_root else None)
     monkeypatch.setattr(po, "_start_session", start_session)
@@ -109,6 +113,44 @@ def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session
     monkeypatch.setenv("BRINDLE_AGENT_ID", root)
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert board.started == ["schema"]
+
+
+def closed(db, board, pid, root):
+    db.update_agent(root, dismissed_at=time.time())
+
+
+def other_account(db, board, pid, root):
+    board.me = "u_jon"
+
+
+def newer_revision(db, board, pid, root):
+    board.rev = 4
+
+
+def taken(db, board, pid, root):
+    db.conn.execute("UPDATE plans SET state=? WHERE id=?", (po.TAKEN, pid))
+
+
+@pytest.mark.parametrize("since", [closed, other_account, newer_revision, taken])
+def test_a_later_build_imports_afresh_when_the_earlier_import_cant_be_resumed(db, board, since):
+    first = po.build_from_board(db, DOC, 3)
+    since(db, board, first["plan_id"], first["session"])
+    got = po.build_from_board(db, DOC, board.rev)
+    # Not the earlier plan and session handed back: a plan of its own, briefed in a new session.
+    assert got["plan_id"] != first["plan_id"] and board.sessions == [first["session"], got["session"]]
+    assert db.conn.execute("SELECT root_id FROM plans WHERE id=?", (got["plan_id"],)).fetchone()[0] == got["session"]
+    assert briefs(db, got["session"]) == 1
+
+
+def test_board_build_of_a_live_plan_written_here_claims_nothing(db, board, session):
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, DECISIONS)["id"]
+    db.conn.execute("UPDATE plans SET library_doc_id=? WHERE id=?", (DOC, pid))     # it is shared
+    with pytest.raises(ServiceError) as e:
+        po.build_from_board(db, DOC, 3)
+    assert (e.value.http_status, e.value.code) == (409, po.CONFLICT)
+    assert board.calls == [] and board.sessions == []
 
 
 def test_build_without_a_checkout_of_the_plans_repository_claims_nothing(db, board, monkeypatch):

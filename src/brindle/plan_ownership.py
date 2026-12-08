@@ -130,7 +130,8 @@ class Origin(TypedDict):
     from_owner: str | None   # account id that owned it before the Build; None when unassigned
 
 
-# -- stubs: replaced by the tasks named in the spec's stub table ----------------------------
+# -- the board's actions; those still raising NotImplementedError are stubs, replaced by the
+# -- tasks named in the spec's stub table ---------------------------------------------------
 
 
 def take(db, doc_id: str, *, client=None, store=None) -> dict:
@@ -171,29 +172,37 @@ def admin_release(db, doc_id: str, reason: str, *, client=None, store=None) -> d
 
 def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, store=None) -> dict:
     """The person's Build on the board, of a plan that did not start on this machine: the local
-    checks (the approved revision readable, a checkout whose ``repo_key`` is the plan's, else
-    409 ``not_cloned`` and nothing claimed), the server's build at ``rev``, a supervisor for the
+    checks (no live plan written here links the document, else 409 ``conflict``; the approved
+    revision readable; a checkout whose ``repo_key`` is the plan's, else 409 ``not_cloned``;
+    nothing claimed when one fails), the server's build at ``rev``, a supervisor for the
     builder's new session (its launch deferred, its task naming the document), ``import_plan``
     into that session, and the supervisor's first message. Each step is skipped when already
     done (spec 5.3), so a Build that stopped is resumed by pressing Build again: the server
     answers the repeat without a second claim, the supervisor made for the document is found,
-    and the brief is sent once. ``reply`` (``plans.ApprovalReply``) holds the session's work
-    until the response is written. Answers ``PlanOwnershipReplyDTO``'s fields."""
+    and the brief is sent once. Only this account's import of the same revision, still
+    approved and in a session not closed, is resumed; any other Build imports afresh.
+    ``reply`` (``plans.ApprovalReply``) holds the session's work until the response is
+    written. Answers ``PlanOwnershipReplyDTO``'s fields."""
     from brindle import plans
 
     if type(rev) is not int:
         raise ServiceError("invalid", "rev (the approved revision on the card) is required", 400)
     with _building(doc_id):
-        pid = _imported(db, doc_id)
+        me, org = _account(client, store)
+        pid = _imported(db.conn, doc_id, me, rev)
         view = repo_root = None
         if pid is None:
+            if _written_here(db, doc_id):
+                raise ServiceError(CONFLICT, "This plan was written on this machine: build it from its own page.",
+                                   409)
             view = _approved_view(doc_id, rev, client=client, store=store)
-            repo_root = _checkout(db, view.get("repo_key"), client=client, store=store)
+            _content(view)                  # an unreadable revision stops here, before the claim
+            repo_root = _checkout(db, view.get("repo_key"), org, client=client, store=store)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         if pid is None:
             root = _builder(db, doc_id) or _start_builder(db, doc_id, repo_root)
             try:
-                pid = import_plan(db, doc_id, view, block, root_id=root, org_id=_org_id(client, store))
+                pid = import_plan(db, doc_id, view, block, root_id=root, org_id=org)
             except Exception:
                 _stop_builder(db, root)     # a supervisor with no plan is never left running
                 raise
@@ -209,29 +218,22 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     version (building, at the Library's revision), its ``plan_shares`` row (owner: the builder,
     in ``org_id``) and the author's picks as its confirmed votes. Each decision's pick is the
     option whose ``view["decisions"][i]["votes"]`` include ``ownership["author"]["id"]`` (the
-    author's vote), never ``confirmed``, which is the viewer's own vote. A document already
-    imported answers its plan. Returns the plan id."""
+    author's vote), never ``confirmed``, which is the viewer's own vote. The builder's import of
+    the same revision, still live (``_imported``), answers its plan. Returns the plan id."""
     import secrets
 
     from brindle import bus, plan_docs, plans, visuals
     from brindle.pro import shared_docs
 
-    found = _imported(db, doc_id)
-    if found is not None:
-        return found
     author = (ownership.get("author") or {}).get("id")
     build = ownership.get("build") or {}
     me = (build.get("by") or ownership.get("owner") or {}).get("id")
     if not isinstance(author, str) or not isinstance(me, str) or type(view.get("rev")) is not int:
         raise ServiceError("upstream", "The Library's answer didn't say who wrote and builds this plan.", 502)
-    content = view
-    if not view.get("sections"):        # a view that gives the text as markdown
-        lede, sections = plan_docs.from_markdown(view.get("markdown") or "")
-        content = {**view, "lede": lede, "sections": sections}
-    try:
-        new = shared_docs._readable(content)
-    except RuntimeError as e:
-        raise ServiceError("unreadable", str(e), 422) from e
+    found = _imported(db.conn, doc_id, me, view["rev"])
+    if found is not None:
+        return found
+    new = _content(view)
     named = view.get("title").strip() if isinstance(view.get("title"), str) else ""
     title = (named or visuals._title(new["markdown"]) or "Plan")[:visuals.MAX_TITLE]
     picks = _author_picks(view, new["decisions"], author)
@@ -249,9 +251,9 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     path = visuals.page_path(ws.repo_root, root_id, vid, 1)
     visuals._private_dir(visuals.store_root(ws.repo_root))
     with db.tx() as c:
-        again = c.execute("SELECT id FROM plans WHERE json_extract(origin, '$.doc_id')=?", (doc_id,)).fetchone()
+        again = _imported(c, doc_id, me, view["rev"])
         if again is not None:
-            return again["id"]      # another Build imported it meanwhile
+            return again            # another Build imported it meanwhile
         visuals._write_atomic(path, plans._page(title, new["markdown"]).encode("utf-8"))
         try:
             c.execute("INSERT INTO visuals (id, root_id, repo_root, by_agent, kind, title, rev, answer, read_rev,"
@@ -365,10 +367,42 @@ def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
             "decisions": decisions, "rev": rev}
 
 
-def _imported(db, doc_id: str) -> str | None:
-    """The plan this machine imported from Library document ``doc_id``, if any."""
-    row = db.conn.execute("SELECT id FROM plans WHERE json_extract(origin, '$.doc_id')=?", (doc_id,)).fetchone()
+def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
+    """The plan account ``owner`` imported here from revision ``rev`` of Library document
+    ``doc_id`` that a Build may resume: still approved (not ``taken``) and held by a session not
+    closed. No account, no match: another account's import is never handed back."""
+    if not owner:
+        return None
+    row = conn.execute(
+        "SELECT p.id FROM plans p JOIN plan_shares s ON s.plan_id=p.id JOIN agents a ON a.id=p.root_id"
+        " WHERE json_extract(p.origin, '$.doc_id')=? AND json_extract(p.origin, '$.rev')=? AND s.owner=?"
+        " AND p.state='approved' AND a.dismissed_at IS NULL ORDER BY p.created_at DESC LIMIT 1",
+        (doc_id, rev, owner)).fetchone()
     return row["id"] if row else None
+
+
+def _written_here(db, doc_id: str) -> bool:
+    """Whether a live plan written on this machine (no ``origin``) links ``doc_id``: its own
+    Build builds it (use case 19, w7), never a second, imported copy."""
+    return db.conn.execute(
+        "SELECT 1 FROM plans WHERE library_doc_id=? AND origin IS NULL AND state IN ('open','redirected','approved')",
+        (doc_id,)).fetchone() is not None
+
+
+def _content(view: dict) -> dict:
+    """The plan's text in ``view`` as brindle reads a Library revision (``shared_docs._readable``),
+    or 422 ``unreadable``."""
+    from brindle import plan_docs
+    from brindle.pro import shared_docs
+
+    content = view
+    if not view.get("sections"):        # a view that gives the text as markdown
+        lede, sections = plan_docs.from_markdown(view.get("markdown") or "")
+        content = {**view, "lede": lede, "sections": sections}
+    try:
+        return shared_docs._readable(content)
+    except RuntimeError as e:
+        raise ServiceError("unreadable", str(e), 422) from e
 
 
 def _apply(db, doc_id: str, block: dict) -> None:
@@ -394,49 +428,66 @@ def _author_picks(view: dict, decisions: list[dict], author: str) -> dict[str, s
     return picks
 
 
-def _org_id(client=None, store=None) -> str | None:
-    """The org of the account signed in now, or None when it can't be read."""
+def _account(client=None, store=None) -> tuple[str | None, str | None]:
+    """``(account id, org id)`` of the account signed in now; Nones when it can't be read."""
     from brindle.pro import analysis_docs as ad
 
     try:
         _, store = ad._session(client, store)
-        return ad.require_entitlement(store).org_id
-    except Exception:  # noqa: BLE001 - no org: no repository key, and the share's org stays unknown
-        return None
+        ent = ad.require_entitlement(store)
+        return ent.sub, ent.org_id
+    except Exception:  # noqa: BLE001 - no account: nothing to resume, no repository key, the org unknown
+        return None, None
 
 
-def repo_key_of(repo_root: str, org_id: str | None, *, client=None, store=None) -> str | None:
+def repo_key_of(repo_root: str, org_id: str | None, *, client=None, store=None, keys=None) -> str | None:
     """The server's key for the repository checked out at ``repo_root``: the org key's HMAC of
     its identity (``orgkey.repo_identity``), as analysis-doc uploads send it. None without an
-    identity or an org key."""
+    identity or an org; ``orgkey.OrgKeyUnavailable`` when the org key can't be had. ``keys``:
+    an ``OrgKeys`` to share across calls."""
     from brindle.pro.orgkey import OrgKeys, repo_identity
 
     if not org_id:
         return None
     try:
         identity = repo_identity(repo_root)
-        return OrgKeys(store=store, client=client).get(org_id).repo_key(identity) if identity else None
-    except Exception:  # noqa: BLE001 - no key right now: the checkout just can't be matched
+    except Exception:  # noqa: BLE001 - not a repository brindle can name: it can't be matched
         return None
+    if not identity:
+        return None
+    return (keys or OrgKeys(store=store, client=client)).get(org_id).repo_key(identity)
 
 
 def share_repo_key(p: dict, *, client=None, store=None) -> str | None:
-    """The key of plan ``p``'s primary repository (its visual's), sent when it is shared (F2)."""
+    """The key of plan ``p``'s primary repository (its visual's), sent when it is shared (F2);
+    None when it can't be had now (the share goes without it)."""
     repo_root = (p.get("visual") or {}).get("repo_root")
-    return repo_key_of(repo_root, _org_id(client, store), client=client, store=store) if repo_root else None
+    if not repo_root:
+        return None
+    try:
+        return repo_key_of(repo_root, _account(client, store)[1], client=client, store=store)
+    except Exception:  # noqa: BLE001 - no org key right now
+        return None
 
 
-def _checkout(db, key: Any, *, client=None, store=None) -> str:
+def _checkout(db, key: Any, org_id: str | None, *, client=None, store=None) -> str:
     """The checkout on this machine whose repository key is the plan's ``key``, else 409
-    ``not_cloned``, before anything is claimed."""
+    ``not_cloned``, before anything is claimed. When the org key can't be had, 503: brindle
+    can't tell whether a checkout matches, so it doesn't say to clone."""
     from pathlib import Path
 
+    from brindle.pro.orgkey import OrgKeys, OrgKeyUnavailable
+
     if isinstance(key, str) and key:
-        org = _org_id(client, store)
+        keys = OrgKeys(store=store, client=client)      # one fetch of the org key, whatever the checkouts
         roots = sorted({r["repo_root"] for r in db.conn.execute("SELECT DISTINCT repo_root FROM workspaces")})
         for root in roots:
-            if Path(root).is_dir() and repo_key_of(root, org, client=client, store=store) == key:
-                return root
+            try:
+                if Path(root).is_dir() and repo_key_of(root, org_id, client=client, store=store, keys=keys) == key:
+                    return root
+            except OrgKeyUnavailable as e:
+                raise ServiceError("unavailable", "brindle couldn't read your org's key to find this plan's "
+                                   "repository. Try again in a moment.", 503) from e
     raise ServiceError(NOT_CLONED, "Clone this plan's repository first.", 409)
 
 

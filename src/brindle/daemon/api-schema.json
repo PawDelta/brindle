@@ -8090,7 +8090,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -8118,7 +8118,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"
@@ -11457,7 +11458,7 @@
       "type": "object"
     },
     "PlanRevisionDTO": {
-      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
       "properties": {
         "at": {
           "title": "At",
@@ -11485,7 +11486,8 @@
             "edit",
             "suggestion",
             "restore",
-            "draft"
+            "draft",
+            "import"
           ],
           "title": "Source",
           "type": "string"
@@ -11892,7 +11894,8 @@
             "edit",
             "suggestion",
             "restore",
-            "draft"
+            "draft",
+            "import"
           ],
           "title": "Source",
           "type": "string"
@@ -13762,7 +13765,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -13790,7 +13793,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"
@@ -18889,7 +18893,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -18917,7 +18921,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"

@@ -754,10 +754,11 @@ def test_a_shared_plan_goes_to_the_library_and_what_teammates_write_comes_back(d
     pid, lib, net = parts
     grant = {"u_c": {"can_edit": False, "can_suggest": False, "can_comment": True}}
     repo_root = plans.get(db, pid)["visual"]["repo_root"]
-    monkeypatch.setattr(plan_ownership, "repo_key_of", lambda root, org, **kw: "k" * 64 if root == repo_root else None)
+    key = "071ca2227754705837aa3ef9748ed59e9f8a015fd765c42f391a4cbc271c6d5e"    # HMAC-SHA256 hex, as orgkey makes it
+    monkeypatch.setattr(plan_ownership, "repo_key_of", lambda root, org, **kw: key if root == repo_root else None)
     sd.share(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b", "required": False}], permissions=grant, **net)
     [made] = sent(backend, "POST /analysis-docs")
-    assert made["repo_key"] == "k" * 64        # a teammate's Build finds their checkout by it (F2)
+    assert made["repo_key"] == key             # sent unmasked: a teammate's Build finds their checkout by it (F2)
     assert made["scope"] == {"kind": "user", "id": "user_1"} and "folder" not in made       # the default Designs folder
     assert made["title"] == "Cloud workers"                    # the plan's name, not a heading the Library guesses at
     assert made["design"]["sections"][0]["markdown"] == SUMMARY
