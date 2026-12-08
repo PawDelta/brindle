@@ -3172,6 +3172,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
         _gate_check()
+        if a.id == root_id:
+            from brindle import plans
+
+            plans.reopen_with_session(db, a.id)   # the session's draft, closed with it, is its draft again
         if a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
         before = "paused" if a.status == "done" else a.status    # a launch records its status before its window opens

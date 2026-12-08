@@ -5,11 +5,13 @@ import time
 
 import pytest
 
-from brindle import agents, mcp_server, plans, procs, tasks, tmux, visual_offers, visuals
+from brindle import agents, cull, mcp_server, plans, procs, tasks, tmux, view, visual_offers, visuals
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.db import DB, Agent, Workspace
+from brindle.pro import shared_docs
 from brindle.service import inbox, sessions
 from brindle.service.errors import ServiceError
+from test_plan_versions import library  # noqa: F401 - a fixture
 from test_plans import PLAN, session, work  # noqa: F401 - session is a fixture
 
 
@@ -111,3 +113,72 @@ def test_already_closed_session_open_plan_is_not_in_inbox(db, proposed):
     assert proposed not in {v["id"] for v in visuals.inbox_pending(db, None)}
     assert proposed not in {i.visual_id for i in inbox.items(db, None)}
     assert plans.to_dto(db, plans.get(db, proposed))["state"] == "closed"
+
+
+@pytest.fixture
+def worktree_session(db, repo, monkeypatch):
+    """A supervisor in its own worktree whose branch has nothing its base lacks yet (it has
+    only planned so far), with an open draft plan. Its chat launches without a pane."""
+    from conftest import sh
+
+    monkeypatch.setenv("BRINDLE_VISUALS", "1")
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: db_.set_status(a.id, "idle"))
+    sh("git branch brindle/session", repo)
+    now = time.time()
+    ws = Workspace("ws", str(repo), "session", "worktree", "brindle/session", "main", str(repo), None,
+                   "brindle-ws", now)
+    db.add_workspace(ws)
+    root = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%1", None, now)
+    db.add_agent(root)
+    visual_offers.person_spoke(db, root, "Make a planning doc.")
+    return root, plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the draft.")["id"]
+
+
+@pytest.mark.variant("regression: a session that ended without being closed lost its draft plan")
+def test_a_draft_plan_survives_its_session_ending_and_can_be_revised(db, worktree_session, library):  # noqa: F811
+    root, pid = worktree_session
+    later = time.time() + 2 * 3600
+    # The machine shut down: tmux went with the chat, and the sweep records the session paused.
+    assert view._stopped_root(db, db.get_agent(root.id), set(), later)
+    assert db.get_agent(root.id).status == "paused"
+    cull.prune_stale_agents(db, now=later)          # `brindle prune`: the session's branch has nothing unmerged
+    assert plans.get(db, pid)["state"] == "open" and plans.phase(db, pid) == plans.P_DRAFT
+    assert pid in {i.visual_id for i in inbox.items(db, None)}
+    assert shared_docs.save_owed(db) == 1           # its Library document holds the draft
+    agents.resume(db, root.id)                      # the session is continued
+    revised = plans.propose(db, db.get_agent(root.id), "# Test plan\n\n## Goal\n\nKeep the draft, revised.",
+                            plan_id=pid)
+    assert (revised["rev"], revised["state"]) == (2, "open")
+    assert shared_docs.save_owed(db) == 1 and [d["rev"] for d in library.docs.values()] == [2]
+
+
+@pytest.mark.parametrize("state", [
+    pytest.param("open", marks=pytest.mark.variant("the common case: an open draft reopens open")),
+    pytest.param("redirected", marks=pytest.mark.variant("a sent-back draft must reopen sent back, not open")),
+    pytest.param("writing", marks=pytest.mark.variant("a draft not yet written must reopen to be filled")),
+])
+def test_continuing_a_closed_session_reopens_its_draft_plan(db, session, monkeypatch, state):  # noqa: F811
+    boss, started = session
+    monkeypatch.setattr(tmux, "list_panes", lambda: tmux.PaneSnapshot())
+    monkeypatch.setattr(procs, "stop", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: db_.set_status(a.id, "idle"))
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    if state == "writing":
+        pid = plans.begin(db, boss.id)
+    else:
+        pid = mcp_server.propose_plan(PLAN).split()[2]
+    if state == "redirected":
+        plans.decide(db, pid, 1, False, note="Shorter, please.", approval=PERSON_IN_APP)
+    asyncio.run(mcp_server.assign("developer", "build the preset schema", **work(db)))
+    [task] = db.list_tasks(state="pending")
+    assert view._stopped_root(db, db.get_agent(boss.id), set(), time.time() + 3600)    # the session ended
+    sessions.close_session(db, boss.id)                 # and the person closed it
+    assert plans.get(db, pid)["state"] == "closed" and db.cancelled_hold(task.id) == pid
+
+    agents.resume(db, boss.id)                          # continuing it shows it again
+    assert plans.get(db, pid)["state"] == state
+    assert started == [] and db.get_task(task.id).state == "pending" and db.cancelled_hold(task.id) == pid
+    assert (pid in {i.visual_id for i in inbox.items(db, None)}) == (state != "redirected")  # sent back: off it
+    assert f"plan {pid}" in mcp_server.propose_plan(PLAN + "\n\nRevised.", plan_id=pid)
