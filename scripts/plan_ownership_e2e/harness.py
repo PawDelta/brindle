@@ -455,7 +455,8 @@ class FaultProxy:
                 self.send_response_only(resp.status)
                 for k, v in resp.getheaders():
                     if k.lower() not in ("transfer-encoding", "connection", "content-length", "keep-alive"):
-                        self.send_header(k, v)
+                        # A reply header is written without any line break it carried.
+                        self.send_header(k.replace("\r", "").replace("\n", ""), v.replace("\r", "").replace("\n", ""))
                 if resp.getheader("Content-Length") is not None or self.command == "HEAD" \
                         or resp.status in (204, 304):
                     data = resp.read()
