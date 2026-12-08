@@ -20,6 +20,7 @@ from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_plans import DECISIONS, PLAN, _shared, session  # noqa: F401 - session is a fixture
+from test_services import fake_docker  # noqa: F401 - a fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 SCHEMA = [{"id": "schema", "title": "Schema"}]
@@ -406,7 +407,7 @@ def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, ses
 
 
 def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_and_leaves_it(
-        db, session, library, checkout, process_scan):
+        db, session, library, checkout, process_scan, fake_docker):
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
@@ -422,6 +423,9 @@ def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_
     assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
     assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
     assert Path(ws.path).is_dir() and got["worktrees_left"] == [ws.path]     # never forced: left for the sweep
+    # Its service containers stop with it: once its record is gone, nothing finds them by the workspace.
+    asked = [c for c in fake_docker() if f"label=brindle.workspace={ws.id}" in c]
+    assert asked and fake_docker()[-1].startswith("rm -f")
 
 
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):

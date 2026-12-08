@@ -1171,7 +1171,6 @@ def test_a_long_worktrees_failed_mcp_start_is_read_where_claude_code_logs_it(tmp
     assert launch_health.mcp_failed(LONG_START, "sess-ok", 0.0)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="no named pipe to hear the helper on")
 @pytest.mark.variant("regression: a reviewer's launch-health helper sat in the worktree a release removes; "
                      "failed on base")
 def test_a_helper_detached_from_a_worktree_does_not_sit_in_it(tmp_path, monkeypatch):
@@ -1180,8 +1179,10 @@ def test_a_helper_detached_from_a_worktree_does_not_sit_in_it(tmp_path, monkeypa
     that stopped the reviewer was refused because the worktree couldn't be removed."""
     worktree, said = tmp_path / "worktree", tmp_path / "folder"
     worktree.mkdir()
-    os.mkfifo(said)     # read below until the helper has written its folder and exited
+    started, real = [], agents.processes.detach      # the real start, its process kept to wait on
+    monkeypatch.setattr(agents.processes, "detach", lambda *a, **k: started.append(real(*a, **k)))
     monkeypatch.chdir(worktree)
     agents._detach([sys.executable, "-c", "import os, sys; open(sys.argv[1], 'w').write(os.getcwd())",
                     str(said)])
+    started[0].wait()
     assert os.path.realpath(said.read_text()) != os.path.realpath(worktree)

@@ -832,16 +832,26 @@ def _save_wip(ws) -> bool:
         return False
 
 
-def _leave(db, ws, left: list[str]) -> None:
-    """Worker workspace ``ws``'s worktree couldn't be removed (something is in it: a shell the
-    person has open there), which never refuses a release: the stopped worker's record goes as a
-    removal's would (``workspaces._forget``), so it reads as stopped, and the folder stays, never
-    forced, for the person, ``brindle clean`` or, once its branch merges, the hourly sweep. Its
-    path goes in ``left``, which the release's reply names."""
-    from brindle import workspaces
+def _leave(db, ws, left: list[str], why: BaseException) -> None:
+    """Worker workspace ``ws``'s worktree couldn't be removed (``why``: something is in it, a
+    shell the person has open there, say), which never refuses a release: its service containers
+    are stopped now, since only a removal finds them by the workspace (``services.down``), then the
+    stopped worker's record goes as a removal's would (``workspaces._forget``), so it reads as
+    stopped, and the folder stays, never forced, for the person, ``brindle clean`` or, once its
+    branch merges, the hourly sweep. Its path goes in ``left``, which the release's reply names.
+    A record that can't go either (a goal that can't be archived) refuses the release as before,
+    409 ``kept``: the worker is stopped, and a later release finds it so."""
+    from brindle import services, workspaces
 
-    log.info("brindle: releasing without removing %s's worktree %s, which is in use", ws.branch, ws.path)
-    workspaces._forget(db, ws, workspaces.Removed(False, f"worktree {ws.path} left in use", None))
+    log.info("brindle: releasing without removing %s's worktree %s: %s", ws.branch, ws.path, why)
+    try:
+        services.down(ws)
+    except Exception:  # noqa: BLE001 - docker gone or refusing: the folder is left either way
+        log.warning("brindle: couldn't stop %s's service containers", ws.branch, exc_info=True)
+    try:
+        workspaces._forget(db, ws, workspaces.Removed(False, f"worktree {ws.path} left: {why}", None))
+    except Exception as e:  # noqa: BLE001 - kept, as an unforced removal refused it
+        raise ServiceError("kept", str(why), 409) from e
     left.append(ws.path)
 
 
@@ -878,12 +888,12 @@ def _stop(db, task, left: list[str]) -> str | None:
         except ServiceError as e:
             if e.code != "kept":
                 raise
-            _leave(db, ws, left)
+            _leave(db, ws, left, e)
         return outcome
     try:
         workspaces.remove(db, ws, force=True)
-    except workspaces.WorkspaceError:
-        _leave(db, ws, left)
+    except workspaces.WorkspaceError as e:
+        _leave(db, ws, left, e)
         return None     # what couldn't be committed is still in the worktree left, not trashed
     return outcome
 
