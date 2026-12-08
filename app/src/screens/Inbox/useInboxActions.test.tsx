@@ -2,8 +2,10 @@ import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-libr
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DaemonError } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
+import { createAppStore, type AppStore } from "../../store/store";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { root } from "../../test/fixtures";
+import { inTestStore } from "../../test/harness";
 import { useInboxActions, type InboxActions } from "./useInboxActions";
 
 afterEach(cleanup);
@@ -11,12 +13,14 @@ afterEach(cleanup);
 const plan: InboxItemDTO = { kind: "plan", reason: "plan awaiting approval", agent_id: "sup1", workspace_id: "proj", detail: "1. Keep the plan." };
 
 /* The hook over a given inbox, its actions handed out for the test to call. */
-function Harness({ daemon, inbox, out, refresh = () => Promise.resolve() }: { daemon: FakeDaemon; inbox: InboxItemDTO[]; out: { actions?: InboxActions }; refresh?: () => Promise<void> }) {
-  const actions = useInboxActions(daemon.client(), refresh, 0, inbox);
+function Harness({ daemon, out, refresh = () => Promise.resolve() }: { daemon: FakeDaemon; out: { actions?: InboxActions }; refresh?: () => Promise<void> }) {
+  const actions = useInboxActions(daemon.client(), refresh);
   out.actions = actions;
   const note = actions.notes["plan:sup1:proj"];
   return <p data-testid="note">{note?.text ?? ""}</p>;
 }
+
+const snapshot = (store: AppStore, inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [root], inbox });
 
 describe("inbox actions", () => {
   it("hides a dismissed PR through pending requests and restores it with an error on failure", async () => {
@@ -29,14 +33,16 @@ describe("inbox actions", () => {
       .mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }))
       .mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({}); }));
     const refresh = vi.fn(() => new Promise<void>(() => {}));
-    const { result, rerender } = renderHook(({ inbox }) => useInboxActions(client, refresh, 0, inbox), {
-      initialProps: { inbox: [item] },
+    const store = createAppStore();
+    snapshot(store, [item]);
+    const { result } = renderHook(() => useInboxActions(client, refresh), {
+      wrapper: ({ children }) => inTestStore(children, store),
     });
 
     act(() => result.current.run(item, "pr-not-now"));
     expect(result.current.hidden.has(key)).toBe(true);
     // A snapshot received while the POST is pending must not resurrect the card.
-    rerender({ inbox: [{ ...item, detail: "Updated PR title" }] });
+    act(() => snapshot(store, [{ ...item, detail: "Updated PR title" }]));
     expect(result.current.hidden.has(key)).toBe(true);
     await act(async () => reject(new Error("offline")));
     expect(result.current.hidden.has(key)).toBe(false);
@@ -51,8 +57,10 @@ describe("inbox actions", () => {
     expect(refresh).toHaveBeenCalledOnce();
     expect(result.current.busy.size).toBe(0);
     expect(result.current.hidden.has(key)).toBe(true);
-    // Once acknowledged, a fresh inbox is authoritative again.
-    rerender({ inbox: [{ ...item }] });
+    act(() => snapshot(store, [{ ...item }]));
+    expect(result.current.hidden.has(key)).toBe(true);
+    // A fresh inbox carrying a new decision under the same key brings it back.
+    act(() => snapshot(store, [{ ...item, request_id: "opening-2" }]));
     expect(result.current.hidden.has(key)).toBe(false);
   });
 
@@ -63,9 +71,11 @@ describe("inbox actions", () => {
     let finish!: () => void;
     vi.spyOn(daemon, "fetch").mockImplementation((input, init) => new Promise((resolve) => { finish = () => { void send(input, init).then(resolve); }; }));
     const out: { actions?: InboxActions } = {};
-    const { rerender } = render(<Harness daemon={daemon} inbox={[item]} out={out} />);
+    const store = createAppStore();
+    snapshot(store, [item]);
+    render(inTestStore(<Harness daemon={daemon} out={out} />, store));
     const changed = { ...item, permission: { ...item.permission!, digest: "new" } };
-    rerender(<Harness daemon={daemon} inbox={[changed]} out={out} />);
+    act(() => snapshot(store, [changed]));
     act(() => out.actions!.run(item, "permission", { choice: "allow_once" }));
     expect(daemon.requests.filter((r) => r.method === "POST")).toHaveLength(0);
     act(() => {
@@ -74,7 +84,7 @@ describe("inbox actions", () => {
     });
     // A new request arrives before the old answer's acknowledgement.
     const replacement = { ...changed, permission: { ...changed.permission, request_id: "next" } };
-    rerender(<Harness daemon={daemon} inbox={[...Array.from({ length: 60 }, (_, i) => ({ ...plan, agent_id: `w${i}` })), replacement]} out={out} />);
+    act(() => snapshot(store, [...Array.from({ length: 60 }, (_, i) => ({ ...plan, agent_id: `w${i}` })), replacement]));
     await act(async () => finish());
     await waitFor(() => expect(out.actions!.busy.size).toBe(0));
     expect(daemon.requests.filter((r) => r.method === "POST")).toHaveLength(1);
@@ -85,9 +95,11 @@ describe("inbox actions", () => {
     const daemon = new FakeDaemon({ workspaces: [root], inbox: [plan] });
     const refresh = vi.fn(() => Promise.resolve());
     const out: { actions?: InboxActions } = {};
-    const { rerender } = render(<Harness daemon={daemon} inbox={[plan]} out={out} />);
+    const store = createAppStore();
+    snapshot(store, [plan]);
+    render(inTestStore(<Harness daemon={daemon} out={out} refresh={refresh} />, store));
     // The engine now lists a different plan under the same key; the decision was made on the old one.
-    rerender(<Harness daemon={daemon} inbox={[{ ...plan, detail: "1. Keep the plan.\n2. Also delete the database." }]} out={out} refresh={refresh} />);
+    act(() => snapshot(store, [{ ...plan, detail: "1. Keep the plan.\n2. Also delete the database." }]));
     act(() => out.actions!.run(plan, "approve", { feedback: "" }));
     await waitFor(() => expect(screen.getByTestId("note").textContent).toContain("This changed while you decided"));
     expect(daemon.requests.filter((r) => r.method === "POST")).toEqual([]);
@@ -107,12 +119,13 @@ describe("inbox actions", () => {
     vi.spyOn(client, "inboxAction").mockImplementation(() => Promise.reject(new DaemonError("conflict", refused, code)));
     let refreshes = 0;
     const out: { actions?: InboxActions } = {};
-    const inbox = [plan];   // one array: a new one each render would read as a fresh snapshot
     function Probe() {
-      out.actions = useInboxActions(client, () => Promise.resolve(void refreshes++), 0, inbox);
+      out.actions = useInboxActions(client, () => Promise.resolve(void refreshes++));
       return <p data-testid="note">{out.actions.notes["plan:sup1:proj"]?.text ?? ""}|{[...out.actions.hidden].join()}</p>;
     }
-    render(<Probe />);
+    const store = createAppStore();
+    snapshot(store, [plan]);
+    render(inTestStore(<Probe />, store));
     act(() => out.actions!.run(plan, "approve", {}));
     await waitFor(() => expect(refreshes).toBe(1));
     expect(screen.getByTestId("note").textContent).toBe("|plan:sup1:proj");
@@ -120,7 +133,8 @@ describe("inbox actions", () => {
     refused = "sup1's plan couldn't be sent: its pane is gone";
     code = status;
     cleanup();
-    render(<Probe />);
+    snapshot(store, [plan]);
+    render(inTestStore(<Probe />, store));
     act(() => out.actions!.run(plan, "approve", {}));
     await waitFor(() => expect(screen.getByTestId("note").textContent).toBe(`${refused}|`));
   });
