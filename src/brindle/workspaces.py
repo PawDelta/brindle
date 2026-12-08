@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import filecmp
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 # rewind and history are imported here, not when they're needed: brindle may
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
@@ -1146,17 +1148,82 @@ def pull_request_merged(url: str, cwd: str) -> bool:
 
 
 def pull_request_checks(url: str, cwd: str) -> dict | None:
-    """``gh``'s view of the PR at ``url``: state, mergeable and its check rollup
+    """``gh``'s view of the PR at ``url``: state, mergeable, check rollup, creation time and author
     (None when ``gh`` is missing or can't say)."""
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
+        out = spawn.read(["gh", "pr", "view", url, "--json",
+                          "state,mergeable,statusCheckRollup,headRefOid,createdAt,author"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _github_viewer(cwd: str, host: str, env: dict[str, str]) -> tuple[str, str] | None:
+    try:
+        out = spawn.read(["gh", "api", "graphql", "--hostname", host,
+                          "-f", "query={viewer{id login}}", "--jq", ".data.viewer"],
+                         cwd=cwd, env=env, text=True, timeout=PR_STATE_SECONDS)
+        viewer = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
+        return None
+    if not isinstance(viewer, dict):
+        return None
+    node_id, login = viewer.get("id"), viewer.get("login")
+    if isinstance(node_id, str) and node_id and isinstance(login, str) and login:
+        return node_id, login.casefold()
+    return None
+
+
+def _github_env_accounts(env: dict[str, str]) -> dict[str, str]:
+    tokens = {"public": env.get("GH_TOKEN") or env.get("GITHUB_TOKEN"),
+              "enterprise": env.get("GH_ENTERPRISE_TOKEN") or env.get("GITHUB_ENTERPRISE_TOKEN")}
+    return {scope: hashlib.sha256(token.encode()).hexdigest() for scope, token in tokens.items() if token}
+
+
+def github_launch_accounts() -> str | None:
+    """Snapshot local account evidence for any host gh can select for a PR."""
+    from brindle import airgap
+
+    if not shutil.which("gh") or airgap.enabled():
+        return None
+    users = git.gh_configured_users()
+    fingerprints = _github_env_accounts(dict(os.environ))
+    return json.dumps({"users": users, "fingerprints": fingerprints}) if users or fingerprints else None
+
+
+def resolve_github_viewer_identity(cwd: str, evidence: str, pr_host: str) -> str | None:
+    """Resolve pending identity only against the account evidence saved at launch."""
+    from brindle import airgap
+
+    if airgap.enabled():
+        return None
+    recorded = json.loads(evidence)
+    public = pr_host in ("github.com", "github.localhost") or pr_host.endswith(".ghe.com")
+    scope = "public" if public else "enterprise"
+    fingerprint = recorded["fingerprints"].get(scope)
+    login = None if fingerprint else recorded["users"].get(pr_host)
+    env = dict(os.environ)
+    if not (login or fingerprint) or fingerprint != _github_env_accounts(env).get(scope):
+        return None
+    viewer = _github_viewer(cwd, pr_host, env)
+    if not viewer or login and viewer[1] != login:
+        return None
+    return f"{pr_host}/{viewer[0]}"
+
+
+def pull_request_author_identity(url: str, author: object) -> str | None:
+    node_id = author.get("id") if isinstance(author, dict) else None
+    if not isinstance(node_id, str) or not node_id:
+        return None
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return f"{host}/{node_id}" if host else None
 
 
 def merge_pull_request(url: str, cwd: str, head: str) -> None:
@@ -1268,14 +1335,80 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     return found
 
 
+def _ssh_pr_host(cwd: str, hostname: str | None) -> str | None:
+    """Get the API host from the same local SSH configuration gh uses."""
+    if not hostname or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", hostname):
+        return None
+    ssh_name = "ssh.exe" if os.name == "nt" else "ssh"
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        # Qualify the executable to keep even Windows lookup out of the checkout.
+        executable = shutil.which(str(directory / ssh_name))
+        if executable:
+            break
+    else:
+        return None
+    try:
+        result = spawn.read([executable, "-G", hostname], cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
+    except (OSError, subprocess.SubprocessError, spawn.Busy):
+        return None
+    if result.returncode:
+        return None
+    addresses = re.findall(r"(?m)^hostname[ \t]+([A-Za-z0-9][A-Za-z0-9.-]*)[ \t]*$", result.stdout)
+    if not addresses:
+        return None
+    host = addresses[-1].casefold()
+    return "github.com" if host == "ssh.github.com" else host
+
+
+def _configured_pr_repository(cwd: str) -> str | None:
+    """Honor a GitHub CLI repository selection before gh filters git remotes by host."""
+    if os.environ.get("GH_REPO"):
+        return None
+    config = git.run(["config", "--get-regexp", r"^remote\..*\.gh-resolved$"], cwd, check=False)
+    if config.returncode == 1:
+        return None
+    if config.returncode:
+        raise WorkspaceError("Could not read the configured GitHub repository.")
+    selection = re.fullmatch(r"remote\.(.+)\.gh-resolved[ \t]+(\S+)", config.stdout.strip())
+    if not selection:
+        return None
+    remote, repo = selection.groups()
+    url = git.run(["remote", "get-url", "--", remote], cwd, check=False)
+    if url.returncode:
+        return None
+    raw_url = url.stdout.strip()
+    if "://" not in raw_url and (scp := re.fullmatch(r"((?:[\w.-]+@)?[\w.-]+):(.+)", raw_url)):
+        raw_url = f"ssh://{scp[1]}/{scp[2].lstrip('/')}"
+    upstream = urlsplit(raw_url)
+    if upstream.scheme == "ssh":
+        host = _ssh_pr_host(cwd, upstream.hostname)
+    elif upstream.scheme == "https" and upstream.port in (None, 443):
+        host = upstream.hostname
+    else:
+        return None
+    requested_host = os.environ.get("GH_HOST")
+    if not host or requested_host and host != requested_host.casefold():
+        return None
+    name = upstream.path.strip("/").removesuffix(".git") if repo == "base" else repo
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+        return f"{host}/{name}"
+    return None
+
+
 def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName"],
+        repo = _configured_pr_repository(cwd)
+        listing = ["gh", "pr", "list"] + (["--repo", repo] if repo else [])
+        out = spawn.read([*listing, "--state", "open", "--search", sha, "--json",
+                          "number,title,url,headRefName,createdAt"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
+    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError, git.GitError, WorkspaceError):
         return None
     if not isinstance(found, list):
         return None
@@ -1288,8 +1421,8 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     try:
         limit = 30
         while True:
-            out = spawn.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
-                              "number,title,url,headRefName,headRefOid,baseRefOid"],
+            out = spawn.read([*listing, "--state", "open", "--limit", str(limit), "--json",
+                              "number,title,url,headRefName,headRefOid,baseRefOid,createdAt"],
                              cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
             candidates = json.loads(out.stdout) if out.returncode == 0 else None
             if not isinstance(candidates, list):
@@ -1367,9 +1500,13 @@ def _default_pr_body(ws: Workspace, target: str, head: str) -> str:
 
 def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
                       body: str | None = None, sha: str | None = None) -> str | None:
-    """Push (``sha``: exactly that commit), then open a PR with ``gh``: its
-    URL (or the one already open for the branch), or None when ``gh`` isn't
-    there or can't open one. Refuse to push a head with no changes to land."""
+    """Push and return the PR URL if GitHub has one for the branch."""
+    return open_pull_request_result(ws, title, draft, body, sha)[0]
+
+
+def open_pull_request_result(ws: Workspace, title: str | None = None, draft: bool = False,
+                             body: str | None = None, sha: str | None = None) -> tuple[str | None, bool]:
+    """Push exactly ``sha`` and return (PR URL, whether gh created the PR)."""
     base = require_base(ws)
     target = git.out(["rev-parse", "--verify", git.pr_base_ref(ws.path, base)], ws.path)
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
@@ -1387,9 +1524,10 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
             args.append("--draft")
         proc = spawn.action(args, cwd=ws.path)
         if proc.returncode == 0:
-            return proc.stdout.strip()
-        return existing_pull_request(ws)
-    return None
+            url = proc.stdout.strip()
+            return url or None, bool(url)
+        return existing_pull_request(ws), False
+    return None, False
 
 
 def keeps_merged_branches(repo_root: str) -> bool:

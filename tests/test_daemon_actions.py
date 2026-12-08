@@ -1750,22 +1750,62 @@ def test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered(db, repo, a
 
 
 @pytest.fixture
-def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
+def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
     from concurrent.futures import Future
 
-    from brindle import git, spawn
+    from brindle import codemap, git, spawn
     from brindle.daemon import session_review
     from brindle.service import inbox
 
+    for key in ("GH_REPO", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
     ws = Workspace("session", str(tmp_path), "session", "worktree", "sess", "main",
                    str(tmp_path), None, "session", 0)
     db.add_workspace(ws)
-    db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
-    url = "https://github.com/o/r/pull/42"
-    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
-                    " VALUES ('lead', 'sess', ?, 'head', 1)", (url,))
+    scenario = getattr(request, "param", None)
+    ssh_alias = scenario in ("ssh-alias", "ssh-unresolved", "ssh-relative-path")
+    configured_upstream = ssh_alias or scenario in ("upstream", "upstream-diff", "repo-override", "ssh-cross-host")
+    upstream_url = {"ssh-cross-host": "git@github.example.com:o/r.git"}.get(
+        scenario, "git@work-github:o/ssh-upstream.git" if ssh_alias else "https://github.example.com/o/r.git",
+    )
+    host = ("github.example.com" if scenario in ("upstream", "upstream-diff", "mixed-hosts", "ssh-cross-host")
+            else "github.com")
+    viewer = "supervisor" if host == "github.com" else "enterprise-supervisor"
+    gh_config = tmp_path / "gh"
+    gh_config.mkdir()
+    gh_hosts = gh_config / "hosts.yml"
+    hosts = "github.com:\n    users:\n        collaborator:\n    user: supervisor\n"
+    if configured_upstream:
+        monkeypatch.setenv("GH_ENTERPRISE_TOKEN", "fake-enterprise-credential")
+    else:
+        hosts += "github.example.com:\n    user: enterprise-supervisor\n"
+    gh_hosts.write_text(hosts, encoding="utf-8")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(gh_config))
+    repo_name = "o/ssh-upstream" if ssh_alias else {"repo-override": "o/override"}.get(scenario, "o/r")
+    if scenario in ("implicit-host", "repo-override"):
+        monkeypatch.setenv("GH_REPO", repo_name)
+    trusted_ssh = None
+    if ssh_alias or scenario == "ssh-cross-host":
+        ssh_name = "ssh.exe" if os.name == "nt" else "ssh"
+        workspace_bin = tmp_path / "bin"
+        workspace_bin.mkdir()
+        workspace_ssh = workspace_bin / ssh_name
+        workspace_ssh.touch(mode=0o755)
+        if scenario != "ssh-relative-path":
+            trusted_dir = tmp_path / "trusted-bin"
+            trusted_dir.mkdir()
+            trusted_ssh = trusted_dir / ssh_name
+            trusted_ssh.touch(mode=0o755)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", os.pathsep.join(("bin", str(trusted_ssh.parent))) if trusted_ssh else "bin")
+    url = f"https://{host}/{repo_name}/pull/42"
+    launch_unavailable = {"offline-at-launch", "local-git-busy", "local-config-busy"}
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
+                            viewer=viewer, gh_hosts=gh_hosts, identity_available=scenario not in launch_unavailable,
+                            untrusted_ssh_ran=False,
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
+                                     "createdAt": "2024-01-01T00:00:00Z",
+                                     "author": {"login": viewer, "id": f"U_{viewer}"},
                                      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
     class Inline:
@@ -1782,8 +1822,55 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
         if forge.read_hook:
             hook, forge.read_hook = forge.read_hook, None
             hook()
-        value = forge.payload["state"] if argv[-1] == ".state" else json.dumps(forge.payload)
-        return done(argv, 0, value, "", text)
+        if argv[0] == "git":
+            if "--get-regexp" in argv:
+                selected = "remote.upstream.gh-resolved base\n" if configured_upstream else ""
+                return done(argv, 0 if selected else 1, selected, "", text)
+            if "get-url" in argv:
+                remote_url = upstream_url if argv[-1] == "upstream" else "https://github.com/o/r.git"
+                return done(argv, 0, remote_url + "\n", "", text)
+            return done(argv, 0, "", "", text)
+        if len(argv) > 1 and argv[1] == "-G":
+            if Path(argv[0]) != trusted_ssh:
+                forge.untrusted_ssh_ran = True
+                return done(argv, 0, "hostname work-github\n", "", text)
+            if scenario == "ssh-unresolved":
+                raise spawn.Busy("local SSH hostname lookup is busy")
+            ssh_host = "github.com" if argv[-1] == "work-github" else argv[-1]
+            return done(argv, 0, f"hostname {ssh_host}\n", "", text)
+        if argv[:3] == ["gh", "config", "get"]:
+            if scenario == "local-config-busy" and not forge.identity_available:
+                raise spawn.Busy("local gh reads are busy")
+            return done(argv, 0, forge.viewer + "\n", "", text)
+        if argv[:2] == ["gh", "api"]:
+            if not forge.identity_available or not forge.viewer:
+                return done(argv, 1, "", "forge unavailable", text)
+            identity = (json.dumps({"id": f"U_{forge.viewer}", "login": forge.viewer})
+                        if argv[-1] == ".data.viewer" else f"U_{forge.viewer}")
+            return done(argv, 0, identity + "\n", "", text)
+        if forge.payload is None:
+            return done(argv, 0, "null", "", text)
+        if argv[:3] == ["gh", "pr", "list"]:
+            repo_override = kwargs.get("env", os.environ).get("GH_REPO")
+            if "--repo" in argv:
+                selected_repo = argv[argv.index("--repo") + 1]
+                if selected_repo.startswith("work-github/"):
+                    return done(argv, 1, "", "SSH alias is not an API host", text)
+            elif configured_upstream and not ssh_alias:
+                selected_repo = f"github.com/{repo_override or 'o/r'}"
+            else:
+                selected_repo = f"{host}/{repo_name}"
+            if scenario == "upstream-diff" and "--search" in argv and selected_repo == f"{host}/o/r":
+                return done(argv, 0, "[]", "", text)
+            found = {"number": 42, "url": f"https://{selected_repo}/pull/42", "headRefName": ws.branch,
+                     "baseRefOid": "base", **forge.payload}
+        elif argv[-1] == ".state":
+            return done(argv, 0, forge.payload["state"], "", text)
+        else:
+            found = forge.payload
+        fields = argv[argv.index("--json") + 1].split(",")
+        selected = {k: found[k] for k in fields if k in found}
+        return done(argv, 0, json.dumps([selected] if argv[2] == "list" else selected), "", text)
 
     def action(argv, text=True, **kwargs):
         forge.merges.append(argv)
@@ -1794,7 +1881,14 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
         forge.payload["state"] = "MERGED"
         return done(argv, 0, "", "", text)
 
-    monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/fake/gh")
+    real_which = workspaces.shutil.which
+
+    def which(name, *args, **kwargs):
+        if Path(name).stem == "ssh":
+            return real_which(name, *args, **kwargs)
+        return "/fake/gh"
+
+    monkeypatch.setattr(workspaces.shutil, "which", which)
     monkeypatch.setattr(spawn, "read", read)
     monkeypatch.setattr(spawn, "action", action)
     monkeypatch.setattr(session_review, "_pr_pool", Inline())
@@ -1807,7 +1901,33 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
     })
     monkeypatch.setattr(session_review, "_head_flights", set())
     monkeypatch.setattr(session_review, "_head_roots", {})
-    monkeypatch.setattr(git, "out", lambda args, *a, **kwargs: "0" if args[0] == "rev-list" else forge.local_head)
+    def git_out(args, *a, **kwargs):
+        if args[0] == "config":
+            if scenario == "local-git-busy" and not forge.identity_available:
+                raise spawn.Busy("local git reads are busy")
+            if scenario == "implicit-host":
+                return "remote.origin.url https://github.example.com/o/r\n"
+            origin = "remote.origin.url https://github.com/o/r\n"
+            if configured_upstream:
+                return origin + f"remote.upstream.url {upstream_url}\nremote.upstream.gh-resolved base\n"
+            if scenario == "mixed-hosts":
+                return origin + f"remote.upstream.url https://{host}/o/r\n"
+            return origin
+        return "0" if args[0] == "rev-list" else forge.local_head
+
+    monkeypatch.setattr(git, "out", git_out)
+    if scenario == "upstream-diff":
+        monkeypatch.setattr(workspaces, "_pr_patch", lambda *_: "matching changes")
+    with monkeypatch.context() as launch:
+        launch.setattr(agents, "new_id", lambda: "lead")
+        launch.setattr(agents, "_launch", lambda *a, **kw: None)
+        launch.setattr(agents, "model_problem", lambda *a, **kw: None)
+        launch.setattr(autopilot, "enable", lambda *a, **kw: None)
+        launch.setattr(codemap, "seed_session", lambda *_: None)
+        agents.spawn(db, ws, "supervisor", provider_name="shell")
+    db.conn.execute("UPDATE agents SET created_at = 0, status = 'idle' WHERE id = 'lead'")
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('lead', 'sess', ?, 'head', 1)", (url,))
     forge.items = lambda: inbox._pr_items(db, "lead", "sess", ws, {"root_id": "lead"})
     return forge
 
@@ -1858,6 +1978,116 @@ def test_auto_merge_session_pr_rechecks_forge_and_record(db, session_pr_forge):
     session_review.refresh_pr_states(db)
     assert not forge.merges
     db.conn.execute("UPDATE session_prs SET url = ?", (forge.url,))
+    session_review.refresh_pr_states(db)
+    assert len(forge.merges) == 1
+
+
+@pytest.mark.parametrize(("created_at", "author", "adopt", "merges"), [
+    pytest.param("2023-12-31T23:59:59Z", "supervisor", True, False, id="before-session"),
+    pytest.param("2024-01-01T00:00:01Z", "supervisor", True, True, id="during-session"),
+    pytest.param("2024-01-01T00:00:01Z", "collaborator", True, False, id="collaborator",
+                 marks=pytest.mark.variant("Switching to a collaborator's GitHub account must not transfer the session")),
+    pytest.param("2024-01-01T00:00:00Z", "supervisor", True, False, id="ambiguous-same-second",
+                 marks=pytest.mark.variant("An external timestamp at session start does not establish ordering")),
+    pytest.param("2023-12-31T23:59:59Z", "supervisor", False, False, id="legacy-record"),
+    pytest.param(None, "supervisor", True, False, id="missing-creation-time",
+                 marks=pytest.mark.variant("An adopted PR without a creation time must fail closed")),
+])
+def test_auto_merge_adopted_pr_respects_session_origin(db, session_pr_forge, monkeypatch, created_at, author, adopt, merges):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")  # 2024-01-01 UTC
+    forge.payload["createdAt"] = created_at
+    forge.payload["author"] = {"login": author, "id": f"U_{author}"}
+    forge.viewer = author
+    if adopt:
+        db.conn.execute("DELETE FROM session_prs WHERE root_id = 'lead'")
+        monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head")
+        monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
+        monkeypatch.setattr(session_review, "head_has_session_work", lambda *_: True)
+        monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda *_: None)
+        session_review._read_head_pr(("head", forge.ws.path))
+    else:
+        # The retired automatic-PR flag could still be set in an older database.
+        db.conn.execute("UPDATE session_prs SET auto = 1 WHERE root_id = 'lead'")
+
+    assert session_review.goal_phase(db, "lead") == ("pr_open", forge.url)
+    assert session_review.session_pr_state(db, "lead", forge.url)["state"] == "ready"
+    session_review.refresh_pr_states(db)
+
+    assert bool(forge.merges) == merges
+
+
+def test_auto_merge_rechecks_an_unavailable_pr_author(db, session_pr_forge):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    session_review.session_pr_state(db, "lead", forge.url)  # Seed the cache so the next read is the merge recheck.
+    author = forge.payload.pop("author")
+    forge.viewer = None
+    session_review.refresh_pr_states(db)
+    assert session_review.session_pr_state(db, "lead", forge.url)["state"] == "ready"
+    assert not forge.merges
+
+    forge.payload["author"] = author
+    forge.viewer = author["login"]
+    session_review.refresh_pr_states(db)
+    assert len(forge.merges) == 1
+
+
+@pytest.mark.parametrize("session_pr_forge", [
+    "offline-at-launch",
+    pytest.param("local-git-busy", marks=pytest.mark.variant("Git subprocess admission can fail before host selection")),
+    pytest.param("local-config-busy", marks=pytest.mark.variant("gh config can be busy before the viewer lookup")),
+], indirect=True)
+def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, session_pr_forge):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    session_review.refresh_pr_states(db)
+    assert not forge.merges
+
+    forge.identity_available = True
+    forge.viewer = "collaborator"
+    forge.gh_hosts.write_text("github.com:\n    user: collaborator\n", encoding="utf-8")
+    forge.payload["author"] = {"login": "collaborator", "id": "U_collaborator"}
+    session_review.refresh_pr_states(db)
+    assert not forge.merges
+
+    forge.url = "https://github.com/o/r/pull/43"
+    db.conn.execute("UPDATE session_prs SET url = ? WHERE root_id = 'lead'", (forge.url,))
+    forge.viewer = "supervisor"
+    forge.gh_hosts.write_text("github.com:\n    user: supervisor\n", encoding="utf-8")
+    forge.payload["author"] = {"login": "supervisor", "id": "U_supervisor"}
+    session_review.refresh_pr_states(db)
+    assert len(forge.merges) == 1
+
+
+@pytest.mark.parametrize("session_pr_forge", [
+    "upstream",
+    pytest.param("upstream-diff", marks=pytest.mark.variant("Patch matching must also search the configured upstream")),
+    pytest.param("repo-override", marks=pytest.mark.variant("GH_REPO takes precedence over the configured upstream")),
+    pytest.param("implicit-host", marks=pytest.mark.variant("A bare GH_REPO can resolve on a different host from origin")),
+    pytest.param("mixed-hosts", marks=pytest.mark.variant("gh can select a host from mixed remotes without an override")),
+    pytest.param("ssh-alias", marks=pytest.mark.variant("gh resolves the SSH hostname alias before selecting the upstream")),
+    pytest.param("ssh-cross-host", marks=pytest.mark.variant("A selected SSH upstream can be filtered without the explicit repo")),
+    pytest.param("ssh-unresolved", marks=pytest.mark.variant("A failed local SSH hostname lookup leaves discovery to gh")),
+    pytest.param("ssh-relative-path", marks=pytest.mark.variant("A workspace-relative SSH executable cannot choose an API host")),
+], indirect=True)
+def test_auto_merge_adopts_the_gh_target_on_a_different_host(db, session_pr_forge, monkeypatch):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    db.conn.execute("DELETE FROM session_prs WHERE root_id = 'lead'")
+    monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head")
+    monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
+    monkeypatch.setattr(session_review, "head_has_session_work", lambda *_: True)
+    monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda *_: None)
+    session_review._read_head_pr(("head", forge.ws.path))
+
+    assert not forge.untrusted_ssh_ran
+    assert session_review.goal_phase(db, "lead") == ("pr_open", forge.url)
     session_review.refresh_pr_states(db)
     assert len(forge.merges) == 1
 
@@ -2358,22 +2588,29 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     from brindle.daemon import session_review
 
     forge = SimpleNamespace(remote={}, opened=[], merged=[], state="OPEN", before_job=lambda: None,
+                            existing_url=None,
+                            created_at="2099-01-01T00:00:00Z",
                             sess=Path(lead.path))
     passing: set[str] = set()
     real_read, real_action = spawn.read, spawn.action
 
     def payload() -> dict:
         return {"state": forge.state, "mergeable": "MERGEABLE", "headRefOid": forge.remote.get("sess"),
+                "createdAt": forge.created_at,
                 "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
 
     def read(argv, **kwargs):
         if argv[:3] != ["gh", "pr", "view"]:
             return real_read(argv, **kwargs)
+        if argv[-1] == ".url":
+            return SimpleNamespace(returncode=0, stdout=forge.existing_url, stderr="")
         return SimpleNamespace(returncode=0, stdout=forge.state if argv[-1] == ".state" else json.dumps(payload()),
                                stderr="")
 
     def action(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "create"]:
+            if forge.existing_url:
+                return SimpleNamespace(returncode=1, stdout="", stderr="PR already exists")
             forge.opened.append({"title": argv[argv.index("--title") + 1]})
             forge.state = "OPEN"
             return SimpleNamespace(returncode=0, stdout=f"https://github.com/o/r/pull/{len(forge.opened)}", stderr="")
@@ -2422,6 +2659,22 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     forge.pr = lambda: tuple(db.conn.execute("SELECT url, pushed_sha, merged_at FROM session_prs").fetchone())
     forge.states = lambda: [tuple(r) for r in db.conn.execute("SELECT phase, state FROM phase_prs ORDER BY rowid")]
     return forge
+
+
+def test_auto_merge_treats_existing_url_from_failed_create_as_external(db, phase_pr_forge):
+    from brindle.daemon import session_review
+
+    forge = phase_pr_forge
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")
+    forge.created_at = "2024-01-01T00:00:00Z"
+    forge.existing_url = "https://github.com/o/r/pull/42"
+    _commit(forge.sess, "api.py", "ready\n")
+    forge.land("api")
+    session_review.refresh_pr_states(db)
+
+    assert forge.pr()[0] == forge.existing_url
+    assert session_review.session_pr_state(db, "lead", forge.existing_url)["state"] == "ready"
+    assert not forge.merged
 
 
 def test_phase_pr_lands_each_phase_at_its_passed_commit_mid_goal(db, phase_pr_forge):
@@ -2659,6 +2912,8 @@ def test_phase_pr_push_cut_short_is_reconciled_before_its_pr_merges(db, phase_pr
         """The daemon's process ending: nothing after the push runs."""
 
     forge, left = phase_pr_forge, []
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")
+    forge.created_at = "2024-01-01T00:00:00Z"  # GitHub reports creation in the session's start second.
     first = _commit(forge.sess, "a.py", "a\n")
     pin = forge.land("api")
 
@@ -2679,7 +2934,7 @@ def test_phase_pr_push_cut_short_is_reconciled_before_its_pr_merges(db, phase_pr
     merge = db.conn.execute("SELECT state FROM session_pr_merges").fetchone()
     expected = {"reached": ([pin], pin, "submitted"), "lost": ([first], first, "submitted"),
                 "unknown": ([], first, "failed")}[outcome]
-    assert (forge.merged, forge.pr()[1], merge["state"]) == expected
+    assert (forge.merged, forge.pr()[1], merge["state"] if merge else None) == expected
 
 
 def _provider_setup(tmp_path, monkeypatch, onboarded: bool = True) -> tuple:
