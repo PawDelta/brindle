@@ -18,7 +18,8 @@ import re
 import time
 from pathlib import Path
 
-END_TO_END_GAP = "not interrupted end to end:"
+# What cases.covered_by observes: "not interrupted end to end: <step> (<why>); covered by <test>, <test>"
+END_TO_END_GAP = re.compile(r"not interrupted end to end: (.*?); covered by (.*?)(?:; |$)")
 
 
 def cell(text: str) -> str:
@@ -82,10 +83,8 @@ def main() -> int:
     lines += ["", "## Not shown end to end, and the unit tests that cover it", ""]
     gaps = []
     for cid in ucs:
-        parts = [p.strip() for p in latest[cid][0]["observed"].split("; not interrupted") if p.strip()]
-        for p in parts[1:] if not parts[0].startswith(END_TO_END_GAP) else parts:
-            text = p if p.startswith(END_TO_END_GAP) else "not interrupted" + p
-            gaps.append(f"- **{cid}**: {cell(text[len(END_TO_END_GAP):].strip())}")
+        for step, tests in END_TO_END_GAP.findall(latest[cid][0]["observed"]):
+            gaps.append(f"- **{cid}**: {cell(step)}. Covered by: {', '.join(f'`{t}`' for t in tests.split(', '))}")
     lines += gaps or ["- none"]
     lines += ["", "Every other step of every case ran against the run's real processes (Library on DynamoDB Local, "
               "five brindle daemons, and for the `workers` cases real Claude supervisors and workers)."]
@@ -117,12 +116,12 @@ def main() -> int:
     else:
         lines.append("not run")
 
-    lines += ["", "## Clean-up", ""]
+    lines += ["", "## Clean-up", "", "What each run's own check found as it closed (run dir, processes, tmux servers, "
+              "Claude transcripts and .claude.json entries); a run kept with --keep is checked by cleanup.py instead, "
+              "and anything found later is in the notes.", ""]
     for run in runs:
         left = run["leftovers"]
-        lines.append(f"- {run['run']}: " + ("LEFT BEHIND: " + "; ".join(left) if left else
-                                            "nothing left behind (run dir, processes, tmux servers, Claude "
-                                            "transcripts and .claude.json entries checked)"))
+        lines.append(f"- {run['run']}: " + ("LEFT BEHIND: " + "; ".join(left) if left else "nothing found"))
     if args.notes:
         lines += ["", "## Notes", "", args.notes.read_text().strip()]
     args.out.parent.mkdir(parents=True, exist_ok=True)

@@ -20,7 +20,7 @@ from typing import Callable
 from urllib.parse import quote
 
 from common import Blocked, Failed, pause, until
-from driver import View
+from driver import View, _approved
 from harness import Run
 
 PLAN_WAIT = 15 * 60.0        # the supervisor writing the plan and queuing its split
@@ -977,7 +977,11 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
                                   (plan_id,))[0]["remote_rev"]
                 a.call("POST", f"/shared-designs/{quote(ctx.doc, safe='')}/sign-offs",
                        {"repo": str(a.checkout), "rev": remote})
-            a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {"picks": picks} if picks else {})
+            # The person's picks, as the app makes them (client.ts confirmPlan, before Approve): the approve route
+            # reads no body, and its verdict starts from these.
+            for decision, option in (picks or {}).items():
+                a.call("POST", f"/plans/{plan_id}/confirm", {"rev": rev, "decision": decision, "option": option})
+            a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {})
             if not owner_syncs:
                 _stopped(ctx, a)
             else:
@@ -1105,6 +1109,22 @@ def supervisor_call(who: str, code: str, label: str, expect_ok: bool) -> Step:
             raise Failed(f"{who} {label}: expected {'success' if expect_ok else 'a refusal'}, got {got}")
         return f"{who} {label}: {'ok' if expect_ok else 'refused ' + str(got.get('code'))}"
     return Step(f"{who}'s brindle {label}: {'accepted' if expect_ok else 'refused'}", do)
+
+
+def review_restarted() -> Step:
+    """After a revision, everyone's card reads the plan as not approved (the app's ``approved``, ported as
+    ``driver._approved``): the new revision needs its review and the owner's sign-off again."""
+    # The loop below binds ``name`` before each call, so the lambda reads the person it waits for.
+    def do(ctx: Context) -> str:
+        def unapproved(name: str):
+            record = ctx.view(name).record(ctx.doc)
+            return record if not _approved(record) else None
+        for name in _people(ctx, EVERYONE):
+            record = until(f"{name}'s card to read the revision as not yet approved", lambda: unapproved(name),
+                           QUICK, LOOK)
+        rev = ((record or {}).get("design") or {}).get("rev")
+        return f"everyone's card reads revision {rev} as not yet approved: its review restarted"
+    return Step("everyone's card reads the new revision as not yet approved", do)
 
 
 def revision_reaches_library() -> Step:
@@ -1640,7 +1660,10 @@ def ownership_cases() -> list[Case]:
          supervisor_call("mate1", REVISE, "publishes a revision from mate1's builder session", expect_ok=True),
          local("mate1", "ask"),
          revision_reaches_library(),
-         sees(EVERYONE, column="in-review", owner="mate1"),
+         # The claim stands whatever later revisions do (spec 2.1), so the card stays in Building (the app's
+         # stageOf: a build on the Library is Building); the review that restarts is the revision's approval.
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         review_restarted(),
          local_copies("mate1", 1),
          audited("revised", 1, {"actor": "mate1"}), cost=WORKERS)
     case(26, "never-shared", "A never-shared plan behaves as before",
@@ -1671,7 +1694,7 @@ def ownership_cases() -> list[Case]:
          seed(owner_syncs=False),
          act("mate1", "take", "awaiting_owner_sync"),
          act("admin", "admin-release", reason="e2e: the author's app is gone"),
-         sees(EVERYONE, owner=None),
+         sees(("mate1", "mate2", "commenter", "admin"), owner=None),   # the author's brindle is stopped
          act("mate1", "take"),
          start("author"),
          sees("author", owner="mate1"),
