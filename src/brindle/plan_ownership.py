@@ -816,14 +816,29 @@ def _save_wip(ws) -> bool:
         return False
 
 
-def _stop(db, task) -> str | None:
+def _leave(db, ws, left: list[str]) -> None:
+    """Worker workspace ``ws``'s worktree couldn't be removed (something is in it: a shell the
+    person has open there), which never refuses a release: the stopped worker's record goes as a
+    removal's would (``workspaces._forget``), so it reads as stopped, and the folder stays, never
+    forced, for the person, ``brindle clean`` or, once its branch merges, the hourly sweep. Its
+    path goes in ``left``, which the release's reply names."""
+    from brindle import workspaces
+
+    log.info("brindle: releasing without removing %s's worktree %s, which is in use", ws.branch, ws.path)
+    workspaces._forget(db, ws, workspaces.Removed(False, f"worktree {ws.path} left in use", None))
+    left.append(ws.path)
+
+
+def _stop(db, task, left: list[str]) -> str | None:
     """Stop one running worker for a release, its branch kept: read again first, so a worker that
     ended meanwhile is left alone. Its uncommitted edits are never a reason to refuse, nor lost: its
     agents are stopped first (nothing writes there any more), then the worktree is read and what is
     uncommitted is committed on its branch (``_save_wip``: ``SAVED``). If that commit can't be made,
     or something is still uncommitted after it (a submodule's content, a file a hook wrote), the
     rest is moved to the trash with the worktree as a forced removal does (``TRASHED``). Then the
-    workspace goes (``plans._remove_started``), its branch staying."""
+    workspace goes (``plans._remove_started``), its branch staying. A worktree that can't be
+    removed is left (``_leave``, its path added to ``left``): stopping the worker, keeping its work
+    and its branch is the release, removing the folder only cleanup."""
     from brindle import agents, git, plans, workspaces
 
     task = db.get_task(task.id)
@@ -842,12 +857,18 @@ def _stop(db, task) -> str | None:
         if outcome == SAVED and _git_says(git.dirty_files, ws.path):
             outcome = TRASHED                   # what the commit left: unforced removal would refuse it
     if outcome != TRASHED:
-        plans._remove_started(db, task)
+        try:
+            plans._remove_started(db, task)
+        except ServiceError as e:
+            if e.code != "kept":
+                raise
+            _leave(db, ws, left)
         return outcome
     try:
         workspaces.remove(db, ws, force=True)
-    except workspaces.WorkspaceError as e:
-        raise ServiceError("kept", str(e), 409) from e
+    except workspaces.WorkspaceError:
+        _leave(db, ws, left)
+        return None     # what couldn't be committed is still in the worktree left, not trashed
     return outcome
 
 
@@ -1048,8 +1069,10 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     reported to the Library (``_report_first``); ``action`` (release, or assign with ``to``) sent
     with them; the block applied, so the local copy becomes ``taken``. The reply names the workers
     whose work in progress was saved on their branch (``work_saved``) or trashed
-    (``work_trashed``). Each step can stop and be repeated (spec 5.3): what a step needs later is
-    kept before it acts, and the server answers a repeated release as a repeat."""
+    (``work_trashed``), and the worktrees left because something was in them (``worktrees_left``:
+    a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
+    repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
+    repeated release as a repeat."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
@@ -1068,11 +1091,12 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
                            "the session branch first, or release it as unfinished.", 409,
                            workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
+    left: list[str] = []
     for w in running:
         # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
         _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
         try:
-            outcome = _stop(db, w["task"])
+            outcome = _stop(db, w["task"], left)
         except Exception:
             # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
             with db.tx() as c:
@@ -1105,7 +1129,7 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     _report_first(db, plan_id, bool(running), client=client, store=store)
     block = _server(action, row["doc_id"], body, client=client, store=store)
     apply_ownership(db, plan_id, block)
-    return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED]}
+    return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED], "worktrees_left": left}
 
 
 def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,

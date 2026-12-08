@@ -3,6 +3,9 @@ the author's copy, once someone else owns the plan, becomes ``taken`` and cannot
 build given up records the work done (F4); the owner's first sync; the author's picks (F1)."""
 
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -392,14 +395,33 @@ def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, ses
     pid = built_here(db, boss)
     launch(db, pid, "schema", checkout)
 
-    def kept(db_, task):
-        raise ServiceError("kept", "its worktree is in use", 409)
-    monkeypatch.setattr(po, "_stop", kept)
+    def fails(db_, task, left):
+        raise ServiceError("busy", "this task is starting", 409)
+    monkeypatch.setattr(po, "_stop", fails)
     with pytest.raises(ServiceError):
         po.release(db, "doc", stop_workers=True)
     assert [c[1] for c in library] == []
     db.update_task("t_schema", state="cancelled")      # the person cancels it instead: no hand-over
     assert [w["state"] for w in plans._board(db, plans._row(db, pid))] == ["cancelled"]
+
+
+def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_and_leaves_it(
+        db, session, library, checkout, process_scan):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    # A shell the person has open in the worker's worktree: its unforced removal is refused as in use.
+    waiting = [sys.executable, "-c", "input()"] if sys.platform == "win32" else ["/bin/sh", "-c", "read line"]
+    held = subprocess.Popen(waiting, cwd=ws.path, stdin=subprocess.PIPE, start_new_session=True)
+    process_scan[held.pid] = os.path.realpath(ws.path)
+    try:
+        got = po.release(db, "doc", stop_workers=True)
+    finally:
+        held.kill()
+        held.wait()
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+    assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
+    assert Path(ws.path).is_dir() and got["worktrees_left"] == [ws.path]     # never forced: left for the sweep
 
 
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):
