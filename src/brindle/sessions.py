@@ -128,23 +128,85 @@ def live(db: DB, repo_root: str, panes: tmux.PaneSnapshot | None = None,
 HANDOVER = (
     "[brindle handover] You are taking over supervising this work from {old}, which ran on branch "
     "{branch}. The goal and milestones, the workers below and any queued tasks are now yours; "
-    "call get_progress and list_agents first.{note}{workers}"
+    "call get_progress and list_agents first.{note}{workers}{plans}"
 )
+# A session's plans (brindle.plans) that still matter: being written, open to the
+# person, sent back, or approved (its versions build, and a new draft can start on
+# it). Superseded, cancelled and closed plans are history and stay where they were.
+LIVE_PLAN_STATES = ("writing", "open", "redirected", "approved")
+_LIVE_PLAN = f"state IN ({','.join('?' * len(LIVE_PLAN_STATES))})"
+
+
+def live_plans(db: DB, root_id: str) -> list[str]:
+    """Session ``root_id``'s live plans (LIVE_PLAN_STATES), oldest first."""
+    return [r["id"] for r in db.conn.execute(
+        f"SELECT id FROM plans WHERE root_id=? AND {_LIVE_PLAN} ORDER BY created_at",
+        (root_id, *LIVE_PLAN_STATES))]
 
 
 def handover_prompt(db: DB, old_root: Agent, note: str | None) -> str:
-    """What the new supervisor is told on start: the handoff note and the workers it inherits."""
+    """What the new supervisor is told on start: the handoff note, the workers and the plans it inherits."""
     ws = db.get_workspace(old_root.workspace_id)
     lines = []
     for w in db.children(old_root.id):
         wws = db.get_workspace(w.workspace_id)
         lines.append(f"- {w.id} ({w.profile}, {w.status}) on {wws.branch if wws else '?'}"
                      f", based on {wws.base_branch if wws else '?'}")
+    owned = live_plans(db, old_root.id)
     return HANDOVER.format(
         old=old_root.id, branch=ws.branch if ws else "?",
         note=f"\n\nHandoff note:\n{note.strip()}" if note and note.strip() else "",
         workers="\n\nWorkers you inherit:\n" + "\n".join(lines) if lines else "",
+        plans=(f"\n\nPlans you inherit: {', '.join(owned)}. Read one with read_plan_state and read_plan; "
+               "revise or withdraw it as your own.") if owned else "",
     )
+
+
+def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
+    """Move session ``old_root_id``'s live plans to ``new_root_id``, in the
+    caller's transaction: the plan rows and their visuals (what revising and
+    withdrawing check), the grant a draft or a Redirect left for its next
+    revision, and brindle's undelivered notices about them. Everything else
+    a plan has (revisions, versions, threads, shares, holds, history) is keyed
+    by the plan's id and goes with it. Moves nothing if ``new_root_id`` has a
+    live plan of its own: one session never holds two. Returns each moved
+    plan's (id, repo_root), whose pages the caller moves with :func:`_move_pages`."""
+    if c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {_LIVE_PLAN}",
+                 (new_root_id, *LIVE_PLAN_STATES)).fetchone():
+        return []
+    moved = [(r["id"], r["repo_root"]) for r in c.execute(
+        f"SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=? AND p.{_LIVE_PLAN}",
+        (old_root_id, *LIVE_PLAN_STATES))]
+    for plan_id, _repo in moved:
+        c.execute("UPDATE plans SET root_id=? WHERE id=?", (new_root_id, plan_id))
+        c.execute("UPDATE visuals SET root_id=? WHERE id=?", (new_root_id, plan_id))
+        # A plan's verdicts and notices queued for the old supervisor would reach nobody.
+        c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
+                  "AND instr(body, ?) > 0", (new_root_id, old_root_id, plan_id))
+    if moved:
+        # The one revision a draft or a Redirect allows: the new supervisor writes it now.
+        if c.execute("UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
+                     (new_root_id, old_root_id)).rowcount:
+            c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
+                      (new_root_id, old_root_id))
+    return moved
+
+
+def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]],
+                done: list[tuple[Path, Path]]) -> None:
+    """Move the moved plans' revision pages to the new session's visuals,
+    noting each move in ``done`` so a failure can put them back."""
+    from brindle import visuals
+
+    for plan_id, repo_root in moved:
+        src = visuals.page_path(repo_root, old_root_id, plan_id, 1).parent
+        if not src.is_dir():
+            continue
+        dst = visuals.page_path(repo_root, new_root_id, plan_id, 1).parent
+        visuals._private_dir(visuals.store_root(repo_root))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        done.append((src, dst))
 
 
 # The note on a goal handed to another session: it is no longer this one's.
@@ -199,6 +261,13 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         why = (f"{new.id} is live in {dest.id} with an unfinished goal of its own "
                f"(\"{goal_line(db, new)}\"), so a new supervisor was started instead")
         new = None
+    # Likewise a plan of its own: the session's plan moves with it, and one
+    # supervisor never holds two (its open plan is the one its work waits on).
+    theirs = live_plans(db, new.id) if new and live_plans(db, old_root_id) else []
+    if theirs:
+        why = (f"{new.id} is live in {dest.id} with a plan of its own ({', '.join(theirs)}), "
+               "so a new supervisor was started instead, to take this session's plan with it")
+        new = None
     took_over = new is not None
     if not took_over:
         # Always a supervisor, even from a session started as something else.
@@ -230,6 +299,46 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         pilot.sync_goals_file(db, new.id)
     if ap and ap.state != "done":
         db.update_autopilot(old_root_id, state="blocked", note=f"{HANDED_AWAY}{new.id}", question=None)
+    pages: list[tuple[Path, Path]] = []
+    try:
+        moved = _hand_over_rows(db, old_root_id, new, dest, pages)
+    except BaseException:
+        for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
+            dst.rename(src)
+        raise
+    if live_plans(db, old_root_id):
+        # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
+        stayed = (f"{new.id} now has a plan of its own, so this session's plan stays with {old_root_id}: "
+                  "approve, cancel or carry it on from there")
+        log.warning("brindle: handover %s -> %s: %s", old_root_id, new.id, stayed)
+        why = f"{why}; {stayed}" if why else stayed
+    _repoint_orphaned_tasks(db, new.id)
+    # The goal is the new supervisor's now: the old session stops announcing
+    # it to the repo's other sessions (who_is_working), paused or not.
+    knowledge.note(db, old_root_id, knowledge.END)
+    for plan_id, repo_root in moved:
+        bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
+        bus.publish_agent(db, "visual.plan_changed", new.id, visual=plan_id)
+    if took_over:
+        # Told once everything is its own, so get_progress shows the goal.
+        try:
+            agents.send_message(db, new.id, prompt)
+        except Exception:   # any failed delivery (tmux too): the move is saved, so finish it
+            db.enqueue(new.id, prompt, None)   # kept for delivery when it can take it
+    bus.publish_agent(db, "session.handover", new.id, from_root=old_root_id)
+    if pause_old:
+        agents.pause(db, old_root_id, stop_local_models=False)
+    return Handover(new, why)
+
+
+def _hand_over_rows(db: DB, old_root_id: str, new: Agent, dest: Workspace,
+                    pages: list[tuple[Path, Path]]) -> list[tuple[str, str]]:
+    """:func:`handover_to`'s one transaction: the workers, their open items
+    and messages, the tasks, the attached repos, an outside wait and the live
+    plans (whose pages it moves, noting each in ``pages``). Returns the moved
+    plans' (id, repo_root)."""
+    from brindle import autopilot as pilot
+
     with db.tx() as c:
         # Preserve only messages this supervisor sent while it still owned
         # these descendants. A sender-wide alias would also trust unrelated
@@ -274,20 +383,12 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
             c.execute("DELETE FROM agent_waits WHERE agent_id=? AND kind='declared'", (old_root_id,))
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND delivered_at IS NULL "
                   "AND instr(body, ?) > 0", (new.id, old_root_id, pilot.WAIT_ENDED_HEAD))
-    _repoint_orphaned_tasks(db, new.id)
-    # The goal is the new supervisor's now: the old session stops announcing
-    # it to the repo's other sessions (who_is_working), paused or not.
-    knowledge.note(db, old_root_id, knowledge.END)
-    if took_over:
-        # Told once everything is its own, so get_progress shows the goal.
-        try:
-            agents.send_message(db, new.id, prompt)
-        except Exception:   # any failed delivery (tmux too): the move is saved, so finish it
-            db.enqueue(new.id, prompt, None)   # kept for delivery when it can take it
-    bus.publish_agent(db, "session.handover", new.id, from_root=old_root_id)
-    if pause_old:
-        agents.pause(db, old_root_id, stop_local_models=False)
-    return Handover(new, why)
+        # The session's plan: the new supervisor revises and withdraws it, and
+        # the tasks moved above wait on it there. Its pages move last, so a
+        # failure before the commit has nothing on disk to put back.
+        moved = _move_plans(c, old_root_id, new.id)
+        _move_pages(old_root_id, new.id, moved, pages)
+    return moved
 
 
 def _live_supervisor(db: DB, ws: Workspace, other_than: str, provider: str) -> Agent | None:
