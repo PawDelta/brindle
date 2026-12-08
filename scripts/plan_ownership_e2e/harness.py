@@ -283,6 +283,13 @@ def machine_address(family: str | None) -> str:
 Seen = list[tuple[str, str, "int | None"]]     # (method, path, the Library's status, or None if never sent)
 
 
+def split_headers(pairs) -> list[str]:
+    """The names of the headers in ``pairs`` ((name, value) each) whose name or value holds a CR or
+    LF: copied on, such a header would end the header block early and add lines of its own (HTTP
+    response or request splitting), so the door refuses the message instead."""
+    return [repr(k) for k, v in pairs if any(c in str(k) + str(v) for c in "\r\n")]
+
+
 class FaultProxy:
     """The local Library's front door: a pass-through HTTP proxy in the driver's process, on the
     Library's public port (the one its tokens and entitlements name as their issuer, so every caller
@@ -311,6 +318,7 @@ class FaultProxy:
         self.fired: dict[str, Seen] = {}       # family -> the requests a rule met
         self.seen: dict[str | None, Seen] = {} # family -> every request it sent, armed or not
         self.lock = threading.Lock()
+        self.log_lock = threading.Lock()       # the request log's lines, written from every handler thread
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -324,6 +332,9 @@ class FaultProxy:
 
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else None
+                if bad := split_headers(self.headers.items()):
+                    self._refuse(None, f"the caller's headers {', '.join(bad)} hold a CR or LF")
+                    return
                 if (self.headers.get("Upgrade") or "").lower() == "websocket":
                     proxy._tunnel(self, body)
                     return
@@ -347,6 +358,11 @@ class FaultProxy:
                     return
                 proxy._note(family, (self.command, self.path, resp.status), fired=action == "drop_reply")
                 try:
+                    if action != "drop_reply" and (bad := split_headers(resp.getheaders())):
+                        resp.read()
+                        self._close_upstream()
+                        self._refuse(family, f"the Library's reply headers {', '.join(bad)} hold a CR or LF")
+                        return
                     if action == "drop_reply":
                         resp.read()
                         self._close_upstream()
@@ -380,6 +396,13 @@ class FaultProxy:
                 self.upstream = http.client.HTTPConnection(LOCAL, proxy.upstream)
                 self.upstream.request(self.command, self.path, body=body, headers=headers)
                 return self.upstream.getresponse()
+
+            def _refuse(self, family: str | None, why: str) -> None:
+                """A message the door won't copy on (``split_headers``): the caller gets 502 and the
+                request log says why."""
+                proxy._log(f"{family or '-'} {self.command} {self.path} -> 502 refused by the door: {why}")
+                self.send_error(502, "a header held a line break")
+                self.close_connection = True
 
             def _close_upstream(self) -> None:
                 if getattr(self, "upstream", None) is not None:
@@ -461,10 +484,15 @@ class FaultProxy:
             self.seen.setdefault(family, []).append(entry)
             if fired and family:
                 self.fired.setdefault(family, []).append(entry)
+            method, path, status = entry
+            self._log(f"{family or '-'} {method} {path} -> "
+                      f"{status if status is not None else 'not sent'}{' (fault)' if fired else ''}")
+
+    def _log(self, line: str) -> None:
+        """One line in the request log, if there is one, stamped with the time."""
+        with self.log_lock:
             if self.log:
-                method, path, status = entry
-                self.log.write(f"{time.strftime('%H:%M:%S')} {family or '-'} {method} {path} -> "
-                               f"{status if status is not None else 'not sent'}{' (fault)' if fired else ''}\n")
+                self.log.write(f"{time.strftime('%H:%M:%S')} {line}\n")
 
     def _take(self, family: str | None, method: str, path: str) -> str | None:
         with self.lock:
@@ -485,8 +513,10 @@ class FaultProxy:
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
-        if self.log:
-            self.log.close()
+        with self.log_lock:
+            if self.log:
+                self.log.close()
+                self.log = None
 
 
 class WireScope:
