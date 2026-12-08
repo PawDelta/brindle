@@ -1,0 +1,140 @@
+/* A plan's drafts and versions in the reader (docs/design/plan-versions.md): the header that says
+   Draft or Version N and its state, the picker of every version (newest first, the open draft
+   first; every version but the latest is Archived and opens read-only), and the "Building paused"
+   banner with its two ways out. The words are the ones the Inbox and the Library use too. */
+
+import { useState, type ReactNode } from "react";
+import type { Plan, PlanVersion, PlanVersionSummary } from "../../../api/client";
+import type { PlanGateDTO } from "../../../api/schema";
+import { Menu } from "./PlanDesignDoc";
+import { quiet } from "../../../components/ui";
+
+export type VersionState = PlanVersionSummary["state"];
+
+/* "Draft", or "Version N". */
+export const versionName = (v: { version?: number | null; draft?: boolean } | null | undefined): string =>
+  !v || v.draft || v.version == null ? "Draft" : `Version ${v.version}`;
+
+/* A version's state as the reader, the Inbox and the Library say it; null for a draft, which has none. */
+export function stateWords(state: VersionState, gate?: PlanGateDTO | null): string | null {
+  switch (state) {
+    case "draft":
+      return null;
+    case "asking":
+      return gate?.state === "changes_requested" ? "Changes requested" : "Needs your approval";
+    case "approved":
+      return "Ready to build";
+    case "building":
+      return "Building";
+    case "paused":
+      return "Building paused";
+    case "archived":
+      return "Archived";
+  }
+}
+
+/* A version out for approval, approved or building: its text is frozen, and the engine refuses an
+   edit, an accepted suggestion or a restore on it (`frozen`). Changing it starts a new draft. */
+export const isFrozen = (plan: Plan): boolean => plan.phase === "asking" || plan.phase === "approved" || plan.phase === "building";
+
+/* A new draft after a version, or one open again on it: the one control for it, where Editing is.
+   "start" stands in for Editing on a frozen version; "discard" sits beside Editing while a draft
+   opened after a version is open, so a draft started by mistake is undone without asking again. */
+export interface DraftControl {
+  kind: "start" | "discard";
+  run(): void;
+  busy: boolean;
+  disabled: boolean;
+}
+
+export function DraftButton({ draft, className }: { draft: DraftControl; className: string }) {
+  return (
+    <button type="button" className={className} data-testid={draft.kind === "start" ? "plan-start-draft" : "plan-discard-draft"} data-again={draft.kind === "start" ? "draft" : "discard"}
+      data-state={draft.busy ? "pressed" : draft.disabled ? "blocked" : "ready"} disabled={draft.disabled || draft.busy} onClick={draft.run}>
+      {draft.kind === "start" ? "Start a new draft" : "Discard draft"}
+    </button>
+  );
+}
+
+/* What the reader is showing: the current revision (the open draft, else the latest version), or an
+   earlier version read-only. */
+export interface ShownVersion {
+  version: number | null;
+  state: VersionState;
+  readOnly: boolean;
+}
+
+export function currentVersion(plan: Plan): ShownVersion {
+  const top = plan.versions?.[0];
+  if (!top || top.draft || top.version == null) return { version: null, state: "draft", readOnly: false };
+  return { version: top.version, state: top.state, readOnly: false };
+}
+
+/* An earlier version as the reader shows it: its own frozen text, nothing to write on. */
+export function versionPlan(plan: Plan, v: PlanVersion): Plan {
+  return {
+    ...plan, rev: v.rev, title: v.title ?? plan.title, lede: v.lede, sections: v.sections, markdown: v.markdown,
+    decisions: v.decisions, ask: v.ask ?? plan.ask, threads: [], outbox: [], verdict: null, gate: null, can_edit: false,
+  };
+}
+
+/* The toolbar's version: its header, and, when there is more than one to read, the picker. */
+export function VersionPicker({ plan, shown, onPick }: {
+  plan: Plan;
+  shown: ShownVersion;
+  onPick(version: number | null): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const words = stateWords(shown.state, shown.readOnly ? null : plan.gate);
+  const header = (
+    <span className="whitespace-nowrap" data-testid="plan-version" data-version={shown.version ?? undefined} data-state={shown.state}
+      data-readonly={shown.readOnly || undefined}>
+      {versionName({ version: shown.version })}{words && ` · ${words}`}
+    </span>
+  );
+  const versions = plan.versions ?? [];
+  if (versions.length < 2 && !shown.readOnly) return <span className="px-[9px] text-xs text-ink-2">{header}</span>;
+  const current = versions[0];
+  const isShown = (v: PlanVersionSummary) => (shown.readOnly ? v.version === shown.version && !v.draft : v === current);
+  return (
+    <Menu label={header} buttonClass={`${quiet} px-[9px] text-xs !text-ink-2`} title="Every version of this plan" place="down" open={open} onOpenChange={setOpen}
+      testid="plan-version-menu" panelClass="w-[280px] max-w-[86vw]">
+      <ul className="m-0 grid list-none gap-0.5 p-0" aria-label="Versions">
+        {versions.map((v) => {
+          const state = stateWords(v.state, v === current ? plan.gate : null);
+          return (
+            <li key={v.draft ? "draft" : v.version}>
+              <button type="button" className={`${quiet} w-full justify-between text-left text-xs`} data-testid="plan-version-option"
+                data-version={v.version ?? undefined} data-state={v.state} aria-current={isShown(v) || undefined}
+                onClick={() => { setOpen(false); onPick(v === current ? null : v.version ?? null); }}>
+                <span>{versionName(v)}</span>
+                {state && <span className="text-ink-3">{state}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </Menu>
+  );
+}
+
+/* "Building paused" (PlanDTO.paused): a new draft holds Version N, whose queued work waits. Its two
+   ways out: build the next version (ask for approval, approve it, then Build), or discard the draft,
+   which resumes Version N at once with no new approval. `ask` and `discard` are the reader's own
+   controls for those steps (absent where this reader can't take them). */
+export function PausedBanner({ paused, ask, discard }: { paused: NonNullable<Plan["paused"]>; ask: ReactNode; discard: ReactNode }) {
+  const n = paused.version;
+  const canDiscard = paused.ways_out.includes("discard_draft");
+  const drafting = paused.draft_rev != null;
+  return (
+    <div role="status" className="grid gap-1.5 rounded-md border border-sap/40 bg-sap/5 px-3 py-2 font-sans text-[12.5px] text-ink-2"
+      data-testid="plan-paused" data-version={n} data-ways={paused.ways_out.join(" ")}>
+      <p className="m-0"><b className="font-semibold text-ink">Building paused.</b> A new draft is holding Version {n}; its queued work waits.</p>
+      <p className="m-0">
+        {drafting ? `To build Version ${n + 1}, ask for approval, approve it, then Build.` : `Version ${n + 1} is out for approval: approve it, then Build.`}
+        {canDiscard && ` Or discard the draft and Version ${n} resumes at once.`}
+      </p>
+      {(drafting || canDiscard) && <div className="flex flex-wrap items-center gap-2">{drafting && ask}{canDiscard && discard}</div>}
+    </div>
+  );
+}

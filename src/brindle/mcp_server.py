@@ -20,7 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import TextContent
 from pydantic import BaseModel, Field
 
-from brindle import agents, autopilot, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pipeline, policy, quota, repos, routing_goal, savings, sessions, tasks, upgrade, workspaces
+from brindle import agents, autopilot, claude_scratch, coordinator, cost_estimate, git, history, kb, knowledge, mcp_stdio, open_items, pidctl, pipeline, policy, quota, repos, routing_goal, savings, sessions, spawn, tasks, upgrade, workspaces
 from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
@@ -110,11 +110,16 @@ class _Server(MCPServer):
 
         agent = _calling_agent()
         hidden = () if visuals.enabled() else VISUAL_TOOLS
-        return [t for t in await super().list_tools()
-                if coordinator.refusal(agent, t.name) is None and t.name not in hidden
-                and doc_questions.tool_allowed(agent, t.name)]
+        tools = [t for t in await super().list_tools()
+                 if coordinator.refusal(agent, t.name) is None and t.name not in hidden
+                 and doc_questions.tool_allowed(agent, t.name)]
+        if pidctl.WINDOWS:   # the shell checks run in there, where the model writes one
+            tools = [t.model_copy(update={"description": f"{t.description or ''}\n\n{spawn.CMD_CHECK_NOTE}"})
+                     if t.name in CHECK_TOOLS else t for t in tools]
+        return tools
 
 
+CHECK_TOOLS = ("set_goal", "add_checks", "assign", "handoff")   # each takes a check or a done_when
 VISUAL_TOOLS = ("publish_visual", "list_visuals", "offer_visual", "propose_plan",
                 "reply_plan_thread", "read_plan")   # hidden while the capability is off
 
@@ -261,11 +266,11 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
 
         if caller is None:
             raise ToolError("A session is required to read a visual file.")
-        req = permissions.Request(caller.provider, "file", "publish_visual", worktree=ws.path)
+        req = permissions.Request(caller.provider, "file", "publish_visual", worktree=ws.path, agent=caller.id)
         try:
             path = (Path(ws.path) / html_path).resolve(strict=True)
             roots = [Path(ws.path)]
-            scratch_tmp = Path(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp")
+            scratch_tmp = Path(claude_scratch.tmp_root())
             for discovered in permission_grants.scratchpads(req):
                 root = Path(discovered)
                 # Canonicalize the platform temp root (e.g. /tmp -> /private/tmp),
@@ -460,6 +465,132 @@ def reply_plan_thread(plan_id: str, thread_id: int, text: str) -> str:
     except ServiceError as e:
         raise ToolError(e.message) from e
     return f"Replied in thread #{thread_id} of plan {plan_id} (reply #{rid})."
+
+
+# The plan tools below act on the supervisor's own plan and reuse the app's plan code (brindle.plans,
+# brindle.pro.shared_docs). Approving, building and who must review stay the person's, in the app.
+
+
+def _own_plan(db: DB, plan_id: str) -> dict:
+    """The session's own plan ``plan_id``; the supervisor reads and acts on no other."""
+    from brindle import plans, visuals
+
+    caller, _ = _caller(db)
+    visuals.require_enabled()
+    root, _ws = visuals._session(db, caller)
+    p = plans.get(db, plan_id)
+    if caller.id != root.id or p["root_id"] != root.id:
+        from brindle.service.errors import ServiceError
+
+        raise ServiceError("not_found", "no such plan in this session", 404)
+    return p
+
+
+def _plan_state(db: DB, p: dict) -> dict:
+    """``p``'s state in the reader's words: draft or Version N, its phase and gate, whether it is
+    paused, and how its Library copy stands (refused text or access, behind this plan's text)."""
+    from brindle import plans
+    from brindle.pro import shared_docs
+
+    versions = db.plan_versions(p["id"])
+    latest = versions[-1] if versions else None
+    gate = plans.gate(db, p)
+    notice = plans.pause_notice(db, p["root_id"])
+    share = shared_docs.link(db, p["id"])
+    library = None
+    if share is not None:
+        refused = share["text_refused"] is not None
+        library = {"doc_id": share["doc_id"], "local_rev": share["local_rev"], "remote_rev": share["remote_rev"],
+                   "behind": share["local_rev"] < p["rev"],
+                   "text_refused": {"status": share["text_refused"], "code": share["text_refused_code"],
+                                    "rev": share["text_refused_rev"]} if refused else None,
+                   "access_refused": share["access_refused"],
+                   "unconfirmed": share["unconfirmed"],
+                   "refused_sends": sum(i["state"] == "refused" for i in shared_docs.author_delivery(db, p["id"]))}
+    return {"plan_id": p["id"], "rev": p["rev"], "state": p["state"], "phase": plans.phase(db, p["id"]),
+            "label": "Draft" if plans.is_quiet(db, p["id"]) else f"Version {latest['version']}",
+            "versions": [{"version": v["version"], "rev": v["rev"], "state": v["state"]} for v in versions],
+            "gate": None if gate is None else {k: gate.get(k) for k in ("state", "reason", "required", "signed",
+                                                                         "waiting_on")},
+            "paused": notice if notice and notice["plan_id"] == p["id"] else None,
+            "library": library}
+
+
+@mcp.tool()
+def read_plan_state(plan_id: str) -> str:
+    """Supervisors: where your plan stands, as JSON: `label` (Draft, or Version N once
+    the person was asked), its `phase` (draft, asking, approved, building or paused),
+    every version and its state, the build `gate` (waiting, refused, ready ...), `paused`
+    (Building paused: a new draft holds version N's queued work) and `library` (its
+    Library copy, if shared: `behind` the plan's text, `text_refused`, `access_refused`).
+    read_plan gives the text itself."""
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        return json.dumps(_plan_state(db, _own_plan(db, plan_id)))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+
+
+@mcp.tool()
+def ask_plan_approval(plan_id: str) -> str:
+    """Supervisors: ask the person to approve your plan's current draft. It is frozen
+    as Version N and, for a shared plan, its reviewers are asked. Approving and
+    building it stay the person's, in the app: you can't do either."""
+    from brindle import plans
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        # Asking is not approving: it only freezes the draft, and nothing is released until the person approves.
+        got = plans.ask_for_approval(db, p["id"], p["rev"], approval=None, asked_by="supervisor")
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return (f"Asked for approval: plan {plan_id} r{got['rev']} is now Version {got['version']}. "
+            "The person approves and builds it in the app; their decision arrives as a message.")
+
+@mcp.tool()
+def resend_plan_sync(plan_id: str) -> str:
+    """Supervisors: send your shared plan to its Library again and bring back what
+    teammates wrote, as the reader's "Resend" does. Use it when read_plan_state shows
+    the Library `behind` or refusing the plan's text."""
+    from brindle.daemon import routes_visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        got = routes_visuals._library_call(lambda sd: sd.sync(db, p["id"]))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Synced plan {plan_id} with its Library: {got['pulled']} change(s) came in, sent: {bool(got['pushed'])}."
+
+
+@mcp.tool()
+def share_plan(plan_id: str, scope_id: str, scope_kind: Literal["group", "org"] = "group",
+               access: Literal["view", "comment"] = "view", reviewers: list[dict] | None = None) -> str:
+    """Supervisors: share your plan with a team (`scope_kind` group) or the org, who
+    can then only `view` it (the default) or `comment` on it, never edit it. You can't
+    make anyone a required reviewer: that, like approving and building, is the person's,
+    in the app. `reviewers` may only name optional ones, [{sub, required: false}]."""
+    from brindle.daemon import routes_visuals
+    from brindle.service.errors import ServiceError
+
+    db = DB()
+    try:
+        p = _own_plan(db, plan_id)
+        if access not in ("view", "comment"):
+            raise ServiceError("forbidden", "you can share a plan for viewing or commenting only; the person "
+                                            "gives anyone edit access, in the app", 403)
+        if any(not isinstance(r, dict) or r.get("required", True) for r in reviewers or []):
+            raise ServiceError("forbidden", "you can't add a required reviewer; the person does, in the app", 403)
+        routes_visuals._library_call(lambda sd: sd.share(db, p["id"], {"kind": scope_kind, "id": scope_id},
+                                                         reviewers=reviewers, access=access))
+    except ServiceError as e:
+        raise ToolError(e.message) from e
+    return f"Shared plan {plan_id} with {scope_kind} {scope_id}, for {access}ing only."
 
 
 @mcp.tool()
@@ -747,6 +878,29 @@ class _Request:
         # (plan id, reason): the task runs alongside that open plan (assign's outside_plan).
         self.alongside: tuple[str, str] | None = None
 
+    def plan_check(self, db: DB, caller: Agent, plan_worker: str | None, milestone: str | None,
+                   outside_plan: str | None) -> str | None:
+        """The plan checks a real assign/handoff and its dry run share: the reply when
+        the plan or the ``plan_worker`` link stops it, else None. Writes nothing: what
+        it notes on the request takes effect only if a task is queued (``enqueue``)."""
+        return (self.plan_scope(db, caller, plan_worker, milestone, outside_plan)
+                or self.link_plan(db, caller, plan_worker))
+
+    def behind_plan(self, db: DB, caller: Agent) -> str | None:
+        """What a task that passed ``plan_check`` queues behind: the plan's own work (or
+        anything, behind an offer to plan first). None: no plan holds it."""
+        from brindle import plans
+
+        plan = plans.holding(db, autopilot.root_of(db, caller.id))
+        if not plan or self.alongside is not None:
+            return None
+        if plan.get("approval_reply"):
+            return "until the plan approval response finishes"
+        if "id" in plan:
+            return f"behind plan {plan['id']}: it starts when the person approves the plan"
+        return ("behind brindle's offer to plan this goal first: it starts once the person chooses "
+                "not to, or approves the plan")
+
     def plan_scope(self, db: DB, caller: Agent, plan_worker: str | None, milestone: str | None,
                    outside_plan: str | None) -> str | None:
         """While the session's plan is open, every assign says how it relates to it: the
@@ -986,7 +1140,7 @@ def _route_clash(req: _Request, db: DB, caller: Agent, ws: Workspace, profile: s
         outcome = "allowed to start with a warning"
     if clash.cross_session:
         tasks.notify_clash(db, autopilot.root_of(db, caller.id), clash, outcome,
-                           task_key=json.dumps([ws.repo_root, caller.id, task]))
+                           task_key=tasks.clash_task_key(ws.repo_root, caller.id, task))
     return reply, clash.warning
 
 
@@ -1132,15 +1286,14 @@ async def handoff(
                                   resolved=decision.get("resolved"))
         if refused:
             return refused
+        refused = req.plan_check(db, caller, plan_worker, ms_title, outside_plan)
         if dry_run:
+            # A plan-held handoff is still refused or queued by an overlap, as below.
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
-                                      load_repo_config(ws.repo_root).overlap, caller.id)
-        refused = req.plan_scope(db, caller, plan_worker, ms_title, outside_plan)
+                                      load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
+                                      behind=req.behind_plan(db, caller), overlap_first=True)
         if refused:
             return refused
-        linked = req.link_plan(db, caller, plan_worker)
-        if linked:
-            return linked
         repeated = _room_duplicate(db, caller, ws, task, branch)
         if repeated:
             return repeated
@@ -1337,18 +1490,16 @@ async def assign(
                                   resolved=decision.get("resolved"))
         if refused:
             return refused
+        refused = req.plan_check(db, caller, plan_worker, ms_title, outside_plan)
         if dry_run:
             return tasks.dry_run_text(db, ws, profile, why, files, depends_on,
-                                      load_repo_config(ws.repo_root).overlap, caller.id)
-        refused = req.plan_scope(db, caller, plan_worker, ms_title, outside_plan)
+                                      load_repo_config(ws.repo_root).overlap, caller.id, refused=refused,
+                                      behind=req.behind_plan(db, caller))
         if refused:
             return refused
         if fast and ms_title is None and caller and (ap := db.get_autopilot(autopilot.root_of(db, caller.id))) and ap.goal:
             # A fast-path fix still shows on the goal, as a row its merge finishes.
             ms_title = db.add_small_fix(autopilot.root_of(db, caller.id), _first_line(task))
-        linked = req.link_plan(db, caller, plan_worker)
-        if linked:
-            return linked
         repeated = _room_duplicate(db, caller, ws, task, branch)
         if repeated:
             return repeated
@@ -1368,11 +1519,8 @@ async def assign(
             return _remind_goal(db, caller,
                                 f"Queued task {t.id} until {', '.join(unmet)} merge{'s' if len(unmet) == 1 else ''}."
                                 + "".join(f"\nrouting: {w}" for w in why), fast=fast)
-        from brindle import plans
-
-        plan = plans.holding(db, autopilot.root_of(db, caller.id))
-        if plan and req.alongside is None:
-            # The plan's own work (or anything, behind an offer to plan first).
+        behind = req.behind_plan(db, caller)
+        if behind:
             # Queued and released like any other (start=True): its start finds
             # the plan holding it, so an approval landing before the release
             # still starts it, and one after starts it from the queue.
@@ -1382,13 +1530,6 @@ async def assign(
                 weight=effective_weight, milestone=ms_title, agent=decision.get("agent"), start=True, fast_path=fast,
             )
             savings.record(db, ws.repo_root, decision, task_id=t.id)
-            if plan.get("approval_reply"):
-                behind = "until the plan approval response finishes"
-            elif "id" in plan:
-                behind = f"behind plan {plan['id']}: it starts when the person approves the plan"
-            else:
-                behind = ("behind brindle's offer to plan this goal first: it starts once the person chooses "
-                          "not to, or approves the plan")
             return _remind_goal(db, caller, f"Queued task {t.id} {behind}. Don't assign it again."
                                 + "".join(f"\nrouting: {w}" for w in why), fast=fast)
         reply, warning = _route_clash(
@@ -2252,6 +2393,9 @@ async def add_checks(checks: list[str], ctx: Context) -> str:
     if any(not c.isprintable() or len(c) > 500 for c in cleaned):
         # A newline or invisible character could fake lines in brindle's dialog.
         return "Each check must be one line of printable text, at most 500 characters."
+    refusal = autopilot.check_refusals(cleaned)
+    if refusal:
+        return refusal   # before the dialog: the person isn't asked about a check that can't run here
     text, rules = autopilot.propose_checks(db, found[0], cleaned)
     try:
         answer = await ctx.elicit(text, _ApproveChecksAndRules if rules else _ApproveChecks)
@@ -2481,12 +2625,12 @@ def _daemon_job_call(
     body: dict[str, Any] | None = None,
     query: str = "",
 ) -> tuple[int, dict[str, Any]] | None:
-    """Invoke a daemon job route over the Unix socket; None when the daemon cannot be reached."""
+    """Invoke a daemon job route; None when the daemon cannot be reached."""
     import http.client
 
-    from brindle.daemon import holds, lifecycle
+    from brindle.daemon import holds
 
-    conn = holds._UnixConnection(str(lifecycle.socket_path()), holds.CALL_SECONDS)
+    conn = holds.daemon_connection(holds.CALL_SECONDS)
     try:
         target = f"{path}?{query}" if query else path
         payload = json.dumps(body) if body is not None else None
@@ -2729,6 +2873,14 @@ def _wants_reload(reloaded: bool) -> bool:
     return upgrade.install.changed() or (not reloaded and migrated_by_newer())
 
 
+def _reload_policy(backend: bool) -> Callable[[bool], bool]:
+    """``wants_reload`` for this server's connection. A backend (a server
+    in front of it started it, mcp_stdio.start_successor) never reloads:
+    that server moves the client on to each new install, and a reload here
+    would only start another process beside this one."""
+    return (lambda reloaded: False) if backend else _wants_reload
+
+
 async def _run_server(read_stream, write_stream) -> None:
     from mcp.server.lowlevel import NotificationOptions
 
@@ -2737,11 +2889,11 @@ async def _run_server(read_stream, write_stream) -> None:
                      server.create_initialization_options(NotificationOptions(tools_changed=True)))
 
 
-async def _serve_stdio(handover) -> None:
+async def _serve_stdio(handover, backend: bool = False) -> None:
     from brindle import mcp_stdio
 
     in_fd, out_fd = mcp_stdio.claim_stdio()
-    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_wants_reload,
+    await _serve(mcp_stdio.Connection(in_fd, out_fd, handover, wants_reload=_reload_policy(backend),
                                       replace=mcp_stdio.replace, std=True))
 
 
@@ -2825,10 +2977,11 @@ def main() -> None:
     from brindle import mcp_stdio
 
     handover = mcp_stdio.take_handover()    # before anything this process starts inherits it
+    backend = mcp_stdio.take_backend_mark()     # so is this
     unregister = upgrade.register_reloading()   # a newer daemon leaves it to reload itself
     refresher = start_azure_refresher()
     try:
-        anyio.run(_serve_stdio, handover)
+        anyio.run(_serve_stdio, handover, backend)
     except Exception as error:
         _report_server_exit(error)
         raise

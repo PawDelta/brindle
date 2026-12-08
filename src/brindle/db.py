@@ -22,7 +22,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from typing import Callable, Iterator
 
-from brindle import bus
+from brindle import bus, paths
 from brindle.config import db_path
 from brindle.redact import mask
 
@@ -1283,7 +1283,8 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     ask TEXT,                      -- the person's request restated by the supervisor, if given
-    approval_notice TEXT           -- author inbox notice retained after a cancelled share is removed
+    approval_notice TEXT,          -- author inbox notice retained after a cancelled share is removed
+    library_doc_id TEXT            -- the plan's one Library document, private or shared
 );
 CREATE INDEX IF NOT EXISTS plans_root ON plans(root_id, state);
 CREATE TABLE IF NOT EXISTS plan_reply_holds (
@@ -1317,7 +1318,36 @@ CREATE TABLE IF NOT EXISTS plan_revisions (
     ask TEXT,
     changed TEXT NOT NULL,         -- JSON: the section ids this revision changed
     created_at REAL NOT NULL,
+    discarded_at REAL,             -- a discarded draft's revision: kept as history, never a version
     PRIMARY KEY (plan_id, rev)
+);
+-- A plan's frozen versions (docs/design/plan-versions.md): "Ask for approval"
+-- freezes the draft revision as Version N. Approval is per version.
+CREATE TABLE IF NOT EXISTS plan_versions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,      -- 1, 2, ...: the person's numbering
+    rev INTEGER NOT NULL,          -- the plan_revisions row frozen as this version
+    state TEXT NOT NULL,           -- asking | approved | building | paused | archived
+    asked_by TEXT NOT NULL,        -- person | teammate:<sub>
+    asked_at REAL NOT NULL,
+    approved_at REAL,
+    built_at REAL,
+    paused_at REAL,                -- set while a draft pauses it; NULL once it resumes
+    archived_at REAL,
+    library_rev INTEGER,           -- the Library's frozen revision (POST /design/freeze); NULL unshared
+    PRIMARY KEY (plan_id, version)
+);
+-- A plan's private save to its one Library document (plans.library_doc_id; shared_docs.save_private):
+-- which revision the document holds. A plan whose latest version (its draft before the first) isn't
+-- local_rev owes a save, which the background pass (shared_docs.sync_open) makes. With the person's
+-- library on this Mac nothing is owed: the local library keeps the plan (plans._to_library).
+CREATE TABLE IF NOT EXISTS plan_library_saves (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,           -- the account whose Library holds the document
+    local_rev INTEGER,             -- the plan revision the document holds; NULL: none yet
+    remote_rev INTEGER,            -- the Library revision holding it; NULL: unknown (read the head)
+    claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
+    refused_at REAL                -- the Library refused the last save: the pass waits before the next
 );
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
@@ -1440,7 +1470,22 @@ CREATE TABLE IF NOT EXISTS plan_shares (
     approve_refused TEXT,          -- why a held Approve wasn't applied, for the person
     access_refused TEXT,           -- the Library refused this account access; NULL once it next gives a whole answer
     review_asked INTEGER NOT NULL DEFAULT 0,  -- 1 once any review state seen here had required reviewers or org rules
-    names_pending TEXT              -- set when an unavailable directory left names to resolve
+    names_pending TEXT,             -- set when an unavailable directory left names to resolve
+    -- The Library refused a revision's text for good (a 4xx that is no stale head, org rule or sign-in):
+    -- its HTTP status, its error code if it gave one, the local revision refused and the body's size in
+    -- bytes. The background pass posts it again only from text_next_attempt. A new revision (plan_docs.
+    -- insert_revision), an explicit sync or the Library taking the text clears them (shared_docs).
+    text_refused INTEGER,
+    text_refused_code TEXT,
+    text_refused_rev INTEGER,
+    text_refused_size INTEGER,
+    text_next_attempt REAL,
+    -- JSON [{sub, required}]: reviewers the person named while the plan was a draft, which is
+    -- quiet (plans.is_quiet). Asked when they ask for approval; until then the gate waits on them.
+    reviewers_wanted TEXT,
+    -- JSON {"wanted": reviewers_wanted as it was} when a draft started on a version: discarding
+    -- the draft puts it back, so nobody named only on that draft is asked (plans.discard_draft).
+    reviewers_at_draft TEXT
 );
 -- Which Library revision holds each local revision of a shared plan, as the share's
 -- (local_rev, remote_rev) link had it whenever publish, import or restore set it: the two
@@ -2328,6 +2373,17 @@ def _load(cls, row):
     return cls(**{k: row[k] for k in row.keys() if k in names})
 
 
+def _path_key(text: str | None) -> str | None:
+    return None if text is None else paths.key(text)
+
+
+# SQL that compares a folder column by paths.key on Windows, so a row stored in
+# another spelling (git's C:/..., a lower-case drive, from before folders were
+# kept in one) still matches; and the value to compare it with.
+_same_path = paths.sql_same
+_path_arg = paths.sql_arg
+
+
 def _columns(conn: sqlite3.Connection) -> dict[str, frozenset[str]]:
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
     return {t: frozenset(r[1] for r in conn.execute(f'PRAGMA table_info("{t}")')) for t in tables}
@@ -2588,6 +2644,7 @@ class DB:
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
                                     factory=_Connection)
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("path_key", 1, _path_key, deterministic=True)
         try:
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
@@ -2601,7 +2658,10 @@ class DB:
                 return
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
-            self.conn.executescript(SCHEMA)
+            # A new database's schema is one transaction: run statement by statement (autocommit) each of
+            # its ~190 would commit, and sync the disk, alone: seconds on Windows, at every first start.
+            # One that has its schema keeps the statements apart, so opening it never takes the write lock.
+            self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
             self._enforce_permissions()
             self._migrate()
             # Mark the upgrade only after all required migrations succeed.
@@ -2617,11 +2677,13 @@ class DB:
         if self.path == ":memory:":
             return
         import os
+
+        from brindle import private_file
         base = str(self.path)
         for target in (base, base + "-wal", base + "-shm"):
             if os.path.exists(target):
                 try:
-                    os.chmod(target, 0o600)
+                    private_file.restrict_file(target)     # 0600; on Windows an ACL for this user alone
                 except OSError:
                     pass
 
@@ -2821,13 +2883,19 @@ class DB:
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}
         for col, kind in (("org_id", "TEXT"), ("lapsed_at", "REAL"), ("unconfirmed", "TEXT"),
                           ("approve_wanted", "TEXT"), ("approve_refused", "TEXT"), ("access_refused", "TEXT"),
-                          ("names_pending", "TEXT")):
+                          ("names_pending", "TEXT"), ("text_refused", "INTEGER"), ("text_refused_code", "TEXT"),
+                          ("text_refused_rev", "INTEGER"), ("text_refused_size", "INTEGER"),
+                          ("text_next_attempt", "REAL")):
             if col not in share_cols:
                 self.conn.execute(f"ALTER TABLE plan_shares ADD COLUMN {col} {kind}")
         if "review_asked" not in share_cols:
             self.conn.execute("ALTER TABLE plan_shares ADD COLUMN review_asked INTEGER NOT NULL DEFAULT 0")
             # What these shares saw before it was kept is unknown: nothing may be assumed unreviewed.
             self.conn.execute("UPDATE plan_shares SET review_asked=1")
+        self.migrate_plan_versions()        # after the plans, plan_revisions and plan_shares columns above
+        self.migrate_reviewed_drafts()      # after the versions it gives frozen plans
+        if "reviewers_at_draft" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            self.conn.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_at_draft TEXT")
         if "supervisor_peer" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_drafts)")}:
             self.conn.execute("ALTER TABLE plan_drafts ADD COLUMN supervisor_peer INTEGER")
         review_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(reviews)")}
@@ -3101,11 +3169,12 @@ class DB:
     # -- workspaces --------------------------------------------------------
 
     def _insert_workspace(self, c: sqlite3.Connection, ws: Workspace) -> None:
+        # Folders are kept in one spelling (paths.native), however the caller spelled them.
         c.execute(
             "INSERT INTO workspaces (id, repo_root, name, kind, branch, base_branch, path, port_base,"
             " tmux_session, created_at, session_root) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (ws.id, ws.repo_root, ws.name, ws.kind, ws.branch, ws.base_branch,
-             ws.path, ws.port_base, ws.tmux_session, ws.created_at, ws.session_root),
+            (ws.id, paths.native(ws.repo_root), ws.name, ws.kind, ws.branch, ws.base_branch,
+             paths.native(ws.path), ws.port_base, ws.tmux_session, ws.created_at, ws.session_root),
         )
 
     def add_workspace(self, ws: Workspace) -> None:
@@ -3122,7 +3191,8 @@ class DB:
                 "WHERE claim_token=?",
                 (claim_token,),
             ).fetchone()
-            if (claim is None or claim["path"] != ws.path or claim["repo_root"] != ws.repo_root
+            if (claim is None or not paths.same(claim["path"], ws.path)
+                    or not paths.same(claim["repo_root"], ws.repo_root)
                     or claim["base_branch"] != ws.base_branch):
                 raise ValueError("pool claim does not match the workspace being registered")
             self._insert_workspace(c, ws)
@@ -3152,7 +3222,8 @@ class DB:
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
             rows = self.conn.execute(
-                "SELECT * FROM workspaces WHERE repo_root=? ORDER BY created_at", (repo_root,)
+                f"SELECT * FROM workspaces WHERE {_same_path('repo_root')} ORDER BY created_at",
+                (_path_arg(repo_root),),
             )
         else:
             rows = self.conn.execute("SELECT * FROM workspaces ORDER BY created_at")
@@ -3172,7 +3243,11 @@ class DB:
         return {root: (float(used or 0), chats.split(",") if chats else []) for root, used, chats in rows}
 
     def workspace_by_path(self, path: str) -> Workspace | None:
-        row = self.conn.execute("SELECT * FROM workspaces WHERE path=?", (path,)).fetchone()
+        """The workspace at ``path``, however it is spelled: on Windows a row
+        written with the other slashes or drive-letter case still matches
+        (``paths.key``)."""
+        row = self.conn.execute(f"SELECT * FROM workspaces WHERE {_same_path('path')} ORDER BY created_at",
+                                (_path_arg(path),)).fetchone()
         return _load(Workspace, row) if row else None
 
     def workspaces_sharing(self, repo_root: str, *, path: str | None = None,
@@ -3181,12 +3256,12 @@ class DB:
         """Registered worktree workspaces of ``repo_root`` on ``path`` or on
         ``branch`` (either matches), other than ``exclude_id``."""
         rows = self.conn.execute(
-            "SELECT * FROM workspaces WHERE repo_root=? AND kind='worktree' ORDER BY created_at",
-            (repo_root,),
+            f"SELECT * FROM workspaces WHERE {_same_path('repo_root')} AND kind='worktree' ORDER BY created_at",
+            (_path_arg(repo_root),),
         )
         found = [_load(Workspace, r) for r in rows]
         return [w for w in found if w.id != exclude_id
-                and ((path is not None and w.path == path)
+                and (paths.same(w.path, path)
                      or (branch is not None and w.branch == branch))]
 
     def workspace_by_tmux_session(self, session: str) -> Workspace | None:
@@ -3214,9 +3289,10 @@ class DB:
     # -- attached repos (brindle.repos) ---------------------------------------
 
     def add_session_repo(self, root_id: str, alias: str, repo_root: str, branch: str | None = None) -> None:
+        # In the spelling workspaces keep (paths.native): the attached checkout is found by joining the two.
         with self.tx() as c:
             c.execute("INSERT INTO session_repos (root_id, alias, repo_root, added_at) VALUES (?,?,?,?)",
-                      (root_id, alias, repo_root, time.time()))
+                      (root_id, alias, paths.native(repo_root), time.time()))
             if branch is not None:
                 c.execute("INSERT INTO session_repo_branches (root_id, alias, branch) VALUES (?,?,?)",
                           (root_id, alias, branch))
@@ -3251,18 +3327,18 @@ class DB:
             c.execute(
                 "INSERT INTO pool_entries (path, repo_root, base_branch, base_sha, branch, "
                 "fingerprint, port_base, ready, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (e.path, e.repo_root, e.base_branch, e.base_sha, e.branch,
+                (paths.native(e.path), paths.native(e.repo_root), e.base_branch, e.base_sha, e.branch,
                  e.fingerprint, e.port_base, e.ready, e.created_at),
             )
 
     def mark_pool_ready(self, path: str) -> None:
         with self.tx() as c:
-            c.execute("UPDATE pool_entries SET ready=1 WHERE path=?", (path,))
+            c.execute(f"UPDATE pool_entries SET ready=1 WHERE {_same_path('path')}", (_path_arg(path),))
 
     def pool_entries(
         self, repo_root: str, base_branch: str | None = None, ready_only: bool = True
     ) -> list[PoolEntry]:
-        clauses, params = ["repo_root=?"], [repo_root]
+        clauses, params = [_same_path("repo_root")], [_path_arg(repo_root)]
         if base_branch:
             clauses.append("base_branch=?")
             params.append(base_branch)
@@ -3276,8 +3352,8 @@ class DB:
 
     def count_pool_entries(self, repo_root: str, base_branch: str) -> int:
         row = self.conn.execute(
-            "SELECT COUNT(*) FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1",
-            (repo_root, base_branch),
+            f"SELECT COUNT(*) FROM pool_entries WHERE {_same_path('repo_root')} AND base_branch=? AND ready=1",
+            (_path_arg(repo_root), base_branch),
         ).fetchone()
         return int(row[0])
 
@@ -3286,14 +3362,14 @@ class DB:
         entry, if any, so two concurrent creates never claim the same one."""
         with self.tx() as c:
             row = c.execute(
-                "SELECT * FROM pool_entries WHERE repo_root=? AND base_branch=? AND ready=1 "
+                f"SELECT * FROM pool_entries WHERE {_same_path('repo_root')} AND base_branch=? AND ready=1 "
                 "ORDER BY created_at LIMIT 1",
-                (repo_root, base_branch),
+                (_path_arg(repo_root), base_branch),
             ).fetchone()
             if not row:
                 return None
             token = uuid.uuid4().hex
-            c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))
+            c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))  # spelling-ok: the row's own value
             c.execute(
                 "INSERT INTO pool_claims "
                 "(path, claim_token, repo_root, base_branch, base_sha, branch, "
@@ -3310,21 +3386,19 @@ class DB:
         """Atomically move a pool entry into a durable cleanup reservation."""
         with self.tx() as c:
             row = c.execute(
-                "SELECT * FROM pool_entries WHERE repo_root=? AND path=?",
-                (repo_root, path),
+                f"SELECT * FROM pool_entries WHERE {_same_path('repo_root')} AND {_same_path('path')}",
+                (_path_arg(repo_root), _path_arg(path)),
             ).fetchone()
             if row is None:
                 return None
             if c.execute(
-                "SELECT 1 FROM pool_claims WHERE path=? UNION ALL "
-                "SELECT 1 FROM workspaces WHERE path=? LIMIT 1",
-                (path, path),
+                f"SELECT 1 FROM pool_claims WHERE {_same_path('path')} UNION ALL "
+                f"SELECT 1 FROM workspaces WHERE {_same_path('path')} LIMIT 1",
+                (_path_arg(path), _path_arg(path)),
             ).fetchone():
                 return None
-            deleted = c.execute(
-                "DELETE FROM pool_entries WHERE repo_root=? AND path=?",
-                (repo_root, path),
-            )
+            # The row found, as it is stored.
+            deleted = c.execute("DELETE FROM pool_entries WHERE path=?", (row["path"],))  # spelling-ok: as stored
             if deleted.rowcount != 1:
                 return None
 
@@ -3362,7 +3436,9 @@ class DB:
             updated = c.execute(
                 "UPDATE pool_claims SET state='cleanup_pending' "
                 "WHERE claim_token=? AND state='active' "
-                "AND NOT EXISTS (SELECT 1 FROM workspaces WHERE workspaces.path=pool_claims.path)",
+                "AND NOT EXISTS (SELECT 1 FROM workspaces WHERE "
+                + ("path_key(workspaces.path)=path_key(pool_claims.path))" if paths.windows()
+                   else "workspaces.path=pool_claims.path)"),
                 (claim_token,),
             )
             return updated.rowcount == 1
@@ -3379,9 +3455,9 @@ class DB:
 
     def pool_cleanup_reservation(self, repo_root: str, path: str) -> PoolClaim | None:
         row = self.conn.execute(
-            "SELECT * FROM pool_claims WHERE repo_root=? AND path=? "
+            f"SELECT * FROM pool_claims WHERE {_same_path('repo_root')} AND {_same_path('path')} "
             "AND state IN ('cleanup_pending', 'remove_pending')",
-            (repo_root, path),
+            (_path_arg(repo_root), _path_arg(path)),
         ).fetchone()
         return _load(PoolClaim, row) if row else None
 
@@ -3399,8 +3475,8 @@ class DB:
     def pool_claims(self, repo_root: str | None = None) -> list[PoolClaim]:
         if repo_root:
             rows = self.conn.execute(
-                "SELECT * FROM pool_claims WHERE repo_root=? ORDER BY claimed_at",
-                (repo_root,),
+                f"SELECT * FROM pool_claims WHERE {_same_path('repo_root')} ORDER BY claimed_at",
+                (_path_arg(repo_root),),
             ).fetchall()
         else:
             rows = self.conn.execute(
@@ -3435,7 +3511,7 @@ class DB:
         may have already removed the row, in which case the worktree now
         belongs to a workspace and must not be discarded."""
         with self.tx() as c:
-            cur = c.execute("DELETE FROM pool_entries WHERE path=?", (path,))
+            cur = c.execute(f"DELETE FROM pool_entries WHERE {_same_path('path')}", (_path_arg(path),))
             return cur.rowcount
 
     def record_pool_failure(self, repo_root: str, base_branch: str) -> None:
@@ -3443,21 +3519,22 @@ class DB:
             c.execute(
                 "INSERT INTO pool_failures (repo_root, base_branch, failed_at) VALUES (?,?,?) "
                 "ON CONFLICT(repo_root, base_branch) DO UPDATE SET failed_at=excluded.failed_at",
-                (repo_root, base_branch, time.time()),
+                (paths.native(repo_root), base_branch, time.time()),
             )
 
     def last_pool_failure(self, repo_root: str, base_branch: str) -> float | None:
+        # MAX: an older row may be kept in another spelling of the folder.
         row = self.conn.execute(
-            "SELECT failed_at FROM pool_failures WHERE repo_root=? AND base_branch=?",
-            (repo_root, base_branch),
+            f"SELECT MAX(failed_at) FROM pool_failures WHERE {_same_path('repo_root')} AND base_branch=?",
+            (_path_arg(repo_root), base_branch),
         ).fetchone()
-        return float(row[0]) if row else None
+        return float(row[0]) if row and row[0] is not None else None
 
     def clear_pool_failure(self, repo_root: str, base_branch: str) -> None:
         with self.tx() as c:
             c.execute(
-                "DELETE FROM pool_failures WHERE repo_root=? AND base_branch=?",
-                (repo_root, base_branch),
+                f"DELETE FROM pool_failures WHERE {_same_path('repo_root')} AND base_branch=?",
+                (_path_arg(repo_root), base_branch),
             )
 
     # -- session credentials -----------------------------------------------
@@ -5323,8 +5400,8 @@ class DB:
     ) -> list[AgentWaitMetrics]:
         clauses, params = [], []
         if repo_root is not None:
-            clauses.append("repo_root=?")
-            params.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            params.append(_path_arg(repo_root))
         if since is not None:
             clauses.append("e.recorded_at>=?")
             params.append(since)
@@ -5370,7 +5447,8 @@ class DB:
                 "INSERT INTO background_command_runs "
                 "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (repo_root, key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)), now, gap),
+                (paths.native(repo_root), key, mask((command or "").strip()[:500]), max(0.0, float(duration_seconds)),
+                 now, gap),
             )
 
     def background_command_durations(self, repo_root: str, command: str, limit: int = 50) -> list[float]:
@@ -5380,8 +5458,8 @@ class DB:
             return []
         rows = self.conn.execute(
             "SELECT duration_seconds FROM background_command_runs "
-            "WHERE repo_root=? AND norm_command=? ORDER BY id DESC LIMIT ?",
-            (repo_root, norm, limit),
+            f"WHERE {_same_path('repo_root')} AND norm_command=? ORDER BY id DESC LIMIT ?",
+            (_path_arg(repo_root), norm, limit),
         ).fetchall()
         return [float(r["duration_seconds"]) for r in rows]
 
@@ -5403,7 +5481,8 @@ class DB:
                 "INSERT INTO background_command_runs "
                 "(repo_root, norm_command, raw_command, duration_seconds, finished_at, max_progress_gap_seconds) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (job.repo_root, job.command_key, mask(job.command_display)[:500], duration, job.finished_at, gap),
+                (paths.native(job.repo_root), job.command_key, mask(job.command_display)[:500], duration,
+                 job.finished_at, gap),
             )
             self._prune_owned_command_runs(c, before, job.repo_root)
         return True
@@ -5422,17 +5501,17 @@ class DB:
         if since is None:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                f"WHERE {_same_path('repo_root')} AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (repo_root, command_key, limit),
+                (_path_arg(repo_root), command_key, limit),
             ).fetchall()
         else:
             rows = self.conn.execute(
                 "SELECT * FROM background_command_runs "
-                "WHERE repo_root=? AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
+                f"WHERE {_same_path('repo_root')} AND norm_command=? AND max_progress_gap_seconds IS NOT NULL "
                 "AND finished_at>=? "
                 "ORDER BY finished_at DESC, id DESC LIMIT ?",
-                (repo_root, command_key, float(since), limit),
+                (_path_arg(repo_root), command_key, float(since), limit),
             ).fetchall()
         return [_load(BackgroundCommandRun, r) for r in rows]
 
@@ -5446,7 +5525,7 @@ class DB:
         sql = "DELETE FROM background_command_runs WHERE norm_command GLOB ? AND finished_at<?"
         params = (f"{OWNED_JOB_KEY_PREFIX}*", before)
         if repo_root is not None:
-            return c.execute(sql + " AND repo_root=?", (*params, repo_root)).rowcount
+            return c.execute(f"{sql} AND {_same_path('repo_root')}", (*params, _path_arg(repo_root))).rowcount
         return c.execute(sql, params).rowcount
 
     # -- jobs & job incidents (brindle.jobs) ----------------------------------
@@ -5812,15 +5891,15 @@ class DB:
                 "tip=COALESCE(excluded.tip, tip), branch_mark=COALESCE(excluded.branch_mark, branch_mark), "
                 "archived_at=excluded.archived_at, goal=excluded.goal, "
                 "goals_text=COALESCE(excluded.goals_text, goals_text), restored_by=NULL, restored_at=NULL",
-                (root_id, extra.get("repo_root"), extra.get("branch"), extra.get("tip"), extra.get("branch_mark"),
-                 time.time(), json.dumps(goal), extra.get("goals_text")))
+                (root_id, extra.get("repo_root") and paths.native(extra["repo_root"]), extra.get("branch"),
+                 extra.get("tip"), extra.get("branch_mark"), time.time(), json.dumps(goal), extra.get("goals_text")))
 
     def goal_archive_for(self, repo_root: str, branch: str) -> GoalArchive | None:
         """The newest goal archived from a deleted session on ``branch`` that
         no session has taken back yet."""
         row = self.conn.execute(
-            f"SELECT * FROM goal_archives WHERE repo_root=? AND branch=? AND {self._ARCHIVE_FREE} "
-            "ORDER BY archived_at DESC LIMIT 1", (repo_root, branch)).fetchone()
+            f"SELECT * FROM goal_archives WHERE {_same_path('repo_root')} AND branch=? AND {self._ARCHIVE_FREE} "
+            "ORDER BY archived_at DESC LIMIT 1", (_path_arg(repo_root), branch)).fetchone()
         return _load(GoalArchive, row) if row else None
 
     def restore_goal_archive(self, archived_root: str, root_id: str) -> bool:
@@ -6064,8 +6143,10 @@ class DB:
 
     def get_tree_check(self, repo_root: str, tree: str, command: str):
         return self.conn.execute(
-            "SELECT ok, output FROM check_tree_cache WHERE repo_root=? AND tree=? AND command=?",
-            (repo_root, tree, command),
+            # Newest first: a row from before folders were kept in one spelling may share the key.
+            f"SELECT ok, output FROM check_tree_cache WHERE {_same_path('repo_root')} AND tree=? AND command=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (_path_arg(repo_root), tree, command),
         ).fetchone()
 
     def git_counts(self) -> dict[str, sqlite3.Row]:
@@ -6092,27 +6173,30 @@ class DB:
                 "INSERT INTO check_tree_cache (repo_root, tree, command, ok, output, created_at) "
                 "VALUES (?,?,?,?,?,?) ON CONFLICT(repo_root, tree, command) DO UPDATE SET "
                 "ok=excluded.ok, output=excluded.output, created_at=excluded.created_at",
-                (repo_root, tree, command, int(ok), mask(output), time.time()),
+                (paths.native(repo_root), tree, command, int(ok), mask(output), time.time()),
             )
 
     def check_duration(self, repo_root: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took in ``repo_root``."""
         row = self.conn.execute(
-            "SELECT seconds FROM check_durations WHERE repo_root=? AND command=?",
-            (repo_root, command),
+            f"SELECT seconds FROM check_durations WHERE {_same_path('repo_root')} AND command=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (_path_arg(repo_root), command),
         ).fetchone()
         return row["seconds"] if row else None
 
     def branch_check_duration(self, repo_root: str, branch: str, command: str) -> float | None:
         """Seconds the last passing run of ``command`` took on ``branch``."""
         row = self.conn.execute(
-            "SELECT seconds FROM branch_check_durations WHERE repo_root=? AND branch=? AND command=?",
-            (repo_root, branch, command),
+            f"SELECT seconds FROM branch_check_durations WHERE {_same_path('repo_root')} AND branch=? AND command=? "
+            "ORDER BY updated_at DESC LIMIT 1",
+            (_path_arg(repo_root), branch, command),
         ).fetchone()
         return row["seconds"] if row else None
 
     def set_check_duration(self, repo_root: str, command: str, seconds: float,
                            branch: str | None = None) -> None:
+        repo_root = paths.native(repo_root)
         with self.tx() as c:
             if branch is not None:
                 c.execute(
@@ -6225,7 +6309,10 @@ class DB:
     # -- usage cache (brindle.usage) --------------------------------------------
 
     def get_usage_cache(self, path: str) -> sqlite3.Row | None:
-        return self.conn.execute("SELECT * FROM usage_cache WHERE path=?", (path,)).fetchone()
+        return self.conn.execute(
+            "SELECT * FROM usage_cache WHERE path=?",
+            (path,),  # spelling-ok: a transcript's cache, read and written with one str(path); a miss re-reads it
+        ).fetchone()
 
     def set_usage_cache(self, path: str, size: int, input_tokens: int, output_tokens: int,
                         cache_read_tokens: int, cache_creation_tokens: int,
@@ -6261,7 +6348,7 @@ class DB:
             c.execute(
                 "INSERT INTO history (repo_root, ts, kind, agent_id, branch, profile, task, "
                 "result, tokens) VALUES (?,?,?,?,?,?,?,?,?)",
-                (repo_root, time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
+                (paths.native(repo_root), time.time(), kind, agent_id, branch, profile, mask(task), mask(result), tokens),
             )
             if mark is not None:
                 transcript_path, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens = mark
@@ -6276,17 +6363,17 @@ class DB:
     def history_after(self, repo_root: str, kind: str, after_id: int) -> list[HistoryEntry]:
         """``repo_root``'s ``kind`` rows newer than ``after_id``, oldest first."""
         rows = self.conn.execute(
-            "SELECT * FROM history WHERE repo_root=? AND kind=? AND id>? ORDER BY id",
-            (repo_root, kind, after_id))
+            f"SELECT * FROM history WHERE {_same_path('repo_root')} AND kind=? AND id>? ORDER BY id",
+            (_path_arg(repo_root), kind, after_id))
         return [_load(HistoryEntry, r) for r in rows]
 
     def branch_worker_profile(self, repo_root: str, branch: str, before_id: int) -> str | None:
         """The profile of the worker that last reported on ``branch`` before
         history row ``before_id``."""
         row = self.conn.execute(
-            "SELECT profile FROM history WHERE repo_root=? AND branch=? AND kind='worker_result' "
+            f"SELECT profile FROM history WHERE {_same_path('repo_root')} AND branch=? AND kind='worker_result' "
             "AND id<? AND profile IS NOT NULL ORDER BY id DESC LIMIT 1",
-            (repo_root, branch, before_id)).fetchone()
+            (_path_arg(repo_root), branch, before_id)).fetchone()
         return row["profile"] if row else None
 
     # -- learned rules (brindle.learned_rules) -------------------------------------
@@ -6294,35 +6381,42 @@ class DB:
     def learned_rules(self, repo_root: str, status: str | None = None) -> list[LearnedRule]:
         if status:
             rows = self.conn.execute(
-                "SELECT * FROM learned_rules WHERE repo_root=? AND status=? ORDER BY created_at, key",
-                (repo_root, status))
+                f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} AND status=? ORDER BY created_at, key",
+                (_path_arg(repo_root), status))
         else:
             rows = self.conn.execute(
-                "SELECT * FROM learned_rules WHERE repo_root=? ORDER BY created_at, key", (repo_root,))
+                f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} ORDER BY created_at, key",
+                (_path_arg(repo_root),))
         return [_load(LearnedRule, r) for r in rows]
 
     def get_learned_rule(self, repo_root: str, key: str) -> LearnedRule | None:
         row = self.conn.execute(
-            "SELECT * FROM learned_rules WHERE repo_root=? AND key=?", (repo_root, key)).fetchone()
+            f"SELECT * FROM learned_rules WHERE {_same_path('repo_root')} AND key=?",
+            (_path_arg(repo_root), key)).fetchone()
         return _load(LearnedRule, row) if row else None
 
     def save_learned_rule(self, r: LearnedRule) -> None:
         with self.tx() as c:
+            # One row per rule: one kept in another spelling of the folder is replaced too.
+            c.execute(f"DELETE FROM learned_rules WHERE {_same_path('repo_root')} AND key=?",
+                      (_path_arg(r.repo_root), r.key))
             c.execute(
                 "INSERT OR REPLACE INTO learned_rules (repo_root, key, profile, title, rule, checks, "
                 "findings, branches, status, created_at, decided_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (r.repo_root, r.key, r.profile, mask(r.title), mask(r.rule), r.checks, r.findings, r.branches,
-                 r.status, r.created_at, r.decided_at))
+                (paths.native(r.repo_root), r.key, r.profile, mask(r.title), mask(r.rule), r.checks, r.findings,
+                 r.branches, r.status, r.created_at, r.decided_at))
 
     def learned_rules_mark(self, repo_root: str) -> int:
         row = self.conn.execute(
-            "SELECT last_id FROM learned_rules_mark WHERE repo_root=?", (repo_root,)).fetchone()
+            f"SELECT last_id FROM learned_rules_mark WHERE {_same_path('repo_root')}",
+            (_path_arg(repo_root),)).fetchone()
         return int(row["last_id"]) if row else 0
 
     def set_learned_rules_mark(self, repo_root: str, last_id: int) -> None:
         with self.tx() as c:
+            c.execute(f"DELETE FROM learned_rules_mark WHERE {_same_path('repo_root')}", (_path_arg(repo_root),))
             c.execute("INSERT OR REPLACE INTO learned_rules_mark (repo_root, last_id) VALUES (?,?)",
-                      (repo_root, last_id))
+                      (paths.native(repo_root), last_id))
 
     def get_usage_mark(self, agent_id: str) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -6333,8 +6427,8 @@ class DB:
                      limit: int = 50) -> list[HistoryEntry]:
         clauses, args = [], []
         if repo_root:
-            clauses.append("repo_root=?")
-            args.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            args.append(_path_arg(repo_root))
         if kind:
             clauses.append("kind=?")
             args.append(kind)
@@ -6358,9 +6452,9 @@ class DB:
         were dropped."""
         with self.tx() as c:
             cur = c.execute(
-                "DELETE FROM history WHERE repo_root=? AND id NOT IN "
-                "(SELECT id FROM history WHERE repo_root=? ORDER BY id DESC LIMIT ?)",
-                (repo_root, repo_root, cap),
+                f"DELETE FROM history WHERE {_same_path('repo_root')} AND id NOT IN "
+                f"(SELECT id FROM history WHERE {_same_path('repo_root')} ORDER BY id DESC LIMIT ?)",
+                (_path_arg(repo_root), _path_arg(repo_root), cap),
             )
             self._prune_usage_marks(c)
             return cur.rowcount
@@ -6380,8 +6474,8 @@ class DB:
         for i in range(0, len(agent_ids), 500):
             chunk = agent_ids[i:i + 500]
             rows = self.conn.execute(
-                "SELECT agent_id, tokens FROM history WHERE repo_root=? AND tokens IS NOT NULL "
-                f"AND agent_id IN ({','.join('?' * len(chunk))})", (repo_root, *chunk))
+                f"SELECT agent_id, tokens FROM history WHERE {_same_path('repo_root')} AND tokens IS NOT NULL "
+                f"AND agent_id IN ({','.join('?' * len(chunk))})", (_path_arg(repo_root), *chunk))
             for r in rows:
                 out.setdefault(r["agent_id"], []).append(r["tokens"])
         return out
@@ -6397,7 +6491,7 @@ class DB:
             inserted = c.execute(
                 "INSERT INTO routing_decisions (repo_root, ts, task_id, agent_id, weight, "
                 "baseline_profile, profile, learned, prior, demoted_from) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (repo_root, time.time() if ts is None else ts, task_id, agent_id, weight,
+                (paths.native(repo_root), time.time() if ts is None else ts, task_id, agent_id, weight,
                  baseline_profile, profile, int(learned), int(learned and prior), demoted_from),
             )
             if agent is not None:
@@ -6435,7 +6529,8 @@ class DB:
         return _load(RoutingDecision, row) if row else None
 
     def list_routing_decisions(self, repo_root: str | None = None) -> list[RoutingDecision]:
-        where, args = ("WHERE repo_root=?", (repo_root,)) if repo_root else ("", ())
+        where, args = ((f"WHERE {_same_path('rd.repo_root')}", (_path_arg(repo_root),))
+                       if repo_root else ("", ()))
         rows = self.conn.execute("SELECT rd.*, r.agent FROM routing_decisions rd "
                                  "LEFT JOIN routing_decision_agents r ON r.decision_id=rd.id "
                                  f"{where} ORDER BY rd.id", args)
@@ -6449,8 +6544,8 @@ class DB:
             "SELECT rd.*, r.agent, t.task_text AS _text, t.files AS _files, t.weight AS _tweight "
             "FROM routing_decisions rd LEFT JOIN tasks t ON t.id = rd.task_id "
             "LEFT JOIN routing_decision_agents r ON r.decision_id=rd.id "
-            "WHERE rd.repo_root=? AND rd.seeded_at IS NULL "
-            "AND rd.outcome IN ('merged', 'removed_unmerged') ORDER BY rd.id", (repo_root,))
+            f"WHERE {_same_path('rd.repo_root')} AND rd.seeded_at IS NULL "
+            "AND rd.outcome IN ('merged', 'removed_unmerged') ORDER BY rd.id", (_path_arg(repo_root),))
         out = []
         for r in rows:
             d = _load(RoutingDecision, r)
@@ -6489,7 +6584,7 @@ class DB:
                 "INSERT INTO tasks (id, repo_root, agent_id, caller_id, caller_ws_id, profile, "
                 "task_text, mode, isolate, branch, done_when, files, depends_on, state, "
                 "created_at, started_at, weight) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (t.id, t.repo_root, t.agent_id, t.caller_id, t.caller_ws_id, t.profile,
+                (t.id, paths.native(t.repo_root), t.agent_id, t.caller_id, t.caller_ws_id, t.profile,
                  t.task_text, t.mode, int(t.isolate), t.branch, t.done_when, t.files,
                  t.depends_on, t.state, t.created_at, t.started_at, t.weight),
             )
@@ -6501,8 +6596,8 @@ class DB:
     def list_tasks(self, repo_root: str | None = None, state: str | tuple[str, ...] | None = None) -> list[Task]:
         clauses, args = [], []
         if repo_root:
-            clauses.append("repo_root=?")
-            args.append(repo_root)
+            clauses.append(_same_path("repo_root"))
+            args.append(_path_arg(repo_root))
         if isinstance(state, tuple):
             if not state:
                 return []
@@ -6530,6 +6625,8 @@ class DB:
                           (task_id, plan_id, time.time()))
 
     def update_task(self, task_id: str, **fields: object) -> None:
+        if isinstance(fields.get("repo_root"), str):
+            fields["repo_root"] = paths.native(fields["repo_root"])
         cols = ", ".join(f"{k}=?" for k in fields)
         with self.tx() as c:
             c.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
@@ -6605,3 +6702,92 @@ class DB:
                 "ON CONFLICT(agent_id) DO UPDATE SET reported_usd=excluded.reported_usd, updated_at=excluded.updated_at",
                 (agent_id, reported_usd, time.time())
             )
+
+    # -- plan drafts and versions (docs/design/plan-versions.md) --------------------------
+
+    def migrate_plan_versions(self) -> None:
+        """Create plan_versions and the new plans / plan_revisions columns, and give every
+        existing plan its versions: an approved plan one ``building`` version at its approved
+        revision (decision.rev), an open plan whose shared copy is frozen one ``asking``
+        version at that revision, every other open plan a draft and no version.
+
+        plans.library_doc_id marks the move as made: it is added in the same transaction
+        as the versions, so it runs once, and wholly or not at all."""
+        def has(c: sqlite3.Connection, table: str, col: str) -> bool:
+            return col in {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+
+        if has(self.conn, "plans", "library_doc_id"):
+            return
+        with self.tx() as c:
+            if has(c, "plans", "library_doc_id"):
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plans ADD COLUMN library_doc_id TEXT")
+            if not has(c, "plan_revisions", "discarded_at"):
+                c.execute("ALTER TABLE plan_revisions ADD COLUMN discarded_at REAL")
+            c.execute("UPDATE plans SET library_doc_id=(SELECT doc_id FROM plan_shares WHERE plan_id=plans.id)")
+            insert = ("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                      " approved_at, built_at, library_rev) VALUES (?,1,?,?,?,?,?,?,?)")
+            for p in c.execute("SELECT id, rev, decision, updated_at FROM plans WHERE state='approved'").fetchall():
+                decision = json.loads(p["decision"] or "{}")
+                at = decision.get("at", p["updated_at"])     # one approval was asking, approving and building
+                c.execute(insert, (p["id"], decision.get("rev", p["rev"]), "building", "person", at, at, at, None))
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.doc_id, s.review FROM plans p"
+                    " JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')").fetchall():
+                draft = json.loads(p["review"] or "{}").get("draft")
+                frozen = draft.get("frozen") if isinstance(draft, dict) else None
+                if type(frozen) is not int:
+                    continue
+                local = c.execute("SELECT MAX(local_rev) FROM plan_share_revs WHERE plan_id=? AND doc_id=?"
+                                  " AND remote_rev=?", (p["id"], p["doc_id"], frozen)).fetchone()[0]
+                asked = c.execute("SELECT actor, at FROM plan_history_events WHERE plan_id=? AND event_key=?",
+                                  (p["id"], f"freeze:{frozen}")).fetchone()
+                by, at = (asked["actor"], asked["at"]) if asked else ("person", p["updated_at"])
+                c.execute(insert, (p["id"], p["rev"] if local is None else local, "asking", by, at, None, None,
+                                   frozen))
+
+    def migrate_reviewed_drafts(self) -> None:
+        """Add plan_shares.reviewers_wanted (reviewers named while the plan is a quiet draft,
+        asked when the person asks for approval) and give every open plan that is shared, in
+        review (reviewers listed, or review_asked) and has no version yet version 1, ``asking``,
+        at its current revision: a draft is quiet, and a review already under way must not
+        silently drop its pending sign-offs. The new column marks the move as made."""
+        if "reviewers_wanted" in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_shares)")}:
+            return
+        with self.tx() as c:
+            if "reviewers_wanted" in {r["name"] for r in c.execute("PRAGMA table_info(plan_shares)")}:
+                return      # another process opening at the same time made it
+            c.execute("ALTER TABLE plan_shares ADD COLUMN reviewers_wanted TEXT")
+            for p in c.execute(
+                    "SELECT p.id, p.rev, p.updated_at, s.local_rev, s.remote_rev, s.review, s.review_asked"
+                    " FROM plans p JOIN plan_shares s ON s.plan_id=p.id WHERE p.state IN ('open','redirected')"
+                    " AND s.doc_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM plan_versions v WHERE v.plan_id=p.id)"
+                    ).fetchall():
+                reviewers = json.loads(p["review"] or "{}").get("reviewers")
+                if not p["review_asked"] and not (isinstance(reviewers, list) and reviewers):
+                    continue
+                c.execute("INSERT OR IGNORE INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at,"
+                          " library_rev) VALUES (?,1,?,'asking','person',?,?)",
+                          (p["id"], p["rev"], p["updated_at"], p["remote_rev"] if p["local_rev"] == p["rev"] else None))
+
+    def plan_versions(self, plan_id: str) -> list[dict]:
+        """The plan's versions, oldest first: ``{version, rev, state, asked_at, asked_by,
+        approved_at, built_at, paused_at, archived_at, library_rev}``."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT version, rev, state, asked_at, asked_by, approved_at, built_at, paused_at, archived_at,"
+            " library_rev FROM plan_versions WHERE plan_id=? ORDER BY version", (plan_id,))]
+
+    def latest_plan_version(self, plan_id: str) -> dict | None:
+        """The plan's newest version (a plan_versions row as plan_versions gives it), or
+        None before the first ask."""
+        versions = self.plan_versions(plan_id)
+        return versions[-1] if versions else None
+
+    def next_plan_rev(self, c: sqlite3.Connection, plan_id: str) -> int:
+        """The number of the plan's next revision: MAX(rev)+1 over plan_revisions, discarded
+        revisions included, so a draft opened after a discard never reuses a number. A plan
+        from before revisions were kept has its current one only on its plans row, so that
+        counts too."""
+        return c.execute(
+            "SELECT 1 + MAX(COALESCE((SELECT MAX(rev) FROM plan_revisions WHERE plan_id=?), 0),"
+            " COALESCE((SELECT rev FROM plans WHERE id=?), 0))", (plan_id, plan_id)).fetchone()[0]

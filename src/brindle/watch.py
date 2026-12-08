@@ -7,7 +7,6 @@ single render without curses.
 
 from __future__ import annotations
 
-import curses
 import os
 import re
 import shutil
@@ -19,10 +18,15 @@ import traceback
 from dataclasses import dataclass, field
 
 import brindle
-from brindle import (agents, airgap, check_scope, pricing, redact, sidebar_follow, sidebar_logo, tmux, upgrade,
+from brindle import (agents, airgap, check_scope, pricing, quota, redact, sidebar_follow, sidebar_logo, tmux, upgrade,
                      view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
+
+try:
+    import curses
+except ImportError:     # Windows: run refuses; --once and the rendering work without it
+    curses = None  # type: ignore[assignment]
 
 RESTART = "restart"      # what _loop returns when brindle was upgraded under it
 REFRESH_SECONDS = 2.0
@@ -244,8 +248,7 @@ def render_autopilot(pilot: dict, width: int) -> list[Line]:
              "auditing": ("final audit running", "dim")}.get(pilot["state"])
     if pilot["state"] == "usage_paused":
         until = pilot.get("usage_resets_at")
-        when = (f" until {time.strftime('%-I:%M%p', time.localtime(until)).lower()}"
-                if isinstance(until, (int, float)) else "")
+        when = f" until {quota.clock(until)}" if isinstance(until, (int, float)) else ""
         state = (f"paused for usage{when}", "alert")
     parts = [f"{done} of {total} verified"]
     if state:
@@ -579,8 +582,14 @@ def nearest_visible_row(rows: list[int], offset: int, visible: int) -> int:
 # -- navigation ----------------------------------------------------------------
 
 ESC = 27
-ENTER_KEYS = (curses.KEY_ENTER, 10, 13)
-BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8)
+ENTER_KEYS = (curses.KEY_ENTER, 10, 13) if curses else (10, 13)
+BACKSPACE_KEYS = (curses.KEY_BACKSPACE, 127, 8) if curses else (127, 8)
+# ncurses' codes for the rest, so handle_key (the keyboard logic, which draws nothing) also runs where
+# there is no curses module (Windows).
+KEY_DOWN, KEY_UP, KEY_HOME, KEY_NPAGE, KEY_PPAGE, KEY_END, KEY_RESIZE = (
+    getattr(curses, name, code) for name, code in (
+        ("KEY_DOWN", 258), ("KEY_UP", 259), ("KEY_HOME", 262), ("KEY_NPAGE", 338),
+        ("KEY_PPAGE", 339), ("KEY_END", 360), ("KEY_RESIZE", 410)))
 
 
 def selectable(lines: list[Line]) -> list[int]:
@@ -638,7 +647,7 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
     """Apply ``key`` to ``state``. Returns what the loop has to do beyond
     redrawing: "quit", "refresh", or "attach"/"peek"/"close" on the selected
     agent. ``visible`` is how many rows of ``lines`` fit on screen."""
-    if key in (-1, curses.KEY_RESIZE):
+    if key in (-1, KEY_RESIZE):
         return "refresh"
     if state.help:  # any key closes it, and does nothing else
         state.help = False
@@ -652,8 +661,8 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
             state.filter = state.filter[:-1]
         elif 32 <= key < 127:
             state.filter += chr(key)
-        elif key in (curses.KEY_UP, curses.KEY_DOWN):  # move through the matches meanwhile
-            _move(state, lines, -1 if key == curses.KEY_UP else 1)
+        elif key in (KEY_UP, KEY_DOWN):  # move through the matches meanwhile
+            _move(state, lines, -1 if key == KEY_UP else 1)
         state.follow = True
         return None
     i = selection(state, lines)
@@ -671,9 +680,9 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
         state.help = True
     elif key == ord("/"):
         state.filtering = True
-    elif key in (curses.KEY_UP, ord("k")):
+    elif key in (KEY_UP, ord("k")):
         _move(state, lines, -1)
-    elif key in (curses.KEY_DOWN, ord("j")):
+    elif key in (KEY_DOWN, ord("j")):
         _move(state, lines, 1)
     elif key == ord("n"):
         _next_needing(state, lines)
@@ -687,12 +696,12 @@ def handle_key(state: NavState, key: int, lines: list[Line], visible: int,
         return "peek"
     elif key == ord("x") and agent:
         return "close"
-    elif key in (curses.KEY_NPAGE, curses.KEY_PPAGE, curses.KEY_HOME, curses.KEY_END):
+    elif key in (KEY_NPAGE, KEY_PPAGE, KEY_HOME, KEY_END):
         step = max(1, visible)
-        state.offset = clamp_scroll({curses.KEY_NPAGE: state.offset + step,
-                                     curses.KEY_PPAGE: state.offset - step,
-                                     curses.KEY_HOME: 0,
-                                     curses.KEY_END: len(lines)}[key], len(lines), visible)
+        state.offset = clamp_scroll({KEY_NPAGE: state.offset + step,
+                                     KEY_PPAGE: state.offset - step,
+                                     KEY_HOME: 0,
+                                     KEY_END: len(lines)}[key], len(lines), visible)
         rows = selectable(lines)
         if rows:
             _select(state, lines, rows, nearest_visible_row(rows, state.offset, visible))
@@ -905,7 +914,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
           logo: sidebar_logo.Braid | None = None) -> str | None:
     install = upgrade.InstallWatch()
     # The session this sidebar belongs to: quitting the sidebar quits it.
-    own_root = agents.sidebar_root(os.environ.get("TMUX_PANE")) if sidebar else None
+    own_root = agents.sidebar_root(tmux.DIALECT.own_pane()) if sidebar else None
     curses.curs_set(0)
     styles = _styles(logo.bg if logo is not None else None)
     stdscr.timeout(int(REFRESH_SECONDS * 1000))
@@ -932,10 +941,10 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
     scoped_at = 0.0
     seen_version, refreshed_at, quiet, last_clock = None, 0.0, False, ""
     last_frame: tuple | None = None  # what is on screen; None forces a repaint
-    if poller is not None and os.environ.get("TMUX_PANE"):
+    if poller is not None and (own_pane := tmux.DIALECT.own_pane()):
         from brindle.pro import status as org_status
 
-        bar = org_status.Bar(tmux.pane_session(os.environ["TMUX_PANE"]))
+        bar = org_status.Bar(tmux.pane_session(own_pane))
     while True:
       # One pass: a failure in it is logged and the next pass carries on. Only
       # a deliberate quit (or the pane closing) ends the sidebar.
@@ -975,7 +984,7 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 and not (quiet and homed_look == look.taken)):
             homed_at, homed_look = time.time(), look.taken
             try:
-                agents.sidebar_come_home(db, own_root, os.environ.get("TMUX_PANE"))
+                agents.sidebar_come_home(db, own_root, tmux.DIALECT.own_pane())
             except Exception:  # noqa: BLE001 - never let a move take the sidebar down
                 pass
         # A terminal newly showing this pane (a session switch, a new session's
@@ -1120,8 +1129,8 @@ def _loop(stdscr, repo_root: str | None, sidebar: bool = False,
                 agents.quit_later(own_root)
                 return
         elif action == "hide":
-            if sidebar and os.environ.get("TMUX_PANE"):
-                tmux.toggle_sidebar(os.environ["TMUX_PANE"])
+            if sidebar and (own_pane := tmux.DIALECT.own_pane()):
+                tmux.toggle_sidebar(own_pane)
         elif action == "attach" and selected is not None:
             _attach(lines[selected].agent, lines[selected].workspace, db)
             stdscr.clear()
@@ -1218,7 +1227,9 @@ def run(repo_root: str | None, sidebar: bool = False) -> bool:
     """The dashboard, until it is quit. False, at once, for a sidebar whose
     session root already has one running (sidebar_follow.running_sidebar):
     it didn't start, so it wasn't quit either."""
-    pane = os.environ.get("TMUX_PANE")
+    if curses is None:
+        raise SystemExit("The live dashboard is not supported on Windows yet; `brindle watch --once` prints it once.")
+    pane = tmux.DIALECT.own_pane()
     own_root = None
     if sidebar:
         # The root the launcher started this pane for; a pane started before

@@ -70,7 +70,8 @@ def test_a_supervisors_session_watches_its_poke_file(db, boss):
     argv = ClaudeCode().command(LaunchContext("a1", load_profile("developer"), None, mode="interactive"))
     [group] = json.loads(argv[argv.index("--settings") + 1])["hooks"]["FileChanged"]
     [hook] = group["hooks"]
-    assert hook["asyncRewake"] is True and wake.EVENT in hook["command"] and "--agent a1" in hook["command"]
+    line = " ".join([hook["command"], *hook.get("args", [])])   # on Windows the program's args are apart
+    assert hook["asyncRewake"] is True and wake.EVENT in line and "--agent a1" in line
     argv = ClaudeCode().command(LaunchContext("a1", load_profile("developer"), None, mode="assign"))
     assert "FileChanged" not in json.loads(argv[argv.index("--settings") + 1])["hooks"]
 

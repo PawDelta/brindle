@@ -13,12 +13,10 @@ sessions and panes hit the lapse.
 from __future__ import annotations
 
 import configparser
-import fcntl
 import hashlib
 import json
 import os
 import shlex
-import signal
 import subprocess
 import sys
 import threading
@@ -30,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
-from brindle import model_access, spawn
+from brindle import filelock, model_access, pidctl, spawn
 
 CLI_TIMEOUT = 15.0
 # A sign-in tab this old is dead: AWS and Azure device codes and Google's
@@ -570,7 +568,7 @@ def _browser_here(env: Mapping[str, str], platform: str) -> bool:
 def _locked(fd: int) -> bool:
     """Take the lock on ``fd``; False when another process holds it."""
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        filelock.acquire(fd, blocking=False)
     except BlockingIOError:
         return False
     return True
@@ -636,7 +634,7 @@ def signing_in(provider: str | None = None, *, env: Mapping[str, str] | None = N
 
 
 def _end_signin(pid: int) -> None:
-    os.killpg(pid, signal.SIGTERM)    # its own session: the CLI and anything it started
+    pidctl.terminate_tree(pid)    # its own session: the CLI and anything it started
 
 
 def end_signin(provider: str | None = None, *, env: Mapping[str, str] | None = None,

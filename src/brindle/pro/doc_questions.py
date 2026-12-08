@@ -12,7 +12,7 @@ import json
 import logging
 import time
 
-from brindle import agents, identity_lock, plan_docs, plans, spawn
+from brindle import agents, identity_lock, paths, plan_docs, plans, spawn
 from brindle.db import Agent, DB, Workspace
 from brindle.pro import analysis_docs as ad
 from brindle.pro import shared_docs as sd
@@ -113,8 +113,10 @@ def _target(db: DB, doc_id: str, owner: str, view: dict, repo_root: str | None) 
             return root
     if repo_root and owner:
         for row in db.conn.execute("SELECT a.id FROM agents a JOIN supervisor_accounts s ON s.agent_id=a.id"
-                               " JOIN workspaces w ON w.id=a.workspace_id WHERE s.owner=? AND w.repo_root=?"
-                               " AND a.mode='interactive' ORDER BY a.created_at DESC", (owner, repo_root)):
+                               " JOIN workspaces w ON w.id=a.workspace_id"
+                               f" WHERE s.owner=? AND {paths.sql_same('w.repo_root')}"
+                               " AND a.mode='interactive' ORDER BY a.created_at DESC",
+                               (owner, paths.sql_arg(repo_root))):
             root = db.get_agent(row["id"])
             if _live(root):
                 return root

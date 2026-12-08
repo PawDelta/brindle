@@ -4,6 +4,7 @@ limits, pending asks grouped by general form and decided as one, the allow-all
 plan and deny exceptions, all through the daemon's holds."""
 
 import json
+import sys
 import threading
 import time
 import uuid
@@ -330,7 +331,8 @@ def test_cd_chain_keeps_its_family(ws):
         ("! cd app && npm test", None),                                     # runs only where the cd failed
         ("cd / && ls && {{ cd {ws} && ls; }} | npm test", None),           # the group's cd ran in its own subshell
     ]:
-        assert grants.families(bash(ws, command.format(ws=ws.path))) == found, command
+        # Forward slashes: a shell reads a backslash in a Windows path as an escape.
+        assert grants.families(bash(ws, command.format(ws=Path(ws.path).as_posix()))) == found, command
 
 
 @pytest.mark.parametrize("approved, siblings", [
@@ -393,7 +395,9 @@ def test_approval_widens_to_change_families(db, ws, tmp_path, approved, siblings
     grants.decide_group(db, item.key, "general", "timed", 15)
     assert hook.done.wait(5) and hook.answer == "allow_once"
     for sibling, decision in siblings:
-        sibling = sibling.format(ws=ws.path, lib=lib, other=other, out=out)
+        # Forward slashes: a shell reads a backslash in a Windows path as an escape.
+        sibling = sibling.format(ws=Path(ws.path).as_posix(), lib=lib.as_posix(), other=other.as_posix(),
+                                 out=out.as_posix())
         assert decide(replace(bash(ws, sibling), agent="w1")).decision == decision, sibling
 
 
@@ -407,6 +411,39 @@ _REPO_CASES = [
     ("w1", "bash", "git -C {alien} status", ("git", "other"), "ask"),
     ("", "write", "{lib}/x.py", ("files", "write-outside"), "ask"),         # no session known: its own checkout only
 ]
+
+
+# Claude Code 2.1.337's own layouts (its darwin and win32 builds): behind its
+# tengu_rosy_mitten flag, <base>/s/<12 digits from the session id's sha256>/scratchpad;
+# and a start folder whose dashed name runs past 200 characters is cut there and
+# given a hash suffix (on Windows its CLI hashes the cut name).
+LONG_START = "/home/someone/" + "deep/" * 50 + "checkout"
+LONG_NAME = LONG_START.replace("/", "-")[:200] + "-1lpf2c"
+
+
+@pytest.mark.parametrize("start, folders", [
+    pytest.param(None, [("s", "863903759046")], id="short",
+                 marks=pytest.mark.variant("only row whose granted scratchpad is in the short layout")),
+    pytest.param(LONG_START, [(LONG_NAME, "sess")] + [("ff7943cfa8091957", "sess")] * (sys.platform == "win32"),
+                 id="long-start",
+                 marks=pytest.mark.variant("only row whose start folder's dashed name is cut at 200 characters and hashed")),
+])
+def test_scratchpads_in_each_claude_code_layout(db, ws, tmp_path, monkeypatch, start, folders):
+    """The asking session's scratchpad is granted in each layout Claude Code
+    uses; another session's short-layout scratchpad is not. A long start
+    folder's scratchpad lies past Windows' 260-character limit, where Claude
+    Code (Node) still makes it."""
+    from brindle import claude_scratch, paths
+
+    monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "tmp"))
+    base = tmp_path / "tmp" / claude_scratch.folder_name()
+    worker(db, ws, "w1")
+    db.update_agent("w1", session_ref="6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b")
+    pads = [base / project / session / "scratchpad" for project, session in folders]
+    for pad in [*pads, base / "s" / "439138468556" / "scratchpad"]:    # another session's
+        Path(paths.extended(pad)).mkdir(parents=True)
+    req = replace(bash(ws, "true"), cwd=start or ws.path, worktree=start or ws.path, agent="w1")
+    assert sorted(grants.scratchpads(req)) == sorted(map(str, pads))
 
 
 def test_session_repos_count_as_checkout(db, ws, tmp_path):
@@ -427,7 +464,9 @@ def test_session_repos_count_as_checkout(db, ws, tmp_path):
     db.add_session_repo("boss2", "alien", str(tmp_path / "alien"))
     worker(db, ws, "w1")
     for agent, kind, target, group, decision in _REPO_CASES:
-        target = target.format(lib=tmp_path / "lib", alien=tmp_path / "alien")
+        repos = {name: tmp_path / name for name in ("lib", "alien")}
+        # In a command, forward slashes: a shell reads a backslash in a Windows path as an escape.
+        target = target.format(**{k: v.as_posix() if kind == "bash" else v for k, v in repos.items()})
         req = replace(write(ws, "x.py"), path=target) if kind == "write" else bash(ws, target)
         req = replace(req, agent=agent)
         assert permission_groups.classify(req, permissions.all_rules(ws.repo_root)) == [group], target
@@ -442,6 +481,7 @@ def test_allow_all_grants_within_each_policy_and_unblock_narrows_the_deny_that_b
     worker(db, ws, "w1"), worker(db, ws, "w2")
     hooks = [Hook(db, "w1", bash(ws, "git push origin fix:main")), Hook(db, "w2", bash(ws, "terraform apply prod")),
              Hook(db, "w2", bash(ws, "terraform apply dev")), Hook(db, "w1", bash(ws, "git push origin fix:main fix:staging"))]
+    db.conn.execute("UPDATE permission_requests SET created_at=1")     # one tick of Windows' 15.6 ms clock
     permissions.add_rule("bash", "terraform apply prod", "deny")      # added while it waited: now blocked
     planned = grants.plan_to_json(grants.plan_allow_all(grants.pending_asks(db, ws.repo_root)))
     assert [(g["kind"], g["scope"]["pattern"], g["mode"], g["minutes"]) for g in planned["grants"]] == [

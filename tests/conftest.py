@@ -1,15 +1,21 @@
 import contextvars
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from brindle.db import DB
+
+# Native Windows has no tmux, /bin/sh or user ids: the fixtures leave out what needs them.
+_WINDOWS = sys.platform == "win32"
 
 
 def full_text(db, agent_id, body):
@@ -32,10 +38,101 @@ def run_scenario(request, scenario, params=None):
                        for n in inspect.signature(scenario).parameters})
 
 
+def _windows_sh() -> str | None:
+    """A POSIX sh on Windows: one on PATH, else the one Git for Windows ships
+    beside its git (brindle needs Git for Windows there, sh or not on PATH)."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    git = shutil.which("git")
+    for parent in Path(git).resolve().parents if git else ():
+        for rel in ("bin/sh.exe", "usr/bin/sh.exe"):
+            if (parent / rel).is_file():
+                return str(parent / rel)
+    return None
+
+
+_SH = [_windows_sh()] if _WINDOWS else []
+
+
+def _sh_line(cmd: str):
+    """``cmd`` as ``sh`` runs it: the platform shell is sh, except on Windows
+    (cmd.exe), where the line goes to sh itself with each Windows path in it
+    written with forward slashes, which sh leaves alone and git reads."""
+    if not _WINDOWS:
+        return cmd
+    if not _SH[0]:
+        pytest.skip("no POSIX sh (Git for Windows) for a test's shell line")
+    return [_SH[0], "-c", re.sub(r"\b[A-Za-z]:\\[^\s'\"&|;<>()]*", lambda m: m[0].replace("\\", "/"), cmd)]
+
+
 def sh(cmd: str, cwd: Path) -> str:
     return subprocess.run(
-        cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True
+        _sh_line(cmd), shell=not _WINDOWS, cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
+
+
+# A stand-in agent CLI that says it is a Claude Code new enough for brindle on
+# Windows (providers.ClaudeCode._require_exec_hooks), and the script of one.
+_STUB_VERSION = "2.1.999 (Claude Code)"
+_ANSWER_VERSION = f"import sys\nif sys.argv[1:] == ['--version']:\n    print({_STUB_VERSION!r})\n    sys.exit(0)\n"
+
+
+def _windows_program(path: Path, script: str) -> Path:
+    """``path`` with ``.exe``, a program that runs ``script`` (Python) with
+    this interpreter. Windows starts it the way it starts claude.exe: no
+    cmd.exe in between, which a .cmd needs and which would re-read its
+    arguments. It is pip's script launcher, from the pip wheel every Python
+    keeps for ensurepip, with the script after it as distlib's ScriptMaker
+    writes one (the launcher runs this file, a zip with __main__.py, with
+    the Python its #! line names). Without that wheel: a .cmd, which only
+    answers ``--version`` (with no argument of the caller's in its line)."""
+    import ensurepip
+    import io
+    import platform
+    import zipfile
+
+    wheel = next(Path(ensurepip.__file__).parent.glob("_bundled/pip-*.whl"), None)
+    if wheel is None:
+        cmd = path.with_suffix(".cmd")
+        cmd.write_text(f"@echo {_STUB_VERSION}\n")
+        return cmd
+    name = "t64-arm.exe" if platform.machine().lower() in ("arm64", "aarch64") else "t64.exe"
+    with zipfile.ZipFile(wheel) as zf:
+        launcher = zf.read(f"pip/_vendor/distlib/{name}")
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("__main__.py", script)
+    python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    exe = path.with_suffix(".exe")
+    exe.write_bytes(launcher + f"#!{python}\r\n".encode() + archive.getvalue())
+    return exe
+
+
+def _spellings(path) -> tuple[str, str, str]:
+    """The ways git may have written ``path`` in its records: with each
+    backslash doubled (.git/config quotes them), as given, and with forward
+    slashes (gitdir files, and sh lines on Windows). All one on POSIX."""
+    text = os.fspath(path)
+    return text.replace("\\", "\\\\"), text, text.replace("\\", "/")
+
+
+def rewrite_git_paths(files, olds, new) -> None:
+    """In each of git's ``files`` (a config, a ``gitdir``, a worktree's ``.git``
+    file), every spelling of each of ``olds`` made ``new``, spelled alike."""
+    olds = [olds] if isinstance(olds, (str, os.PathLike)) else olds
+    pairs = dict.fromkeys(pair for old in olds for pair in zip(_spellings(old), _spellings(new)))
+    for f in files:
+        text = before = Path(f).read_text(encoding="utf-8")
+        for spelling, replacement in pairs:
+            text = text.replace(spelling, replacement)
+        if text == before:
+            continue
+        # "r+", not "w": Git for Windows marks a worktree's .git file hidden,
+        # and Windows refuses to open a hidden file with "w".
+        with open(f, "r+", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.truncate()
 
 
 def _reap_dead_test_servers() -> None:
@@ -115,7 +212,7 @@ def _tmux_path() -> str | None:
     from brindle import tmux
 
     if not _TMUX_PATH:
-        _TMUX_PATH.append(shutil.which(tmux._bin()))
+        _TMUX_PATH.append(None if _WINDOWS else shutil.which(tmux._bin()))
     return _TMUX_PATH[0]
 
 
@@ -138,6 +235,8 @@ AMBIENT_BRINDLE_ENV = (
     # identity of the agent (and its workspace) that launched this run
     "BRINDLE_AGENT_ID", "BRINDLE_WORKSPACE_ID", "BRINDLE_WORKSPACE_NAME",
     "BRINDLE_WORKSPACE_PATH", "BRINDLE_ROOT_PATH", "BRINDLE_BRANCH", "BRINDLE_BASE_BRANCH",
+    # the suite run over ssh (a VM, a remote machine): brindle opens no browser for a remote terminal
+    "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT",
 )
 
 
@@ -150,6 +249,28 @@ def ambient_brindle_env(monkeypatch):
     settings) are set after the cleanup, not wiped by it."""
     for name in AMBIENT_BRINDLE_ENV:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def home_moves_userprofile(monkeypatch):
+    """On Windows, Path.home() reads USERPROFILE, not HOME: a test's
+    ``monkeypatch.setenv("HOME", ...)`` (or delenv) moves USERPROFILE with it,
+    so the fake home is the one the code under test finds."""
+    if not _WINDOWS:
+        return
+    setenv, delenv = monkeypatch.setenv, monkeypatch.delenv
+
+    def setenv_home(name, value, prepend=None):
+        setenv(name, value, prepend)
+        if name == "HOME":
+            setenv("USERPROFILE", value)
+
+    def delenv_home(name, raising=True):
+        delenv(name, raising)
+        if name == "HOME":
+            delenv("USERPROFILE", raising=False)
+
+    monkeypatch.setenv, monkeypatch.delenv = setenv_home, delenv_home
 
 
 @pytest.fixture(autouse=True)
@@ -193,12 +314,51 @@ def process_scan(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def process_table(monkeypatch):
+    """``procs.table``, ``lineage`` and ``windows_table`` list no process. The
+    real reads list every process on the machine: on Windows a PowerShell call
+    that a loaded CI runner may not answer in time, so a removal keeps the
+    worktree and the test fails. Returns the real ones, for
+    ``real_process_table``."""
+    from brindle import procs
+
+    real = {name: getattr(procs, name) for name in ("table", "lineage", "windows_table")}
+    for name in real:
+        monkeypatch.setattr(procs, name, lambda: {})
+    return real
+
+
+@pytest.fixture
+def real_process_table(process_table, monkeypatch):
+    """Opts a test out of ``process_table``: it stops or looks for processes it
+    started, or fakes what the real read is made from (``ps``, /proc,
+    PowerShell's list)."""
+    from brindle import procs
+
+    for name, real in process_table.items():
+        monkeypatch.setattr(procs, name, real)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_google_token_cache():
     """The Google token-expiry cache is process-wide; a test never inherits one."""
     from brindle import cloud_login
     cloud_login._google_expiry_cache.clear()
     yield
     cloud_login._google_expiry_cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def install_as_the_test_found_it(monkeypatch):
+    """brindle's install as it is when the test starts, not when its worker imported
+    brindle. Its stamp (upgrade._stamp) takes in the source folder's ctime, which any
+    file made, renamed or removed there moves: a merge or an editor's save in the
+    checkout while the suite runs. With the worker's stamp, every later test would
+    take that for an upgrade: the daemon's watch stops at its first pass, MCP tools
+    and launches refuse. Tests of an upgrade set ``upgrade.install`` themselves."""
+    from brindle import upgrade
+
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
 
 
 @pytest.fixture(autouse=True)
@@ -264,6 +424,9 @@ def private_tmux_server():
 
     from brindle import tmux
 
+    if _WINDOWS:     # no tmux: no server to make, reap or watch
+        yield
+        return
     _reap_dead_test_servers()
     _KNOWN_SOCKETS.update(_socket_names())
     old = os.environ.get("BRINDLE_TMUX_SOCKET")
@@ -344,6 +507,27 @@ def pytest_sessionfinish(session, exitstatus):
         session.exitstatus = 1
 
 
+def _reap_own_psmux_servers() -> None:
+    """On Windows, stop the psmux server the test that just ended ran its
+    panes on (its ``brindle-test-<pid>-<n>``): psmux runs a server process per
+    session, plus a ``__warm__`` spare, and kill-server ends them and their
+    panes. Left running, a file's tests pile up servers and stand-in panes
+    until it ends. Only a name this process made, and only while ~/.psmux
+    still has files for it (its spare's count), read again just before."""
+    from brindle import tmux
+
+    prefix = f"brindle-test-{os.getpid()}-"
+    while _TEST_SERVER:
+        name = _TEST_SERVER.pop()
+        if not name.startswith(prefix):
+            continue
+        try:
+            if any(server == name for server, _, _ in tmux.DIALECT.server_files()):
+                tmux.reap_server(name)
+        except (OSError, tmux.TmuxError):
+            pass
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item, nextitem):
     """Each test's sessions end with it, so none outlive the test that made
@@ -355,6 +539,9 @@ def pytest_runtest_teardown(item, nextitem):
 
     yield
     _START_TEST_SERVER.clear()
+    if _WINDOWS:
+        _reap_own_psmux_servers()
+        return
     while _TEST_SERVER:
         name = _TEST_SERVER.pop()
         # Most tests never start their server (it starts lazily): no socket,
@@ -373,17 +560,20 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 @pytest.fixture(autouse=True)
-def no_real_agent_cli(tmp_path, monkeypatch):
+def no_real_agent_cli(tmp_path, monkeypatch, _claude_stub_dir):
     """A test must never start the real claude/codex, in a tmux pane (it would
     outlive the run as an orphan) or as a subprocess: any process launch whose
     argv names one that doesn't resolve under the test's tmp_path raises. A test
-    that needs a live agent pane uses the fake_agent_cli fixture."""
+    that needs a live agent pane uses the fake_agent_cli fixture. The one
+    exception is asking claude_installed's stand-in its version, which brindle
+    does before every launch on Windows."""
     from brindle import providers, tmux
 
     # A test's env must not point at a real binary unless it sets that itself.
     monkeypatch.delenv("BRINDLE_CLAUDE_BIN", raising=False)
     monkeypatch.delenv("BRINDLE_CODEX_BIN", raising=False)
     root = tmp_path.resolve()
+    installed = _claude_stub_dir.resolve()
 
     def executable(argv):
         """The program an argv runs, past env's -u VAR, KEY=VAL and --."""
@@ -400,8 +590,10 @@ def no_real_agent_cli(tmp_path, monkeypatch):
         return argv[i] if i < len(argv) else ""
 
     def refuse(exe, argv):
-        found = shutil.which(exe) or exe
-        if not Path(found).resolve().is_relative_to(root):
+        found = Path(shutil.which(exe) or exe).resolve()
+        if found.parent == installed and exe in argv and argv[argv.index(exe) + 1:] == ["--version"]:
+            return
+        if not found.is_relative_to(root):
             raise AssertionError(
                 f"{os.environ.get('PYTEST_CURRENT_TEST')} would launch the real {exe!r}: {argv[:6]}; "
                 "use the fake_agent_cli fixture")
@@ -410,7 +602,10 @@ def no_real_agent_cli(tmp_path, monkeypatch):
         argv = [os.fspath(a) for a in ([args] if isinstance(args, (str, os.PathLike)) else args)]
         exe = executable(argv)
         overrides = (os.environ.get("BRINDLE_CLAUDE_BIN"), os.environ.get("BRINDLE_CODEX_BIN"))
-        if os.path.basename(exe) in ("claude", "codex") or exe in overrides:
+        program = os.path.basename(exe)
+        if _WINDOWS:     # claude.exe, codex.cmd
+            program = os.path.splitext(program)[0].lower()
+        if program in ("claude", "codex") or exe in overrides:
             refuse(exe, argv)
         # The headless runner is a child process that resolves the binary itself.
         # Only the binary of the provider the launch uses matters: a test that
@@ -460,11 +655,18 @@ def fake_agent_cli(tmp_path, monkeypatch):
     need an agent's pane to be live; the private tmux server's teardown kills
     it. Without the box each launch's after_launch waited out its 30 seconds,
     and tests that spawn twice took a minute. Echo is off so a pasted message
-    doesn't read as a draft left in the box."""
+    doesn't read as a draft left in the box. On Windows it is a program
+    (_windows_program) that also answers ``--version``, as brindle asks there
+    before a launch."""
     stub = tmp_path / "agent-cli-stub"
-    stub.write_text("#!/bin/sh\nstty -echo 2>/dev/null\n"
+    stub.write_text(encoding="utf-8", data="#!/bin/sh\nstty -echo 2>/dev/null\n"
                     "printf '❯ \\n? for shortcuts\\n› \\n  100%% context left\\n'\nexec sleep 600\n")
     stub.chmod(0o755)
+    if _WINDOWS:
+        # Echo needs no turning off there: the stub reads no input, so the console echoes none.
+        stub = _windows_program(stub, _ANSWER_VERSION + (
+            "import threading\nprint('\\u276f \\n? for shortcuts\\n\\u203a \\n  100% context left', flush=True)\n"
+            "threading.Event().wait(600)\n"))
     monkeypatch.setenv("BRINDLE_CLAUDE_BIN", str(stub))
     monkeypatch.setenv("BRINDLE_CODEX_BIN", str(stub))
 
@@ -774,6 +976,9 @@ def background_reads_end_with_the_test(request, monkeypatch):
     def ending_with_the_test(later):
         def tracked(*args):
             thread = later(*args)
+            # Only the threads still running are kept: a finished Thread held to the end of the
+            # test keeps its locks (a kernel Semaphore each on Windows), one per daemon read.
+            counts[:] = [t for t in counts if t.is_alive()]
             if thread is not None:
                 counts.append(thread)
             return thread
@@ -786,6 +991,63 @@ def background_reads_end_with_the_test(request, monkeypatch):
     pool.shutdown(wait=True)
     for thread in counts:
         thread.join()
+
+
+@contextmanager
+def library_uploads_end_on_leaving(patch):
+    """The Library uploaders (analysis_docs.on_merged) started inside, and the uploads
+    queued on them, finished on leaving. Each runs on a thread of its own that outlives
+    the test: an upload still under way when the test ended read the next test's
+    sign-in, warm token, Library and database as its own (a reload of a lapsed
+    entitlement already tried, a locked database)."""
+    from brindle.pro import analysis_docs
+
+    started: dict = {}
+    patch.setattr(analysis_docs, "_instances", started)
+    yield started
+    for up in list(started.values()):
+        if up._thread is not None:      # one with no thread of its own sends only when asked
+            up.queue.join()
+
+
+@pytest.fixture(autouse=True)
+def library_uploads_end_with_the_test(monkeypatch):
+    """What a test merges is uploaded to the Library before the next test starts, while
+    this test's own sign-in and home are still in place: library_uploads_end_on_leaving."""
+    with library_uploads_end_on_leaving(monkeypatch):
+        yield
+
+
+@contextmanager
+def prompt_follow_ups_end_on_leaving(patch):
+    """The follow-ups of resumed sessions (lifecycle._after_prompt) started inside,
+    stopped and finished on leaving, as a daemon's stop ends them. Each reads its
+    session's pane for up to RESUME_PROMPT_WAIT seconds on a thread of its own: one
+    left running read every later test's faked tmux.capture as its own pane (one
+    capture more than the test counted)."""
+    from brindle.daemon import lifecycle
+
+    started: list = []
+    follow = lifecycle._after_prompt
+
+    def tracked(root_id, recovery):
+        thread = follow(root_id, recovery)
+        started.append((thread, recovery))
+        return thread
+
+    patch.setattr(lifecycle, "_after_prompt", tracked)
+    yield started
+    for thread, recovery in started:
+        recovery.stopping.set()
+        thread.join()
+
+
+@pytest.fixture(autouse=True)
+def prompt_follow_ups_end_with_the_test(monkeypatch):
+    """A resumed session's follow-up ends with the test that resumed it:
+    prompt_follow_ups_end_on_leaving."""
+    with prompt_follow_ups_end_on_leaving(monkeypatch):
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -823,17 +1085,28 @@ def cli_sign_in_unknown(monkeypatch):
 @pytest.fixture(scope="session")
 def _claude_stub_dir(tmp_path_factory):
     path = tmp_path_factory.mktemp("installed-clis")
-    stub = path / "claude"
-    stub.write_text("#!/bin/sh\nexit 1\n")
-    stub.chmod(0o755)
+    if _WINDOWS:
+        # A claude.exe found on PATH as brindle finds one, whose version brindle
+        # reads before every launch there (no_real_agent_cli allows only that).
+        _windows_program(path / "claude", _ANSWER_VERSION + "sys.exit(1)\n")
+    else:
+        stub = path / "claude"
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o755)
     # macOS's /usr/bin/git is a shim that looks up the developer tools on
-    # every run (about 55ms a call, against 20ms for the git it runs): link
+    # every run (about 55ms a call, against 20ms for the git it runs): put
     # that same git here, first on the tests' PATH. Nothing changes elsewhere.
+    # A launcher, not a symlink: git finds its helpers (submodule, credential
+    # helpers) and repo templates relative to the path it was started by, and
+    # started through a symlink it falls back to Xcode.app's, which a machine
+    # with only the Command Line Tools doesn't have.
     if shutil.which("git") == "/usr/bin/git" and shutil.which("xcrun"):
         found = _REAL_RUN(["xcrun", "--find", "git"], capture_output=True, text=True)
         real = found.stdout.strip()
         if found.returncode == 0 and real and os.access(real, os.X_OK):
-            (path / "git").symlink_to(real)
+            launcher = path / "git"
+            launcher.write_text(f'#!/bin/sh\nexec {shlex.quote(real)} "$@"\n')
+            launcher.chmod(0o755)
     return path
 
 
@@ -843,7 +1116,7 @@ def claude_installed(_claude_stub_dir, monkeypatch):
     provider CLIs): the baseline profiles run on it, so a reviewer or a
     profile on claude isn't refused as unusable. A test that wants it missing
     sets PATH itself. The stub is outside tmp_path, so no_real_agent_cli still
-    refuses to launch it."""
+    refuses to launch it, and only lets it be asked its version."""
     monkeypatch.setenv("PATH", f"{_claude_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
@@ -861,6 +1134,26 @@ def agy_settings(tmp_path, monkeypatch):
 @pytest.fixture
 def db(brindle_home):
     return DB()
+
+
+@pytest.fixture
+def distinct_clock(monkeypatch):
+    """A fine wall clock, later at every call: for a test that takes, in an instant, steps a
+    person or a reviewer takes far apart. Python before 3.13 reads a Windows clock that moves in
+    steps of about 16 ms, so two such steps would otherwise share a stamp: this reads Windows'
+    precise clock there instead, as Python 3.13 does."""
+    import time
+
+    from brindle import visual_offers
+
+    real, last, lock = visual_offers._PRECISE or time.time, [0.0], threading.Lock()
+
+    def now() -> float:
+        with lock:
+            last[0] = max(real(), last[0] + 1e-6)
+            return last[0]
+
+    monkeypatch.setattr(time, "time", now)
 
 
 def _build_repo(base: Path, path_first: Path | None = None) -> Path:
@@ -887,7 +1180,7 @@ def _build_repo(base: Path, path_first: Path | None = None) -> Path:
     (work / ".env").write_text("SECRET=1\n")
     git("add", "-A")
     git("commit", "-qm", "init")
-    git("remote", "add", "origin", str(origin))
+    git("remote", "add", "origin", origin.as_posix())     # as ``repo`` looks for it in .git/config
     git("push", "-q", "-u", "origin", "main")
     git("remote", "set-head", "origin", "main")
     return work
@@ -921,5 +1214,5 @@ def repo(tmp_path):
     work = tmp_path / "proj"
     config = work / ".git" / "config"
     config.write_text(config.read_text().replace(
-        f"url = {template / 'origin.git'}\n", f"url = {tmp_path / 'origin.git'}\n"))
+        f"url = {(template / 'origin.git').as_posix()}\n", f"url = {(tmp_path / 'origin.git').as_posix()}\n"))
     return work

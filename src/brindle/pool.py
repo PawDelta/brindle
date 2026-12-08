@@ -19,7 +19,6 @@ first sweeps up anything a crashed fill (or a config change) left behind.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import os
 import time
@@ -28,7 +27,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from brindle import disk, git, spawn, workspaces
+from brindle import disk, filelock, git, paths, spawn, workspaces
 from brindle.config import RepoConfig, load_repo_config, worktree_root, worktrees_dir
 from brindle.db import DB, PoolClaim, PoolEntry, Workspace
 
@@ -50,7 +49,7 @@ def legacy_pool_dir(repo_root: str, db: DB) -> Path:
 
 def _slug(repo_root: str, path: str) -> str:
     """The slug an entry's placeholder workspace was built with."""
-    if Path(path).parent.parent.parent == worktrees_dir():
+    if paths.same(Path(path).parent.parent.parent, worktrees_dir()):
         return Path(path).parent.parent.name   # a pre-#182 entry: the slug is in its path
     return workspaces._repo_slug(repo_root)
 
@@ -169,11 +168,11 @@ def _cleanup_lock(repo_root: str, path: str) -> Iterator[None]:
     lock_path = _cleanup_lock_path(repo_root, path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        filelock.acquire(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            filelock.release(lock)
 
 
 @contextmanager
@@ -183,11 +182,11 @@ def claim_lock(repo_root: str) -> Iterator[None]:
     path = _claim_lock_path(repo_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        filelock.acquire(lock)
         try:
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            filelock.release(lock)
 
 
 def fill_locked(db: DB, repo_root: str) -> int:
@@ -198,7 +197,7 @@ def fill_locked(db: DB, repo_root: str) -> int:
     lock.parent.mkdir(parents=True, exist_ok=True)
     with open(lock, "a+") as f:
         try:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(f, blocking=False)
         except OSError:
             return 0
         try:
@@ -206,7 +205,7 @@ def fill_locked(db: DB, repo_root: str) -> int:
             trim(db, repo_root)
             return fill(db, repo_root)
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def fill_in_background(repo_root: str) -> None:
@@ -310,6 +309,26 @@ def _discard_row(db: DB, repo_root: str, entry: PoolEntry, cfg: RepoConfig) -> b
     return True
 
 
+def _branch_of(wt: dict[str, str]) -> str:
+    """The branch a listed worktree has checked out; "" when it is detached
+    (no pool worktree is: each has its brindle-pool/* branch)."""
+    return wt.get("branch", "").removeprefix("refs/heads/")
+
+
+def _own_branch(path: str) -> str | None:
+    """For a folder git didn't list (under this spelling, at least): None
+    when it is no checkout, so a crashed fill's leftover; else the branch
+    its own HEAD names, "" when that can't be told. A folder that reaches
+    git under a spelling ``paths.key`` can't match (a junction, a subst
+    drive) is so still told apart from a leftover."""
+    if not os.path.lexists(os.path.join(path, ".git")):
+        return None
+    try:
+        return git.current_branch(path) or ""
+    except (git.GitError, OSError):
+        return ""
+
+
 def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
     """Clean up anything a crashed fill (or a config change since the last
     one) could have left behind: not-ready rows (safe to call this stale
@@ -323,14 +342,14 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
     with claim_lock(repo_root):
         entries = db.pool_entries(repo_root, ready_only=False)
         claims = db.pool_claims(repo_root)
-        workspace_paths = {ws.path for ws in db.find_workspaces()}
-        entry_paths = {entry.path for entry in entries}
-        claim_paths = {claim.path for claim in claims}
+        workspace_paths = {paths.key(ws.path) for ws in db.find_workspaces()}
+        entry_paths = {paths.key(entry.path) for entry in entries}
+        claim_paths = {paths.key(claim.path) for claim in claims}
 
         for entry in entries:
             if entry.ready and entry.base_branch == current_base:
                 continue
-            if entry.path in claim_paths or entry.path in workspace_paths:
+            if paths.key(entry.path) in claim_paths | workspace_paths:
                 continue
             reservation = db.reserve_pool_entry_cleanup(repo_root, entry.path)
             if reservation is not None:
@@ -338,7 +357,7 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
 
         for claim in claims:
             if claim.state == "active":
-                if claim.path in entry_paths or claim.path in workspace_paths:
+                if paths.key(claim.path) in entry_paths | workspace_paths:
                     continue
                 if not db.reserve_abandoned_pool_claim_cleanup(claim.claim_token):
                     continue
@@ -358,25 +377,25 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
     # live workspace -- is off limits, no matter what directory it happens to
     # sit in. Known paths distinguish these active or reserved checkouts from
     # orphaned directories that can be removed.
-    known_paths = {e.path for e in db.pool_entries(repo_root, ready_only=False)}
-    known_paths |= {ws.path for ws in db.find_workspaces()}
-    known_paths |= {claim.path for claim in db.pool_claims(repo_root)}
+    # Paths go by paths.key: on Windows git and the folder listing spell one
+    # folder differently, and a guard that compares the two spellings never
+    # matches.
+    known_paths = {paths.key(e.path) for e in db.pool_entries(repo_root, ready_only=False)}
+    known_paths |= {paths.key(ws.path) for ws in db.find_workspaces()}
+    known_paths |= {paths.key(claim.path) for claim in db.pool_claims(repo_root)}
     pool_branches = set(git.list_branches(repo_root, "brindle-pool/*"))
-    branch_by_path = {
-        wt["worktree"]: wt["branch"].removeprefix("refs/heads/")
-        for wt in git.list_worktrees(repo_root) if "branch" in wt
-    }
+    branch_by_path = {paths.key(wt["worktree"]): _branch_of(wt) for wt in git.list_worktrees(repo_root)}
     cwds = False
     for base_dir in (pool_dir(repo_root, cfg), legacy_pool_dir(repo_root, db)):
         if not base_dir.is_dir():
             continue
         for child in base_dir.iterdir():
             path = str(child)
-            if path in known_paths:
+            if paths.key(path) in known_paths:
                 continue
-            branch = branch_by_path.get(path)
+            branch = branch_by_path[paths.key(path)] if paths.key(path) in branch_by_path else _own_branch(path)
             if branch is not None and branch not in pool_branches:
-                continue  # not a pool worktree: leave it alone
+                continue  # not a pool worktree (or a detached one): leave it alone
             if cwds is False:
                 cwds = disk._cwds(disk.live_check_ignore(repo_root))  # read once for the whole sweep
             if disk.live_in(db, path, cwds):
@@ -388,23 +407,20 @@ def sweep(db: DB, repo_root: str, cfg: RepoConfig | None = None) -> None:
                         current_claims = db.pool_claims(repo_root)
                         current_workspaces = db.find_workspaces()
                         if (
-                            any(entry.path == path for entry in current_entries)
-                            or any(claim.path == path for claim in current_claims)
-                            or any(ws.path == path for ws in current_workspaces)
+                            any(paths.same(entry.path, path) for entry in current_entries)
+                            or any(paths.same(claim.path, path) for claim in current_claims)
+                            or any(paths.same(ws.path, path) for ws in current_workspaces)
                         ):
                             continue
                         current_worktrees = git.list_worktrees(repo_root)
                         # Recheck pool branches under the claim lock immediately before removal.
                         current_pool_branches = set(git.list_branches(repo_root, "brindle-pool/*"))
-                        current_branch = next(
-                            (
-                                wt.get("branch", "").removeprefix("refs/heads/")
-                                for wt in current_worktrees
-                                if wt.get("worktree") == path and "branch" in wt
-                            ),
-                            None,
-                        )
+                        listed = [wt for wt in current_worktrees if paths.same(wt["worktree"], path)]
+                        current_branch = _branch_of(listed[0]) if listed else _own_branch(path)
                         if current_branch is not None and current_branch not in current_pool_branches:
+                            continue
+                        # And what is in it, read afresh: the sweep's snapshot is older.
+                        if disk.live_in(db, path, disk._cwds(disk.live_check_ignore(repo_root))):
                             continue
                         git.remove_worktree(repo_root, path, force=True)
             except git.GitError:
@@ -443,12 +459,12 @@ def _cleanup_reservation(
         if current is None or current.claim_token != reservation.claim_token:
             return False
         if (
-            any(entry.path == reservation.path for entry in db.pool_entries(repo_root, ready_only=False))
+            any(paths.same(entry.path, reservation.path) for entry in db.pool_entries(repo_root, ready_only=False))
             or any(
-                claim.path == reservation.path and claim.claim_token != reservation.claim_token
+                paths.same(claim.path, reservation.path) and claim.claim_token != reservation.claim_token
                 for claim in db.pool_claims(repo_root)
             )
-            or any(ws.path == reservation.path for ws in db.find_workspaces())
+            or any(paths.same(ws.path, reservation.path) for ws in db.find_workspaces())
         ):
             return False
 
@@ -472,12 +488,12 @@ def _cleanup_reservation(
             claims = db.pool_claims(repo_root)
             workspaces = db.find_workspaces()
             if (
-                any(entry.path == current.path for entry in entries)
+                any(paths.same(entry.path, current.path) for entry in entries)
                 or any(
-                    claim.path == current.path and claim.claim_token != current.claim_token
+                    paths.same(claim.path, current.path) and claim.claim_token != current.claim_token
                     for claim in claims
                 )
-                or any(ws.path == current.path for ws in workspaces)
+                or any(paths.same(ws.path, current.path) for ws in workspaces)
             ):
                 return False
             latest = db.pool_cleanup_reservation(repo_root, current.path)
@@ -491,7 +507,7 @@ def _cleanup_reservation(
             worktrees = git.list_worktrees(repo_root)
             target_branch = latest.target_branch
             target_is_checked_out_at_path = target_branch is not None and any(
-                wt.get("worktree") == latest.path
+                paths.same(wt.get("worktree"), latest.path)
                 and wt.get("branch", "").removeprefix("refs/heads/") == target_branch
                 for wt in worktrees
             )
@@ -499,7 +515,7 @@ def _cleanup_reservation(
                 not target_is_checked_out_at_path
                 or any(
                     wt.get("branch", "").removeprefix("refs/heads/") == target_branch
-                    and wt.get("worktree") != latest.path
+                    and not paths.same(wt.get("worktree"), latest.path)
                     for wt in worktrees
                 )
             ):
@@ -507,7 +523,7 @@ def _cleanup_reservation(
             remove_entry(repo_root, entry, target_branch)
             if (
                 os.path.lexists(latest.path)
-                or any(wt.get("worktree") == latest.path for wt in git.list_worktrees(repo_root))
+                or any(paths.same(wt.get("worktree"), latest.path) for wt in git.list_worktrees(repo_root))
             ):
                 return False
 

@@ -392,10 +392,10 @@ def before_delivery(db, agent, text: str | None = None) -> str:
         # the previous tmux server. Refresh that metadata along with the pane.
         published = db.get_agent(agent.id)
         baseline = capture(replace(published, tmux_window=row["pane"])) if published else ""
-    elif os.environ.get("BRINDLE_AGENT_ID") == agent.id and os.environ.get("TMUX_PANE"):
+    elif os.environ.get("BRINDLE_AGENT_ID") == agent.id and (pane := tmux.DIALECT.own_pane()):
         # The runner is already inside the new pane, but its launcher has not
         # published that pane yet. Never capture the old resumed pane.
-        baseline = capture(replace(agent, tmux_window=os.environ["TMUX_PANE"], tmux_server=tmux.current_server()))
+        baseline = capture(replace(agent, tmux_window=pane, tmux_server=tmux.current_server()))
     else:
         baseline = ""
     db.conn.execute("UPDATE launch_health SET baseline=? WHERE agent_id=? AND token=? AND delivered_at IS NULL",
@@ -666,10 +666,21 @@ def inspect(db, agent_id: str, *, wait: bool = True, token: str | None = None) -
 
 
 def mcp_log_dir(worktree: str) -> Path:
-    """Where Claude Code writes the brindle MCP server's per-start logs."""
-    cache = (Path.home() / "Library" / "Caches" if sys.platform == "darwin"
-             else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
-    return cache / "claude-cli-nodejs" / re.sub(r"[^A-Za-z0-9]", "-", worktree) / "mcp-logs-brindle"
+    """Where Claude Code writes the brindle MCP server's per-start logs: its
+    cache folder (env-paths' ``claude-cli-nodejs``) and in it the worktree's
+    name as Claude Code gives it (``claude_scratch.dashed_name``). On Windows
+    that is in ``%LOCALAPPDATA%``, and given as an extended-length path
+    (``paths.extended``): a long worktree path puts these logs past the
+    260-character limit, where Claude Code (Node) still writes them."""
+    from brindle import claude_scratch, paths
+
+    if sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches" / "claude-cli-nodejs"
+    elif sys.platform == "win32":
+        cache = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "claude-cli-nodejs" / "Cache"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-cli-nodejs"
+    return Path(paths.extended(cache / claude_scratch.dashed_name(worktree) / "mcp-logs-brindle"))
 
 
 def _log_started(name: str) -> float | None:

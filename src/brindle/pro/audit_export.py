@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import atexit
 import contextlib
-import fcntl
 import hashlib
 import hmac
 import json
@@ -69,6 +68,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from brindle import filelock
 from brindle.events import Event, EventsPlugin
 from brindle.pro import audit_chain
 from brindle.pro.audit_chain import canonical, sha256
@@ -660,14 +660,14 @@ class AuditExporter(EventsPlugin):
         fd = audit_chain._open_private(self.store.dir / SENDER_LOCK, os.O_RDWR | os.O_CREAT)
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
             except BlockingIOError:
                 yield False
                 return
             try:
                 yield True
             finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                filelock.release(fd)
         finally:
             os.close(fd)
 

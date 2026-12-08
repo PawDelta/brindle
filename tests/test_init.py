@@ -7,7 +7,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from brindle import detect, doctor
+from brindle import detect, doctor, pidctl
 from brindle.cli import app
 
 from conftest import sh
@@ -23,20 +23,31 @@ def test_detect_uv_python(tmp_path):
 
 def test_detect_python_check_runs_without_python_on_path(tmp_path, monkeypatch):
     """A uv project with a .venv but no `python` on PATH must not get a bare `python`."""
+    from brindle import pidctl
+
     repo = tmp_path / "repo"
-    (repo / ".venv" / "bin").mkdir(parents=True)
-    (repo / ".venv" / "bin" / "python").write_text("")
+    repo.mkdir()
     (repo / "pyproject.toml").write_text('[project]\nname = "x"\n[dependency-groups]\ndev = ["pytest"]\n')
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
-    assert detect.detect(repo).checks == [".venv/bin/python -m pytest -q"]
+    real = pidctl.WINDOWS
+    # each platform's venv layout, written as a program path its check shell (cmd.exe on Windows) runs
+    for windows, layout, check in ((False, ("bin", "python"), ".venv/bin/python"),
+                                   (True, ("Scripts", "python.exe"), r".venv\Scripts\python")):
+        monkeypatch.setattr(pidctl, "WINDOWS", windows)
+        venv_python = repo.joinpath(".venv", *layout)
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text("")
+        assert detect.detect(repo).checks == [f"{check} -m pytest -q"]
+        venv_python.unlink()
+        venv_python.parent.rmdir()
+        (repo / ".venv").rmdir()
+    monkeypatch.setattr(pidctl, "WINDOWS", real)
     # no .venv, no uv: python3 stands in for the missing python
-    (repo / ".venv" / "bin" / "python").unlink()
-    (repo / ".venv" / "bin").rmdir()
-    (repo / ".venv").rmdir()
-    (empty / "python3").write_text("")
-    (empty / "python3").chmod(0o755)
+    python3 = empty / ("python3.exe" if real else "python3")   # what PATH lookup finds there
+    python3.write_text("")
+    python3.chmod(0o755)
     assert detect.detect(repo).checks == ["python3 -m pytest -q"]
     # lookalikes and malformed manifests are not uv
     for text in ('# [tool.uv]\n[tool.pytest]\n', '[tool.uvicorn]\npytest = 1\n', '[tool.uv\npytest'):
@@ -103,7 +114,9 @@ def test_preflight_names_missing_cli(monkeypatch, tmp_path):
     assert not any("Claude Code" in p for p in doctor.preflight("shell"))
     # install.sh installs brindle (uv tool install), and says its folder is missing only
     # from the user's own PATH, not from the one install.sh extends for itself.
-    for on_path in (False, True):
+    # install.sh is the macOS/Linux installer: on Windows it says "use WSL" and exits (install.ps1
+    # is the Windows one), so no stand-in program could make it install there.
+    for on_path in () if pidctl.WINDOWS else (False, True):
         bin_dir, out = _install_sh(tmp_path / str(on_path), on_path)
         assert (bin_dir / "brindle").exists()
         assert (str(bin_dir) in out) is not on_path
@@ -176,14 +189,15 @@ def test_demo_repo_has_failing_goal(brindle_home):
 
     root = demo.create()
     plan = autopilot.load_goals_file(str(root))
-    assert [m[1] for m in plan.milestones] == ["python3 -m unittest tests.test_slug -q",
-                                               "python3 -m unittest tests.test_wrap -q"]
+    assert [m[1] for m in plan.milestones] == [f"{demo.PYTHON} -m unittest tests.test_slug -q",
+                                               f"{demo.PYTHON} -m unittest tests.test_wrap -q"]
     # Each branch can pass the merge check alone; the milestone checks fail until the work is done.
     # Always fast: the demo shows parallel workers, never a supervisor doing it all.
     assert load_repo_config(root).delegation == "fast"
     check = load_repo_config(root).checks[0].split()
     assert subprocess.run(check, cwd=root, capture_output=True).returncode == 0
-    assert subprocess.run(["python3", "-m", "unittest", "-q"], cwd=root, capture_output=True).returncode != 0
+    # Failing tests (unittest's 1), not a Python that isn't there (the Windows Store stub's 9009).
+    assert subprocess.run(plan.milestones[0][1].split(), cwd=root, capture_output=True).returncode == 1
     assert subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout == ""
     assert demo.create() != root
     assert load_repo_config(demo.create(local=True)).default_agent == "dev.qwen3-coder"

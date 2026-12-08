@@ -20,7 +20,11 @@
 //! (`UpdateStatus::available`, the Inbox's banner); it downloads nothing. The
 //! person's "Update now" (`app_update_now`) downloads and installs it, then
 //! restarts the app into it, and "Later" (`app_update_later`) sets the offer
-//! aside until the next look. The app never restarts unasked. Restarting
+//! aside until the next look. On Windows the update is the NSIS installer
+//! itself (`windows-x86_64` or `windows-aarch64` in the manifest, by the
+//! app's own architecture): installing it ends the app and
+//! the installer, in passive mode, restarts it (`updater_builder`). The app
+//! never restarts unasked. Restarting
 //! keeps agents' work in tmux. A launchd daemon survives the app's exit;
 //! the new app reuses it or replaces it through the daemon's pause/resume
 //! handover when its build changed. The app closes its own pane views and
@@ -437,6 +441,22 @@ fn stable_endpoint<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
 /// builds"). Only the release feed's bundles are checked against it.
 const STAFF_UPDATER_KEY: &str = include_str!("../staff-updater.pub");
 
+/// Every updater's builder. On Windows the plugin installs by launching the
+/// NSIS installer (passive: a progress bar, no prompts; tauri.windows.conf.json)
+/// and then ends this process with `std::process::exit`, so `RunEvent::Exit`'s
+/// cleanup never runs and `instance::relaunch` is never reached: the pane
+/// views are closed here first, as that cleanup closes them, and the
+/// installer restarts the app when it is done (`/R`). Elsewhere the hook is
+/// never called.
+fn updater_builder<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::UpdaterBuilder {
+    let handle = app.clone();
+    app.updater_builder().on_before_exit(move || {
+        if let Some(views) = handle.try_state::<crate::pty_view::PtyViews>() {
+            views.close_all();
+        }
+    })
+}
+
 /// The release feed's updater, at `feed`: every build it names comes back
 /// (`release_build_wanted` decides), each bundle checked against the staff
 /// key (`STAFF_UPDATER_KEY`), never the configured production one.
@@ -445,7 +465,7 @@ fn release_updater<R: Runtime>(
     feed: &str,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let url = feed.parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    app.updater_builder()
+    updater_builder(app)
         .pubkey(STAFF_UPDATER_KEY.trim())
         .endpoints(vec![url])
         .map_err(|e| e.to_string())?
@@ -464,7 +484,7 @@ fn stable_updater<R: Runtime>(
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let url = feed.parse::<tauri::Url>().map_err(|e| e.to_string())?;
     let key = config_pubkey(app).ok_or("this build has no production update key")?;
-    app.updater_builder()
+    updater_builder(app)
         .pubkey(key)
         .endpoints(vec![url])
         .map_err(|e| e.to_string())?
@@ -479,8 +499,7 @@ fn stable_updater<R: Runtime>(
 /// rollback mark, so the caller decides with `update_wanted` (and
 /// `marks_rollback` on the update's `raw_json`).
 fn app_updater<R: Runtime>(app: &AppHandle<R>) -> Result<tauri_plugin_updater::Updater, String> {
-    let mut builder = app
-        .updater_builder()
+    let mut builder = updater_builder(app)
         .version_comparator(|current, release| release.version.cmp_precedence(&current) != Ordering::Equal);
     if let Some(stable) = stable_endpoint(app) {
         let feed = endpoint(&stable, &version(app));
@@ -975,12 +994,13 @@ pub fn check_in_background<R: Runtime>(app: &AppHandle<R>, brindle_home: &Path) 
             let looked = check(&app, &brindle_home).await;
             next = Some(now_secs() + wait_after(&looked, &mut failed_wait).as_secs());
             app.state::<Seen>().notify_available(&looked, || window_shown(&app), |found| {
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title("brindle update available")
-                    .body(format!("brindle {} is available. Open brindle to update.", found.version))
-                    .show();
+                let title = "brindle update available";
+                let body = format!("brindle {} is available. Open brindle to update.", found.version);
+                // Windows: the app's own toast, a click on which shows the Inbox's update
+                // (notifications); elsewhere, or if it can't be shown, the plugin's.
+                if crate::notifications::show(&app, title, &body, Default::default()).is_err() {
+                    let _ = app.notification().builder().title(title).body(body).show();
+                }
             });
             if let Err(e) = looked {
                 eprintln!("brindle: update check: {e}");

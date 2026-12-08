@@ -8,7 +8,7 @@ from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
 from test_doc_templates import DESIGN
-from test_plans import AUTH, DECISIONS, TOKEN, session  # noqa: F401
+from test_plans import AUTH, DECISIONS, TOKEN, asked, session  # noqa: F401
 from test_pro_remote_learning import login_as
 
 
@@ -97,6 +97,7 @@ def test_share_panel_proxies_preserve_other_people_on_failure_and_update_link_ac
     pid = plans.propose(db, boss, "# Design", DECISIONS)["id"]
     with db.tx() as c:
         c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, local_rev, remote_rev) VALUES (?, 'doc_1', 'user_1', 1, 1)", (pid,))
+    asked(db, pid)                  # out for approval: reviewers named on it are asked at once
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         core = {"kind": "group", "id": "core"}
         infra = {"kind": "group", "id": "infra"}

@@ -27,7 +27,6 @@ so a broad grant never resolves a request its policy forbids."""
 from __future__ import annotations
 
 import fnmatch
-import glob
 import hashlib
 import json
 import os
@@ -37,7 +36,8 @@ import time
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
-from brindle import permissions, spawn
+from brindle import claude_scratch, permissions, spawn
+from brindle import paths as pathkeys
 from brindle.permissions import (
     LEVELS,
     PUSH_ARROW,
@@ -81,13 +81,14 @@ def ask_keys(req: Request) -> list[str]:
 def ask_key(req: Request) -> str:
     """What a saved action's pattern is matched against: a push's "source →
     destination @ remote" (the first, when a command pushes several), a
-    file's path relative to the worktree, the command, the URL or the tool name."""
+    file's path relative to the worktree, the command, the URL or the tool name.
+    A path has forward slashes on Windows too, as saved patterns (``src/**``) are written."""
     kind = grant_kind(req)
     if kind == "push":
         return permissions.push_calls(req.command or "")[0].key()
     if req.kind in permissions.PATH_KINDS:
         pattern = permissions.learnable_pattern(req)
-        return pattern[1] if pattern else (req.path or "")
+        return pathkeys.slashed(pattern[1] if pattern else (req.path or ""))
     if req.kind == "bash":
         return " ".join((req.command or "").split())
     if req.kind == "fetch":
@@ -273,34 +274,46 @@ def _checkouts(req: Request) -> list[str]:
     return permissions.session_roots(req)
 
 
+def _claude_session(agent: str) -> str | None:
+    """The Claude Code session id of brindle agent ``agent`` (its row's
+    ``session_ref``), read from the database read-only; None when the agent
+    is unknown or not a Claude Code one."""
+    import sqlite3
+
+    from brindle.config import db_path
+
+    path = db_path()
+    if not agent or not path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute("SELECT session_ref FROM agents WHERE id=? AND provider='claude'", (agent,)).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return row[0] if row and row[0] else None
+
+
 def scratchpads(req: Request) -> list[str]:
     """The Claude Code scratchpads of ``req``'s sessions: folders of the
-    agent's own, where its file changes are as a checkout's, under ``<tmp>/claude-<uid>/<the folder
-    the session started in, every other character a dash>/<session>/``."""
-    if not hasattr(os, "getuid"):
-        return []
-    base = os.path.join(os.environ.get("CLAUDE_CODE_TMPDIR") or "/tmp", f"claude-{os.getuid()}")
-    try:
-        if os.stat(base).st_uid != os.getuid():
-            return []    # someone else's folder, made to look like this person's
-    except OSError:
-        return []
-    found = []
-    for start in dict.fromkeys(r for r in (req.worktree, req.cwd) if r):
-        project = os.path.join(base, re.sub(r"[^A-Za-z0-9]", "-", start))
-        found += sorted(glob.glob(os.path.join(glob.escape(project), "*", "scratchpad")))
-    return [p for p in found if os.path.isdir(p) and not os.path.islink(p)]
+    agent's own, where its file changes are as a checkout's: every session's
+    started in ``req``'s worktree or folder, and the asking agent's own
+    session's (claude_scratch.scratchpads, in each layout)."""
+    return claude_scratch.scratchpads((req.worktree, req.cwd), [s for s in [_claude_session(req.agent)] if s])
 
 
 def _runs_in(cwd: str, roots: list[str]) -> bool:
-    real = os.path.realpath(cwd)
+    real = permissions._realpath(cwd)
     return any(real == os.path.realpath(r) or permissions._inside(real, r) for r in roots)
 
 
 def _holds_root(path: str, roots: list[str]) -> bool:
-    """``path`` is one of ``roots`` or a folder holding one, as written or resolved."""
-    return any(f(r) == f(path) or f(r).startswith(f(path).rstrip(os.sep) + os.sep)
-               for f in (os.path.normpath, os.path.realpath) for r in roots)
+    """``path`` is one of ``roots`` or a folder holding one, as written or
+    resolved; on Windows in any of a folder's spellings (paths.match_key)."""
+    return any(pathkeys.match_key(f(r)) == pathkeys.match_key(f(path)) or pathkeys.below(f(r), f(path)) is not None
+               for f in (os.path.normpath, permissions._realpath) for r in roots)
 
 
 def _changeable(path: str, roots: list[str]) -> bool:
@@ -310,12 +323,14 @@ def _changeable(path: str, roots: list[str]) -> bool:
     if _holds_root(path, roots):
         return False
     protected = {d.casefold() for d in permissions.AGY_PROTECTED_DIRS}
-    for f in (os.path.normpath, os.path.realpath):
-        p, rs = f(path), [f(r) for r in roots]
-        inside = [r for r in rs if p.startswith(r + os.sep)]
+    for f in (os.path.normpath, permissions._realpath):
+        p = f(path)
+        inside = [rel for r in roots if (rel := pathkeys.below(p, f(r))) is not None]
         if not inside:
             return False
-        if protected & {part.casefold() for part in os.path.relpath(p, max(inside, key=len)).split(os.sep)}:
+        # The root it is in is the innermost: the one it lies fewest folders below.
+        parts = min((re.split(r"[\\/]" if pathkeys.windows() else "/", rel) for rel in inside), key=len)
+        if protected & {part.casefold() for part in parts}:
             return False
     return True
 
@@ -665,6 +680,10 @@ def scope_matches(kind: str, pattern: str, key: str, loose: bool = False, req: R
             head = pattern[:-2].split()
             return key.split()[:len(head)] == head
         return pattern == key or fnmatch.fnmatchcase(key, pattern)
+    if kind in permissions.PATH_KINDS and pathkeys.windows():
+        # Each spelling of one file meets the pattern alike (paths.match_key): SRC\Auth\x.ts
+        # is src/auth/x.ts, so a saved deny of src/auth/** holds for it.
+        key, pattern = pathkeys.match_key(key), pathkeys.match_key(pattern, pattern=True)
     return key == pattern or fnmatch.fnmatchcase(key, pattern)
 
 
@@ -1247,7 +1266,9 @@ def _policy(req: Request, repo_root: str) -> Decision:
 
 def pending_asks(db, repo_root: str | None = None) -> list[PendingAsk]:
     """Every request a hook holds for a person now (across ``repo_root``'s
-    sessions, or every repo's), oldest first."""
+    sessions, or every repo's), oldest first. Requests recorded at the same
+    time (Windows' clock moves in 15.6 ms ticks) go in the order their holds
+    came, not grouped by agent."""
     from brindle import autopilot
     from brindle.daemon.holds import HOLDS
     from brindle.service import inbox
@@ -1269,7 +1290,8 @@ def pending_asks(db, repo_root: str | None = None) -> list[PendingAsk]:
                                   generalize(p.request), float(p.row["created_at"]), _policy(p.request, ws.repo_root),
                                   worker=agent.profile,
                                   escalation=(hold.routed_note(HOLDS.clock()) if hold else None) or ""))
-    return sorted(out, key=lambda a: a.created_at)
+    came = {request_id: n for n, request_id in enumerate(HOLDS.order())}
+    return sorted(out, key=lambda a: (a.created_at, came.get(a.request_id, len(came))))
 
 
 def group_key(repo_root: str, kind: str, pattern: str) -> str:

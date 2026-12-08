@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from typing import NamedTuple
 
-from brindle import agents, bus, git, identity_lock, model_names, pipeline, providers, status_cache, tmux
+from brindle import agents, bus, git, identity_lock, model_names, paths, pipeline, providers, status_cache, tmux
 from brindle import usage as usage_mod
 from brindle.db import DB, NATIVE_SUBAGENT_STALE, Agent, NativeSubagent, Workspace
 from brindle.view_reads import ViewReads
@@ -529,7 +529,8 @@ def attached_roots(db: DB, repo_root: str) -> list[str]:
     for r in db.session_repos():
         root = db.get_agent(r.root_id)
         ws = db.get_workspace(root.workspace_id) if root else None
-        if ws and ws.repo_root == repo_root and r.repo_root not in out and r.repo_root != repo_root:
+        if ws and paths.same(ws.repo_root, repo_root) and r.repo_root not in out \
+                and not paths.same(r.repo_root, repo_root):
             out.append(r.repo_root)
     return out
 

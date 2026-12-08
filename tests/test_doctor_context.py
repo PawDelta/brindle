@@ -1,6 +1,8 @@
 """Diagnostics for local models, the daemon, and first-run setup."""
 
 import json
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -127,7 +129,8 @@ def _clean_mac_checks(monkeypatch, *names, cwd=None):
 def test_clean_mac_doctor_guides_missing_tmux(monkeypatch):
     monkeypatch.setattr(doctor.sys, "platform", "darwin")
     monkeypatch.setattr(doctor.shutil, "which", lambda name: None)
-    tmux = _clean_mac_checks(monkeypatch, "tmux")["tmux"]
+    mux = doctor.mux_name()     # the step is named for the multiplexer of the machine the test runs on
+    tmux = _clean_mac_checks(monkeypatch, mux)[mux]
     assert tmux.level == doctor.FAIL
     assert all(hint in tmux.detail for hint in ("brew.sh", "brew install tmux", "Mac app"))
 
@@ -142,14 +145,18 @@ def test_clean_mac_doctor_checks_git_outside_repo(tmp_path, monkeypatch, git_usa
         monkeypatch.delenv(name, raising=False)
 
     def read(args, **kwargs):
+        if args[1:3] == ["-c", "core.longpaths=true"]:      # what git.run adds on Windows (git.long_paths_config)
+            args = [args[0], *args[3:]]
         if args == ["git", "--version"]:
             if not git_usable:
                 return SimpleNamespace(returncode=1, stdout="", stderr="unusable Git")
             return SimpleNamespace(returncode=0, stdout="git version 2.50.0", stderr="")
+        # git is read as bytes on Windows, and its result rebuilt from the process's own (git.run_env).
+        empty = b"" if kwargs.get("text") is False else ""
         if args[:2] == ["git", "rev-parse"]:
-            return SimpleNamespace(returncode=128, stdout="", stderr="not a git repository")
+            return subprocess.CompletedProcess(args, 128, empty, empty or "not a git repository")
         if args[:3] == ["git", "config", "--get-regexp"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return subprocess.CompletedProcess(args, 1, empty, empty)
         pytest.fail(f"unexpected git read: {args}")
 
     monkeypatch.setattr(doctor.spawn, "read", read)
@@ -192,6 +199,9 @@ def test_clean_mac_doctor_skips_identity_for_missing_cli(monkeypatch):
 
 @pytest.fixture
 def clean_mac_install(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1")
+
     def run(*, git_installed=True, doctor_exit=0):
         tools = {
             "uname": "echo Darwin",

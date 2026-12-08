@@ -15,6 +15,7 @@ from brindle.config import set_local
 from brindle.db import Agent
 from fast_repo import repo, repo_template  # noqa: F401
 from git_snapshots import fast_host_tools  # noqa: F401
+from portable import exists
 
 
 @pytest.fixture
@@ -35,7 +36,7 @@ def processes(monkeypatch):
     monkeypatch.setattr(agents, "close_later", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "_pane_state", lambda agent: None)
     monkeypatch.setattr(agents, "screen_status", lambda *a, **kw: None)
-    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: CompletedProcess(a, 1, "", ""))
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: CompletedProcess(a, 1, "", "no server running on fake"))
     monkeypatch.setattr(tmux, "agent_panes", lambda: list(live.values()))
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id in live)
     return live
@@ -254,7 +255,7 @@ def test_daemon_restores_paused_session(db, boss, processes, monkeypatch):
 @pytest.mark.variant("Core integration sentinel: milestone execution must persist failure then completion and expose it through the daemon")
 def test_milestone_progress_reaches_goal(db, repo, boss, monkeypatch):
     db.add_autopilot("boss")
-    mcp_server.set_goal("Deliver feature", [{"title": "Feature works", "check": "test -f delivered.txt"}])
+    mcp_server.set_goal("Deliver feature", [{"title": "Feature works", "check": exists("delivered.txt")}])
     monkeypatch.setattr(autopilot, "run_check", lambda cmd, cwd, env, seconds, **kw:
                         ((Path(cwd) / "delivered.txt").exists(), "check output"))
     autopilot.check_milestones(db, "boss", boss)

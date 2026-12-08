@@ -210,9 +210,8 @@ def checked(db: DB, p: dict, result: tuple[int, dict], body: dict | None = None,
     status, resp = result
     if status != 200:
         refused(db, p, resp, status, document=document, design=design)
-        code = resp.get("error") if isinstance(resp.get("error"), str) else None
         reason = resp.get("error_description") if isinstance(resp.get("error_description"), str) else None
-        raise ad.Refused(reason or code or ad.why_refused(status, resp, body), status, code, reason)
+        raise ad.Refused.from_response(status, resp, body, message=reason)
     seen(db, p, resp)
     return resp
 

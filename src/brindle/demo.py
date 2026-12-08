@@ -12,18 +12,26 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from brindle import pidctl
 from brindle.config import brindle_home
 
 if TYPE_CHECKING:
-    from brindle.db import DB
+    from brindle.db import DB, Workspace
+
+# The Python the demo's checks run with. On Windows ``python3`` (and often
+# ``python``) on PATH is the Microsoft Store's stub (exit 9009), not a Python:
+# uv, which brindle's Windows installer puts on PATH, finds the one it installed.
+PYTHON = "uv run python" if pidctl.WINDOWS else "python3"
 
 FILES = {
-    "README.md": "# brindle demo\n\nA small text toolkit. Run the tests with `python3 -m unittest -q`.\n",
+    "README.md": f"# brindle demo\n\nA small text toolkit. Run the tests with `{PYTHON} -m unittest -q`.\n",
     "textkit/__init__.py": "",
     "textkit/slug.py": '''def slugify(text: str) -> str:
     """Lowercase ``text``, turn runs of anything but letters and digits into
@@ -69,7 +77,7 @@ class WrapTest(unittest.TestCase):
     ".gitignore": "__pycache__/\n",
 }
 
-GOALS = """# Finish the textkit helpers
+GOALS = f"""# Finish the textkit helpers
 
 This is brindle's demo. Show the person how brindle works: assign each milestone
 to its own worker at the same time (weight "light"), let brindle review and
@@ -78,10 +86,10 @@ relative to the repo root: each worker has its own worktree. Narrate briefly
 as you go.
 
 ## slugify works
-check: python3 -m unittest tests.test_slug -q
+check: {PYTHON} -m unittest tests.test_slug -q
 
 ## wrap works
-check: python3 -m unittest tests.test_wrap -q
+check: {PYTHON} -m unittest tests.test_wrap -q
 """
 
 
@@ -101,7 +109,7 @@ def _config(local: bool, provider: str | None = None) -> dict:
         # milestones land, each branch still has the other's failing stub, and
         # the demo is about two branches merging on their own. The milestone
         # checks are what verify the behaviour.
-        "checks": ["python3 -m compileall -q textkit tests"],
+        "checks": [f"{PYTHON} -m compileall -q textkit tests"],
         "max_agents": 2,
         "fetch": False,
         # The demo shows the whole loop, so approved branches merge on their own.
@@ -159,8 +167,14 @@ def held(db: DB, provider: str | None = None) -> Path | None:
 
 def end(db: DB) -> list[Path]:
     """End running or held practice runs, returning the repos removed."""
-    return [root for root in sorted((brindle_home() / "demo").glob("textkit-*"), reverse=True)
-            if discard(db, root)]
+    roots = sorted((brindle_home() / "demo").glob("textkit-*"), reverse=True)
+    if pidctl.WINDOWS:      # what _remove left of one already ended
+        for root in roots:
+            if not db.find_workspaces(os.path.realpath(root)):
+                with suppress(OSError):
+                    root.rmdir()        # only when it's empty
+        roots = [root for root in roots if root.exists() and any(root.iterdir())]
+    return [root for root in roots if discard(db, root)]
 
 
 def discard(db: DB, root: Path) -> bool:
@@ -204,10 +218,36 @@ def discard(db: DB, root: Path) -> bool:
     # The path may have been replaced while the sessions were being stopped.
     if not is_demo_repo(root) or os.path.realpath(root) != repo:
         return False
-    shutil.rmtree(root)
+    if pidctl.WINDOWS:
+        _remove(root, spaces)
+    else:
+        shutil.rmtree(root)
     for ws in spaces:
         db.delete_workspace(ws.id)
     return True
+
+
+def _remove(root: Path, spaces: list[Workspace]) -> None:
+    """Remove the closed practice repo ``root`` on Windows, which keeps
+    read-only files (git's objects) and any folder a process is in: its
+    sessions' shell windows, closed here, and psmux's spare server, which takes
+    the folder of the session that started it and isn't brindle's to end. So
+    the emptied folder may stay (end removes it later). AgentError when a file does."""
+    from brindle import agents, tmux
+
+    for session in {ws.tmux_session for ws in spaces if ws.tmux_session}:
+        tmux.kill_session(session)
+    for folder, _, files in os.walk(root):
+        for name in files:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    try:
+        shutil.rmtree(root)
+    except OSError as e:
+        if any(files for _, _, files in os.walk(root)):
+            raise agents.AgentError(f"the practice repo {root} is still in use, so it wasn't removed "
+                                    f"({e.strerror}). Try again.") from e
 
 
 def create(local: bool = False, provider: str | None = None) -> Path:

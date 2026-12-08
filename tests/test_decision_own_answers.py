@@ -15,7 +15,7 @@ from brindle.daemon.app import build_app
 from brindle.pro import review_policies
 from brindle.pro import shared_docs as sd
 from pro_fixtures import backend, claims, fixed_identity, pro_env, sign, signing_key  # noqa: F401
-from test_plans import AUTH, DECISIONS, TOKEN, messages, session, work  # noqa: F401 - fixture
+from test_plans import AUTH, DECISIONS, TOKEN, asked, messages, session, work  # noqa: F401 - fixture
 from test_shared_plan_docs import DESIGN, TEAM, Library, parts  # noqa: F401 - fixture
 
 TEXT = "only on federal holidays"
@@ -165,6 +165,7 @@ def test_an_org_rule_refusing_an_answer_bars_the_review(db, shared, backend):
     sd.sync(db, pid, **net)
 
     assert sd.link(db, pid)["review"][review_policies.REFUSED]["code"] == "policy_denied"
+    asked(db, pid)                          # out for approval: a draft has no gate
     assert plans.gate(db, plans.get(db, pid))["state"] != "ready"
     assert [a["text"] for a in _decision(db, pid)["answers"]] == ["something else"]   # kept for the next sync
 

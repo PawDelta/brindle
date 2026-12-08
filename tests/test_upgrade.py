@@ -30,7 +30,7 @@ def test_mcp_transport_failure_delivers_recovery_without_mcp(db, monkeypatch, ex
     notification_db = mcp_server.DB()
     monkeypatch.setattr(mcp_server, "DB", lambda: notification_db)
 
-    async def disconnect(handover):
+    async def disconnect(handover, backend=False):
         raise BrokenPipeError("client pipe closed")
 
     if exit_kind == "broken_pipe":
@@ -64,6 +64,10 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     exits = []
     monkeypatch.setattr(upgrade.os, "_exit", exits.append)
 
+    # A watch of this test's own: the process's sees the upgrade below and stays changed for
+    # good, so every later test in this process would refuse its launches as stale.
+    monkeypatch.setattr(upgrade, "install", upgrade.InstallWatch())
+
     def upgrade_install():
         monkeypatch.setattr(upgrade, "_stamp", lambda: None)     # brindle/__init__.py being rewritten
         (install / "builtin_agents" / "dev.claude-opus.md").unlink()
@@ -84,6 +88,7 @@ def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_starte
     assert exits == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the curses sidebar re-exec: Windows has no curses and watch.run refuses there")
 @pytest.mark.variant("an upgraded sidebar must exec the current brindle invocation with its original arguments")
 def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     monkeypatch.delenv("TMUX_PANE", raising=False)     # not the pane of whoever runs the suite
@@ -99,6 +104,7 @@ def test_an_upgraded_sidebar_runs_again_in_its_pane(monkeypatch):
     assert execs == [["/venv/bin/brindle", "watch", "--sidebar"]]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="exec in place and the curses sidebar: Windows starts the new install beside itself and has no curses")
 def test_sidebar_upgrade_waits_for_the_new_install_instead_of_exiting(monkeypatch):
     """uv removes the old venv before the new one is in place: an exec in that
     window fails, and the sidebar must wait for it rather than die with its pane."""

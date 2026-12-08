@@ -6,8 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import config, gates, git, identity_lock, tasks
+from brindle import config, gates, git, identity_lock, paths, tasks
 from brindle.db import Agent, Task, Workspace
+
+# The database keeps a workspace's folder in one spelling (paths.native); the
+# tasks and session repos these tests add must name it the same way to match.
+REPO = paths.native("/repo")
 
 
 @pytest.fixture
@@ -16,14 +20,14 @@ def sessions(db, monkeypatch):
     has changed; b's earlier worker ``bw`` merged. Started through the real
     dispatch path (``_start_if_ready``) with git, sign-ins and spawn faked."""
     def session(name, branch, status="processing"):
-        db.add_workspace(Workspace(name, "/repo", name, "worktree", branch, "main", f"/repo/{name}", None, "", 0))
+        db.add_workspace(Workspace(name, REPO, name, "worktree", branch, "main", f"/repo/{name}", None, "", 0))
         db.add_agent(Agent(name, name, "supervisor", "claude", None, "interactive", status, "", None, 0))
 
     session("a", "session-a")
     session("b", "session")
-    db.add_workspace(Workspace("bw", "/repo", "bw", "worktree", "b-feature", "session", "/repo/bw", None, "", 0))
+    db.add_workspace(Workspace("bw", REPO, "bw", "worktree", "b-feature", "session", "/repo/bw", None, "", 0))
     db.add_agent(Agent("bw", "bw", "developer", "claude", "b", "assign", "done", "", "done", 0))
-    db.add_task(Task("bw-task", "/repo", "bw", "b", "b", "developer", "b's work", "assign", 1,
+    db.add_task(Task("bw-task", REPO, "bw", "b", "b", "developer", "b's work", "assign", 1,
                      "b-feature", None, None, None, "merged", 0))
     # An old in-place worker of b's, closed long ago: b's own state decides.
     db.add_agent(Agent("old", "b", "developer", "claude", "b", "assign", "done", "", "done", 0))
@@ -56,7 +60,7 @@ def sessions(db, monkeypatch):
     monkeypatch.setattr(tasks.agents, "delegate", delegate)
 
     def pending(text="new work", depends_on=()):
-        db.add_task(Task("new", "/repo", None, "a", "a", "developer", text, "assign", 1, None, None,
+        db.add_task(Task("new", REPO, None, "a", "a", "developer", text, "assign", 1, None, None,
                          tasks._dumps(["src/shared.py"]), tasks._dumps(list(depends_on)), "pending", 1))
         return lambda: tasks._start_if_ready(db, db.get_task("new"), "its dependencies", check_room=False)
 
@@ -74,7 +78,7 @@ def test_overlap_with_stalled_session_starts_with_warning(db, sessions, stall):
     holder = "workspace:b"
     if stall.startswith("attached"):
         db.conn.execute("UPDATE workspaces SET repo_root='/elsewhere' WHERE id='b'")
-        db.add_session_repo("b", "attached", "/repo", "session")
+        db.add_session_repo("b", "attached", REPO, "session")
         holder = "session"
     start = sessions.pending(depends_on=["bw"])
     # b is live: the task waits for b's branch to land.
@@ -101,9 +105,9 @@ def test_overlap_with_stalled_session_starts_with_warning(db, sessions, stall):
 def test_stalled_session_never_hides_a_live_holder(db, sessions):
     # c is live, its reported but unmerged worker names issue #420.
     sessions.session("c", "session-c")
-    db.add_workspace(Workspace("cw", "/repo", "cw", "worktree", "c-fix", "session-c", "/repo/cw", None, "", 0))
+    db.add_workspace(Workspace("cw", REPO, "cw", "worktree", "c-fix", "session-c", "/repo/cw", None, "", 0))
     db.add_agent(Agent("cw", "cw", "developer", "claude", "c", "assign", "done", "", "done", 0))
-    db.add_task(Task("cw-task", "/repo", "cw", "c", "c", "developer", "fix #416 and #420", "assign", 1,
+    db.add_task(Task("cw-task", REPO, "cw", "c", "c", "developer", "fix #416 and #420", "assign", 1,
                      "c-fix", None, None, None, "started", 0))
     db.set_status("b", "paused")
     text = "After PR #416 merged (#417), fix #420"
@@ -116,9 +120,9 @@ def test_stalled_session_never_hides_a_live_holder(db, sessions):
 def test_worker_stalling_after_its_hold_releases_the_task(db, sessions):
     # b's branch is off the file; its running worker bw2 holds it instead.
     sessions.refs["refs/heads/session"] = "b-clean"
-    db.add_workspace(Workspace("bw2", "/repo", "bw2", "worktree", "b-next", "session", "/repo/bw2", None, "", 0))
+    db.add_workspace(Workspace("bw2", REPO, "bw2", "worktree", "b-next", "session", "/repo/bw2", None, "", 0))
     db.add_agent(Agent("bw2", "bw2", "developer", "claude", "b", "assign", "processing", "", None, 0))
-    db.add_task(Task("bw2-task", "/repo", "bw2", "b", "b", "developer", "b's next", "assign", 1,
+    db.add_task(Task("bw2-task", REPO, "bw2", "b", "b", "developer", "b's next", "assign", 1,
                      "b-next", None, tasks._dumps(["src/shared.py"]), None, "started", 0))
     start = sessions.pending()
     assert not start()

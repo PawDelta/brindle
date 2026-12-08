@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import ast
 import difflib
-import fcntl
 import hashlib
 import json
 import os
@@ -59,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from brindle import git
+from brindle import filelock, git
 
 VERSION = 2   # 2: tests are node ids (1 had test files and counts as a missing map)
 COVERAGE_ARGS = ("--cov=.", "--cov-context=test", "--cov-report=")
@@ -195,7 +194,7 @@ class Recording:
             path = map_path(self.repo_root, self.check, sha)
             payload = json.dumps(built, separators=(",", ":"))
             with (path.parent / ".lock").open("a") as lock:
-                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                filelock.acquire(lock)
                 _write_atomic(path, payload)
                 for old, _ in map_files(self.repo_root)[MAX_MAPS_PER_REPO:]:
                     old.unlink(missing_ok=True)

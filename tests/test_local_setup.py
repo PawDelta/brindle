@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import local_setup
+from brindle import config, local_setup
 from brindle.native import serve
 
 
@@ -67,7 +67,8 @@ def fake_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             return FakeResponse(body)
         raise AssertionError(f"unexpected url: {url}")
 
-    monkeypatch.setattr(local_setup.os, "sysconf", fake_sysconf)
+    monkeypatch.setattr(local_setup.os, "sysconf", fake_sysconf, raising=False)     # Windows has none
+    monkeypatch.setattr(config, "_memory_gb", lambda: state["ram_gb"])              # which it reads its memory otherwise
     monkeypatch.setattr(local_setup.sys.stdin, "isatty", lambda: state["tty"])
     monkeypatch.setattr(serve.shutil, "which", lambda name: "/usr/local/bin/ollama" if state["installed"] else None)
     monkeypatch.setattr(serve, "reachable", lambda server, timeout=1.0: state["reachable"])

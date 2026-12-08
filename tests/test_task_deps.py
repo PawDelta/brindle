@@ -729,6 +729,8 @@ def test_cancelled_assign_never_launches(db, repo, boss, monkeypatch, when):
             "params": {"name": "assign", "arguments": {"agent_profile": "developer", "task": "do A"}}}
 
     def fill(fd: int) -> int:   # the client's stdout pipe, full: it isn't reading
+        if not hasattr(os, "set_blocking"):     # Windows has it for pipes from Python 3.12
+            pytest.skip("filling a pipe needs os.set_blocking, which Windows lacks before Python 3.12")
         os.set_blocking(fd, False)
         filled = 0
         for size in (65536, 4096, 512, 1):

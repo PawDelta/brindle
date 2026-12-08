@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import logging
@@ -228,18 +229,34 @@ def verify_signed(token: str, *, typ: str, token_use: str, what: str = "entitlem
     return claims
 
 
+# The issuer the backend signs entitlements with. It kept it when brindle moved to
+# getbrindle.io (pawdelta-web backend/pro_api/config.py issuer(): BRINDLE_PUBLIC_BASE_URL,
+# https://pawdelta.com in production, + /api/brindle/v1), so an entitlement fetched from
+# the new address (auth.DEFAULT_BASE_URL) names the old one.
+PRODUCTION_ISSUER = "https://pawdelta.com/api/brindle/v1"
+_API_ISSUERS = {"https://getbrindle.io/api/v1": PRODUCTION_ISSUER}
+
+
+def issuer_for(base: str) -> str:
+    """The issuer an entitlement fetched from the API at ``base`` must carry:
+    the base itself, except for the production backend's new address."""
+    base = base.rstrip("/")
+    return _API_ISSUERS.get(base, base)
+
+
 def verify(token: str, *, issuer: str | None, now: float | None = None,
            grace: float = DEFAULT_GRACE) -> Entitlement:
     """Verify ``token`` offline and return its entitlement, or raise
     :class:`LicenseError`. ``issuer`` is the base URL it must come from
-    (``None`` skips that check); ``grace=0`` disables the offline grace."""
+    (``None`` skips that check; see :func:`issuer_for`); ``grace=0``
+    disables the offline grace."""
     now = time.time() if now is None else now
     claims = verify_signed(token, typ=TYP, token_use=TOKEN_USE)
     missing = [c for c in _REQUIRED if c not in claims]
     if missing:
         raise LicenseError(f"entitlement is missing claims: {', '.join(missing)}")
     kid = claims["kid"]
-    if issuer is not None and claims["iss"] != issuer.rstrip("/"):
+    if issuer is not None and claims["iss"] != issuer_for(issuer):
         raise LicenseError("entitlement is from a different issuer")
     feats = claims["features"]
     if not (all(isinstance(claims[c], str) and claims[c] for c in ("sub", "org_id", "plan", "status"))
@@ -388,14 +405,13 @@ def _disk_cache_path(create: bool = True):
 def _disk_cache_lock():
     """The cross-process lock that orders cache writes against
     invalidations; yields the private directory."""
-    import fcntl
-
+    from brindle import filelock, private_file
     from brindle.pro._files import private_dir
 
     d = private_dir()
-    fd = os.open(d / f"{DISK_CACHE_FILE}.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = private_file.open_no_link(d / f"{DISK_CACHE_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield d
     finally:
         os.close(fd)   # releases the lock
@@ -443,8 +459,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
     temp file in the same directory. Dropped when the cache was invalidated
     since ``gen`` was read (before the credentials were): a logout or account
     switch meanwhile must not be undone by old credentials."""
-    import tempfile
-
+    from brindle import private_file
     from brindle.config import brindle_home
 
     try:
@@ -455,7 +470,7 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
                 return   # invalidated while this process read the credentials
             body = {"until": now + DISK_CACHE_SECONDS}
             body.update({"error": error} if error is not None else {"token": token, "issuer": issuer})
-            fd, tmp = tempfile.mkstemp(dir=d, prefix=f".{DISK_CACHE_FILE}.", suffix=".tmp")
+            fd, tmp = private_file.create_temp(d, f".{DISK_CACHE_FILE}.")
             try:
                 with os.fdopen(fd, "w") as fh:
                     json.dump(body, fh)
@@ -502,10 +517,16 @@ def request_cached(fn):
             try:
                 memo[key] = fn(*args, **kwargs)
             except LicenseError as e:
-                memo[key] = e
+                # A copy, with no traceback, is kept and raised anew each time: the error itself
+                # holds the frames it passed through, and those every caller's locals (the routing
+                # read's thread pool and its locks, a kernel handle each on Windows). Kept in the
+                # memo, which those frames hold, they would last until the cyclic collector ran,
+                # and every raise of the one error would add its frames to them.
+                memo[key] = copy.copy(e)
+                raise
         result = memo[key]
         if isinstance(result, LicenseError):
-            raise result
+            raise copy.copy(result)
         return result
 
     return wrapped

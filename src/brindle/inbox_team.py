@@ -41,7 +41,7 @@ NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS)     # Inbox kinds that only exis
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
 # waits on them, a review request among them: the plan can't go on until they review it.
-TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice")
+TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved")
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()

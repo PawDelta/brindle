@@ -138,6 +138,11 @@ def test_end_practice_run_rechecks_agents_after_tree_changes(db, brindle_home, t
 
 
 def _no_identity(monkeypatch, tmp_path):
+    # Only the identity goes: Git for Windows' own config turns core.autocrlf on, and a repo made
+    # under it (its files written with CRLF) reads dirty once that line-end setting is gone.
+    crlf = subprocess.run(["git", "config", "--get", "core.autocrlf"], capture_output=True, text=True).stdout.strip()
+    if crlf:
+        monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.autocrlf={crlf}'")
     for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "newhome"))

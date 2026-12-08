@@ -1,6 +1,5 @@
 import json
 import os
-import pty
 import shutil
 import signal
 import socket
@@ -20,6 +19,13 @@ from brindle.db import Agent, Workspace
 TOKEN = "t" * 43
 WATCHDOG_SECONDS = 60.0
 # list-panes rows (LAYOUT_FORMAT): sidebar, left, right, top, bottom, width, height, zoomed, active, cursor_x
+def _openpty() -> tuple[int, int]:  # posix-only: only tests skipped on Windows call it
+    """A person's terminal. Windows has no pty, so the module is imported here, not at its top."""
+    import pty
+
+    return pty.openpty()
+
+
 LEFT = "s\t0\t19\t0\t23\t80\t24\t0\t0\t0\n\t21\t79\t0\t23\t80\t24\t0\t1\t50"
 RIGHT = "\t0\t58\t0\t23\t80\t24\t0\t1\t0\ns\t60\t79\t0\t23\t80\t24\t0\t0\t0"
 
@@ -66,6 +72,7 @@ def test_a_view_that_cant_open_says_why_and_closes(db):
 
 @pytest.mark.variant("the real-tmux test passes whenever something else sizes the window after the switch: this is the ordering it left to chance (a Linux CI flake)")
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty and SIGWINCH for a real tmux client: Windows has neither (and no pty_view)")
 def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch(db, monkeypatch):
     # The window is sized to tmux's latest client, and any message from a client (a resize, a
     # key) makes it latest. The person's terminal sending one right after take()'s switch (the
@@ -91,7 +98,7 @@ def test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch
     window = tmux._tmux("display-message", "-p", "-t", "=agent:", "#{window_id}").stdout.strip()
     view = pv.PtyView.open(tmux.current_server(), window, 60, 20)
     view.start_reading(lambda data: None)       # drained, as the route does
-    master, slave = pty.openpty()
+    master, slave = _openpty()
     pv._set_size(slave, (100, 30), pv.Crop())
     env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TERM": "xterm-256color"}
     other = None
@@ -136,6 +143,8 @@ def _until(ws, done) -> bytes:
     return seen
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the tmux client is found by a Unix socket's peer; Windows has "
+                    "no AF_UNIX socket here and psmux's view (ControlView) needs no client binary")
 @pytest.mark.parametrize("matches", [True, False])
 def test_an_older_servers_client_is_the_executable_listening_on_its_socket(tmp_path, monkeypatch, matches):
     # The "server" is this test's own socket, so the kernel names this Python as its
@@ -159,6 +168,8 @@ def test_an_older_servers_client_is_the_executable_listening_on_its_socket(tmp_p
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="psmux's view is a control client on the agent's own session "
+                    "(ControlView): no view session is made to be left behind")
 def test_a_view_that_fails_once_its_session_is_made_leaves_no_session(db, monkeypatch):
     tmux._tmux("new-session", "-d", "-s", "agent", "cat")
     real = pv._tmux
@@ -176,12 +187,13 @@ def test_a_view_that_fails_once_its_session_is_made_leaves_no_session(db, monkey
 
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+@pytest.mark.skipif(sys.platform == "win32", reason="a pty for a real tmux client: Windows has no pty (and no pty_view)")
 def test_a_view_shows_the_pane_types_into_it_and_goes_when_closed(db, monkeypatch):
     tmux._tmux("new-session", "-d", "-s", "agent", "-x", "80", "-y", "24", "cat")
     window = tmux._tmux("display-message", "-p", "-t", "=agent:", "#{window_id}").stdout.strip()
     tmux._tmux("set-hook", "-g", "session-closed", "wait-for -S view-closed")
     # A person's own terminal on the agent's session, 100x30.
-    master, slave = pty.openpty()
+    master, slave = _openpty()
     pv._set_size(slave, (100, 30), pv.Crop())
     env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TERM": "xterm-256color"}
     other = None

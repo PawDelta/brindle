@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from brindle import model_availability as ma
+from brindle import pidctl
 from brindle.profiles import Profile
 
 
@@ -271,8 +272,8 @@ def test_http_failure_does_not_prove_model_absence_and_output_is_limited(monkeyp
 def test_isolation_wall_timeout_kills_mock_child_group(monkeypatch, tmp_path):
     real_popen = subprocess.Popen
     children = []
-    kill_group = Mock(wraps=ma.os.killpg)
-    monkeypatch.setattr(ma.os, "killpg", kill_group)
+    kill_group = Mock(wraps=pidctl.kill_tree)
+    monkeypatch.setattr(pidctl, "kill_tree", kill_group)
 
     def fake_worker(argv, **kw):
         # A local Python fixture, never a provider. Its descendant deliberately
@@ -289,7 +290,7 @@ def test_isolation_wall_timeout_kills_mock_child_group(monkeypatch, tmp_path):
     assert result.status == "unverified" and "timed out" in result.explanation
     assert time.monotonic() - started < 2
     assert children[0].poll() is not None
-    kill_group.assert_called_once_with(children[0].pid, ma.signal.SIGKILL)
+    kill_group.assert_called_once_with(children[0].pid)
 
 
 @pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
@@ -494,8 +495,8 @@ def test_existing_tmux_environment_excludes_launcher_only_credentials_and_accoun
     from brindle import agents, tmux, workspaces
     monkeypatch.setenv("OPENAI_API_KEY", "launcher-key")
     monkeypatch.setenv("CODEX_HOME", "/launcher-account")
-    snapshots = {("-g",): "HOME=/server-home\nCODEX_HOME=/server-account\n",
-                 ("-t", "=brindle_proj_root"): "CUSTOM=session\n"}
+    server, session = tmux._env_scopes("brindle_proj_root")     # psmux's global one names the session too
+    snapshots = {server: "HOME=/server-home\nCODEX_HOME=/server-account\n", session: "CUSTOM=session\n"}
     def show(*args, **k):       # both scopes may be asked in one chain (cmd ; cmd)
         scopes = " ".join(args).split(" ; ")
         out = "".join(snapshots.get(tuple(s.split()[1:]), "") for s in scopes)

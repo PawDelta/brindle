@@ -186,6 +186,40 @@ def test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes(re
         assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/relative"
 
 
+@pytest.mark.variant("a config written in the clock's last tick must not read as changed while git read it")
+def test_recovery_shares_the_repo_key_of_a_config_written_in_the_clocks_last_tick(repo, monkeypatch):
+    """Windows' clock (Python 3.12 reads it every 15.6 ms) can read no later than the
+    repo's config written just before git reads it: that config didn't change while
+    git read it, so the next launch reuses the read."""
+    import os
+    import time
+
+    git.out(["remote", "set-url", "origin", "https://github.com/test/first"], repo)
+    written = os.stat(repo / ".git" / "config")
+
+    class CoarseClock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def time_ns(self):
+            return max(written.st_mtime_ns, written.st_ctime_ns)
+
+    monkeypatch.setattr(status_cache, "time", CoarseClock())
+    config_reads = []
+    run = git.run
+
+    def counted(args, path, *a, **kw):
+        if args[:2] == ["config", "--list"]:
+            config_reads.append(path)
+        return run(args, path, *a, **kw)
+
+    monkeypatch.setattr(git, "run", counted)
+    with agents.shared_launch_checks():
+        assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/first"
+        assert agents._shared_guidance_repo_key(str(repo)) == "github.com/test/first"
+    assert len(config_reads) == 1
+
+
 @pytest.mark.variant("the fallback origin read must get only what is left of the git read budget, not a fresh full timeout")
 def test_recovery_repo_key_fallback_uses_the_rest_of_the_read_budget(repo, monkeypatch):
     clock = 0.0

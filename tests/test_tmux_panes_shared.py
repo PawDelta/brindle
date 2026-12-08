@@ -23,6 +23,8 @@ def pane_server(monkeypatch):
         return CompletedProcess(argv, 0, "", "")
 
     clock = SimpleNamespace(monotonic=lambda: state.now)
+    # These answers are tmux's: on Windows the default dialect is psmux (tests/test_mux_windows.py).
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", server)
     monkeypatch.setattr(tmux, "time", clock)
     monkeypatch.setattr(routes_read, "time", clock)

@@ -1,8 +1,10 @@
 import functools
+import os
+import sys
 import time
 import pytest
 
-from brindle import agents, autopilot, prompt_answer
+from brindle import agents, autopilot, private_file, prompt_answer
 from brindle.db import DB, Workspace
 
 pytestmark = pytest.mark.usefixtures("fake_agent_cli")
@@ -23,6 +25,8 @@ def no_pane(monkeypatch):
     monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: db_.set_status(a.id, "processing"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="tests the conftest's test-server keeper session, a POSIX tmux "
+                    "one (/bin/sh); the Windows test run has no keeper, and psmux's server ends with its last session")
 @pytest.mark.variant("#199: close the first session before adding a window on the test server")
 def test_test_server_survives_closing_its_first_session(tmp_path):
     from brindle import tmux
@@ -276,15 +280,28 @@ def test_paused_session_continue_clears_credential_block_and_resumes_autopilot_d
 def test_set_session_credential_enforces_0600_permissions(tmp_path):
     db_file = tmp_path / "test.db"
     db_file.write_text("")
-    db_file.chmod(0o666)
-    assert (db_file.stat().st_mode & 0o777) != 0o600
+
+    def private():
+        if sys.platform == "win32":     # no modes there: the file's ACL names this user alone
+            fd = os.open(db_file, os.O_RDONLY)
+            try:
+                private_file.check_file(fd)
+            finally:
+                os.close(fd)
+        else:
+            assert (db_file.stat().st_mode & 0o777) == 0o600
+
+    if sys.platform != "win32":
+        db_file.chmod(0o666)
+        assert (db_file.stat().st_mode & 0o777) != 0o600
 
     db = DB(str(db_file))
-    assert (db_file.stat().st_mode & 0o777) == 0o600
+    private()
 
-    db_file.chmod(0o644)
+    if sys.platform != "win32":
+        db_file.chmod(0o644)
     db.set_session_credential("ws-1", "ANTHROPIC_API_KEY", "secret-key")
-    assert (db_file.stat().st_mode & 0o777) == 0o600
+    private()
 
 
 def test_fresher_keystore_takes_precedence_over_older_session_credential(db, repo, monkeypatch, no_pane):

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from brindle import pidctl, spawn
 from brindle.native.client import ToolSpec
 from brindle.native.lsp import LSP
 
@@ -203,7 +204,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
             if any(part in SKIP_DIRS for part in p.relative_to(root).parts):
                 continue
             if p.is_file() and readable(p):
-                found.append(str(p.relative_to(root)))
+                found.append(p.relative_to(root).as_posix())    # src/a.py on Windows too, as Read takes it
             if len(found) >= MAX_FILES:
                 found.append(f"[stopped at {MAX_FILES} files; narrow the pattern]")
                 break
@@ -225,7 +226,7 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
             try:
                 for i, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
                     if rx.search(line):
-                        hits.append(f"{f.relative_to(root)}:{i}:{line.strip()[:300]}")
+                        hits.append(f"{f.relative_to(root).as_posix()}:{i}:{line.strip()[:300]}")
                         if len(hits) >= MAX_MATCHES:
                             hits.append(f"[stopped at {MAX_MATCHES} matches; narrow the search]")
                             return ToolResult("\n".join(hits))
@@ -280,7 +281,9 @@ def core_tools(cwd: str, bash_timeout: float = 300.0, write_scope: list[str] | N
                  "ignore_case": {"type": "boolean"}},
               "required": ["pattern"]}, grep),
         Tool("Bash", "Run a shell command in the working directory and return its output and exit code. "
-             "Commands can't read stdin.",
+             "Commands can't read stdin." + (f" The shell is cmd.exe (native Windows), not a POSIX shell: "
+                                            f"{spawn.CMD_RULES}. Checks run the same way."
+                                            if pidctl.WINDOWS else ""),
              {"type": "object", "properties": {
                  "command": {"type": "string"},
                  "timeout": {"type": "number", "description": "Seconds (default and cap: the worker's limit)"}},

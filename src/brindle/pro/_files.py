@@ -1,5 +1,6 @@
 """Private files under ``$BRINDLE_HOME/pro``: 0600 files in a 0700 directory,
-refused when group/world accessible, not the user's, or a symlink."""
+refused when group/world accessible, not the user's, or a symlink. On Windows
+their ACLs say that, not their modes (brindle.private_file)."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import os
 import stat
 from pathlib import Path
 
+from brindle import private_file
 from brindle.pro.credentials import CredentialError, FileStore
 
 
@@ -19,22 +21,18 @@ def private_dir(create: bool = True) -> Path | None:
     if not create and not os.path.lexists(d):
         return None
     if create:
-        old = os.umask(0o077)
-        try:
-            d.mkdir(mode=0o700, parents=True, exist_ok=True)
-        finally:
-            os.umask(old)
+        private_file.make_dir(d)
     st = os.lstat(d)
     if not stat.S_ISDIR(st.st_mode):
         raise CredentialError(f"{d} is not a directory")
-    FileStore._check(st, "brindle Pro directory", 0o700)
+    FileStore._check(st, "brindle Pro directory", 0o700, d)
     return d
 
 
 def read_private(path: Path, limit: int) -> bytes | None:
     """The file's bytes (at most ``limit``), or None if it doesn't exist."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = private_file.open_no_link(path, os.O_RDONLY)
     except FileNotFoundError:
         return None
     except OSError as e:
@@ -43,31 +41,27 @@ def read_private(path: Path, limit: int) -> bytes | None:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise CredentialError(f"{path.name} is not a regular file")
-        FileStore._check(st, path.name, 0o600)
+        FileStore._check(st, path.name, 0o600, fh.fileno())
         return fh.read(limit)
 
 
 def write_private(path: Path, data: bytes) -> None:
     """Atomically replace ``path`` with ``data``, created 0600."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    old = os.umask(0o077)
     try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = private_file.create(tmp)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
         try:
             os.unlink(tmp)
         except FileNotFoundError:
             pass
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except FileNotFoundError:
-                pass
-            raise
-    finally:
-        os.umask(old)
+        raise

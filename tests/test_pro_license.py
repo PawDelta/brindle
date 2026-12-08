@@ -1,15 +1,18 @@
 """Offline entitlement verification, the pinned keys, the credential stores,
 and the current entitlement (refresh, offline grace, failing closed)."""
 import base64
+import gc
 import hashlib
 import json
 import os
+import sys
 import time
+import weakref
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from brindle import keystore
+from brindle import keystore, private_file, spawn
 from brindle.pro import auth, credentials, keys, license
 from brindle.pro.license import LicenseError
 from pro_fixtures import (  # noqa: F401 - fixtures
@@ -178,6 +181,30 @@ def logged_in(backend, entitlement, *, access_valid=True):
     return store
 
 
+ICACLS_LIMIT = 30.0
+
+
+def assert_private(path):
+    """0600; on Windows, where modes say nothing, an ACL that names this user alone."""
+    if sys.platform == "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def make_readable_by_others(path):
+    """0644; on Windows, Everyone may read it."""
+    if sys.platform == "win32":
+        done = spawn.action(["icacls", str(path), "/grant", "*S-1-1-0:R"], timeout=ICACLS_LIMIT)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        os.chmod(path, 0o644)
+
+
 def client(transport):
     return auth.Client(BASE, transport)
 
@@ -187,6 +214,30 @@ def test_features_fail_closed_without_credentials():
     assert not license.has("learning")
     with pytest.raises(LicenseError, match="not logged in"):
         license.require("learning")
+
+
+@pytest.mark.variant("regression: the memo kept the raised error itself, on the same lines a copy runs, so "
+                     "coverage can't tell; only a caller's local outliving the call with the collector off can")
+def test_a_requests_cached_license_error_holds_no_callers_frame():
+    """license.reading() reuses a failed entitlement read for the rest of the request. What it
+    keeps must not hold the frames the error went through: they hold each caller's locals (in the
+    daemon, the routing read's ThreadPoolExecutor and its locks, a kernel Semaphore each on
+    Windows) until the cyclic collector next runs."""
+    class Local:
+        pass
+
+    def caller():
+        held = Local()
+        assert not license.has("learning")
+        return weakref.ref(held)
+
+    gc.disable()
+    try:
+        with license.reading():
+            refs = [caller(), caller()]     # the read that fails, then the one that reuses it
+        assert [ref() for ref in refs] == [None, None]
+    finally:
+        gc.enable()
 
 
 def test_license_cached(backend, token, monkeypatch):
@@ -204,7 +255,7 @@ def test_license_cached(backend, token, monkeypatch):
     license._cache = None   # as in a new process
     monkeypatch.setattr(credentials, "default_store", lambda: pytest.fail("keystore read"))
     assert license.current() == first
-    assert oct(license._disk_cache_path().stat().st_mode & 0o777) == "0o600"
+    assert_private(license._disk_cache_path())
     license.clear_cache()
     with pytest.raises(pytest.fail.Exception):
         license.current()
@@ -242,7 +293,7 @@ def test_license_cached(backend, token, monkeypatch):
 
 def test_features_fail_closed_on_a_loose_credentials_file(backend, token):
     store = logged_in(backend, token())
-    os.chmod(store.path, 0o644)
+    make_readable_by_others(store.path)
     assert license.features() == frozenset()
 
 

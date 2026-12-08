@@ -6,7 +6,8 @@ import type { DaemonClient } from "../../../api/client";
 export type VisualsClient = Pick<DaemonClient, "visuals" | "answerVisual" | "dismissVisual" | "keepVisual" | "unkeepVisual" | "markVisualRead">;
 
 /* A planning doc's reads and the person's verdict (brindle/plans.py). */
-export type PlansClient = Pick<DaemonClient, "plan" | "decidePlan"> & Partial<Pick<DaemonClient, "withdrawPlanApproval">>;
+export type PlansClient = Pick<DaemonClient, "plan" | "decidePlan"> & Partial<Pick<DaemonClient, "withdrawPlanApproval"
+  | "askPlanApproval" | "approvePlanVersion" | "buildPlanVersion" | "startPlanDraft" | "discardPlanDraft" | "planVersion">>;
 /* What the person writes on the design doc (brindle/plan_docs.py): comments and replies,
    suggestions and their answers, direct edits, and their pick on a decision. */
 export type PlanDocClient = Pick<DaemonClient, "commentPlan" | "replyPlan" | "resolvePlanThread" | "suggestPlan" | "acceptPlanSuggestion" | "rejectPlanSuggestion" | "editPlan" | "confirmPlan"> & Partial<Pick<DaemonClient, "planHistory" | "planRevisionChanges" | "restorePlan" | "addPlanAnswer" | "changePlanAnswer">>;

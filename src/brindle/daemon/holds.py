@@ -177,6 +177,12 @@ class Holds:
             self._purge()
             return list(dict.fromkeys(h.agent_id for h in self._holds.values()))
 
+    def order(self) -> list[str]:
+        """Every live hold's request id, in the order they were registered."""
+        with self._changed:
+            self._purge()
+            return list(self._holds)
+
     def drop_agent(self, agent_id: str) -> None:
         """The agent was closed: none of its holds can be answered any more."""
         with self._changed:
@@ -405,13 +411,40 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
-def post(path: str, body: dict, timeout: float) -> tuple[int, dict] | None:
-    """POST ``body`` to the daemon's hold route ``path`` over its Unix socket
-    (its fixed path: nothing read from daemon.json): its status and JSON
-    body, or None when it can't be reached or answers with no JSON object."""
-    from brindle.daemon import lifecycle
+class _TcpConnection(http.client.HTTPConnection):
+    """To the daemon daemon.json names, on loopback, each request with its
+    token. Only to one that runs: the port of one that died may be anyone's
+    by now, and whoever has it would get the request and could answer it."""
 
-    conn = _UnixConnection(str(lifecycle.socket_path()), timeout)
+    def __init__(self, timeout: float) -> None:
+        super().__init__("127.0.0.1", timeout=timeout)
+
+    def request(self, method, url, body=None, headers=None, **kwargs) -> None:
+        from brindle.daemon import lifecycle
+
+        info = lifecycle.running()
+        if info is None or not isinstance(info.get("port"), int) or not isinstance(info.get("token"), str):
+            raise ConnectionRefusedError("no brindle daemon listens on TCP")
+        self.port = info["port"]
+        super().request(method, url, body, {**(headers or {}), "Authorization": f"Bearer {info['token']}"}, **kwargs)
+
+
+def daemon_connection(seconds: float) -> http.client.HTTPConnection:
+    """A connection to this user's daemon, not opened yet, on the transport
+    this platform's clients use: its Unix socket (its fixed path: nothing read
+    from daemon.json), or TCP with the token where it has none (Windows).
+    Every client in Python connects with this. A request on it raises OSError
+    when no daemon is there."""
+    from brindle.daemon import lifecycle, peer
+
+    return _TcpConnection(seconds) if peer.TCP_ONLY else _UnixConnection(str(lifecycle.socket_path()), seconds)
+
+
+def post(path: str, body: dict, timeout: float) -> tuple[int, dict] | None:
+    """POST ``body`` to the daemon's hold route ``path`` (daemon_connection):
+    its status and JSON body, or None when it can't be reached or answers
+    with no JSON object."""
+    conn = daemon_connection(timeout)
     try:
         conn.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
         resp = conn.getresponse()

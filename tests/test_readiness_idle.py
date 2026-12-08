@@ -8,6 +8,12 @@ from brindle.daemon import routes_actions, session_review as review
 from brindle.db import DB, Agent, Task, Workspace
 
 
+def read_result(argv, output, kwargs):
+    """What ``spawn.read`` returns: bytes when asked with ``text=False``, as git.run does on Windows."""
+    encode = str.encode if kwargs.get("text") is False else str
+    return SimpleNamespace(args=argv, returncode=0, stdout=encode(output), stderr=encode(""))
+
+
 @pytest.fixture
 def settled_sync(monkeypatch):
     inputs = SimpleNamespace(now=100.0, origin="origin-first")
@@ -23,8 +29,7 @@ def settled_sync(monkeypatch):
     monkeypatch.setattr(review.session_sync, "_quiet", lambda *_, **__: True)
     monkeypatch.setattr(review.session_sync, "sync", lambda *_, **__: review.session_sync.Outcome(
         "up_to_date", checked=("session-head", inputs.origin)))
-    monkeypatch.setattr(review.spawn, "read", lambda *_, **__: SimpleNamespace(
-        returncode=0, stdout="100", stderr=""))
+    monkeypatch.setattr(review.spawn, "read", lambda argv, **kwargs: read_result(argv, "100", kwargs))
     monkeypatch.setattr(review.git, "paths", lambda *_: [])
     monkeypatch.setattr(review.session_sync, "fetch", lambda *_: True)
     return inputs
@@ -137,10 +142,9 @@ def test_idle_linked_checkout_reads_shared_refusal_marker_without_git(db, tmp_pa
     commands = []
     told = []
 
-    def read_process(argv, **_kwargs):
+    def read_process(argv, **kwargs):
         commands.append(argv)
-        output = str(common) if argv[1] == "rev-parse" else "100"
-        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+        return read_result(argv, str(common) if argv[1] == "rev-parse" else "100", kwargs)
 
     monkeypatch.setattr(review.spawn, "read", read_process)
     monkeypatch.setattr(review.agents, "send_message", lambda _, agent_id, *_a: told.append(agent_id))

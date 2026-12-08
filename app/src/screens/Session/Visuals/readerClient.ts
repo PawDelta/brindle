@@ -121,6 +121,15 @@ export interface ReaderClient extends Partial<PlanCalls>, Partial<SharedDesignCa
      review with it. */
   decidePlan?: Call<"decidePlan">;
   cancelPlan?: Call<"cancelPlan">;
+  /* Drafts and versions (docs/design/plan-versions.md): Ask for approval of the draft, Approve the
+     version out for approval, Build the latest approved one, start or discard a draft, and read the
+     versions (an earlier one opens read-only). */
+  askPlanApproval?: Call<"askPlanApproval">;
+  approvePlanVersion?: Call<"approvePlanVersion">;
+  buildPlanVersion?: Call<"buildPlanVersion">;
+  startPlanDraft?: Call<"startPlanDraft">;
+  discardPlanDraft?: Call<"discardPlanDraft">;
+  planVersion?: Call<"planVersion">;
   withdrawPlanApproval?: Call<"withdrawPlanApproval">;
   keepVisual?: Call<"keepVisual">;
   unkeepVisual?: Call<"unkeepVisual">;

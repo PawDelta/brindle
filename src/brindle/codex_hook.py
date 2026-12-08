@@ -21,6 +21,15 @@ and only brindle's own Codex agents get it. The key is then always
 ``/<session-flags>/config.toml:permission_request:0:0`` and the command is the
 same for every agent (the hook finds its agent from ``BRINDLE_AGENT_ID``, which
 Codex passes through), so one trust covers every worktree brindle ever creates.
+On Windows there is no sh: the command starts PowerShell with its script in
+base64 (``-EncodedCommand``), so neither Codex's argument quoting nor the shell
+it hands the command to (``cmd.exe /C``, PowerShell's ``-Command``) can change
+it. The script runs ``<brindle home>/bin/codex-hook.ps1``, which starts the
+first install ``codex-hook`` beside it names. When that can't be done, the
+script itself answers with a deny and exit code 0: a call whose hook merely
+fails runs, unless the hook says ``onFailure="block"`` and Codex knows it
+(config_flags).
+
 A changed command (brindle installed somewhere else, a different BRINDLE_HOME)
 or timeout (another build of brindle) is a new hook to Codex, so brindle
 records the whole definition it trusted, not just the command.
@@ -51,12 +60,14 @@ CLI ask for a review at startup.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import ntpath
 import os
 import queue
+import re
 import shlex
-import signal
 import stat
 import subprocess
 import tempfile
@@ -66,7 +77,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import spawn
+from brindle import paths, pidctl, spawn
 
 EVENT = "codex-permission-request"
 # Seconds Codex gives the hook: room for the default permission_hold_seconds
@@ -143,6 +154,8 @@ def _stable_invocation() -> list[str]:
     # brindle``) must name the same install the same way, or each one's trust
     # replaces the other's and the next launch of either stops at "Hooks need review".
     script = os.path.join(os.path.dirname(exe), "brindle")
+    if paths.windows() and os.path.isfile(script + ".exe"):
+        script += ".exe"
     if len(argv) == 1:
         if _runnable_script(exe):
             return [os.path.realpath(exe)]
@@ -166,7 +179,10 @@ def _launcher(argv: list[str] | None = None) -> list[str]:
     the hash covers the command, so every install on the machine (the app, one
     run from a disk image, a uv CLI) must name the same command: each one
     points the launcher at itself and none re-trusts over another. Without a
-    writable launcher, the install's own invocation."""
+    writable launcher, the install's own invocation. On Windows the file only
+    lists the installs, for codex-hook.ps1 beside it, and the hook's command
+    names those two files whatever this returns: if they were never written,
+    it denies (see _windows_command)."""
     from brindle.config import brindle_home
     from brindle.providers import _config_lock
 
@@ -182,6 +198,53 @@ def _launcher(argv: list[str] | None = None) -> list[str]:
 
 
 _HEADER = "# brindle codex-hook 2: installs below, newest first, until the first command"
+# Windows' list, one install per line, tab between fields (no Windows path holds
+# one): the app it needs (or nothing), the program, its arguments.
+_WINDOWS_HEADER = "# brindle codex-hook windows 1: app, program, arguments; newest first"
+
+# Run by the hook's command (_windows_command), which sets $brindleEvent and
+# $brindleInstalls and denies on anything thrown here, or if $brindleDone is
+# never set. The streams are copied as bytes, so PowerShell recodes nothing.
+_WINDOWS_SCRIPT = r"""# brindle's Codex hook on Windows (written by brindle.codex_hook)
+$install = $null
+foreach ($line in [IO.File]::ReadAllLines($brindleInstalls)) {
+    if ($line.StartsWith('#')) { continue }
+    $fields = $line.Split([char]9)
+    if ($fields.Length -ge 2 -and [IO.File]::Exists($fields[1]) -and
+            (-not $fields[0] -or [IO.Directory]::Exists($fields[0]))) {
+        $install = $fields
+        break
+    }
+}
+if (-not $install) { throw 'brindle is not installed any more' }
+try { [Console]::InputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+$payload = New-Object IO.MemoryStream
+[Console]::OpenStandardInput().CopyTo($payload)
+$start = New-Object Diagnostics.ProcessStartInfo
+$start.FileName = $install[1]
+$start.Arguments = (@($install | Select-Object -Skip 2) + '_hook' + $brindleEvent |
+    ForEach-Object { '"' + $_ + '"' }) -join ' '
+$start.UseShellExecute = $false
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
+$child = [Diagnostics.Process]::Start($start)
+$answer = New-Object IO.MemoryStream
+$reading = $child.StandardOutput.BaseStream.CopyToAsync($answer)
+try {
+    $bytes = $payload.ToArray()
+    $child.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $child.StandardInput.Close()
+} catch { }     # it ended without reading all of it: its exit code says how
+$child.WaitForExit()
+$reading.Wait()
+if ($child.ExitCode -ne 0) { throw 'brindle failed' }
+$bytes = $answer.ToArray()
+$out = [Console]::OpenStandardOutput()
+$out.Write($bytes, 0, $bytes.Length)
+$out.Flush()
+$brindleDone = $true
+"""
 
 
 def _comment_lines(lines: list[str]) -> list[str]:
@@ -213,6 +276,9 @@ def _installs(script: str) -> list[tuple[list[str], str | None]]:
     commands) from its install and app comments. A record that can't be read
     is skipped alone."""
     lines = script.splitlines()
+    if lines[:1] == [_WINDOWS_HEADER]:
+        rows = [line.split("\t") for line in script.split("\n")[1:]]
+        return [(row[1:], row[0] or None) for row in rows if len(row) > 1 and row[1]]
     if lines[1:2] == [_HEADER]:
         header = []
         for line in lines[2:]:
@@ -256,19 +322,35 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
     ours = bundle if bundle is not None and (
         app_install.is_launcher(argv[0])
         or argv == [str(app_install._dir() / app_install._slot(bundle))]) else None
+    windows = paths.windows()
+    encoding = "utf-8" if windows else None
     known: list[tuple[list[str], str | None]] = [(argv, ours)]
     old = ""
     try:
-        old = launcher.read_text()
+        old = launcher.read_text(encoding=encoding)
     except (OSError, ValueError):     # missing, or not text: written afresh
         pass
     for other, app in _installs(old):
         # This app's engine named directly, as before its launcher: superseded by it.
-        if ours is not None and app_install.bundle_of(other[0]) == ours:
+        if ours is not None and app_install.bundle_of(paths.slashed(other[0])) == paths.slashed(ours):
             continue
         if other != argv and os.access(other[0], os.X_OK) and (app is None or os.path.isdir(app)):
             known.append((other, app))
     known = known[:4]
+    try:
+        if windows:
+            rows = ["\t".join([app or "", *a]) for a, app in known]
+            # The script first: a list without it is one nothing reads.
+            _replace(launcher.with_name("codex-hook.ps1"), _WINDOWS_SCRIPT, encoding)
+            _replace(launcher, "\n".join([_WINDOWS_HEADER, *rows]) + "\n", encoding)
+        else:
+            _replace(launcher, _sh_launcher(known), encoding)
+        return [str(launcher)]
+    except OSError:
+        return argv
+
+
+def _sh_launcher(known: list[tuple[list[str], str | None]]) -> str:
     # Every install first, in a header of one-line JSON comments (ASCII-escaped:
     # a newline in a path can't end a comment and leave the rest as shell
     # source); the shell after it is never read back.
@@ -279,21 +361,24 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
         q = " ".join(shlex.quote(x) for x in a)
         test = f"[ -x {shlex.quote(a[0])} ]" + (f" && [ -d {shlex.quote(app)} ]" if app else "")
         lines.append(f"{test} && exec {q} \"$@\"")
-    body = "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
-    tmp = None
+    return "\n".join([*lines, 'echo "brindle is not installed any more" >&2', "exit 127"]) + "\n"
+
+
+def _replace(path: Path, body: str, encoding: str | None) -> None:
+    """Give ``path`` the text ``body``, executable, whole or not at all."""
     try:
-        if old == body and os.access(launcher, os.X_OK):
-            return [str(launcher)]
-        launcher.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=launcher.parent, prefix=".codex-hook.")
-        with os.fdopen(fd, "w") as f:
+        if path.read_text(encoding=encoding) == body and os.access(path, os.X_OK):
+            return
+    except (OSError, ValueError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".codex-hook.")
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as f:
             f.write(body)
         os.chmod(tmp, 0o755)
-        os.replace(tmp, launcher)
+        os.replace(tmp, path)
         tmp = None
-        return [str(launcher)]
-    except OSError:
-        return argv
     finally:
         if tmp:
             try:
@@ -302,15 +387,62 @@ def _write_launcher(argv: list[str], launcher: Path) -> list[str]:
                 pass
 
 
+def _ps_quoted(text: str) -> str:
+    """``text`` as a PowerShell single-quoted string, which a typographic quote ends too."""
+    return "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", text) + "'"
+
+
+def _windows_command(event: str) -> str:
+    """The Windows command of the hook that runs ``brindle _hook <event>``,
+    with the event inside its base64 script: nothing in it is quoted or
+    expanded on the way to PowerShell. Any failure to run codex-hook.ps1
+    through to its end is a deny, in that event's shape, on stdout with exit
+    code 0, which Codex obeys whatever the shell makes of exit codes."""
+    from brindle.config import brindle_home
+
+    bin_dir = brindle_home() / "bin"
+    reason = "brindle: its permission hook could not run, so this is denied"
+    if event == PRE_TOOL_EVENT:
+        answer = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}
+    else:
+        answer = {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": reason}}
+    script = "\n".join([
+        "$ErrorActionPreference = 'Stop'",
+        "$ProgressPreference = 'SilentlyContinue'",
+        "try {",
+        *([f"$env:BRINDLE_HOME = {_ps_quoted(os.environ['BRINDLE_HOME'])}"] if "BRINDLE_HOME" in os.environ else []),
+        f"$brindleEvent = {_ps_quoted(event)}",
+        f"$brindleInstalls = {_ps_quoted(str(bin_dir / 'codex-hook'))}",
+        # Read and run as text, so the execution policy for script files doesn't apply.
+        ". ([scriptblock]::Create((Get-Content -Raw -Encoding UTF8 -LiteralPath "
+        f"{_ps_quoted(str(bin_dir / 'codex-hook.ps1'))})))",
+        "if (-not $brindleDone) { throw 'codex-hook.ps1 did not finish' }",
+        f"}} catch {{ {_ps_quoted(json.dumps({'hookSpecificOutput': answer}))} }}",
+        "exit 0",
+    ])
+    # The full path: cmd.exe looks in the working directory (the agent's worktree)
+    # first. Lower case: processes spell SystemRoot differently, and the command
+    # is what Codex trusts.
+    powershell = ntpath.join(os.environ.get("SystemRoot") or r"C:\Windows",
+                             r"System32\WindowsPowerShell\v1.0\powershell.exe").lower()
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"{powershell} -NoProfile -NonInteractive -EncodedCommand {encoded}"
+
+
 def hook_command() -> str:
     """The hook's command: the same for every agent and every install, so one trust covers all."""
+    if paths.windows():
+        _launcher()
+        return _windows_command(EVENT)
     assigns = f"BRINDLE_HOME={shlex.quote(os.environ['BRINDLE_HOME'])} " if "BRINDLE_HOME" in os.environ else ""
     return assigns + " ".join(shlex.quote(a) for a in [*_launcher(), "_hook", EVENT])
 
 
 def pre_tool_command(command: str) -> str:
     """The PreToolUse hook's command beside the PermissionRequest ``command``."""
-    return command.removesuffix(EVENT) + PRE_TOOL_EVENT
+    if command.endswith(EVENT):
+        return command.removesuffix(EVENT) + PRE_TOOL_EVENT
+    return _windows_command(PRE_TOOL_EVENT)     # the event is inside the script: built, not edited
 
 
 def config_flags(command: str | None = None) -> list[str]:
@@ -318,9 +450,13 @@ def config_flags(command: str | None = None) -> list[str]:
     (what Codex would ask the person) and PreToolUse (every shell command, patch
     and MCP call, sandboxed or not: brindle's denies, before it runs)."""
     command = command or hook_command()
-    hooks = f'[{{hooks=[{{type="command",command={json.dumps(command)},timeout={TIMEOUT}}}]}}]'
+    # With this, Codex 0.173.0 and later also block the call when the hook can't
+    # be started, times out or fails (no PowerShell, say). An older Codex ignores
+    # the setting and runs that call.
+    block = ',onFailure="block"' if paths.windows() else ""
+    hooks = f'[{{hooks=[{{type="command",command={json.dumps(command)},timeout={TIMEOUT}{block}}}]}}]'
     pre = (f'[{{matcher={json.dumps(PRE_TOOL_MATCHER)},hooks=[{{type="command",'
-           f'command={json.dumps(pre_tool_command(command))},timeout={PRE_TOOL_SECONDS}}}]}}]')
+           f'command={json.dumps(pre_tool_command(command))},timeout={PRE_TOOL_SECONDS}{block}}}]}}]')
     return ["-c", f"hooks.PermissionRequest={hooks}", "-c", f"hooks.PreToolUse={pre}"]
 
 
@@ -926,7 +1062,7 @@ class _AppServer:
         pid = getattr(self.proc, "pid", None)
         if pid:
             try:
-                os.killpg(pid, signal.SIGKILL)
+                pidctl.kill_tree(pid)
             except OSError:
                 pass
         try:

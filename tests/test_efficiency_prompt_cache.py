@@ -18,7 +18,11 @@ def _start(db, agent, ws, prompt=None):
     message, argv)."""
     argv = ClaudeCode().command(LaunchContext(agent.id, agents._profile_for(db, agent, ws), prompt,
                                               cwd=ws.path, mode=agent.mode))
-    return argv[argv.index("--append-system-prompt") + 1], (argv[-1] if prompt else None), argv
+    if "--append-system-prompt-file" in argv:   # Windows: a file holds it, for its command line's limit
+        system = Path(argv[argv.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
+    else:
+        system = argv[argv.index("--append-system-prompt") + 1]
+    return system, (argv[-1] if prompt else None), argv
 
 
 def _launched(db, monkeypatch):

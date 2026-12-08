@@ -19,7 +19,6 @@ answers and in-flight checks for the same messages and artifact kind.
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -34,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, TextIO, TypeVar
 
+from brindle import filelock, pidctl
 from brindle.db import DB
 from brindle.service.errors import ServiceError
 
@@ -163,7 +163,7 @@ def _cache_dir(db_path: str) -> Path:
 
 @contextmanager
 def _slot(path: Path, *, block: bool, create: bool = True) -> Iterator[TextIO | None]:
-    flags = os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | (os.O_CREAT if create else 0)
     while True:
         try:
             fd = os.open(path, flags, 0o600)
@@ -174,7 +174,7 @@ def _slot(path: Path, *, block: bool, create: bool = True) -> Iterator[TextIO | 
             return
         with os.fdopen(fd, "r+", encoding="utf-8") as slot:
             try:
-                fcntl.flock(slot, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+                filelock.acquire(slot, blocking=block)
             except BlockingIOError:
                 yield None
                 return
@@ -199,8 +199,12 @@ def prune_cache(db_path: str, now: float) -> None:
                 if path.stat(follow_symlinks=False).st_mtime > cutoff:
                     continue
                 with _slot(path, block=False, create=False) as slot:
-                    if slot is not None and os.fstat(slot.fileno()).st_mtime <= cutoff:
+                    stale = slot is not None and os.fstat(slot.fileno()).st_mtime <= cutoff
+                    if stale and not pidctl.WINDOWS:
                         path.unlink()
+                        stale = False
+                if stale:     # Windows can't remove a file that is open, this one included; one a publisher has stays
+                    path.unlink()
 
 
 def _answer(turn: Turn, messages: list[str], kind: str, ask: Ask, deadline: float, warm: bool) -> int | None:

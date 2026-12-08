@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from portable import hold, py
 from brindle.native import (Client, ClientError, Endpoint, LoopConfig, NativeAgent, Permissions,
                           Toolbox, core_tools)
 from brindle.native.permissions import bash_matches, split_commands, uncovered_part
@@ -191,7 +192,7 @@ def test_reply_cut_off_at_max_tokens_is_continued(fake, tmp_path):
 
 
 def test_ask_verdict_uses_the_ask_callback_and_reports_waiting(fake, tmp_path):
-    fake.replies = [openai_reply(calls=[("c1", "Bash", {"command": "touch made"})]), openai_reply("ok")]
+    fake.replies = [openai_reply(calls=[("c1", "Bash", {"command": "echo x > made"})]), openai_reply("ok")]
     seen, asked = [], []
 
     def ask(tool, args):
@@ -200,7 +201,7 @@ def test_ask_verdict_uses_the_ask_callback_and_reports_waiting(fake, tmp_path):
 
     a = agent(fake, tmp_path, mode="default", on_status=seen.append, ask=ask)
     a.run("go")
-    assert asked == [("Bash", "touch made")]
+    assert asked == [("Bash", "echo x > made")]
     assert (tmp_path / "made").exists()
     assert seen == ["processing", "waiting", "processing", "idle"]
 
@@ -300,16 +301,17 @@ def test_glob_and_grep(box, tmp_path):
 
 
 def test_bash_reports_exit_codes_timeouts_and_clips_output(box, tmp_path):
-    r = box.call("Bash", {"command": "echo out; echo err >&2"})
+    # commands the platform's shell (cmd.exe on Windows) runs as /bin/sh does
+    r = box.call("Bash", {"command": py("import sys; print('out'); print('err', file=sys.stderr)")})
     assert not r.is_error and r.content == "out\nerr"
-    r = box.call("Bash", {"command": "echo boom; exit 3"})
+    r = box.call("Bash", {"command": py("print('boom'); raise SystemExit(3)")})
     assert r.is_error and r.content == "boom\n[exit code 3]"
-    r = box.call("Bash", {"command": "sleep 5", "timeout": 60})  # capped at the box's 2s
+    r = box.call("Bash", {"command": hold(5), "timeout": 60})  # capped at the box's 2s
     assert r.is_error and "timed out after 2s" in r.content
-    r = box.call("Bash", {"command": "cat"})  # no stdin to hang on
+    r = box.call("Bash", {"command": py("import sys; sys.stdin.read()")})  # no stdin to hang on
     assert not r.is_error
     box.max_output = 1000
-    r = box.call("Bash", {"command": "python3 -c 'print(\"y\" * 5000)'"})
+    r = box.call("Bash", {"command": py("print('y' * 5000)")})
     assert len(r.content) < 1100 and "characters cut" in r.content
 
 

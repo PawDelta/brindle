@@ -5,6 +5,7 @@ from typer.testing import CliRunner
 from brindle import workspaces
 from brindle.cli import app
 
+import conftest
 from conftest import sh
 
 runner = CliRunner()
@@ -47,8 +48,11 @@ def test_gh_failures_are_clear(tmp_path, monkeypatch):
     with pytest.raises(workspaces.WorkspaceError, match="not installed"):
         workspaces.gh_pr_view(str(tmp_path), 1)
     gh = bin_dir / "gh"
-    gh.write_text("#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n")
-    gh.chmod(0o755)
+    if conftest._WINDOWS:     # a program: there is no sh to run a script
+        conftest._windows_program(gh, "import sys\nsys.exit('no pull requests found')\n")
+    else:
+        gh.write_text("#!/bin/sh\necho 'no pull requests found' >&2\nexit 1\n")
+        gh.chmod(0o755)
     with pytest.raises(workspaces.WorkspaceError, match="no pull requests found"):
         workspaces.gh_pr_view(str(tmp_path), 1)
 
