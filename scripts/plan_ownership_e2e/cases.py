@@ -226,7 +226,10 @@ def side_by_side(ctx: Context) -> str:
 # -- the baseline flow that works today -----------------------------------------------------------
 
 
-def _prompt() -> str:
+def _prompt(chain: bool = False) -> str:
+    """The real supervisor's instructions. ``chain``: each worker after the first waits for the one
+    before it to merge (``after`` in the split, ``depends_on`` in its assign), so it starts only once
+    that one has merged and is still at work for minutes after."""
     sections = [
         {"id": "context", "title": "Context", "markdown": "Two notes in this test repo still say todo."},
         {"id": "goals", "title": "Goals", "markdown": "Both notes say done."},
@@ -236,11 +239,15 @@ def _prompt() -> str:
         {"id": "rollout", "title": "Rollout", "markdown": "Merge both tasks."},
         {"id": "open-questions", "title": "Open questions", "markdown": "None."},
     ]
+    prev = {w["id"]: SPLIT[i - 1]["id"] for i, w in enumerate(SPLIT) if chain and i}
     split = [{"id": w["id"], "title": w["title"], "files": [w["file"]],
-              "test": f"grep -qx '{w['after']}' {w['file']}"} for w in SPLIT]
+              "test": f"grep -qx '{w['after']}' {w['file']}",
+              **({"after": [prev[w["id"]]]} if w["id"] in prev else {})} for w in SPLIT]
     assigns = "\n".join(
         f"   - plan_worker \"<plan id>:{w['id']}\", agent_profile \"dev.claude-haiku\", weight \"light\", "
-        f"files [\"{w['file']}\"], branch \"e2e/{w['id']}\", done_when \"grep -qx '{w['after']}' {w['file']} "
+        f"files [\"{w['file']}\"], branch \"e2e/{w['id']}\", "
+        + (f"depends_on [\"e2e/{prev[w['id']]}\"], " if w["id"] in prev else "")
+        + f"done_when \"grep -qx '{w['after']}' {w['file']} "
         f"and the change is committed\", task \"In {w['file']}, replace the line `{w['before']}` with "
         f"`{w['after']}`. Change nothing else. Commit it, then report.\""
         for w in SPLIT)
@@ -853,10 +860,10 @@ def _share(ctx: Context, plan_id: str) -> None:
     ctx.state["doc"] = doc[0]["doc_id"]
 
 
-def _real_plan(ctx: Context) -> str:
+def _real_plan(ctx: Context, chain: bool = False) -> str:
     """The author's real supervisor proposes the two-task plan and queues its split (baseline-build's steps 1-2)."""
     a = ctx.inst("author")
-    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(), "name": "e2e plan",
+    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(chain), "name": "e2e plan",
                                            "autopilot": False})
     root = (started.get("agent") or {}).get("id") or started.get("id") or (started.get("session") or {}).get("id")
     if not root:
@@ -873,13 +880,14 @@ def _real_plan(ctx: Context) -> str:
 
 
 def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool = False, real: bool = False,
-         owner_syncs: bool = True, picks: dict | None = None) -> Step:
+         owner_syncs: bool = True, picks: dict | None = None, chain: bool = False) -> Step:
     """The author's plan, shared (org: comment; mate1, mate2: edit) and, with ``approved``, approved by
     the author. ``owner``: who holds it once seeded (the author, as approved; None: the author released
     it, so nobody; a name: the author assigned it to them). ``real``: proposed by a real supervisor that
     queues the split's two tasks (else by a supervisor that runs no process). ``owner_syncs``: the
     author's app syncs once approved (False: it goes offline first, as an app from before ownership)."""
-    bits = ["a real supervisor proposes the two-task plan and queues its tasks" if real else
+    bits = [("a real supervisor proposes the two-task plan and queues its tasks"
+             + (", the second waiting for the first to merge" if chain else "")) if real else
             "the author's session proposes the two-task plan"]
     if decisions:
         bits.append("with one decision")
@@ -895,7 +903,7 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
     def do(ctx: Context) -> str:
         a = ctx.inst("author")
         if real:
-            plan_id = _real_plan(ctx)
+            plan_id = _real_plan(ctx, chain)
         else:
             got = ctx.py("author", SEED, {"repo": str(a.checkout), "markdown": f"# {PLAN_TITLE}\n\nTwo one-line "
                          "edits in the test repo.", "sections": SEED_SECTIONS, "split": SEED_SPLIT,
@@ -933,15 +941,24 @@ def _ownership(ctx: Context, name: str = "admin") -> dict:
 
 
 def release_recorded(total: int, *, done_at_least: int = 0, branches_at_least: int = 0) -> Step:
-    """The release recorded every worker: merged ones in ``done``, the rest as branches
-    ``{worker, name, pushed}``; at least ``done_at_least`` done and ``branches_at_least`` branches."""
+    """The release recorded every worker with work: merged ones in ``done``, unfinished ones as branches
+    ``{worker, name, pushed}`` (spec 2.1 ``last_release``), each worker of the ``total`` in the split at
+    most once. Every worker ``merged_first`` saw merge and ``still_running`` saw commit is among them; a
+    worker stopped before its first commit may be left out (it has no branch). At least ``done_at_least``
+    done and ``branches_at_least`` branches."""
     def do(ctx: Context) -> str:
         last = _ownership(ctx).get("last_release") or {}
         done = [w for w in last.get("done") or [] if isinstance(w, str)]
         branches = [b for b in last.get("branches") or [] if isinstance(b, dict)]
-        if len(done) + len(branches) != total:
-            raise Failed(f"the release recorded {len(done)} done and {len(branches)} branches, not {total} workers: "
+        recorded = done + [b.get("worker") for b in branches]
+        split = {w["id"] for w in SPLIT[:total]}
+        if len(set(recorded)) != len(recorded) or not set(recorded) <= split:
+            raise Failed(f"the release recorded workers more than once or outside the split {sorted(split)}: "
                          f"{_short(last)}")
+        missing = [w for w in [*(ctx.state.get("merged_workers") or []), *(ctx.state.get("with_work") or [])]
+                   if w not in recorded]
+        if missing:
+            raise Failed(f"the release left out worker(s) {missing} that had merged or committed: {_short(last)}")
         if len(done) < done_at_least or len(branches) < branches_at_least:
             raise Failed(f"the release recorded {len(done)} done and {len(branches)} branches; the case needs at "
                          f"least {done_at_least} done and {branches_at_least} branches: {_short(last)}")
@@ -956,8 +973,8 @@ def release_recorded(total: int, *, done_at_least: int = 0, branches_at_least: i
                 f"{[(b['worker'], b['name'], 'pushed' if b['pushed'] else 'not pushed') for b in ctx.state['branches']]}")
     least = "".join([f", at least {done_at_least} merged" if done_at_least else "",
                      f", at least {branches_at_least} with a branch" if branches_at_least else ""])
-    return Step(f"the card's last release records all {total} workers{least}: merged ones done, the rest with "
-                "their branch and whether it was pushed", do)
+    return Step(f"the card's last release records each of the {total} workers that merged or committed{least}, "
+                "once: merged ones done, the rest with their branch and whether it was pushed", do)
 
 
 def _brief_of(ctx: Context, who: str) -> str:
@@ -1146,11 +1163,18 @@ def pair(first: tuple, second: tuple, expect: str, *, holder: str | None = None,
     """One race pair of spec 5.4, in one order: both presses are read from the same card (as two people
     looking at it at once), ``first`` lands, then ``second`` is sent with the body its stale card gave it
     and answers ``expect`` (OK, or a refusal code naming ``holder``). Then the card shows ``owner`` and
-    ``builder``, and ``told`` = (person, kind) got one more such notice."""
+    ``builder``, and ``told`` = (person, kind) got such a notice from this pair. The server keeps one
+    ownership item per person and plan, which each notice makes newest and unread again (so a second
+    notice of a kind adds no item): it is marked read first, and told means it is unread again, of ``kind``."""
     def do(ctx: Context) -> str:
         (w1, a1, b1), (w2, a2, b2) = first, second
         bodies = [_body(ctx, w1, b1), _body(ctx, w2, b2)]           # both cards read before either lands
-        before = len([i for i in _feed(ctx, told[0]) if i["kind"] == told[1]]) if told else 0
+        if told:
+            keys = [i["item_key"] for i in _feed(ctx, told[0])]
+            if keys:
+                status, got = ctx.run.server.api("POST", "/me/inbox/read", told[0], {"item_keys": keys})
+                if status != 200:
+                    raise Failed(f"marking {told[0]}'s Inbox read: HTTP {status} {_short(got)}")
         path = "/library/designs/{}/ownership/{}"
         status, got = ctx.inst(w1).try_call("POST", path.format(quote(ctx.doc, safe=""), a1), bodies[0])
         out = [_judge(ctx, w1, a1, status, got, OK)]
@@ -1168,8 +1192,9 @@ def pair(first: tuple, second: tuple, expect: str, *, holder: str | None = None,
         except Failed as e:
             raise Failed(f"{e}: owner and builder are {_owner_now(ctx)}") from e
         if told:
-            until(f"{told[0]} to be told ({told[1]})", lambda: len([i for i in _feed(ctx, told[0])
-                                                                     if i["kind"] == told[1]]) > before, QUICK, 2.0)
+            until(f"{told[0]} to be told ({told[1]})", lambda: [i for i in _feed(ctx, told[0])
+                                                                 if i["kind"] == told[1] and not i.get("read")] or None,
+                  QUICK, 2.0)
             out.append(f"{told[0]} told ({told[1]})")
         return "; ".join(out)
     (w1, a1, _), (w2, a2, _) = first, second
@@ -1369,19 +1394,23 @@ def ownership_cases() -> list[Case]:
          seed(real=True),
          local("author", "build"),
          sees("author", column="building", builder="author", within=BUILD_WAIT),
+         still_running("author", 1),
          act("author", "release", "task_running", expected_owner="author"),
          act("author", "release", expected_owner="author", stop_workers=True, push=True, note="e2e: handing on"),
          sees(EVERYONE, column="approved", owner=None, builder=None),
          release_recorded(len(SPLIT)),
          audited("released", 1), cost=WORKERS)
     case(13, "next-builder", "Next builder: merged workers arrive done; branches reach supervisor",
-         seed(real=True),
+         # The second worker waits for the first to merge, so once that merge lands it is at work for
+         # minutes: the release lands between them, with one done and one on its branch.
+         seed(real=True, chain=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
          merged_first("author", 1),
+         still_running("author", 1),
          act("author", "release", expected_owner="author", stop_workers=True, push=True, note="e2e: handing on"),
          sees(EVERYONE, column="approved", owner=None, builder=None),
-         release_recorded(len(SPLIT), done_at_least=1),
+         release_recorded(len(SPLIT), done_at_least=1, branches_at_least=1),
          audited("released", 1, {"from": "author"}),
          act("mate1", "build", rev=CARD),
          sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
@@ -1672,6 +1701,10 @@ def ownership_cases() -> list[Case]:
                     "when_repeated"), cost=WORKERS)
     case(36, "race-pairs", "Each race pair of spec 5.4 on the real database, both orders",
          seed(owner=None),
+         # No build of a pair can ship or report its workers, however fast they go: the Library hears no
+         # progress from the builders in this case. The pairs are judged on claims and owners alone.
+         fault("mate1", "PUT", progress, "refuse", count=None),
+         fault("mate2", "PUT", progress, "refuse", count=None),
          # take + take, build + build: at the same moment, each order
          race(("mate1", "take", {}), ("mate2", "take", {}), "taken"),
          settle(None),
@@ -1715,11 +1748,30 @@ def ownership_cases() -> list[Case]:
               ("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}), OK,
               owner=None, builder=None, told=("mate1", "plan_admin_released")),
          settle("mate1"),
-         # a stale expected_owner: assign, then a release or an admin release naming the earlier owner
-         pair(("mate1", "assign", {"to": "mate2", "expected_owner": "mate1"}),
-              ("author", "release", {"expected_owner": "mate1"}), "conflict", owner="mate2"),
-         pair(("mate2", "assign", {"to": "mate1", "expected_owner": "mate2"}),
-              ("admin", "admin-release", {"expected_owner": "mate2", "reason": "e2e: stale"}), "conflict",
+         # admin release with take, assign and release (the other is checked against an unassigned plan)
+         pair(("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}),
+              ("mate2", "take", {}), OK, owner="mate2"),
+         settle(None),
+         pair(("mate2", "take", {}), ("admin", "admin-release", {"reason": "e2e: pair"}), OK, owner=None,
+              told=("mate2", "plan_admin_released")),
+         settle("mate1"),
+         pair(("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}),
+              ("mate2", "assign", {"to": "mate2", "expected_owner": "mate1"}), "conflict", owner=None),
+         settle("mate1"),
+         pair(("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}),
+              ("mate1", "release", {"expected_owner": "mate1"}), "forbidden", owner=None),
+         settle("mate1"),
+         pair(("mate1", "release", {"expected_owner": "mate1"}),
+              ("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}), "forbidden",
+              owner=None),
+         settle("mate1"),
+         # a stale expected_owner: assign, then a release or an admin release naming the earlier owner, each
+         # from someone whose rights pass (an editor who doesn't own it; the admin): an author who isn't the
+         # owner has only the access the plan's shares give them (here comment), so they would answer 403
+         pair(("mate1", "assign", {"to": "author", "expected_owner": "mate1"}),
+              ("mate2", "release", {"expected_owner": "mate1"}), "conflict", owner="author"),
+         pair(("author", "assign", {"to": "mate1", "expected_owner": "author"}),
+              ("admin", "admin-release", {"expected_owner": "author", "reason": "e2e: stale"}), "conflict",
               owner="mate1"),
          refusals_audited("taken"),
          refusals_audited("claimed"), cost=WORKERS)
@@ -1727,7 +1779,7 @@ def ownership_cases() -> list[Case]:
          check("a second Library with plan ownership off (a server from before it): this brindle shares, approves "
                "and builds as today; a teammate's card offers no ownership action and each is refused ownership_off",
                _new_app_old_server),
-         check("brindle's origin/main (a client from before ownership) on this server: its approved plan is locked "
+         check("brindle from before ownership (pinned commit) on this server: its approved plan is locked "
                "until an owner's app syncs; while nobody owns it, its revision changes nothing; once a teammate owns "
                "it, it revises as any editor, and until the owner signs that revision off their assign is refused "
                "not_approved",
@@ -1740,9 +1792,12 @@ def ownership_cases() -> list[Case]:
          picks_arrive("mate1", {"order": "two"}), cost=WORKERS)
     case(40, "unpushed", "A released build whose worker branch was never pushed is recorded `pushed: false`, and the "
                          "next supervisor starts that worker fresh (F4)",
-         seed(real=True),
+         # One worker at a time, released once it has committed: its worktree holds no edits a Stop must keep
+         # (stopping a worker mid-edit answers 409 kept, a product gap reported apart from this case).
+         seed(real=True, chain=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
+         still_running("author", 1),
          act("author", "release", expected_owner="author", stop_workers=True, push=False, note="e2e: not pushed"),
          sees(EVERYONE, column="approved", owner=None, builder=None),
          release_recorded(len(SPLIT), branches_at_least=1),
@@ -1908,6 +1963,40 @@ def merged_first(who: str, at_least: int = 1) -> Step:
                 f"{who}'s machine before anything else", do)
 
 
+def _ahead(ctx: Context, who: str, root_id: str, branch: str) -> int:
+    """How many commits ``branch`` holds beyond the session branch of ``root_id``, in ``who``'s
+    repository (worker worktrees share its refs); 0 when either is missing."""
+    import subprocess
+
+    base = ctx.rows(who, "SELECT w.branch FROM agents a JOIN workspaces w ON w.id = a.workspace_id WHERE a.id=?",
+                    (root_id,))
+    if not base or not base[0]["branch"]:
+        return 0
+    got = subprocess.run(["git", "-C", str(ctx.inst(who).checkout), "rev-list", "--count", branch, "--not",
+                          base[0]["branch"]], capture_output=True, text=True)
+    return int(got.stdout.strip()) if got.returncode == 0 and got.stdout.strip().isdigit() else 0
+
+
+def still_running(who: str, at_least: int = 1) -> Step:
+    """Wait until ``at_least`` of the build's workers that have not merged have committed on their branch
+    on ``who``'s machine: work a release must record as a branch (a worker stopped before its first
+    commit leaves nothing to carry on from, and its branch goes with its workspace)."""
+    def do(ctx: Context) -> str:
+        copy = ctx.copy(who)
+        if copy is None:
+            raise Failed(f"{who} has no copy of the plan")
+
+        def committed():
+            got = {w: t["branch"] for w, t in _workers(ctx, who, copy["id"]).items()
+                   if t["state"] != "merged" and t["branch"] and _ahead(ctx, who, copy["root_id"], t["branch"])}
+            return got if len(got) >= at_least else None
+        got = until(f"{at_least} unmerged worker(s) to commit on {who}'s machine", committed, BUILD_WAIT, LOOK)
+        ctx.state["with_work"] = sorted(got)
+        return f"committed, not merged, on {who}'s machine: {got}"
+    return Step(f"{at_least} worker{'' if at_least == 1 else 's'} of the build committed on its branch, not merged, "
+                f"on {who}'s machine", do)
+
+
 def done_on_copy(who: str) -> Step:
     """On ``who``'s copy, every worker the release recorded done is merged on their board and is never
     assigned again, once their supervisor has assigned every other worker."""
@@ -2034,16 +2123,21 @@ def _new_app_old_server(ctx: Context) -> str:
 
 DESIGN_WRITE = ("POST", "PUT", "PATCH", "DELETE")
 
+# The brindle uc37 runs as "a client from before plan ownership": the merge-base of brindle/session-6 (the
+# plan-ownership work) with origin/main, taken on 2026-12-08 (origin/main's tip then, 2026-12-07). Pinned, so
+# the case keeps testing the same old client after the feature reaches main.
+PRE_OWNERSHIP = "2fe9acf9e7ca1bbbd061e1394fb840dc56399299"
+
 
 def _old_client_new_server(ctx: Context) -> str:
-    """brindle's origin/main (from before plan ownership) as a second machine of the author's, on this
+    """brindle from before plan ownership (``PRE_OWNERSHIP``) as a second machine of the author's, on this
     server, refused where the server's rules say (plan-ownership-server.md 0 #3, #14 and 3.3): its
     approved plan is locked until an owner's app syncs (a teammate's take refused
     ``awaiting_owner_sync``); once the admin releases it, nobody owns it and the old client's revision
     is refused, the head staying; once a teammate takes it, the old client revises as any editor may
     (as before the feature), and the new revision is not approved until its owner signs it off, so the
     owner's assign of it is refused ``not_approved``."""
-    old = ctx.run.install("a-main", "author", ctx.run.server, source=ctx.run.brindle_at("origin/main"))
+    old = ctx.run.install("a-main", "author", ctx.run.server, source=ctx.run.brindle_at(PRE_OWNERSHIP))
     plan_id, doc, version = _seed_elsewhere(ctx, old, ctx.run.server, reader_sign_off=True)
     ctx.state["doc"], ctx.state["t0"] = doc, time.time()
     seen = []
@@ -2086,7 +2180,7 @@ def _old_client_new_server(ctx: Context) -> str:
     # syncs (server finding F2), so the teammate's brindle stops at its local not_cloned before asking.
     status, got = _press(ctx, "mate1", "assign", {"to": "mate2", "expected_owner": "mate1"})
     seen.append(_judge(ctx, "mate1", "assign", status, got, "not_approved"))
-    return "old client (origin/main), new server: " + "; ".join(seen)
+    return f"old client ({PRE_OWNERSHIP[:8]}), new server: " + "; ".join(seen)
 
 
 CASES = [

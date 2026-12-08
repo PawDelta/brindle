@@ -89,7 +89,8 @@ uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
   workers) is listed in the case as not reachable end to end, with the unit
   tests that stop brindle at exactly that step; the case checks they exist.
   uc37 starts a second Library with plan ownership off (`web_server.py
-  --ownership off`) and an installation running brindle's `origin/main`
+  --ownership off`) and an installation running brindle from before plan
+  ownership (`cases.PRE_OWNERSHIP`, a pinned commit)
   (unpacked from git into the run dir). uc38 runs pawdelta-web's own
   `scripts/check_plan_ownership.py` over the run's database
   (`web_server.py --check-consistency`).

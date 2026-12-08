@@ -267,6 +267,19 @@ def token_family(token: str) -> str | None:
         return None
 
 
+def machine_address(family: str | None) -> str:
+    """The client address the front door names for a request (X-Forwarded-For): one of its own in 10/8 for
+    each token family, so each installation (and the driver's own sign-in) counts as a machine of its own
+    against the Library's per-IP limits, as it would on the internet; the loopback address for a request
+    that carries no access token (a refresh, a sign-in)."""
+    import hashlib
+
+    if not family:
+        return LOCAL
+    a, b, c = hashlib.sha256(family.encode()).digest()[:3]
+    return f"10.{a}.{b}.{c}"
+
+
 Seen = list[tuple[str, str, "int | None"]]     # (method, path, the Library's status, or None if never sent)
 
 
@@ -321,7 +334,8 @@ class FaultProxy:
                     self.close_connection = True
                     return
                 headers = {k: v for k, v in self.headers.items()
-                           if k.lower() not in ("connection", "keep-alive", "proxy-connection")}
+                           if k.lower() not in ("connection", "keep-alive", "proxy-connection", "x-forwarded-for")}
+                headers["X-Forwarded-For"] = machine_address(family)
                 try:
                     resp = self._send(body, headers)
                 except (OSError, http.client.HTTPException):

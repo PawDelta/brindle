@@ -137,7 +137,10 @@ def main() -> None:
         "BRINDLE_ENTERPRISE_PRICE_ID": "price_local_ent",
         "BRINDLE_STRIPE_WEBHOOK_SECRET": "whsec_local",
         "BRINDLE_STRIPE_SECRET_KEY": "sk_local",
-        "BRINDLE_TRUSTED_PROXY_HOPS": "0",
+        # Behind the harness's front door (--listen-port apart from --port) the server trusts its one hop, as it
+        # trusts the load balancer in production: the door names each machine's own address in X-Forwarded-For,
+        # so the per-IP limits count machines, not the one loopback address they all share here.
+        "BRINDLE_TRUSTED_PROXY_HOPS": "1" if args.listen_port not in (None, args.port) else "0",
     })
     if args.ownership == "on":
         os.environ["BRINDLE_PLAN_OWNERSHIP"] = "on"   # the ownership actions (config.plan_ownership_enabled), off unless set
@@ -249,7 +252,8 @@ def main() -> None:
 
     listen = args.listen_port or args.port
     inner_base = f"http://{LOCAL}:{listen}/api/brindle/v1"     # seeding talks to the server itself
-    server = uvicorn.Server(uvicorn.Config(app_main.app, host=LOCAL, port=listen, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app_main.app, host=LOCAL, port=listen, log_level="warning",
+                                           proxy_headers=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     end = time.monotonic() + 60
