@@ -8,7 +8,7 @@ import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
 import { waitingCount } from "../../store/appUpdates";
 import type { AppStore } from "../../store/store";
-import { describeItem, itemKey, kindLabel, prDecision } from "./items";
+import { OWNERSHIP_KINDS, describeItem, itemKey, kindLabel, prDecision } from "./items";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
@@ -130,6 +130,8 @@ function describe(item: InboxItemDTO): string {
   if (item.kind === "pr_opened") return `${who}${item.reason}${item.detail ? `: ${item.detail}` : ""}${item.url ? ` · ${item.url}` : ""}`;
   if (item.kind === "signoff_progress") return `${describeItem(item)}${item.detail ? ` · ${item.detail}` : ""}`;
   if (item.kind === "review_requested" || item.kind === "signed_off") return `${who}${item.detail || describeItem(item)}`;
+  // A plan changing hands: who did it, and which plan.
+  if (OWNERSHIP_KINDS.includes(item.kind)) return `${item.from_person?.name ? `${item.from_person.name}: ` : ""}${item.reason}${item.detail ? ` · ${item.detail}` : ""}`;
   return `${who}${item.reason}`;
 }
 

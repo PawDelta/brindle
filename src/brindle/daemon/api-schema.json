@@ -3990,6 +3990,17 @@
           "default": null,
           "title": "Thread Id"
         },
+        "to_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "url": {
           "anyOf": [
             {

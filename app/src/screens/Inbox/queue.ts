@@ -9,12 +9,13 @@
    doesn't yet, by the same kinds and share roles. */
 
 import type { InboxItemDTO } from "../../api/schema";
-import { itemKey, prDecision } from "./items";
+import { OWNERSHIP_KINDS, itemKey, prDecision } from "./items";
 
 export type Part = "wait" | "team";
 
-/* inbox_team.TEAM_KINDS: team news by default. */
-const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "changes_requested", "org_notice", "shared_with_you", "plan_approved"];
+/* inbox_team.TEAM_KINDS: team news by default (a plan assigned to the person waits on them). */
+const TEAM_KINDS = ["signoff_progress", "shared_doc_comment", "signed_off", "changes_requested", "org_notice", "shared_with_you", "plan_approved",
+  "plan_taken", "plan_released", "plan_moved", "plan_admin_released"];
 
 export function partOf(item: InboxItemDTO): Part {
   if (item.inbox_group) return item.inbox_group === "from_team" ? "team" : "wait";
@@ -82,7 +83,7 @@ export const TABS: { key: string; label: string; kinds: string[] }[] = [
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
   { key: "reviews", label: "Reviews", kinds: ["review_requested", "review", "merge_failed", "changes_requested"] },
   { key: "prs", label: "PRs", kinds: ["pr_ready", "pr_failed", "pr_opened"] },
-  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested"] },
+  { key: "plans", label: "Plans", kinds: ["plan", "plan_paused", "plan_approved", "plan_offer", "signoff_progress", "signed_off", "visual", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS] },
   { key: "comments", label: "Comments", kinds: ["shared_doc_comment", "doc"] },
   { key: "notices", label: "Notices", kinds: ["org_notice", "org_blocked"] },
 ];
