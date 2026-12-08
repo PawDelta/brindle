@@ -139,10 +139,11 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
     raise NotImplementedError("plan_ownership.build_from_board: w6")
 
 
-def import_plan(db, doc_id: str, view: dict, ownership: dict) -> str:
-    """The local plan, already approved, for Library document ``doc_id``, in one transaction:
-    its row with ``origin``, its revision (source ``import``) and its ``plan_shares`` row.
-    Returns the plan id. Replaced by w6."""
+def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str) -> str:
+    """The local plan, already approved, for Library document ``doc_id``, held by the session
+    whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
+    one transaction: its row with ``origin``, its revision (source ``import``) and its
+    ``plan_shares`` row. Returns the plan id. Replaced by w6."""
     raise NotImplementedError("plan_ownership.import_plan: w6")
 
 

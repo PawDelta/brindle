@@ -6864,7 +6864,6 @@
     "PlanAssignedDTO": {
       "$defs": {
         "PlanPersonDTO": {
-          "additionalProperties": false,
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
             "id": {
@@ -6891,7 +6890,6 @@
           "type": "object"
         }
       },
-      "additionalProperties": false,
       "description": "How the current owner got the plan, when it was by assignment.",
       "properties": {
         "at": {
@@ -6912,7 +6910,6 @@
     "PlanBuildDTO": {
       "$defs": {
         "PlanPersonDTO": {
-          "additionalProperties": false,
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
             "id": {
@@ -6939,7 +6936,6 @@
           "type": "object"
         }
       },
-      "additionalProperties": false,
       "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
       "properties": {
         "at": {
@@ -10144,7 +10140,6 @@
     "PlanLastReleaseDTO": {
       "$defs": {
         "PlanPersonDTO": {
-          "additionalProperties": false,
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
             "id": {
@@ -10171,7 +10166,6 @@
           "type": "object"
         },
         "PlanReleaseBranchDTO": {
-          "additionalProperties": false,
           "description": "Unfinished work a released build left on its machine's branch.",
           "properties": {
             "name": {
@@ -10196,7 +10190,6 @@
           "type": "object"
         }
       },
-      "additionalProperties": false,
       "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
       "properties": {
         "at": {
@@ -10393,7 +10386,6 @@
       "type": "object"
     },
     "PlanOwnerDTO": {
-      "additionalProperties": false,
       "description": "The plan's owner. ``member``: still a member of the organization.",
       "properties": {
         "id": {
@@ -10425,7 +10417,6 @@
       "type": "object"
     },
     "PlanOwnershipCanDTO": {
-      "additionalProperties": false,
       "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
       "properties": {
         "admin_release": {
@@ -10460,7 +10451,6 @@
     "PlanOwnershipDTO": {
       "$defs": {
         "PlanAssignedDTO": {
-          "additionalProperties": false,
           "description": "How the current owner got the plan, when it was by assignment.",
           "properties": {
             "at": {
@@ -10479,7 +10469,6 @@
           "type": "object"
         },
         "PlanBuildDTO": {
-          "additionalProperties": false,
           "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
           "properties": {
             "at": {
@@ -10535,7 +10524,6 @@
           "type": "object"
         },
         "PlanLastReleaseDTO": {
-          "additionalProperties": false,
           "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
           "properties": {
             "at": {
@@ -10582,7 +10570,6 @@
           "type": "object"
         },
         "PlanOwnerDTO": {
-          "additionalProperties": false,
           "description": "The plan's owner. ``member``: still a member of the organization.",
           "properties": {
             "id": {
@@ -10614,7 +10601,6 @@
           "type": "object"
         },
         "PlanOwnershipCanDTO": {
-          "additionalProperties": false,
           "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
           "properties": {
             "admin_release": {
@@ -10647,7 +10633,6 @@
           "type": "object"
         },
         "PlanPersonDTO": {
-          "additionalProperties": false,
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
             "id": {
@@ -10674,7 +10659,6 @@
           "type": "object"
         },
         "PlanReleaseBranchDTO": {
-          "additionalProperties": false,
           "description": "Unfinished work a released build left on its machine's branch.",
           "properties": {
             "name": {
@@ -10699,7 +10683,6 @@
           "type": "object"
         }
       },
-      "additionalProperties": false,
       "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
       "properties": {
         "assigned": {
@@ -10768,7 +10751,6 @@
     "PlanOwnershipReplyDTO": {
       "$defs": {
         "PlanAssignedDTO": {
-          "additionalProperties": false,
           "description": "How the current owner got the plan, when it was by assignment.",
           "properties": {
             "at": {
@@ -10787,7 +10769,6 @@
           "type": "object"
         },
         "PlanBuildDTO": {
-          "additionalProperties": false,
           "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
           "properties": {
             "at": {
@@ -10843,7 +10824,6 @@
           "type": "object"
         },
         "PlanLastReleaseDTO": {
-          "additionalProperties": false,
           "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
           "properties": {
             "at": {
@@ -10890,7 +10870,6 @@
           "type": "object"
         },
         "PlanOwnerDTO": {
-          "additionalProperties": false,
           "description": "The plan's owner. ``member``: still a member of the organization.",
           "properties": {
             "id": {
@@ -10922,7 +10901,6 @@
           "type": "object"
         },
         "PlanOwnershipCanDTO": {
-          "additionalProperties": false,
           "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
           "properties": {
             "admin_release": {
@@ -10955,7 +10933,6 @@
           "type": "object"
         },
         "PlanOwnershipDTO": {
-          "additionalProperties": false,
           "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
           "properties": {
             "assigned": {
@@ -11022,7 +10999,6 @@
           "type": "object"
         },
         "PlanPersonDTO": {
-          "additionalProperties": false,
           "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
           "properties": {
             "id": {
@@ -11049,7 +11025,6 @@
           "type": "object"
         },
         "PlanReleaseBranchDTO": {
-          "additionalProperties": false,
           "description": "Unfinished work a released build left on its machine's branch.",
           "properties": {
             "name": {
@@ -11074,7 +11049,6 @@
           "type": "object"
         }
       },
-      "additionalProperties": false,
       "description": "The daemon's answer to a board action (take, assign, build, release, admin release):\nthe plan's ownership block as the Library left it. A Build also names the local plan it\nimported and the session it started.",
       "properties": {
         "ownership": {
@@ -11150,7 +11124,6 @@
       "type": "object"
     },
     "PlanPersonDTO": {
-      "additionalProperties": false,
       "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
       "properties": {
         "id": {
@@ -11277,7 +11250,6 @@
       "type": "object"
     },
     "PlanReleaseBranchDTO": {
-      "additionalProperties": false,
       "description": "Unfinished work a released build left on its machine's branch.",
       "properties": {
         "name": {

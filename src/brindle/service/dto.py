@@ -695,7 +695,6 @@ class DesignTaskDTO(_DTO):
 class PlanPersonDTO(_DTO):
     """A person on a shared plan's ownership block (brindle.plan_ownership): an account id
     and the name the Library knows them by."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     id: str
     name: str | None = None
 
@@ -707,7 +706,6 @@ class PlanOwnerDTO(PlanPersonDTO):
 
 class PlanAssignedDTO(_DTO):
     """How the current owner got the plan, when it was by assignment."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     by: PlanPersonDTO
     at: float
 
@@ -715,7 +713,6 @@ class PlanAssignedDTO(_DTO):
 class PlanBuildDTO(_DTO):
     """The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``
     come from the progress the building machine published for this claim (``at``)."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     by: PlanPersonDTO
     at: float
     state: Literal["claimed", "building", "shipped"]
@@ -727,7 +724,6 @@ class PlanBuildDTO(_DTO):
 
 class PlanReleaseBranchDTO(_DTO):
     """Unfinished work a released build left on its machine's branch."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     worker: str
     name: str
     pushed: bool
@@ -736,7 +732,6 @@ class PlanReleaseBranchDTO(_DTO):
 class PlanLastReleaseDTO(_DTO):
     """The last build given up: the split workers already merged (``done``) and the branches
     of unfinished ones, for the next builder."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     by: PlanPersonDTO
     at: float
     note: str | None = None
@@ -747,7 +742,6 @@ class PlanLastReleaseDTO(_DTO):
 class PlanOwnershipCanDTO(_DTO):
     """What this viewer may do to the plan now, worked out by the server from the same
     checks its routes enforce: the app shows these actions and holds no rules of its own."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     take: bool = False
     assign: bool = False
     build: bool = False
@@ -759,7 +753,6 @@ class PlanOwnershipDTO(_DTO):
     """A shared plan's ownership block (the Library's design detail ``ownership``): its author,
     its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
     approved before ownership existed, and locked until its owner's upgraded app syncs it."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     author: PlanPersonDTO
     owner: PlanOwnerDTO | None
     assigned: PlanAssignedDTO | None = None
@@ -773,7 +766,6 @@ class PlanOwnershipReplyDTO(_DTO):
     """The daemon's answer to a board action (take, assign, build, release, admin release):
     the plan's ownership block as the Library left it. A Build also names the local plan it
     imported and the session it started."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
     ownership: PlanOwnershipDTO
     plan_id: str | None = None
     session: str | None = None

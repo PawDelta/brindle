@@ -15,7 +15,7 @@ Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the pers
 | Call the server about a shared plan | `review_policies.ask` `src/brindle/pro/review_policies.py:197` (records org-rule refusals); `analysis_docs._call` `src/brindle/pro/analysis_docs.py:406` for a document with no local plan | None |
 | Read a refusal's status, code, text | `analysis_docs.Refused` `analysis_docs.py:448` (`status`, `code`, `reason`) | `plan_ownership.refusal`: keeps the extra fields (`holder`, `since`, `rev`) that `Refused` drops |
 | Daemon errors to the app | `ServiceError(code, message, status, **extra)` `src/brindle/service/errors.py:28`, `to_json` puts extra beside code and message | None |
-| Replies to the app, app types | `_DTO` `src/brindle/service/dto.py:15`; exported by `daemon/schema.py`; `npm run gen:api` to `app/src/api/schema.ts` | `PlanOwnershipDTO` and six nested DTOs; `PlanOwnershipReplyDTO` |
+| Replies to the app, app types | `_DTO` `src/brindle/service/dto.py:15`; exported by `daemon/schema.py`; `npm run gen:api` to `app/src/api/schema.ts` | `PlanOwnershipDTO` and seven nested DTOs; `PlanOwnershipReplyDTO`. They keep `_DTO`'s `extra="ignore"`: the server deploys first and may add fields to the block |
 | Keep machines in step | `shared_docs._remember` `src/brindle/pro/shared_docs.py:459` writes `plan_shares.review` (keys in `REVIEW` `shared_docs.py:112`); `shared_docs.sync` `:2325` | Keys `owner`, `assigned`, `build` in that JSON; `apply_ownership` called from `_remember` |
 | Background sync of plans | `shared_docs.sync_open` `:2701` | Its query (states `open`, `redirected`) gains approved plans this account owns or builds (finding F3) |
 | Text of a Library revision as a local revision | `shared_docs._readable` `:1573`; `plan_docs.insert_revision` `src/brindle/plan_docs.py:314` | Source value `import` |
@@ -36,7 +36,7 @@ Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the pers
 | Refresh after an action | `libraryChanged` `app/src/store/libraryReader.ts:50` | None |
 | A refusal on the card | `DaemonError.code` `app/src/api/errors.ts`; inline `role="status"` line as `LibraryList.tsx:359` | Read `holder` from the error body (one optional field on `DaemonError`) |
 | Faces, progress, time | `Face` `app/src/screens/Library/parts.tsx:84`; `TaskBar` `LibraryBoard.tsx:17`; `taskProgress` `libraryStages.ts:208`; `changedAgo` `libraryStages.ts:446` | `taskProgress` reads `ownership.build` counts when the plan has no local tasks |
-| Teammate picker | `client.planPeople` `client.ts:2591` | A small picker |
+| Teammate picker | `client.designPeople` `client.ts:2681` (`/v1/library/designs/{id}/people`: by Library document, so it works with no local plan; `planPeople` `client.ts:2591` needs a plan id) | A small picker |
 | Reason before an admin release | `Override` `app/src/screens/Session/Visuals/DocPolicies.tsx:53`; `Sheet` `app/src/components/Sheet.tsx:36` | A small form |
 | Columns | `stageOf` `libraryStages.ts:122` | First two rules |
 | The card | `Card` `LibraryBoard.tsx:68` (one `<button>`) | Container: the button plus a footer (another worker is moving the footer now: `refactor/library-card-footer`) |
@@ -69,6 +69,9 @@ Choices this spec made where the plan names no code (for reconciliation with the
 | Build of a plan locked by migration | not listed for build | not added: the server spec should decide whether build also answers 409 `awaiting_owner_sync` to anyone but the owner (the migration rule says it must) |
 | Assign, release, admin release of a shipped plan | only release lists `shipped` | assign: 403; admin release: 403 (a shipped plan is finished; the routes keep their listed codes) |
 | Release of a plan that is not approved | not listed | 403 |
+| Release or admin release of an unassigned plan by someone who did not release it | the repeat rule names only the releaser | 403 (no widening of the repeat to other callers) |
+| Where the repeat check sits | "answers 200 and writes nothing" | before rights, after the approval check (5.1) |
+| `can` | "for this viewer, from the same checks" | true only for a change (✓), with the two exceptions in 5.1 |
 
 ### 2.2 Local daemon routes (brindle), for the app
 
@@ -149,9 +152,11 @@ As the plan's front-end specification; this fixes names.
 
 ### 5.1 State × action × caller
 
-States: **NA** not approved, **UN** unassigned, **OW** owned and unbuilt, **BU** build claimed or building, **SH** shipped. Callers: **Own** the owner (any access), **Aut** the author who is not the owner (edit access), **Edt** a teammate with edit, **Com** a teammate with comment only, **Adm** an org admin with read only (an admin with edit is **Edt** plus admin release), **Out** cannot read the plan. Checks run in this order: can read (else 403); approved (else 409 `not_approved`, take/assign/build); migration lock (else 409 `awaiting_owner_sync`, take/assign); rights (else 403); state conflicts.
+States: **NA** not approved, **UN** unassigned, **OW** owned and unbuilt, **BU** build claimed or building, **SH** shipped. Callers: **Own** the owner (any access), **Aut** the author who is not the owner (edit access), **Edt** a teammate with edit, **Com** a teammate with comment only, **Adm** an org admin with read only (an admin with edit is **Edt** plus admin release), **Out** cannot read the plan. Checks run in this order: can read (else 403); approved (else 409 `not_approved`, take/assign/build); **repeat** (the same actor's request whose effect is already in place answers 200 and writes nothing, whatever the caller's rights are now; section 5.2 defines each); migration lock (else 409 `awaiting_owner_sync`, take/assign); rights (else 403); state conflicts.
 
-Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; T 409 `taken`; C 409 `claimed`; R 409 `task_running` when a task runs, else ✓; S 409 `shipped`; N 409 `not_approved`; — no such caller.
+The repeat check comes before rights so that a caller who loses rights through their own action can still send it again: an owner with comment access who releases, or assigns the plan on, is **Com** when the second copy arrives and still gets 200.
+
+Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; ʳ the cell's answer, except 200 = for the actor whose request this repeats (5.2); T 409 `taken`; C 409 `claimed`; R 409 `task_running` when a task runs, else ✓; S 409 `shipped`; N 409 `not_approved`; — no such caller.
 
 | Action | State | Own | Aut | Edt | Com | Adm | Out |
 |---|---|---|---|---|---|---|---|
@@ -162,7 +167,7 @@ Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; T 409 `taken`;
 | take | SH | = | T | T | 403 | 403 | 403 |
 | assign | NA | N | N | N | N | N | 403 |
 | assign | UN | — | ✓ | ✓ | 403 | 403 | 403 |
-| assign | OW | ✓ (= to self) | ✓ | ✓ | 403 | 403 | 403 |
+| assign | OW | ✓ (= to self) | ✓ | ✓ | 403ʳ | 403ʳ | 403 |
 | assign | BU | R | 403 | 403 | 403 | 403 | 403 |
 | assign | SH | 403 | 403 | 403 | 403 | 403 | 403 |
 | build | NA | N | N | N | N | N | 403 |
@@ -171,29 +176,40 @@ Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; T 409 `taken`;
 | build | BU | = (same rev) | C | C | 403 | 403 | 403 |
 | build | SH | = (same rev) | C | C | 403 | 403 | 403 |
 | release | NA | 403 | 403 | 403 | 403 | 403 | 403 |
-| release | UN | — | = | = | 403 | 403 | 403 |
+| release | UN | — | 403ʳ | 403ʳ | 403ʳ | 403 | 403 |
 | release | OW | ✓ | ✓ | ✓ | 403 | 403 | 403 |
 | release | BU | R | 403 | 403 | 403 | 403 | 403 |
 | release | SH | S | 403 | 403 | 403 | 403 | 403 |
 | admin-release | NA | 403 | 403 | 403 | 403 | ✓ | 403 |
-| admin-release | UN | 403 | 403 | 403 | 403 | = | 403 |
+| admin-release | UN | 403 | 403 | 403 | 403 | 403ʳ | 403 |
 | admin-release | OW | 403 | 403 | 403 | 403 | ✓ | 403 |
 | admin-release | BU | 403 | 403 | 403 | 403 | ✓ | 403 |
 | admin-release | SH | 403 | 403 | 403 | 403 | 403 | 403 |
 | progress | NA, UN, OW | 403 | 403 | 403 | 403 | 403 | 403 |
 | progress | BU, SH | ✓ (current claim) | 403 | 403 | 403 | 403 | 403 |
 
-Also: build with a `rev` that is not the current approved revision answers 409 `stale` with `rev`, after rights and before the claim. Assign to someone who cannot read the plan answers 404 `not_found` wherever the cell is ✓. Admin release without a reason answers 422 `invalid` where the cell is ✓ or =. Progress from an older claim answers 403. `can.<action>` is true exactly where the cell is ✓ or = (for build, = only at the current revision). Open for the server spec: admin release of an NA plan (the plan says "any plan, at any time" and also that an unapproved plan cannot sit unassigned).
+Also: build with a `rev` that is not the current approved revision answers 409 `stale` with `rev`, after rights and before the claim. Assign to someone who cannot read the plan answers 404 `not_found` wherever the cell is ✓. Admin release without a reason answers 422 `invalid` where the cell is ✓. Progress from an older claim answers 403.
+
+`can` (what the card offers) is true only where the action would change something:
+
+| `can.` | True when |
+|---|---|
+| any action | the viewer's cell is ✓ (never for = or ʳ: no "Take it" on one's own plan, no "Release" on an unassigned one) |
+| `assign`, `release` in an R cell | no worker of the current claim's progress is `working` or `in review` (a claimed build with no progress yet counts as none running) |
+| `build` | also for the holder of a build in state `claimed` at the current revision: pressing Build again resumes an import that stopped (use case 21; the server answers = and brindle resumes) |
+
+Open for the server spec: admin release of an NA plan (the plan says "any plan, at any time" and also that an unapproved plan cannot sit unassigned).
 
 ### 5.2 Repeats
 
 | Repeated request | Result | Test asserts |
 |---|---|---|
 | take by the current owner | 200 = | one audit entry, one notice |
-| assign to the current owner by the same assigner | 200 = | one notice, one email |
-| build by the holder at the same rev | 200 =; brindle resumes the import (`build_from_board` skips each step already done) | one claim, one local plan, one session |
-| release of an unassigned plan by an edit caller | 200 = | one audit entry |
-| admin release of an unassigned plan | 200 = | one audit entry |
+| assign by `assigned.by` with `to` the current owner | 200 =, whatever the assigner's access now | one notice, one email |
+| build by `build.by` at `build.rev` | 200 =; brindle resumes the import (`build_from_board` skips each step already done) | one claim, one local plan, one session |
+| release by `last_release.by` of a plan still unassigned | 200 =, whatever the releaser's access now | one audit entry |
+| admin release by `last_release.by` of a plan still unassigned | 200 = | one audit entry |
+| release or admin release of an unassigned plan by anyone else | 403 (nothing of theirs to repeat) | no audit entry |
 | progress with the same content | 200 | no notice |
 | app double press | one request (button disabled while out) | one call to the client |
 | local import of a document already imported | `import_plan` finds the plan by `origin.doc_id` and returns it | one plans row |
@@ -206,9 +222,12 @@ Build (`build_from_board`):
 |---|---|---|---|
 | local checks | nothing | press Build again | `build_from_board` |
 | the server's claim, reply lost | claim held, no local plan | next sync: `apply_ownership` sees `build.by == me` and no plan with `origin.doc_id` → resumes import | `apply_ownership` |
-| claim, during import | claim held, no committed plan (one transaction) | Build again (repeat =) or next sync | `import_plan` |
-| import, before the session | approved local plan, no supervisor | Build again, or `apply_ownership` at the next sync starts the session for a held build with no live supervisor | `build_from_board` |
-| session start, before first progress | card "build claimed, not started" | next sync publishes progress | `publish_progress` |
+| claim, before the supervisor row | claim held, no supervisor, no plan | Build again (repeat =) or next sync | `build_from_board` |
+| supervisor row (`agents.spawn(..., defer_launch=True)`, no first message yet), during import | claim held, a supervisor with no plan, no committed plan (one transaction) | Build again or next sync: finds the supervisor that holds no plan and was made for `doc_id`, imports with its `root_id`; a launch with no plan after the import fails is stopped | `import_plan(root_id=supervisor)` |
+| import, before the first message | approved local plan with `root_id` = the supervisor, which has had no brief | Build again or next sync: sends the first message once (it is recorded) | `build_from_board` |
+| first message, before first progress | card "build claimed, not started" | next sync publishes progress | `publish_progress` |
+
+An imported plan has a `root_id` from the start: `plans.root_id` is NOT NULL (`db.py:1276`) and a linked assign requires the plan's root to be the caller's (`plans.assignment` `plans.py:750`). So `build_from_board` creates the supervisor's agent row first and imports into its session; the supervisor is briefed only after the import commits.
 
 Release (`release_build`):
 

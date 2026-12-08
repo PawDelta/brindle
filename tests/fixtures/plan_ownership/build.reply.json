@@ -9,7 +9,7 @@
                 "merged": 0, "total": 0, "last_heard": null},
       "last_release": null,
       "awaiting_owner_sync": false,
-      "can": {"take": false, "assign": true, "build": false, "release": true, "admin_release": false}
+      "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
     }
   }
 }
