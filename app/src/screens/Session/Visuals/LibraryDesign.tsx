@@ -3,9 +3,11 @@
    here, PlanReader: sharing, Freeze and Reopen, the build); anyone else's is a teammate's
    (SharedDesignReader: what the Library lets this account do, Editing where it may write). */
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ReaderOwnership } from "../../Library/PlanOwnership";
-import { DaemonError, type DaemonClient, type LocalPlanDraft, type VisualDTO } from "../../../api/client";
+import { DaemonError, type DaemonClient, type LocalPlanDraft, type Plan, type VisualDTO } from "../../../api/client";
+import type { PlanLastReleaseDTO } from "../../../api/schema";
+import { LastRelease } from "./DocHistory";
 import { OrgSwitchPrompt } from "../../../components/OrgSwitchPrompt";
 import { BackButton, message, useMarkVisualRead } from "./chrome";
 import { button } from "../../../components/ui";
@@ -47,10 +49,16 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
   // Who owns a shared approved plan, with the board's actions on it; a local draft has none. While
   // that strip offers a Build, it is the plan's only one: the author's reader hides its own button.
   const [ownedHere, setOwnedHere] = useState(false);
+  // The author's own copy's state, as its reader last read it: a copy that changed hands is `taken`.
+  const [local, setLocal] = useState<{ plan: string; state: Plan["state"] } | null>(null);
+  const onPlanState = useCallback((plan: string, state: Plan["state"]) => setLocal((had) => (had?.plan === plan && had.state === state ? had : { plan, state })), []);
+  const [lastRelease, setLastRelease] = useState<PlanLastReleaseDTO | null>(null);
+  const localPlan = whose.kind === "author" ? whose.visual.id : null;
   const owned = (reader: ReactNode) => draft ? reader : (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ReaderOwnership client={client} docId={docId} repo={repo} onActive={setOwnedHere} />
-      {reader}
+      <ReaderOwnership client={client} docId={docId} repo={repo} onActive={setOwnedHere} onLastRelease={setLastRelease}
+        localState={local && local.plan === localPlan ? local.state : undefined} />
+      <LastRelease.Provider value={lastRelease}>{reader}</LastRelease.Provider>
     </div>
   );
   useEffect(() => {
@@ -68,7 +76,7 @@ export function LibraryDesign({ client, docId, title, repo, draft, initialShare,
     return () => { live = false; };
   }, [client, docId, draftSession]);
   if (whose.kind === "author") {
-    const reader = <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
+    const reader = <PlanReader key={version?.version ?? "current"} client={appReaderClient(client)} buildElsewhere={ownedHere && !draft} onPlanState={onPlanState} visual={whose.visual} repo={draft?.repo ?? repo} onBack={onBack} backLabel={backLabel} hideSidebar={hideSidebar} work={work} initialShare={initialShare} initialVersion={version?.version} onChanged={(visual) => setLoaded({ id: docId, whose: { kind: "author", visual } })} />;
     // A plan shared from here that the Library of the org signed in now doesn't list: the author still
     // has it, and the prompt (shown only while they're in another org) switches back to the org it was shared under.
     if (!draft?.shared) return owned(reader);

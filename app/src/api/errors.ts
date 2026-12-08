@@ -37,6 +37,8 @@ export class DaemonError extends Error {
   lane?: string;
   /* Set on a plan ownership refusal (taken, claimed, awaiting_owner_sync): who has the plan. */
   holder?: { id: string; name: string | null };
+  /* Set on a plan ownership 409 "unpushed": the split workers whose merge is only on this machine's session branch. */
+  workers?: string[];
 
   constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
     super(message);

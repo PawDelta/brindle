@@ -157,7 +157,7 @@ As the plan's front-end specification; this fixes names.
 | Item | Spec |
 |---|---|
 | Type | `AnalysisDocDetail.design.ownership?: PlanOwnershipDTO \| null`; `DesignRecord` carries it through `loadRecords` (it already copies `design`) |
-| Client methods | `takePlan(docId)`, `assignPlan(docId, to)`, `buildFromBoard(docId, rev)`, `releasePlan(docId, {note?, stopWorkers?})`, `adminReleasePlan(docId, reason)`, each `POST` to section 2.2 and returning `PlanOwnershipReplyDTO` |
+| Client methods | `takePlan(docId)`, `assignPlan(docId, to, {stopWorkers?, push?})`, `buildFromBoard(docId, rev)`, `releasePlan(docId, {note?, stopWorkers?, push?})`, `adminReleasePlan(docId, reason)`, each `POST` to section 2.2 and returning `PlanOwnershipReplyDTO`; `push` is sent only in answer to a 409 `unpushed` (`DaemonError.workers` names its workers): "Push and release/assign" sends `true`, "Release/Assign without them" `false`; a 409 `task_running` on either offers "Stop workers and release/assign" (`stopWorkers`); each choice sends the refused request again with what it first sent |
 | Which actions show | exactly those `can` says; none when `ownership` is absent |
 | A daemon without the routes | **corrects the plan**: "new app, old brindle" does *not* hide the block, because the daemon proxies the server's detail unchanged (`routes_read.py:1613`). w6 raises the daemon's `API_VERSION` from "1.0" to "1.1" (`src/brindle/daemon/app.py:37`, read as `api_version` `client.ts:471`); the app shows no ownership actions below 1.1 |
 | Card states | the plan's table (Unassigned, Owned, Build claimed, Building, Shipped, Waiting for the owner's app); the viewer's own name as "you"; a card the viewer owns outlined; `owner.member == false` marked |

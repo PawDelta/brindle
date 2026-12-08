@@ -576,7 +576,11 @@ export interface PlanChange {
 
 export interface DocHistoryEntry {
   id: string;
-  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "pick";
+  /* `built`, `passed`, `released`, `returned`: the plan changed hands on the Library board
+     (plan_ownership: an import built here; this copy passed to its new owner, whom `actor` names,
+     or released by `actor`; back with this account). A copy's `passed` and `released` ids are
+     `taken:<since>:<state it left>`, `since` being the release's time for a release. */
+  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "pick" | "built" | "passed" | "released" | "returned";
   actor: string;
   at: number;
   rev: number | null;
@@ -1070,6 +1074,13 @@ export interface DocTopic {
 const sameScope = (a: DocScope, b: DocScope) => a.kind === b.kind && a.id === b.id;
 
 const ownershipPath = (docId: string) => `/library/designs/${encodeURIComponent(docId)}/ownership`;
+/* How a build held here is given up by a release or an assign (spec section 2.2): `push` is left
+   out until a 409 "unpushed" asks, then true or false. */
+export type PlanHandOver = { stopWorkers?: boolean; push?: boolean };
+const handOver = (o: PlanHandOver) => ({
+  ...(o.stopWorkers ? { stop_workers: true } : {}),
+  ...(typeof o.push === "boolean" ? { push: o.push } : {}),
+});
 
 /* A blank or non-text category is no category. */
 export function categoryOf(raw: unknown): { category?: string } {
@@ -2692,8 +2703,10 @@ export class DaemonClient {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/take`, {});
   }
 
-  assignPlan(docId: string, to: string) {
-    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/assign`, { to });
+  /* Of a build held here: `stopWorkers` stops its running workers first; `push` answers a 409
+     "unpushed" (true pushes the session branch, false records those workers unfinished). */
+  assignPlan(docId: string, to: string, options: PlanHandOver = {}) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/assign`, { to, ...handOver(options) });
   }
 
   /* Claims the build at `rev`, imports the approved plan and starts its session (`plan_id`, `session`). */
@@ -2701,10 +2714,10 @@ export class DaemonClient {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/build`, { rev });
   }
 
-  releasePlan(docId: string, options: { note?: string; stopWorkers?: boolean } = {}) {
+  releasePlan(docId: string, options: PlanHandOver & { note?: string } = {}) {
     return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/release`, {
       ...(options.note ? { note: options.note } : {}),
-      ...(options.stopWorkers ? { stop_workers: true } : {}),
+      ...handOver(options),
     });
   }
 
@@ -3534,7 +3547,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -3550,6 +3563,7 @@ export class DaemonClient {
       if (typeof err?.lane === "string") failure.lane = err.lane;
       const holder = err?.holder as { id?: unknown; name?: unknown } | null | undefined;
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
+      if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
       throw failure;
     }
     const route = new URL(url).pathname;
