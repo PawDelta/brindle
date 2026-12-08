@@ -139,7 +139,7 @@ def _clause(since, why):
     _clause(closed, "session-not-closed check"),
     _clause(other_account, "owner check: one account never gets another's plan"),
     _clause(newer_revision, "revision check"),
-    _clause(taken, "approved-state check"),
+    _clause(taken, "live-state check (taken is not live)"),
 ])
 def test_a_later_build_imports_afresh_when_the_earlier_import_cant_be_resumed(db, board, since):
     first = po.build_from_board(db, DOC, 3)
@@ -151,6 +151,7 @@ def test_a_later_build_imports_afresh_when_the_earlier_import_cant_be_resumed(db
     assert briefs(db, got["session"]) == 1
 
 
+@pytest.mark.variant("guards _imported's live-state clause: a plan revised after its Build is still the build")
 def test_build_pressed_while_the_builder_revises_the_imported_plan_hands_back_that_plan(db, board):
     first = po.build_from_board(db, DOC, 3)
     plans.start_draft(db, first["plan_id"], author="person")         # revised after its Build (use case 25)
