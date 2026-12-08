@@ -529,8 +529,11 @@ def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("action,body", [("take", {}), ("release", {}), ("assign", {"to": "u_jon"}),
-                                         ("build", {"rev": 1})])
+@pytest.mark.parametrize("action,body", [
+    pytest.param("take", {}, marks=pytest.mark.variant(
+        "take's own route must map the sign-in refusal too: it shares every line with release and assign, "
+        "and a route left out of the mapping answers 500 only for that action")),
+    ("release", {}), ("assign", {"to": "u_jon"}), ("build", {"rev": 1})])
 def test_a_signed_out_persons_card_action_is_refused_as_the_library_refuses_it_never_a_500(db, session, action,
                                                                                          body):
     """No sign-in held: the Library's own entitlement check refuses before anything is sent, and
