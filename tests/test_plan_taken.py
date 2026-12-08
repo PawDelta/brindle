@@ -275,7 +275,10 @@ def test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_when_repe
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("commit", ["saved", pytest.param("refused", marks=pytest.mark.variant(
+@pytest.mark.parametrize("commit", [pytest.param("saved", marks=pytest.mark.variant(
+    "one release, no repeat: an edit to a tracked file is saved beside an untracked one, and the reply names the "
+    "worker in work_saved (the repeated release's test has only an untracked file and no reply)")),
+    pytest.param("refused", marks=pytest.mark.variant(
     "a commit hook refuses the work-in-progress commit: the edits go to the trash and the release still goes"))])
 def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_its_branch(db, session, library,
                                                                                         checkout, commit):
@@ -301,7 +304,10 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
         assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
 
 
-@pytest.mark.parametrize("report", ["sent", pytest.param("fails once", marks=pytest.mark.variant(
+@pytest.mark.parametrize("report", [pytest.param("sent", marks=pytest.mark.variant(
+    "the report the first press sends must carry the stopped state: a report sent before the stop says "
+    "working and is refused; the failing row's repeat reports after the stop either way")),
+    pytest.param("fails once", marks=pytest.mark.variant(
     "the progress report before the release can't be sent: nothing is released, and releasing again finishes"))])
 def test_a_release_that_stops_workers_reports_them_stopped_before_releasing(db, session, library, checkout,
                                                                            monkeypatch, report):
