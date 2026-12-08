@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -71,6 +72,13 @@ HELPER = (
     "import json, sys\n"
     "from brindle.pro.credentials import FileStore\n"
     "FileStore().save(json.loads(sys.stdin.read()))\n")
+
+# The person's checkout registered with brindle (in its env), as opening brindle in the repository does.
+ADOPT = (
+    "import sys\n"
+    "from brindle import workspaces\n"
+    "from brindle.db import DB\n"
+    "workspaces.adopt_root(DB(), sys.argv[1])\n")
 
 
 def _stop_group(proc: subprocess.Popen | None, grace: float = 30.0) -> None:
@@ -142,30 +150,56 @@ class Person:
 
 
 class WebServer:
-    def __init__(self, run: Path, web: Path, people: list[Person], dynamo: DynamoLocal | None) -> None:
+    """The local Library. ``name`` tells two apart in one run (their folder, log and tables);
+    ``ownership="off"`` starts one as a server from before plan ownership."""
+
+    def __init__(self, run: Path, web: Path, people: list[Person], dynamo: DynamoLocal | None,
+                 name: str = "library", ownership: str = "on") -> None:
         self.run, self.web, self.people, self.dynamo = run, web, people, dynamo
-        self.out = run / "library"
-        self.log = run / "logs" / "library.log"
-        self.port = free_port()
+        self.name, self.ownership = name, ownership
+        self.out = run / name
+        self.log = run / "logs" / f"{name}.log"
+        self.port = free_port()           # the public port: the front door, which the issuer names
+        self.inner = free_port()          # where the Library itself listens, behind the door
+        self.door: FaultProxy | None = None
         self.proc: subprocess.Popen | None = None
         self.seed: dict = {}
+
+    def _store_args(self) -> list[str]:
+        prefix = "pe2e" if self.name == "library" else f"pe2e-{self.name}"
+        return (["--dynamo-endpoint", self.dynamo.endpoint, "--prefix", prefix] if self.dynamo else ["--snapshot"])
+
+    def _launcher(self) -> list[str]:
+        return ["uv", "run", "--no-project", "--python", "3.13", "--with-requirements", str(self._requirements()),
+                "python", str(HERE / "web_server.py"), "--web", str(self.web), "--out", str(self.out)]
+
+    def check_consistency(self) -> dict:
+        """pawdelta-web's own consistency checker (scripts/check_plan_ownership.py) over this Library's
+        store, as it stands: ``{checked, problems}``."""
+        people = json.dumps([{"name": p.name, "email": p.email, "role": p.role} for p in self.people])
+        got = subprocess.run(self._launcher() + ["--port", "0", "--people", people, "--check-consistency"]
+                             + self._store_args(), cwd=str(self.run), env=clean_env(), capture_output=True, text=True)
+        if got.returncode != 0 or not got.stdout.strip():
+            raise Failed(f"the consistency checker didn't run: {got.stderr.strip()[-800:]}")
+        return json.loads(got.stdout.strip().splitlines()[-1])
 
     def _requirements(self) -> Path:
         """pawdelta-web's runtime requirements less python3-saml (it needs the xmlsec C
         libraries, and only SAML SSO imports it, lazily)."""
         lines = [line for line in (self.web / "requirements.txt").read_text().splitlines()
                  if not line.strip().startswith("python3-saml")]
-        path = self.run / "library-requirements.txt"
+        path = self.run / f"{self.name}-requirements.txt"
         path.write_text("\n".join(lines) + "\n")
         return path
 
     def start(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
         people = json.dumps([{"name": p.name, "email": p.email, "role": p.role} for p in self.people])
-        cmd = ["uv", "run", "--no-project", "--python", "3.13", "--with-requirements", str(self._requirements()),
-               "python", str(HERE / "web_server.py"), "--web", str(self.web), "--out", str(self.out),
-               "--port", str(self.port), "--people", people]
-        cmd += ["--dynamo-endpoint", self.dynamo.endpoint] if self.dynamo else ["--snapshot"]
+        if self.door is None:
+            self.door = FaultProxy(self.inner, self.port, log=self.run / "logs" / f"{self.name}-requests.log")
+        cmd = self._launcher() + ["--port", str(self.port), "--listen-port", str(self.inner), "--people", people,
+                                  "--ownership", self.ownership]
+        cmd += self._store_args()
         env = clean_env()
         for k in ("BRINDLE_SMTP_PASSWORD", "BRINDLE_SMTP_USER", "BRINDLE_SMTP_LOGIN"):
             if os.environ.get(k):
@@ -177,13 +211,16 @@ class WebServer:
         def up():
             if self.proc.poll() is not None:
                 raise Blocked(f"the local Library exited ({self.proc.returncode}); see {self.log}")
-            return seed.exists() and listening(self.port)
+            return seed.exists() and listening(self.inner)
         until("the local Library to start and seed its accounts", up, STARTUP + 180)
         self.seed = json.loads(seed.read_text())
 
     def stop(self) -> None:
         _stop_group(self.proc)
         self.proc = None
+        if self.door is not None:
+            self.door.stop()
+            self.door = None
 
     @property
     def base(self) -> str:
@@ -213,6 +250,256 @@ class WebServer:
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+# -- the wire between an installation and its Library ---------------------------------------------
+
+
+def token_family(token: str) -> str | None:
+    """The token family (``fid``) an access token names, read without verifying it: only to tell at
+    the front door whose request it is."""
+    import base64
+
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("fid")
+    except (IndexError, ValueError, AttributeError):
+        return None
+
+
+Seen = list[tuple[str, str, "int | None"]]     # (method, path, the Library's status, or None if never sent)
+
+
+class FaultProxy:
+    """The local Library's front door: a pass-through HTTP proxy in the driver's process, on the
+    Library's public port (the one its tokens and entitlements name as their issuer, so every caller
+    must use it), forwarding to the port the Library really listens on. Every caller goes through it
+    unchanged: the installations, the driver, a WebSocket upgrade (tunnelled byte for byte) and a reply
+    of unknown length (passed on as it comes).
+
+    A case arms a rule for one installation's requests, told apart by the token family of the bearer
+    token they carry (:class:`WireScope`), for the next request that matches it:
+
+    * ``drop_reply``: the request reaches the server and is handled there, and the connection is
+      then closed with no reply, so brindle never learns the answer (a reply lost on the way back);
+    * ``refuse``: the connection is closed before the request is sent on, so the server never sees it.
+
+    Nothing of brindle's or the server's is changed: this is the network between them."""
+
+    def __init__(self, upstream_port: int, port: int = 0, log: Path | None = None) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.upstream = upstream_port
+        self.log = open(log, "a", buffering=1) if log else None    # one line per request, for a failed run
+        self.rules: dict[str, list] = {}       # family -> [method, path regex, action, requests left or None]
+        self.fired: dict[str, Seen] = {}       # family -> the requests a rule met
+        self.seen: dict[str | None, Seen] = {} # family -> every request it sent, armed or not
+        self.lock = threading.Lock()
+        proxy = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args) -> None:
+                pass
+
+            def _forward(self) -> None:
+                import http.client
+
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else None
+                if (self.headers.get("Upgrade") or "").lower() == "websocket":
+                    proxy._tunnel(self, body)
+                    return
+                auth = self.headers.get("Authorization") or ""
+                family = token_family(auth[7:]) if auth[:7].lower() == "bearer " else None
+                action = proxy._take(family, self.command, self.path)
+                if action == "refuse":
+                    proxy._note(family, (self.command, self.path, None), fired=True)
+                    self._close_upstream()
+                    self.close_connection = True
+                    return
+                headers = {k: v for k, v in self.headers.items()
+                           if k.lower() not in ("connection", "keep-alive", "proxy-connection")}
+                try:
+                    resp = self._send(body, headers)
+                except (OSError, http.client.HTTPException):
+                    self._close_upstream()
+                    self.send_error(502, "the local Library is not answering")
+                    self.close_connection = True
+                    return
+                proxy._note(family, (self.command, self.path, resp.status), fired=action == "drop_reply")
+                try:
+                    if action == "drop_reply":
+                        resp.read()
+                        self._close_upstream()
+                        self.close_connection = True
+                        return
+                    self._reply(resp)
+                    if resp.will_close:                # the Library closes it: so does the door
+                        self._close_upstream()
+                        self.close_connection = True
+                except (OSError, http.client.HTTPException):
+                    self._close_upstream()             # the caller went away mid-reply
+                    self.close_connection = True
+
+            def _send(self, body: bytes | None, headers: dict):
+                """The request on this caller's own connection to the Library, one for each connection to the
+                door, so requests on one connection reach the Library one after another as they would without
+                it. A kept-alive connection the Library has meanwhile closed while idle is replaced once: the
+                request never reached it."""
+                import http.client
+
+                reused = getattr(self, "upstream", None) is not None
+                if not reused:
+                    self.upstream = http.client.HTTPConnection(LOCAL, proxy.upstream)
+                try:
+                    self.upstream.request(self.command, self.path, body=body, headers=headers)
+                    return self.upstream.getresponse()
+                except (ConnectionError, http.client.BadStatusLine):
+                    if not reused:
+                        raise
+                self._close_upstream()
+                self.upstream = http.client.HTTPConnection(LOCAL, proxy.upstream)
+                self.upstream.request(self.command, self.path, body=body, headers=headers)
+                return self.upstream.getresponse()
+
+            def _close_upstream(self) -> None:
+                if getattr(self, "upstream", None) is not None:
+                    self.upstream.close()
+                    self.upstream = None
+
+            def finish(self) -> None:
+                self._close_upstream()
+                super().finish()
+
+            def _reply(self, resp) -> None:
+                self.send_response_only(resp.status)
+                for k, v in resp.getheaders():
+                    if k.lower() not in ("transfer-encoding", "connection", "content-length", "keep-alive"):
+                        self.send_header(k, v)
+                if resp.getheader("Content-Length") is not None or self.command == "HEAD" \
+                        or resp.status in (204, 304):
+                    data = resp.read()
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(data)
+                    return
+                self.send_header("Transfer-Encoding", "chunked")    # a stream: pass each piece on as it comes
+                self.end_headers()
+                while chunk := resp.read1(65536):
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _forward
+
+        self.server = ThreadingHTTPServer((LOCAL, port), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def _tunnel(self, handler, body: bytes | None) -> None:
+        """A WebSocket upgrade: the request is sent on as it came, then bytes flow both ways untouched
+        until either side closes."""
+        import socket
+        import threading
+
+        try:
+            up = socket.create_connection((LOCAL, self.upstream))
+        except OSError:
+            handler.send_error(502, "the local Library is not answering")
+            return
+        head = handler.requestline + "\r\n" + "".join(f"{k}: {v}\r\n" for k, v in handler.headers.items()) + "\r\n"
+        handler.close_connection = True
+
+        def pump(read, write) -> None:
+            try:
+                while data := read(65536):
+                    write(data)
+            except OSError:
+                pass
+            finally:
+                for s in (up, handler.connection):
+                    try:
+                        s.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        try:
+            up.sendall(head.encode("latin-1") + (body or b""))
+        except OSError:
+            up.close()
+            return
+        back = threading.Thread(target=pump, args=(up.recv, handler.wfile.write), daemon=True)
+        back.start()
+        pump(handler.rfile.read1, up.sendall)     # read1: whatever the request's reader had buffered first
+        back.join()
+        up.close()
+
+    def _note(self, family: str | None, entry: tuple, *, fired: bool) -> None:
+        with self.lock:
+            self.seen.setdefault(family, []).append(entry)
+            if fired and family:
+                self.fired.setdefault(family, []).append(entry)
+            if self.log:
+                method, path, status = entry
+                self.log.write(f"{time.strftime('%H:%M:%S')} {family or '-'} {method} {path} -> "
+                               f"{status if status is not None else 'not sent'}{' (fault)' if fired else ''}\n")
+
+    def _take(self, family: str | None, method: str, path: str) -> str | None:
+        with self.lock:
+            rule = self.rules.get(family) if family else None
+            if rule and rule[0] == method and rule[1].search(path):
+                if rule[3] is not None:
+                    rule[3] -= 1
+                    if rule[3] <= 0:
+                        del self.rules[family]
+                return rule[2]
+        return None
+
+    def scope(self, family: str | None) -> "WireScope":
+        if not family:
+            raise Failed("a sign-in whose access token names no token family: its requests can't be told apart")
+        return WireScope(self, family)
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        if self.log:
+            self.log.close()
+
+
+class WireScope:
+    """One installation's requests at its Library's front door (those carrying its sign-in's token family)."""
+
+    def __init__(self, door: FaultProxy, family: str) -> None:
+        self.door, self.family = door, family
+
+    def arm(self, method: str, path_regex: str, action: str, count: int | None = 1) -> None:
+        """Its next ``count`` matching requests (None: every one until ``disarm``) get ``action``."""
+        if action not in ("drop_reply", "refuse"):
+            raise ValueError(action)
+        with self.door.lock:
+            self.door.rules[self.family] = [method, re.compile(path_regex), action, count]
+            self.door.fired.setdefault(self.family, []).clear()
+
+    def disarm(self) -> None:
+        with self.door.lock:
+            self.door.rules.pop(self.family, None)
+
+    @property
+    def fired(self) -> Seen:
+        with self.door.lock:
+            return self.door.fired.setdefault(self.family, [])
+
+    @property
+    def seen(self) -> Seen:
+        with self.door.lock:
+            return self.door.seen.setdefault(self.family, [])
 
 
 # -- the throwaway test repository ----------------------------------------------------------------
@@ -343,6 +630,12 @@ class Installation:
     checkout: Path | None = None
     starts: int = 0
     log_dir: Path = field(default_factory=Path)
+    wire: "WireScope | None" = None       # this brindle's requests at its Library's front door (made in prepare)
+    source: Path | None = None            # another brindle checkout's src to run instead of this one's
+
+    @property
+    def base_url(self) -> str:
+        return self.server.base
 
     @property
     def home(self) -> Path:
@@ -350,7 +643,7 @@ class Installation:
 
     @property
     def tmux_socket(self) -> str:
-        return f"pe2e-{self.tag}-{self.person.name}"
+        return f"pe2e-{self.tag}-{self.root.name}"     # root: people/<name>, or extra/<key> for an extra one
 
     def env(self) -> dict:
         env = clean_env()
@@ -358,12 +651,12 @@ class Installation:
             "BRINDLE_HOME": str(self.home),
             "BRINDLE_TMUX_SOCKET": self.tmux_socket,
             "BRINDLE_CACHE_DIR": str(self.root / "cache"),
-            "BRINDLE_PRO_BASE_URL": self.server.base,
+            "BRINDLE_PRO_BASE_URL": self.base_url,
             "BRINDLE_PRO_CREDENTIAL_STORE": "file",
             "BRINDLE_PRO_DEV": "1",
             "BRINDLE_VISUALS": "1",
             "BRINDLE_CLAUDE_CONFIG_HOME": str(claude_home()),
-            "PYTHONPATH": str(BRINDLE_ROOT / "src"),
+            "PYTHONPATH": str(self.source or BRINDLE_ROOT / "src"),
             "PATH": checkout_path(env.get("PATH", "")),
         })
         return env
@@ -372,20 +665,30 @@ class Installation:
         self.home.mkdir(parents=True, exist_ok=True)
         (self.root / "cache").mkdir(parents=True, exist_ok=True)
         acct = self.server.account(self.person.name)
+        if self.source is not None:            # a second machine of this person's: its own sign-in
+            acct = {**acct, **acct["spare"]}
+        # Its sign-in's token family is what tells its requests apart at the front door (a refresh keeps it).
+        self.wire = self.server.door.scope(token_family(acct["access_token"]))
         creds = {"access_token": acct["access_token"], "refresh_token": acct["refresh_token"],
-                 "entitlement": acct["entitlement"], "base_url": self.server.base, "org_id": self.server.seed["org_id"]}
+                 "entitlement": acct["entitlement"], "base_url": self.base_url, "org_id": self.server.seed["org_id"]}
         got = subprocess.run([self.python, "-c", HELPER], input=json.dumps(creds), env=self.env(),
                              cwd=str(self.home), capture_output=True, text=True)
         if got.returncode != 0:
             raise Failed(f"{self.person.name}: storing credentials failed: {got.stderr[-1000:]}")
         self.checkout = repo.clone(self.root / "checkout")
+        # brindle opened in the clone, as a teammate who cloned the repository has: a Build looks for the
+        # plan's repository among the checkouts brindle knows (plan_ownership._checkout), else not_cloned.
+        got = subprocess.run([self.python, "-c", ADOPT, str(self.checkout)], env=self.env(), cwd=str(self.home),
+                             capture_output=True, text=True)
+        if got.returncode != 0:
+            raise Failed(f"{self.person.name}: registering the checkout with brindle failed: {got.stderr[-1000:]}")
 
     def start(self) -> None:
         info = self.home / "daemon.json"
         if info.exists():
             info.unlink()
         self.starts += 1
-        log = open(self.log_dir / f"daemon-{self.person.name}-{self.starts}.log", "w")
+        log = open(self.log_dir / f"daemon-{self.root.name}-{self.starts}.log", "w")   # root: the person, or an extra's key
         seed = self.server.seed
         # Its own Unix socket ($BRINDLE_HOME/daemon.sock, which every Python client on macOS and Linux
         # uses: hooks, the MCP server, the CLI; without it each waits out its timeout and works without
@@ -408,6 +711,16 @@ class Installation:
 
         got = until(f"{self.person.name}'s daemon to start", up, STARTUP)
         self.port, self.token = got["port"], got["token"]
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def close(self) -> None:
+        """Stop the daemon, for good, and take any fault off its requests."""
+        self.stop()
+        if self.wire:
+            self.wire.disarm()
 
     def stop(self) -> None:
         _stop_group(self.proc, grace=60.0)
@@ -511,6 +824,45 @@ class Run:
         self.repo: TestRepo | None = None
         self.installs: dict[str, Installation] = {}
         self.leftovers: list[str] = []
+        self.libraries: dict[str, WebServer] = {}           # extra Libraries a case started, by name
+        self.extra: dict[str, Installation] = {}             # extra installations a case started, by key
+
+    def library(self, name: str, ownership: str) -> WebServer:
+        """Another Library in this run (started once, stopped at close): ``ownership="off"`` is a server
+        from before plan ownership. Its accounts, org and store are its own."""
+        if name not in self.libraries:
+            lib = WebServer(self.dir, self.web, self.people, self.dynamo, name=name, ownership=ownership)
+            self.libraries[name] = lib
+            lib.start()
+        return self.libraries[name]
+
+    def brindle_at(self, ref: str) -> Path:
+        """brindle's ``src`` at git ``ref`` (an older brindle), unpacked into the run dir once."""
+        import io
+        import tarfile
+
+        dest = self.dir / "brindle-at" / re.sub(r"[^A-Za-z0-9._-]", "_", ref)
+        if not (dest / "src" / "brindle").is_dir():
+            got = subprocess.run(["git", "-C", str(BRINDLE_ROOT), "archive", "--format=tar", ref, "src"],
+                                 capture_output=True)
+            if got.returncode != 0:
+                raise Blocked(f"couldn't read brindle at {ref}: {got.stderr.decode(errors='replace')[-300:]}")
+            dest.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(fileobj=io.BytesIO(got.stdout)) as tar:
+                tar.extractall(dest, filter="data")
+        return dest / "src"
+
+    def install(self, key: str, person: str, server: "WebServer", source: Path | None = None) -> Installation:
+        """Another installation of ``person`` (started once, stopped at close), on ``server``, running
+        brindle from ``source`` (default: this checkout)."""
+        if key not in self.extra:
+            p = next(x for x in self.people if x.name == person)
+            inst = Installation(p, self.dir / "extra" / key, server, brindle_python(), self.tag,
+                                log_dir=self.dir / "logs", source=source)
+            inst.prepare(self.repo)
+            self.extra[key] = inst
+            inst.start()
+        return self.extra[key]
 
     def open(self, people: list[str] | None = None) -> None:
         if self.dir.exists():
@@ -539,8 +891,10 @@ class Run:
 
     def close(self) -> list[str]:
         """Stop everything and remove the run dir; returns what could not be cleaned (empty when nothing is left)."""
-        for inst in self.installs.values():
-            inst.stop()
+        for inst in [*self.installs.values(), *self.extra.values()]:
+            inst.close()
+        for lib in self.libraries.values():
+            lib.stop()
         if self.server:
             self.server.stop()
         if self.dynamo:
@@ -598,7 +952,7 @@ class Run:
         run.tag = run_dir.name.rsplit("-", 1)[-1]
         # A daemon's command line doesn't name the run dir: its daemon.json gives its pid, which is
         # stopped only while that pid is still one of this harness's pinned daemons.
-        for info in run_dir.glob("people/*/home/daemon.json"):
+        for info in [*run_dir.glob("people/*/home/daemon.json"), *run_dir.glob("extra/*/home/daemon.json")]:
             try:
                 pid = int(json.loads(info.read_text()).get("pid") or 0)
             except (ValueError, OSError):

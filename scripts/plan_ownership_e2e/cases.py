@@ -58,10 +58,29 @@ class Case:
     cost: str = CHEAP
 
     def execute(self, ctx: "Context") -> str:
-        """The case's own function, or its steps in order (each one's observation, joined)."""
+        """The case's own function, or its steps in order (each one's observation, joined). Whatever a
+        step changed outside its own plan (a checkout moved aside, a daemon stopped, a membership
+        deactivated, a fault armed on the wire) it registers an undo for, and every undo runs once
+        the case ends, passed or not, so one failed case never breaks the ones after it."""
         if self.run is not None:
             return self.run(ctx)
         ctx.begin()
+        try:
+            got = self._steps(ctx)
+        except (Failed, Blocked) as e:
+            left = ctx.unwind()
+            if left:
+                raise type(e)(f"{e}; and putting back what it changed failed: {'; '.join(left)}") from e
+            raise
+        except BaseException:
+            ctx.unwind()
+            raise
+        left = ctx.unwind()
+        if left:
+            raise Failed(f"every step passed, but putting back what the case changed failed: {'; '.join(left)}")
+        return got
+
+    def _steps(self, ctx: "Context") -> str:
         seen = []
         for n, step in enumerate(self.steps, 1):
             try:
@@ -88,13 +107,31 @@ class Context:
 
     def __init__(self, run: Run) -> None:
         self.run = run
-        self.state: dict = {}
+        self.state: dict = {}            # baseline_doc, set by baseline-build, outlives every case
+        self.undos: list[tuple[str, Callable[[], None]]] = []
 
     def begin(self) -> None:
         """A stepped case starts with no plan of its own; mail and audit are counted from here."""
-        for k in ("doc", "plan", "version", "root", "behind", "losers", "winner", "loser"):
+        for k in ("doc", "plan", "version", "root", "behind", "losers", "winner", "loser", "branches", "unpushed",
+                  "done", "rev_before", "answers"):
             self.state.pop(k, None)
         self.state["t0"] = time.time()
+        self.undos = []
+
+    def undo(self, label: str, fn: Callable[[], None]) -> None:
+        """Run ``fn`` when the case ends, however it ends (it must do nothing when already undone)."""
+        self.undos.append((label, fn))
+
+    def unwind(self) -> list[str]:
+        """Every registered undo, last first; what failed."""
+        failed = []
+        while self.undos:
+            label, fn = self.undos.pop()
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - every undo runs; each failure is reported
+                failed.append(f"{label}: {e}")
+        return failed
 
     def view(self, name: str) -> View:
         return View(self.run.installs[name], self.run.server)
@@ -128,21 +165,23 @@ class Context:
                                    "ORDER BY rowid DESC", (self.doc,))
         return rows[0] if rows else None
 
-    def py(self, name: str, code: str, payload: dict) -> dict:
-        """Run ``code`` with ``name``'s installation's brindle and home, for what no daemon route does
-        (a supervisor's own call, say); it reads JSON on stdin and prints one JSON line."""
+    def py(self, name, code: str, payload: dict) -> dict:
+        """Run ``code`` with an installation's brindle and home (``name``, or the installation itself),
+        for what no daemon route does (a supervisor's own call, say); it reads JSON on stdin and prints
+        one JSON line."""
         import subprocess
 
-        inst = self.inst(name)
+        inst = self.inst(name) if isinstance(name, str) else name
         got = subprocess.run([inst.python, "-c", code], input=json.dumps(payload), env=inst.env(),
                              cwd=str(inst.home), capture_output=True, text=True)
         if got.returncode != 0:
-            raise Failed(f"{name}'s brindle: {got.stderr.strip()[-800:]}")
+            raise Failed(f"{inst.person.name}'s brindle: {got.stderr.strip()[-800:]}")
         return json.loads(got.stdout.strip().splitlines()[-1])
 
-    def rows(self, name: str, sql: str, args: tuple = ()) -> list[dict]:
-        """Read-only look at one test installation's database (in the run dir), for ids no route lists."""
-        path = self.run.installs[name].home / "brindle.db"
+    def rows(self, name, sql: str, args: tuple = ()) -> list[dict]:
+        """Read-only look at one test installation's database (``name``, or the installation itself),
+        for ids no route lists."""
+        path = (self.run.installs[name] if isinstance(name, str) else name).home / "brindle.db"
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
         try:
@@ -240,7 +279,8 @@ def baseline_build(ctx: Context) -> str:
     """The author's supervisor proposes a 2-task plan; the author shares it to the
     org and asks for approval; a teammate signs it off; the author builds it;
     real workers build and merge both tasks; the author's board shows Building
-    then Shipped, and the teammate's board shows the plan Approved."""
+    then Shipped. What the teammate's board shows once it shipped is recorded
+    here and judged by uc23, which reads the document from ``baseline_doc``."""
     author, mate = ctx.person("author"), ctx.person("edit")
     a, m = ctx.run.installs[author], ctx.run.installs[mate]
     av, mv = ctx.view(author), ctx.view(mate)
@@ -279,7 +319,7 @@ def baseline_build(ctx: Context) -> str:
     if not doc or not doc[0]["doc_id"]:
         raise Failed("sharing left no Library doc for the plan")
     doc_id = doc[0]["doc_id"]
-    ctx.state["doc"] = doc_id
+    ctx.state["doc"] = ctx.state["baseline_doc"] = doc_id     # baseline_doc outlives later cases (uc23)
     plan = a.call("GET", f"/plans/{plan_id}")
     asked = a.call("POST", f"/plans/{plan_id}/versions/ask", {"rev": plan.get("rev")})
     version = asked.get("version") or 1
@@ -333,7 +373,7 @@ def baseline_build(ctx: Context) -> str:
 
     # 7. the teammate's board, and the org audit log as the admin reads it
     ctx.state["mate_stage"] = mv.card(doc_id).stage
-    seen.append(f"{mate}'s board: {ctx.state['mate_stage']} (expected today: approved; see uc23)")
+    seen.append(f"{mate}'s board: {ctx.state['mate_stage']} (uc23 checks it shows Shipped)")
     audit = ctx.view(ctx.person("admin")).audit()
     if audit and "error" in audit[0]:
         raise Failed(f"the admin couldn't read the org audit log: {audit[0]}")
@@ -451,6 +491,12 @@ def _short(got) -> str:
 def _error(got) -> dict:
     err = got.get("error") if isinstance(got, dict) else None
     return err if isinstance(err, dict) else {}
+
+
+def _code(got) -> str | None:
+    """An answer's error code: brindle's ``{"error": {"code"}}`` or the server's ``{"error": "<code>"}``."""
+    err = got.get("error") if isinstance(got, dict) else None
+    return err.get("code") if isinstance(err, dict) else err if isinstance(err, str) else None
 
 
 def _judge(ctx: Context, who: str, what: str, status: int, got, expect: str, holder: str | None = None) -> str:
@@ -749,9 +795,15 @@ def local(who: str, verb: str, expect: str = OK) -> Step:
     return Step(f"{who} {verb}s their own copy of the plan in their app{then}", do)
 
 
+def _stopped(ctx: Context, inst) -> None:
+    """Stop ``inst``'s daemon, and have it started again when the case ends if nothing has by then."""
+    inst.stop()
+    ctx.undo(f"start {inst.person.name}'s brindle again", lambda: None if inst.running else inst.start())
+
+
 def stop(who: str) -> Step:
     def do(ctx: Context) -> str:
-        ctx.inst(who).stop()
+        _stopped(ctx, ctx.inst(who))
         return f"{who}'s brindle stopped"
     return Step(f"{who}'s brindle is stopped (their app goes offline)", do)
 
@@ -768,16 +820,17 @@ def checkout_away(who: str, away: bool = True) -> Step:
     def do(ctx: Context) -> str:
         inst = ctx.inst(who)
         aside = inst.checkout.with_name(inst.checkout.name + ".away")
-        (inst.checkout.rename(aside) if away else aside.rename(inst.checkout))
+
+        def back() -> None:
+            if aside.exists() and not inst.checkout.exists():
+                aside.rename(inst.checkout)
+        if away:
+            inst.checkout.rename(aside)
+            ctx.undo(f"put {who}'s checkout back", back)
+        else:
+            back()
         return f"{who}'s checkout {'moved aside' if away else 'back'}"
     return Step(f"{who}'s checkout of the repository is {'moved aside' if away else 'put back'}", do)
-
-
-def cannot(reason: str) -> Step:
-    """A step the harness has no deterministic way to drive: the case reports Blocked with ``reason``."""
-    def do(ctx: Context) -> str:
-        raise Blocked(reason)
-    return Step(f"(not driven by the harness: {reason})", do)
 
 
 def check(text: str, fn: Callable[[Context], str]) -> Step:
@@ -858,7 +911,7 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
         if approved:
             a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {"picks": picks} if picks else {})
             if not owner_syncs:
-                a.stop()
+                _stopped(ctx, a)
             else:
                 a.call("POST", f"/plans/{plan_id}/sync", {})   # the owner's sign-off, and ownership's first sync
                 if owner is None:
@@ -879,33 +932,73 @@ def _ownership(ctx: Context, name: str = "admin") -> dict:
     return (ctx.view(name).record(ctx.doc).get("design") or {}).get("ownership") or {}
 
 
-def release_recorded(total: int) -> Step:
-    """The release recorded every worker: merged ones in ``done``, the rest as branches."""
+def release_recorded(total: int, *, done_at_least: int = 0, branches_at_least: int = 0) -> Step:
+    """The release recorded every worker: merged ones in ``done``, the rest as branches
+    ``{worker, name, pushed}``; at least ``done_at_least`` done and ``branches_at_least`` branches."""
     def do(ctx: Context) -> str:
         last = _ownership(ctx).get("last_release") or {}
-        done, branches = last.get("done") or [], last.get("branches") or []
+        done = [w for w in last.get("done") or [] if isinstance(w, str)]
+        branches = [b for b in last.get("branches") or [] if isinstance(b, dict)]
         if len(done) + len(branches) != total:
-            raise Failed(f"the release recorded {len(done)} done and {len(branches)} branches, not {total} workers")
-        ctx.state["branches"] = [b.get("branch") for b in branches]
-        unpushed = [b.get("branch") for b in branches if b.get("pushed") is False]
-        ctx.state["unpushed"] = unpushed
-        return f"release recorded {len(done)} done, {len(branches)} branches ({len(unpushed)} not pushed)"
-    return Step(f"the card's last release records all {total} workers: merged ones done, the rest with their "
-                "branch and whether it was pushed", do)
+            raise Failed(f"the release recorded {len(done)} done and {len(branches)} branches, not {total} workers: "
+                         f"{_short(last)}")
+        if len(done) < done_at_least or len(branches) < branches_at_least:
+            raise Failed(f"the release recorded {len(done)} done and {len(branches)} branches; the case needs at "
+                         f"least {done_at_least} done and {branches_at_least} branches: {_short(last)}")
+        nameless = [b for b in branches if not b.get("worker") or not b.get("name")]
+        if nameless:
+            raise Failed(f"recorded branches without a worker or a name: {nameless}")
+        ctx.state["done"] = done
+        ctx.state["branches"] = [{"worker": b["worker"], "name": b["name"], "pushed": bool(b.get("pushed"))}
+                                 for b in branches]
+        ctx.state["unpushed"] = [b for b in ctx.state["branches"] if not b["pushed"]]
+        return (f"release recorded done {done} and branches "
+                f"{[(b['worker'], b['name'], 'pushed' if b['pushed'] else 'not pushed') for b in ctx.state['branches']]}")
+    least = "".join([f", at least {done_at_least} merged" if done_at_least else "",
+                     f", at least {branches_at_least} with a branch" if branches_at_least else ""])
+    return Step(f"the card's last release records all {total} workers{least}: merged ones done, the rest with "
+                "their branch and whether it was pushed", do)
+
+
+def _brief_of(ctx: Context, who: str) -> str:
+    copy = ctx.copy(who)
+    if copy is None:
+        raise Failed(f"{who} imported nothing")
+    rows = ctx.rows(who, "SELECT body FROM inbox WHERE agent_id=? ORDER BY rowid", (copy["root_id"],))
+    task = (ctx.rows(who, "SELECT task FROM agents WHERE id=?", (copy["root_id"],)) or [{}])[0].get("task") or ""
+    return "\n".join([task, *(r.get("body") or "" for r in rows)])
 
 
 def brief_names_branches(who: str) -> Step:
-    """The new supervisor ``who``'s Build started is told of each recorded branch."""
+    """The supervisor ``who``'s Build started is told, in its first message, which workers are already
+    merged and, for each recorded branch, to carry on from it (pushed) or start that worker fresh (not)."""
     def do(ctx: Context) -> str:
-        copy = ctx.copy(who)
-        if copy is None:
-            raise Failed(f"{who} imported nothing")
-        task = (ctx.rows(who, "SELECT task FROM agents WHERE id=?", (copy["root_id"],)) or [{}])[0].get("task") or ""
-        missing = [b for b in ctx.state.get("branches", []) if b and b not in task]
-        if missing:
-            raise Failed(f"{who}'s new supervisor's brief doesn't name {missing}")
-        return f"{who}'s new supervisor is told of {len(ctx.state.get('branches', []))} branch(es)"
-    return Step(f"{who}'s new supervisor's brief names every recorded branch", do)
+        done, branches = ctx.state.get("done"), ctx.state.get("branches")
+        if done is None or branches is None:
+            raise Failed("no release was recorded in this case to compare the brief with")
+        if not done and not branches:
+            raise Failed("the release recorded neither merged workers nor branches: nothing to hand on")
+
+        def told() -> list[str] | None:
+            brief = _brief_of(ctx, who)
+            want = []
+            if done:
+                want.append("Already merged by the previous builder, so don't assign them again: "
+                            + ", ".join(done) + ".")
+            for b in branches:
+                want.append(f"Worker {b['worker']} was left unfinished on branch {b['name']}: "
+                            + ("carry on from it." if b["pushed"] else
+                               "it was never pushed, so start that worker fresh."))
+            missing = [w for w in want if w not in brief]
+            ctx.state["brief_missing"] = missing
+            return None if missing else want
+        try:
+            want = until(f"{who}'s new supervisor's first message", told, QUICK, 2.0)
+        except Failed as e:
+            raise Failed(f"{e}: its brief lacks {ctx.state['brief_missing']}") from e
+        return f"{who}'s new supervisor is told: " + " / ".join(want)
+    return Step(f"{who}'s new supervisor's first message names the merged workers as done and, for each recorded "
+                "branch, carries on from it or (never pushed) starts that worker fresh", do)
 
 
 def picks_arrive(who: str, picks: dict) -> Step:
@@ -927,6 +1020,8 @@ def supervisor_call(who: str, code: str, label: str, expect_ok: bool) -> Step:
         copy = ctx.copy(who)
         if copy is None:
             raise Failed(f"{who} has no copy of the plan")
+        if code is REVISE:          # the Library's head as it was, for revision_reaches_library
+            ctx.state["rev_before"] = (ctx.view("author").record(ctx.doc).get("design") or {}).get("rev") or 0
         got = ctx.py(who, code, {"plan": copy["id"], "markdown": f"# {PLAN_TITLE}\n\nRevised.",
                                  "sections": SEED_SECTIONS, "split": SEED_SPLIT})
         if bool(got.get("ok")) != expect_ok:
@@ -935,12 +1030,20 @@ def supervisor_call(who: str, code: str, label: str, expect_ok: bool) -> Step:
     return Step(f"{who}'s brindle {label}: {'accepted' if expect_ok else 'refused'}", do)
 
 
-def revision_reaches_library(rev_from: int) -> Step:
+def revision_reaches_library() -> Step:
+    """The Library document's head moves on from where it was just before the revision was sent."""
     def do(ctx: Context) -> str:
-        rev = until("the Library's head to move on", lambda: ((ctx.view("author").record(ctx.doc).get("design") or {})
-                                                                 .get("rev") or 0) > rev_from or None, QUICK, 2.0)
-        return f"the same document's head moved on ({rev})"
-    return Step("the revision lands on the same Library document (its head moves on) and its review restarts", do)
+        if "rev_before" not in ctx.state:
+            raise Failed("no revision was sent in this case")
+        before = ctx.state["rev_before"]
+
+        def head():
+            rev = (ctx.view("author").record(ctx.doc).get("design") or {}).get("rev") or 0
+            return rev if rev > before else None
+        rev = until(f"the Library's head to move on from {before}", head, QUICK, 2.0)
+        return f"the same document's head moved on ({before} -> {rev})"
+    return Step("the revision lands on the same Library document (its head moves on from where it was) and its "
+                "review restarts", do)
 
 
 def handover(who: str, into_busy: bool) -> Step:
@@ -973,10 +1076,191 @@ def handover(who: str, into_busy: bool) -> Step:
 
 
 def no_inconsistency() -> Step:
+    """pawdelta-web's scripts/check_plan_ownership.py over the run's database: every plan every case
+    made so far, as the server stores it."""
     def do(ctx: Context) -> str:
-        raise Blocked("no consistency checker for plan ownership exists to run (spec section 6, w12): "
-                      "scripts/plan_ownership_e2e has none and pawdelta-web ships none")
-    return Step("the consistency checker over every plan this run made reports nothing", do)
+        got = ctx.run.server.check_consistency()
+        if got.get("problems"):
+            raise Failed(f"the checker found {len(got['problems'])} problem(s) in {got.get('checked')} plan(s): "
+                         + "; ".join(map(str, got["problems"]))[:3000])
+        if not got.get("checked"):
+            raise Failed("the checker found no plan to check: it isn't reading the run's database")
+        return f"pawdelta-web's check_plan_ownership.py: {got['checked']} plan(s) checked, no problem"
+    return Step("pawdelta-web's consistency checker (scripts/check_plan_ownership.py), run over the run's database "
+                "with every plan the run made, reports nothing", do)
+
+
+# -- counting what each action left behind ---------------------------------------------------------
+
+
+def notices(who: str, kind: str, count: int) -> Step:
+    """``who``'s Inbox feed on the server holds exactly ``count`` ``kind`` notices about this plan."""
+    def do(ctx: Context) -> str:
+        name = _who(ctx, who)
+        if count:
+            until(f"{count} '{kind}' notice(s) for {name}",
+                  lambda: len([i for i in _feed(ctx, name) if i["kind"] == kind]) >= count, QUICK, 2.0)
+        got = [i for i in _feed(ctx, name) if i["kind"] == kind]
+        if len(got) != count:
+            raise Failed(f"{name}'s Inbox feed holds {len(got)} '{kind}' notices about the plan, not {count}")
+        return f"{name}: {count} '{kind}' notice(s)"
+    return Step(f"{who}'s Inbox holds exactly {count} '{kind}' notice{'' if count == 1 else 's'} about the plan", do)
+
+
+def local_copies(who: str, count: int) -> Step:
+    """``who``'s machine holds exactly ``count`` local plans linked to this document."""
+    def do(ctx: Context) -> str:
+        rows = ctx.rows(who, "SELECT id, state FROM plans WHERE library_doc_id=? OR json_extract(origin, '$.doc_id')=?",
+                        (ctx.doc, ctx.doc))
+        if len(rows) != count:
+            raise Failed(f"{who}'s machine holds {len(rows)} local plans for the document, not {count}: {rows}")
+        return f"{who}: {count} local plan(s) for the document"
+    return Step(f"{who}'s machine holds exactly {count} local plan{'' if count == 1 else 's'} for the document", do)
+
+
+def _owner_now(ctx: Context) -> tuple[str | None, str | None]:
+    o = _ownership(ctx)
+    return ctx.name_of((o.get("owner") or {}).get("id")), ctx.name_of(((o.get("build") or {}).get("by") or {}).get("id"))
+
+
+def settle(owner: str | None) -> Step:
+    """Between race pairs: whoever owns the plan releases it (stopping any workers, pushing nothing),
+    then ``owner`` (None: nobody) takes it. Each step answered 200."""
+    def do(ctx: Context) -> str:
+        holder, _ = _owner_now(ctx)
+        if holder is not None:
+            status, got = _press(ctx, holder, "release", {"expected_owner": holder, "stop_workers": True,
+                                                          "push": False, "note": "e2e: next pair"})
+            _judge(ctx, holder, "release", status, got, OK)
+        if owner is not None:
+            status, got = _press(ctx, owner, "take", {})
+            _judge(ctx, owner, "take", status, got, OK)
+        until("the card to settle", lambda: _owner_now(ctx) == (owner, None) or None, QUICK, 2.0)
+        return f"settled: owner {owner or 'nobody'}, no build"
+    return Step(f"between pairs: the plan is released and {'left unassigned' if owner is None else owner + ' takes it'}",
+                do)
+
+
+def pair(first: tuple, second: tuple, expect: str, *, holder: str | None = None, owner=ANY, builder=ANY,
+         told: tuple[str, str] | None = None) -> Step:
+    """One race pair of spec 5.4, in one order: both presses are read from the same card (as two people
+    looking at it at once), ``first`` lands, then ``second`` is sent with the body its stale card gave it
+    and answers ``expect`` (OK, or a refusal code naming ``holder``). Then the card shows ``owner`` and
+    ``builder``, and ``told`` = (person, kind) got one more such notice."""
+    def do(ctx: Context) -> str:
+        (w1, a1, b1), (w2, a2, b2) = first, second
+        bodies = [_body(ctx, w1, b1), _body(ctx, w2, b2)]           # both cards read before either lands
+        before = len([i for i in _feed(ctx, told[0]) if i["kind"] == told[1]]) if told else 0
+        path = "/library/designs/{}/ownership/{}"
+        status, got = ctx.inst(w1).try_call("POST", path.format(quote(ctx.doc, safe=""), a1), bodies[0])
+        out = [_judge(ctx, w1, a1, status, got, OK)]
+        status, got = ctx.inst(w2).try_call("POST", path.format(quote(ctx.doc, safe=""), a2), bodies[1])
+        out.append(_judge(ctx, w2, a2, status, got, expect, holder))
+        if expect != OK:
+            ctx.state.setdefault("losers", []).append((w2, expect))
+        want = (None if owner is ANY else owner, None if builder is ANY else builder)
+
+        def shows():
+            now = _owner_now(ctx)
+            return now if ((owner is ANY or now[0] == want[0]) and (builder is ANY or now[1] == want[1])) else None
+        try:
+            until("the card to show the pair's outcome", shows, QUICK, 2.0)
+        except Failed as e:
+            raise Failed(f"{e}: owner and builder are {_owner_now(ctx)}") from e
+        if told:
+            until(f"{told[0]} to be told ({told[1]})", lambda: len([i for i in _feed(ctx, told[0])
+                                                                     if i["kind"] == told[1]]) > before, QUICK, 2.0)
+            out.append(f"{told[0]} told ({told[1]})")
+        return "; ".join(out)
+    (w1, a1, _), (w2, a2, _) = first, second
+    then = "goes through" if expect == OK else f"is refused {expect}" + (f" naming {holder}" if holder else "")
+    shown = "".join([f"; owner {owner or 'nobody'}" if owner is not ANY else "",
+                     f", builder {builder or 'nobody'}" if builder is not ANY else "",
+                     f"; {told[0]} is told ({told[1]})" if told else ""])
+    return Step(f"{w1} presses {a1}, then {w2} presses {a2} from the same card: {w2}'s {then}{shown}", do)
+
+
+# -- interruptions, driven from outside brindle (the wire to the Library, stopping a daemon) ---------
+
+
+def fault(who: str, method: str, path: str, action: str, count: int | None = 1) -> Step:
+    """Arm ``who``'s wire to the Library: the next ``count`` (None: every) ``method`` request whose path
+    matches ``path`` is ``drop_reply`` (handled by the server, the answer never reaches brindle) or
+    ``refuse`` (never reaches the server). Disarmed when the case ends."""
+    def do(ctx: Context) -> str:
+        wire = ctx.inst(who).wire
+        wire.arm(method, path, action, count)
+        ctx.undo(f"disarm {who}'s wire", wire.disarm)
+        return f"{who}'s wire armed: {action} {method} {path}"
+    n = "every" if count is None else "the next" if count == 1 else f"the next {count}"
+    effect = ("is handled by the Library but its answer is lost on the way back" if action == "drop_reply"
+              else "never reaches the Library")
+    return Step(f"{n} {method} {path} from {who}'s brindle {effect}", do)
+
+
+def unfault(who: str) -> Step:
+    def do(ctx: Context) -> str:
+        ctx.inst(who).wire.disarm()
+        return f"{who}'s wire passes everything again"
+    return Step(f"{who}'s wire to the Library passes everything again", do)
+
+
+def fired(who: str, at_least: int = 1, within: float = QUICK) -> Step:
+    """The armed fault has met ``at_least`` requests (waited for, as brindle sends on its own schedule)."""
+    def do(ctx: Context) -> str:
+        wire = ctx.inst(who).wire
+        until(f"{who}'s brindle to send the request the fault waits for", lambda: len(wire.fired) >= at_least,
+              within, 1.0)
+        return f"the fault met {[(m, p) for m, p, _ in wire.fired]}"
+    return Step(f"{who}'s brindle sends the request the fault is armed for", do)
+
+
+def press_fails(who: str, action: str, **body) -> Step:
+    """``who`` presses ``action`` and the press fails (the wire lost its answer): not 200."""
+    def do(ctx: Context) -> str:
+        status, got = _press(ctx, who, action, body)
+        if status == 200:
+            raise Failed(f"{who}'s {action} answered 200 though its Library answer was lost: {_short(got)}")
+        return f"{who}'s {action} failed as the connection dropped (HTTP {status} {_code(got)})"
+    return Step(f"{who} presses {action}{_describe(body)}: it fails, as the Library's answer never arrives", do)
+
+
+def build_state(state: str | None, by: str | None = None) -> Step:
+    """The card's build is in ``state`` (claimed, building, shipped; None: no build), held by ``by``."""
+    def do(ctx: Context) -> str:
+        def now():
+            build = _ownership(ctx).get("build") or None
+            got = (build or {}).get("state") if build else None
+            who = ctx.name_of(((build or {}).get("by") or {}).get("id"))
+            return (got, who) if got == state and (by is None or who == by) else None
+        try:
+            until(f"the card's build to be {state}", now, QUICK, 2.0)
+        except Failed as e:
+            raise Failed(f"{e}: it is {_short(_ownership(ctx).get('build'))}") from e
+        return f"the card's build: {state or 'none'}" + (f", held by {by}" if by else "")
+    return Step(f"the card's build is {state or 'gone'}" + (f", held by {by}" if by else ""), do)
+
+
+def covered_by(step: str, why: str, *tests: str) -> Step:
+    """A step of the use case the harness cannot interrupt from outside: said in the report, with the
+    deterministic unit tests that stop brindle at exactly that step (each checked to exist)."""
+    def do(ctx: Context) -> str:
+        import re
+
+        from common import BRINDLE_ROOT
+
+        missing = []
+        for t in tests:
+            path, _, name = t.partition("::")
+            fn = re.sub(r"\[.*\]$", "", name)
+            text = (BRINDLE_ROOT / path).read_text() if (BRINDLE_ROOT / path).is_file() else ""
+            if f"def {fn}(" not in text:
+                missing.append(t)
+        if missing:
+            raise Failed(f"the unit tests named for '{step}' don't exist: {missing}")
+        return f"not interrupted end to end: {step} ({why}); covered by {', '.join(tests)}"
+    return Step(f"(end to end: not reachable from outside brindle: {step}; {why}; the unit tests "
+                f"{', '.join(tests)} stop it there)", do)
 
 
 def ownership_cases() -> list[Case]:
@@ -1094,12 +1378,19 @@ def ownership_cases() -> list[Case]:
          seed(real=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
+         merged_first("author", 1),
          act("author", "release", expected_owner="author", stop_workers=True, push=True, note="e2e: handing on"),
-         release_recorded(len(SPLIT)),
+         sees(EVERYONE, column="approved", owner=None, builder=None),
+         release_recorded(len(SPLIT), done_at_least=1),
+         audited("released", 1, {"from": "author"}),
          act("mate1", "build", rev=CARD),
          sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
-         sees("mate1", local="approved"),
-         brief_names_branches("mate1"), cost=WORKERS)
+         sees("mate1", local="approved", inbox=None),
+         sees("author", inbox="plan_moved"),
+         audited("build_claimed", 1, {"actor": "mate1"}),
+         brief_names_branches("mate1"),
+         done_on_copy("mate1"),
+         local_copies("mate1", 1), cost=WORKERS)
     case(14, "admin-release", "Admin release with reason: owner told, audited; non-admin refused",
          seed(owner="mate1"),
          act("mate2", "admin-release", "forbidden", reason="e2e: not an admin"),
@@ -1152,24 +1443,53 @@ def ownership_cases() -> list[Case]:
          sees(EVERYONE, column="approved", owner=None, builder=None),
          sees("mate1", local=NONE),
          audited("build_claimed", 0))
+    claim = r"/design/ownership/build$"
     case(21, "import-fails", "Import fails after claim: \"claimed, not started\"; Build again and release both work",
          seed(owner=None),
-         cannot("needs a fault between the Library's claim and the local import, which no route or setting "
-                "injects; tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync "
-                "drives it in-process"),
-         act("mate1", "build", rev=CARD),
-         act("mate1", "release", expected_owner="mate1"),
-         sees(EVERYONE, owner=None, builder=None))
+         # The nearest interruption reachable from outside brindle: the claim's answer is lost on the wire, so
+         # the Library holds mate1's claim and mate1's brindle imported nothing, as when the import fails.
+         fault("mate1", "POST", claim, "drop_reply"),
+         press_fails("mate1", "build", rev=CARD),
+         build_state("claimed", by="mate1"),
+         sees(EVERYONE, owner="mate1", builder="mate1"),
+         sees("mate1", local=NONE),
+         act("mate1", "build", rev=CARD),               # Build again: the repeat, no second claim; imports now
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         sees("mate1", local="approved"),
+         local_copies("mate1", 1),
+         audited("build_claimed", 1, {"actor": "mate1"}),
+         act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: next"),
+         sees(EVERYONE, column="approved", owner=None, builder=None),
+         # And release from "claimed, not started" works too.
+         fault("mate2", "POST", claim, "drop_reply"),
+         press_fails("mate2", "build", rev=CARD),
+         build_state("claimed", by="mate2"),
+         sees("mate2", local=NONE),
+         act("mate2", "release", expected_owner="mate2", note="e2e: given up before it started"),
+         sees(EVERYONE, column="approved", owner=None, builder=None),
+         sees("mate2", local=NONE),
+         audited("build_claimed", 2),
+         audited("released", 2),
+         covered_by("the import itself failing after the claim landed (import_plan raising)",
+                    "the claim and the import run in one request with no call on the wire between them",
+                    "tests/test_plan_take.py::test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_"
+                    "session[import_plan]",
+                    "tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync"
+                    "[import_plan]"), cost=WORKERS)
     case(22, "assign-running", "Owner of a running build assigns it on: card back to Approved; assignee builds",
          seed(real=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
          act("author", "assign", to="mate1", expected_owner="author", stop_workers=True, push=True),
-         sees(EVERYONE, column="approved", owner="mate1", builder=None),
-         sees("mate1", inbox="plan_assigned"),
+         sees(EVERYONE, column="approved", owner="mate1", assigned_by="author", builder=None),
+         sees("mate1", inbox="plan_assigned", local=NONE),
          mailed("mate1"),
+         audited("assigned", 1, {"to": "mate1", "from": "author", "build_given_up": True}),
          act("mate1", "build", rev=CARD),
-         sees(EVERYONE, column="building", builder="mate1"), cost=WORKERS)
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         sees("mate1", local="approved"),
+         local_copies("mate1", 1),
+         audited("build_claimed", 1, {"actor": "mate1"}), cost=WORKERS)
     case(23, "teammate-shipped", "Second person's board: claimed, merged count, Shipped",
          check("mate1's board shows the plan baseline-build shipped as Shipped, with both workers merged",
                _teammate_shipped), cost=WORKERS, needs=("baseline-build",))
@@ -1183,9 +1503,12 @@ def ownership_cases() -> list[Case]:
          seed(owner="mate1"),
          act("mate1", "build", rev=CARD),
          sees("mate1", local="approved"),
+         audited("build_claimed", 1, {"actor": "mate1"}),
          supervisor_call("mate1", REVISE, "publishes a revision from mate1's builder session", expect_ok=True),
-         revision_reaches_library(1),
-         sees(EVERYONE, column="in-review", owner="mate1"), cost=WORKERS)
+         revision_reaches_library(),
+         sees(EVERYONE, column="in-review", owner="mate1"),
+         local_copies("mate1", 1),
+         audited("revised", 1, {"actor": "mate1"}), cost=WORKERS)
     case(26, "never-shared", "A never-shared plan behaves as before",
          check("the author's session proposes a plan, asks for and gives approval, never sharing it: no Library "
                "document, no ownership, approved locally", _never_shared))
@@ -1208,7 +1531,8 @@ def ownership_cases() -> list[Case]:
          seed(approved=False),
          handover("author", into_busy=False),
          supervisor_call("author", REVISE, "publishes a revision from the new supervisor", expect_ok=True),
-         revision_reaches_library(1))
+         revision_reaches_library(),
+         local_copies("author", 1))
     case(30, "pre-release-lock", "Pre-release approved plan locked until owner's app syncs; admin release unlocks",
          seed(owner_syncs=False),
          act("mate1", "take", "awaiting_owner_sync"),
@@ -1226,13 +1550,22 @@ def ownership_cases() -> list[Case]:
     case(32, "removed-member", "Removed member: unbuilt plan released by teammate; building plan by admin; still author",
          seed(owner="mate1"),
          check("the admin deactivates mate1's membership", lambda ctx: _membership(ctx, "mate1", "deactivate")),
-         act("mate2", "release", note="e2e: mate1 left"),
-         sees(EVERYONE, owner=None),
+         act("mate2", "release", expected_owner="mate1", note="e2e: mate1 left"),
+         sees(("author", "mate2", "commenter", "admin"), column="approved", owner=None),
+         notices("author", "plan_released", 1),
+         audited("released", 1, {"from": "mate1", "actor": "mate2"}),
          act("mate2", "build", rev=CARD),
+         sees(("author", "mate2", "admin"), column="building", owner="mate2", builder="mate2"),
+         sees("mate2", local="approved"),
+         audited("build_claimed", 1, {"actor": "mate2"}),
          check("the admin deactivates mate2's membership while mate2 builds",
                lambda ctx: _membership(ctx, "mate2", "deactivate")),
-         act("admin", "admin-release", reason="e2e: mate2 left"),
-         sees(("author", "admin", "commenter"), owner=None, builder=None),
+         act("admin", "admin-release", expected_owner="mate2", reason="e2e: mate2 left"),
+         sees(("author", "admin", "commenter"), column="approved", owner=None, builder=None),
+         notices("author", "plan_admin_released", 1),
+         audited("admin_released", 1, {"from": "mate2", "actor": "admin"}),
+         sees("author", local="taken"),
+         local_copies("mate1", 0),
          check("the card still names the author as its author",
                lambda ctx: _author_is(ctx, "author")),
          check("mate1 and mate2 are active members again", lambda ctx: _membership(ctx, EDITORS, "reactivate")),
@@ -1250,37 +1583,155 @@ def ownership_cases() -> list[Case]:
     case(34, "twice", "Each action sent twice: one audit entry, notice, email",
          seed(owner=None),
          act("mate1", "take"),
-         act("mate1", "take"),
+         act("mate1", "take"),                                    # owner takes again: 200, nothing written
+         sees(EVERYONE, column="approved", owner="mate1"),
          act("mate1", "assign", to="mate2", expected_owner="mate1"),
-         act("mate1", "assign", to="mate2", expected_owner="mate1"),
-         sees("mate2", inbox="plan_assigned"),
+         act("mate1", "assign", to="mate2", expected_owner="mate1"),   # to the acting owner again
+         sees(EVERYONE, owner="mate2", assigned_by="mate1"),
+         notices("mate2", "plan_assigned", 1),
          mailed("mate2", count=1),
+         act("admin", "admin-release", expected_owner="mate2", reason="e2e: twice"),
+         act("admin", "admin-release", expected_owner="mate2", reason="e2e: twice"),   # still unassigned
+         sees(EVERYONE, column="approved", owner=None),
+         notices("mate2", "plan_admin_released", 1),
+         act("mate1", "build", rev=CARD),
+         act("mate1", "build", rev=CARD),                          # build.by at build.rev: one claim, one import
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         local_copies("mate1", 1),
+         act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: twice"),
+         act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: twice"),
+         sees(EVERYONE, column="approved", owner=None, builder=None),
+         notices("author", "plan_taken", 1),
          audited("taken", 1),
-         audited("assigned", 1))
+         audited("assigned", 1),
+         audited("admin_released", 1),
+         audited("build_claimed", 1),
+         audited("released", 1),
+         mailed("mate2", count=1),
+         local_copies("mate1", 1), cost=WORKERS)
+    progress = r"/design/ownership/progress$"
     case(35, "stopped", "brindle stopped after each Build step and after a release: recovers per 5.3",
          seed(owner="mate1"),
-         act("mate1", "release", expected_owner="mate1"),
+         # Release of an unbuilt plan, then brindle stops and starts: nothing to finish.
+         act("mate1", "release", expected_owner="mate1", note="e2e: stop after a release"),
          stop("mate1"),
          start("mate1"),
-         sees("mate1", owner=None, local=NONE),
-         cannot("stopping brindle between a Build's own steps (claim, import, session start, brief) needs a "
-                "fault at each step; tests/test_plan_take.py and tests/test_plan_taken.py stop it at each one "
-                "in-process"))
-    case(36, "race-pairs", "Each race pair on the real database, both orders",
+         sees(EVERYONE, column="approved", owner=None),
+         sees("mate1", local=NONE),
+         # Claim, reply lost: the Library holds the claim and brindle stops before it learns of it. Nothing is
+         # local yet, so (spec 5.3) pressing Build again once it is back resumes it: the repeat, one claim.
+         fault("mate1", "POST", claim, "drop_reply"),
+         press_fails("mate1", "build", rev=CARD),
+         build_state("claimed", by="mate1"),
+         stop("mate1"),
+         # Armed before the Build resumes, so no progress can land before brindle is stopped below.
+         fault("mate1", "PUT", progress, "refuse", count=None),
+         start("mate1"),
+         act("mate1", "build", rev=CARD),
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         sees("mate1", local="approved"),
+         local_copies("mate1", 1),
+         audited("build_claimed", 1),
+         covered_by("a Build stopped after its claim but before its supervisor row, during the import, or before "
+                    "the first message",
+                    "the claim's answer, the supervisor row, the import and the brief are one request on the daemon "
+                    "with no call on the wire between them, so nothing outside brindle can stop it at one of them",
+                    "tests/test_plan_take.py::test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_"
+                    "session[_start_session]",
+                    "tests/test_plan_take.py::test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_"
+                    "session[import_plan]",
+                    "tests/test_plan_take.py::test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_"
+                    "session[_brief]",
+                    "tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync"),
+         # First message sent, before the first progress: every progress PUT has been refused on the wire
+         # since before the Build, so none lands before brindle stops; started again, progress is published.
+         check("mate1's builder session has its first message", lambda ctx: _briefed(ctx, "mate1")),
+         build_state("claimed", by="mate1"),
+         fired("mate1", 1, within=BUILD_WAIT),
+         stop("mate1"),
+         check("no progress reached the Library while brindle was down", lambda ctx: _progress(ctx, False)),
+         unfault("mate1"),
+         start("mate1"),
+         check("started again, mate1's brindle publishes the build's progress", lambda ctx: _progress(ctx, True)),
+         # Server release before the local plan is marked: the release's answer is lost and brindle stops;
+         # started again, Release again answers 200 (the repeat) and marks the local plan.
+         fault("mate1", "POST", r"/design/ownership/release$", "drop_reply"),
+         press_fails("mate1", "release", expected_owner="mate1", stop_workers=True, push=False,
+                     note="e2e: stop mid-release"),
+         stop("mate1"),
+         unfault("mate1"),
+         start("mate1"),
+         sees(("author", "admin"), column="approved", owner=None, builder=None),
+         act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: stop mid-release"),
+         check("mate1's copy is no longer live (marked released)", lambda ctx: _not_live(ctx, "mate1")),
+         audited("released", 2),
+         covered_by("a release stopped while stopping workers, or while gathering and pushing branches",
+                    "both happen inside the one release request before anything is sent to the Library",
+                    "tests/test_plan_taken.py::test_a_release_stopped_between_steps_is_finished_by_releasing_again",
+                    "tests/test_plan_taken.py::test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_"
+                    "when_repeated"), cost=WORKERS)
+    case(36, "race-pairs", "Each race pair of spec 5.4 on the real database, both orders",
          seed(owner=None),
+         # take + take, build + build: at the same moment, each order
          race(("mate1", "take", {}), ("mate2", "take", {}), "taken"),
-         act(WINNER, "release", expected_owner=WINNER),
+         settle(None),
          race(("mate2", "take", {}), ("mate1", "take", {}), "taken"),
-         act(WINNER, "release", expected_owner=WINNER),
+         settle(None),
          race(("mate1", "build", {"rev": CARD}), ("mate2", "build", {"rev": CARD}), "claimed"),
+         settle(None),
+         race(("mate2", "build", {"rev": CARD}), ("mate1", "build", {"rev": CARD}), "claimed"),
+         settle(None),
+         # build, then take / take, then build (unassigned)
+         pair(("mate1", "build", {"rev": CARD}), ("mate2", "take", {}), "claimed", holder="mate1",
+              owner="mate1", builder="mate1"),
+         settle(None),
+         pair(("mate1", "take", {}), ("mate2", "build", {"rev": CARD}), OK, owner="mate2", builder="mate2",
+              told=("mate1", "plan_moved")),
+         settle(None),
+         # take, then assign / assign, then take (unassigned: the assign names no owner)
+         pair(("mate1", "take", {}), ("mate2", "assign", {"to": "mate2"}), OK, owner="mate2"),
+         settle(None),
+         pair(("mate2", "assign", {"to": "mate2"}), ("mate1", "take", {}), "taken", holder="mate2", owner="mate2"),
+         settle("mate1"),
+         # build, then release / release, then build (owned by mate1)
+         pair(("mate1", "build", {"rev": CARD}), ("mate2", "release", {"expected_owner": "mate1"}), "forbidden",
+              owner="mate1", builder="mate1"),
+         settle("mate1"),
+         pair(("mate1", "release", {"expected_owner": "mate1"}), ("mate2", "build", {"rev": CARD}), OK,
+              owner="mate2", builder="mate2"),
+         settle("mate1"),
+         # build, then assign / assign, then build (owned by mate1)
+         pair(("mate1", "build", {"rev": CARD}), ("mate2", "assign", {"to": "mate2", "expected_owner": "mate1"}),
+              "forbidden", owner="mate1", builder="mate1"),
+         settle("mate1"),
+         pair(("mate1", "assign", {"to": "author", "expected_owner": "mate1"}), ("mate2", "build", {"rev": CARD}), OK,
+              owner="mate2", builder="mate2", told=("author", "plan_moved")),
+         settle("mate1"),
+         # admin release, then build / build, then admin release (owned by mate1)
+         pair(("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}),
+              ("mate1", "build", {"rev": CARD}), OK, owner="mate1", builder="mate1"),
+         settle("mate1"),
+         pair(("mate1", "build", {"rev": CARD}),
+              ("admin", "admin-release", {"expected_owner": "mate1", "reason": "e2e: pair"}), OK,
+              owner=None, builder=None, told=("mate1", "plan_admin_released")),
+         settle("mate1"),
+         # a stale expected_owner: assign, then a release or an admin release naming the earlier owner
+         pair(("mate1", "assign", {"to": "mate2", "expected_owner": "mate1"}),
+              ("author", "release", {"expected_owner": "mate1"}), "conflict", owner="mate2"),
+         pair(("mate2", "assign", {"to": "mate1", "expected_owner": "mate2"}),
+              ("admin", "admin-release", {"expected_owner": "mate2", "reason": "e2e: stale"}), "conflict",
+              owner="mate1"),
          refusals_audited("taken"),
          refusals_audited("claimed"), cost=WORKERS)
     case(37, "versions", "New app on old server: as today; old client on new server: refused where it should be",
-         seed(owner="mate1"),
-         check("an old client (no ownership route) writes the plan on the new server: refused",
-               _old_app_write),
-         cannot("a new app on an old server needs a second Library started without BRINDLE_PLAN_OWNERSHIP; the "
-                "harness starts one Library per run"))
+         check("a second Library with plan ownership off (a server from before it): this brindle shares, approves "
+               "and builds as today; a teammate's card offers no ownership action and each is refused ownership_off",
+               _new_app_old_server),
+         check("brindle's origin/main (a client from before ownership) on this server: its approved plan is locked "
+               "until an owner's app syncs; while nobody owns it, its revision changes nothing; once a teammate owns "
+               "it, it revises as any editor, and until the owner signs that revision off their assign is refused "
+               "not_approved",
+               _old_client_new_server), cost=CHEAP)
     case(38, "consistency", "Consistency checker reports nothing",
          no_inconsistency())
     case(39, "author-picks", "The author's approval picks reach the builder's import (F1)",
@@ -1293,11 +1744,16 @@ def ownership_cases() -> list[Case]:
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
          act("author", "release", expected_owner="author", stop_workers=True, push=False, note="e2e: not pushed"),
-         release_recorded(len(SPLIT)),
+         sees(EVERYONE, column="approved", owner=None, builder=None),
+         release_recorded(len(SPLIT), branches_at_least=1),
          check("at least one branch is recorded pushed: false",
                lambda ctx: _unpushed(ctx)),
+         audited("released", 1, {"from": "author"}),
          act("mate1", "build", rev=CARD),
-         brief_names_branches("mate1"), cost=WORKERS)
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         sees("mate1", local="approved"),
+         brief_names_branches("mate1"),
+         starts_fresh("mate1"), cost=WORKERS)
     case(41, "handover-busy", "Handover into a session that already holds its own open plan: the plan is not lost "
                               "and no session holds two (F6)",
          seed(approved=False),
@@ -1318,11 +1774,47 @@ def _tasks_start(ctx: Context, who: str) -> str:
     return f"{who}'s session runs {len(rows)} tasks ({sorted(r['state'] for r in rows)})"
 
 
+def _briefed(ctx: Context, who: str) -> str:
+    """``who``'s builder supervisor has been sent its first message (the brief)."""
+    def sent():
+        copy = ctx.copy(who)
+        if copy is None:
+            return None
+        n = ctx.rows(who, "SELECT COUNT(*) AS n FROM inbox WHERE agent_id=?", (copy["root_id"],))[0]["n"]
+        return n or None
+    n = until(f"{who}'s builder supervisor to get its first message", sent, QUICK, 2.0)
+    return f"{who}'s builder supervisor has {n} message(s)"
+
+
+def _progress(ctx: Context, landed: bool) -> str:
+    """Whether any progress report of the current build has reached the Library (``build.last_heard``)."""
+    def heard():
+        return (_ownership(ctx).get("build") or {}).get("last_heard")
+    if not landed:
+        if heard() is not None:
+            raise Failed(f"progress reached the Library though every progress PUT was refused: {_short(_ownership(ctx))}")
+        return "no progress reached the Library"
+    at = until("the build's first progress to reach the Library", heard, BUILD_WAIT, LOOK)
+    return f"progress reached the Library (last heard {at})"
+
+
+def _not_live(ctx: Context, who: str) -> str:
+    def gone():
+        copy = ctx.copy(who)
+        return copy if copy is not None and copy["state"] not in ("open", "redirected", "approved") else None
+    try:
+        copy = until(f"{who}'s copy to be marked", gone, QUICK, 2.0)
+    except Failed as e:
+        raise Failed(f"{e}: it is {ctx.copy(who)}") from e
+    return f"{who}'s copy is {copy['state']}"
+
+
 def _teammate_shipped(ctx: Context) -> str:
-    if "doc" not in ctx.state:
+    if "baseline_doc" not in ctx.state:
         raise Blocked("needs baseline-build to have run in this run")
+    ctx.state["doc"] = ctx.state["baseline_doc"]
     ownership = _ownership(ctx, "mate1")
-    stage = ctx.view("mate1").card(ctx.state["doc"]).stage
+    stage = ctx.view("mate1").card(ctx.doc).stage
     merged = (ownership.get("build") or {}).get("merged")
     if stage != "shipped" or merged != len(SPLIT):
         raise Failed(f"mate1's board shows {stage!r} with {merged} merged while the author's shows shipped")
@@ -1353,7 +1845,7 @@ def _old_app_write(ctx: Context) -> str:
             "decisions": view.get("decisions") or [], "split": view.get("split") or []}
     status, got = ctx.run.server.api("POST", f"/analysis-docs/{quote(ctx.doc, safe='')}/design/revisions", "author",
                                      body)
-    code = _error(got).get("code") or (got.get("code") if isinstance(got, dict) else None)
+    code = _code(got) or (got.get("code") if isinstance(got, dict) else None)
     if status == 200:
         raise Failed(f"the server took the old app's write from someone who no longer owns the plan: {_short(got)}")
     if status not in (403, 409):
@@ -1362,11 +1854,20 @@ def _old_app_write(ctx: Context) -> str:
 
 
 def _membership(ctx: Context, who, verb: str) -> str:
+    """The admin deactivates or reactivates ``who``'s membership. A deactivation is undone when the
+    case ends (reactivating someone already active answers 409 conflict, which the undo accepts)."""
     org = ctx.run.server.seed["org_id"]
+
+    def back(name: str) -> None:
+        status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/reactivate", "admin", {})
+        if status != 200 and _code(got) != "conflict":
+            raise Failed(f"reactivate {name}: HTTP {status} {_short(got)}")
     for name in ((who,) if isinstance(who, str) else who):
         status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/{verb}", "admin", {})
         if status != 200:
             raise Failed(f"{verb} {name}: HTTP {status} {_short(got)}")
+        if verb == "deactivate":
+            ctx.undo(f"reactivate {name}", lambda name=name: back(name))
     return f"{verb}d {who}"
 
 
@@ -1381,6 +1882,211 @@ def _unpushed(ctx: Context) -> str:
     if not ctx.state.get("unpushed"):
         raise Failed("no branch was recorded pushed: false")
     return f"{len(ctx.state['unpushed'])} branch(es) recorded pushed: false"
+
+
+def _workers(ctx: Context, who: str, plan_id: str) -> dict[str, dict]:
+    """Each split worker's task on ``who``'s copy ``plan_id``: {worker: {task, state, branch}}."""
+    rows = ctx.rows(who, "SELECT pt.worker_id, t.id, t.state, t.branch FROM plan_tasks pt JOIN tasks t "
+                         "ON t.id = pt.task_id WHERE pt.plan_id=?", (plan_id,))
+    return {r["worker_id"]: {"task": r["id"], "state": r["state"], "branch": r["branch"]} for r in rows}
+
+
+def merged_first(who: str, at_least: int = 1) -> Step:
+    """Wait until ``at_least`` of the build's workers have merged on ``who``'s machine."""
+    def do(ctx: Context) -> str:
+        copy = ctx.copy(who)
+        if copy is None:
+            raise Failed(f"{who} has no copy of the plan")
+
+        def merged():
+            got = [w for w, t in _workers(ctx, who, copy["id"]).items() if t["state"] == "merged"]
+            return got if len(got) >= at_least else None
+        got = until(f"{at_least} of the build's workers to merge on {who}'s machine", merged, BUILD_WAIT, LOOK)
+        ctx.state["merged_workers"] = got
+        return f"merged on {who}'s machine before the release: {got}"
+    return Step(f"{at_least} worker{'' if at_least == 1 else 's'} of the build merge{'s' if at_least == 1 else ''} on "
+                f"{who}'s machine before anything else", do)
+
+
+def done_on_copy(who: str) -> Step:
+    """On ``who``'s copy, every worker the release recorded done is merged on their board and is never
+    assigned again, once their supervisor has assigned every other worker."""
+    def do(ctx: Context) -> str:
+        done = ctx.state.get("done") or []
+        if not done:
+            raise Failed("the release recorded no merged worker to look for")
+        copy = ctx.copy(who)
+        if copy is None:
+            raise Failed(f"{who} imported nothing")
+        rest = [w["id"] for w in SEED_SPLIT if w["id"] not in done]
+        until(f"{who}'s supervisor to assign the workers left ({rest})",
+              lambda: set(rest) <= set(_workers(ctx, who, copy["id"])) or None, PLAN_WAIT, LOOK)
+        again = [w for w in done if w in _workers(ctx, who, copy["id"])]
+        if again:
+            raise Failed(f"{who}'s supervisor assigned {again} again, though the previous builder merged them")
+        board = {t.get("id"): t.get("state") for t in ctx.view(who).card(ctx.doc).tasks}
+        not_done = {w: board.get(w) for w in done if board.get(w) != "merged"}
+        if not_done:
+            raise Failed(f"{who}'s board shows the workers the previous builder merged as {not_done}, not merged")
+        return f"{who}'s board shows {done} merged and its supervisor assigned only {rest}"
+    return Step(f"on {who}'s copy the merged workers show merged and are not assigned again", do)
+
+
+def starts_fresh(who: str) -> Step:
+    """Each worker whose branch was never pushed is started again on ``who``'s machine from scratch: the
+    branch is on no remote, its commits are not in ``who``'s repository, and ``who``'s supervisor
+    assigns that worker a task of its own."""
+    def do(ctx: Context) -> str:
+        import subprocess
+
+        unpushed = ctx.state.get("unpushed") or []
+        if not unpushed:
+            raise Failed("no branch was recorded pushed: false")
+        copy = ctx.copy(who)
+        if copy is None:
+            raise Failed(f"{who} imported nothing")
+        theirs, author = ctx.inst(who).checkout, ctx.inst("author").checkout
+        seen = []
+        for b in unpushed:
+            remote = subprocess.run(["git", "-C", str(theirs), "ls-remote", "--heads", "origin", b["name"]],
+                                    capture_output=True, text=True)
+            if remote.returncode != 0 or remote.stdout.strip():
+                raise Failed(f"branch {b['name']} is on the remote ({remote.stdout.strip() or remote.stderr.strip()}), "
+                             "though recorded never pushed")
+            head = subprocess.run(["git", "-C", str(author), "rev-parse", "--verify", "--quiet",
+                                   f"{b['name']}^{{commit}}"], capture_output=True, text=True).stdout.strip()
+            if head and subprocess.run(["git", "-C", str(theirs), "cat-file", "-e", f"{head}^{{commit}}"],
+                                       capture_output=True).returncode == 0:
+                raise Failed(f"{who}'s repository has the unpushed branch's commit {head[:10]}")
+            task = until(f"{who}'s supervisor to assign worker {b['worker']} afresh",
+                         lambda b=b: _workers(ctx, who, copy["id"]).get(b["worker"]), PLAN_WAIT, LOOK)
+            if task["branch"] == b["name"]:
+                raise Failed(f"{who}'s task for {b['worker']} is on the old branch {b['name']}")
+            seen.append(f"{b['worker']}: new task {task['task']} on {task['branch'] or 'its own branch'}"
+                        + (f", old head {head[:10]} absent" if head else ""))
+        return f"{who} starts afresh: " + "; ".join(seen)
+    return Step(f"{who} starts each never-pushed worker afresh: its branch is on no remote, its commits are not in "
+                f"{who}'s repository, and {who}'s supervisor assigns that worker a new task", do)
+
+
+# -- mixed versions (uc37) -------------------------------------------------------------------------
+
+
+def _seed_elsewhere(ctx: Context, inst, server, approve: bool = True, reader_sign_off: bool = False
+                    ) -> tuple[str, str, int]:
+    """The author's plan on another installation (an older brindle, or a brindle on another Library):
+    proposed by a supervisor that runs no process, shared to that Library's org with edit access, asked,
+    and approved. ``reader_sign_off``: the author first signs the Library's revision off in the reader,
+    as on a brindle from before ownership, whose sync never sends the owner's sign-off. Answers (plan
+    id, doc id, version)."""
+    got = ctx.py(inst, SEED, {"repo": str(inst.checkout), "markdown": f"# {PLAN_TITLE}\n\nTwo one-line edits.",
+                              "sections": SEED_SECTIONS, "split": SEED_SPLIT, "title": PLAN_TITLE, "decisions": None})
+    plan_id = got["plan"]
+    inst.call("POST", f"/plans/{plan_id}/share", {"scope": {"kind": "org", "id": server.seed["org_id"]},
+                                                  "access": "edit"})
+    doc = ctx.rows(inst, "SELECT doc_id FROM plan_shares WHERE plan_id=?", (plan_id,))
+    if not doc or not doc[0]["doc_id"]:
+        raise Failed(f"sharing on {inst.root.name} left no Library doc")
+    rev = inst.call("GET", f"/plans/{plan_id}")["rev"]
+    version = inst.call("POST", f"/plans/{plan_id}/versions/ask", {"rev": rev}).get("version") or 1
+    inst.call("POST", f"/plans/{plan_id}/sync", {})
+    if reader_sign_off:
+        remote = ctx.rows(inst, "SELECT remote_rev FROM plan_shares WHERE plan_id=?", (plan_id,))[0]["remote_rev"]
+        inst.call("POST", f"/shared-designs/{quote(doc[0]['doc_id'], safe='')}/sign-offs",
+                  {"repo": str(inst.checkout), "rev": remote})
+    if approve:
+        inst.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {})
+        inst.call("POST", f"/plans/{plan_id}/sync", {})
+    return plan_id, doc[0]["doc_id"], version
+
+
+def _new_app_old_server(ctx: Context) -> str:
+    """This brindle on a Library from before plan ownership (its setting off): the author shares,
+    approves and builds as today; a teammate's card offers no ownership action, and each is refused
+    ``ownership_off``."""
+    from driver import View
+
+    lib = ctx.run.library("old-server", "off")
+    a, m = ctx.run.install("a-old", "author", lib), ctx.run.install("m-old", "mate1", lib)
+    plan_id, doc, version = _seed_elsewhere(ctx, a, lib)
+    path = f"/library/designs/{quote(doc, safe='')}/ownership/"
+    can = ((View(m, lib).record(doc).get("design") or {}).get("ownership") or {}).get("can") or {}
+    if any(can.values()):
+        raise Failed(f"on a server with ownership off, mate1's card offers {sorted(k for k, v in can.items() if v)}")
+    seen = ["mate1's card offers no ownership action"]
+    for action, body in (("take", {}), ("assign", {"to": lib.account("mate1")["sub"]}), ("build", {"rev": None})):
+        if action == "build":
+            body = {"rev": (View(m, lib).record(doc).get("design") or {}).get("rev")}
+        status, got = m.try_call("POST", path + action, body)
+        if status == 200 or _code(got) != "ownership_off":
+            raise Failed(f"mate1's {action} on a server with ownership off: HTTP {status} {_short(got)}, "
+                         "not refused ownership_off")
+        seen.append(f"mate1's {action} refused ownership_off")
+    status, got = a.try_call("POST", f"/plans/{plan_id}/versions/{version}/build", {})
+    if status != 200:
+        raise Failed(f"the author's own Build on a server with ownership off: HTTP {status} {_short(got)}")
+    state = a.call("GET", f"/plans/{plan_id}").get("state")
+    if state not in ("approved", "building"):
+        raise Failed(f"the author's plan is {state!r} after its Build")
+    seen.append(f"the author shared, approved and built it as today (plan {state})")
+    return "new app, old server: " + "; ".join(seen)
+
+
+DESIGN_WRITE = ("POST", "PUT", "PATCH", "DELETE")
+
+
+def _old_client_new_server(ctx: Context) -> str:
+    """brindle's origin/main (from before plan ownership) as a second machine of the author's, on this
+    server, refused where the server's rules say (plan-ownership-server.md 0 #3, #14 and 3.3): its
+    approved plan is locked until an owner's app syncs (a teammate's take refused
+    ``awaiting_owner_sync``); once the admin releases it, nobody owns it and the old client's revision
+    is refused, the head staying; once a teammate takes it, the old client revises as any editor may
+    (as before the feature), and the new revision is not approved until its owner signs it off, so the
+    owner's assign of it is refused ``not_approved``."""
+    old = ctx.run.install("a-main", "author", ctx.run.server, source=ctx.run.brindle_at("origin/main"))
+    plan_id, doc, version = _seed_elsewhere(ctx, old, ctx.run.server, reader_sign_off=True)
+    ctx.state["doc"], ctx.state["t0"] = doc, time.time()
+    seen = []
+    status, got = _press(ctx, "mate1", "take", {})
+    seen.append(_judge(ctx, "mate1", "take", status, got, "awaiting_owner_sync", holder="author"))
+    status, got = _press(ctx, "admin", "admin-release", {"reason": "e2e: the author's old app never syncs",
+                                                          "expected_owner": "author"})
+    seen.append(_judge(ctx, "admin", "admin-release", status, got, OK))
+
+    def head() -> int | None:
+        return (ctx.view("mate1").record(doc).get("design") or {}).get("rev")
+
+    def old_writes(press: str) -> list:
+        """What the old client sends to the design when it opens a draft (or syncs one already open)."""
+        old.wire.seen.clear()
+        status, got = old.try_call("POST", f"/plans/{plan_id}/draft", {}) if press == "draft" else (None, None)
+        old.try_call("POST", f"/plans/{plan_id}/sync", {})
+        writes = [(m, p.split("?")[0].rsplit("/design", 1)[-1] or "/design", s) for m, p, s in old.wire.seen
+                  if m in DESIGN_WRITE and "/design" in p and quote(doc, safe="") in p]
+        if not writes:
+            raise Failed(f"the old client sent no write to the design ({press}: HTTP {status} {_short(got)}; it "
+                         f"sent {[(m, p, s) for m, p, s in old.wire.seen][:20]})")
+        return writes
+
+    before = head()
+    writes = old_writes("draft")
+    landed = [w for w in writes if w[2] is not None and 200 <= w[2] < 300 and w[1] != "/draft"]
+    if landed or head() != before:
+        raise Failed(f"with nobody owning the plan, the server took the old client's revision {landed} "
+                     f"(head {before} -> {head()})")
+    seen.append(f"unassigned: the old client's write(s) {writes} change nothing; the head stays at {before}")
+    status, got = _press(ctx, "mate1", "take", {})
+    seen.append(_judge(ctx, "mate1", "take", status, got, OK))
+    writes = old_writes("draft")         # a draft still open from before only syncs: its press is not judged
+    if head() == before:
+        raise Failed(f"owned by mate1, the old client's revision (an editor's, as before the feature) did not land: "
+                     f"{writes}")
+    seen.append(f"owned by mate1: the old client revises as an editor ({writes}); head {before} -> {head()}")
+    # Not judged by Build: a plan an old client shared carries no repo_key until its owner's upgraded app
+    # syncs (server finding F2), so the teammate's brindle stops at its local not_cloned before asking.
+    status, got = _press(ctx, "mate1", "assign", {"to": "mate2", "expected_owner": "mate1"})
+    seen.append(_judge(ctx, "mate1", "assign", status, got, "not_approved"))
+    return "old client (origin/main), new server: " + "; ".join(seen)
 
 
 CASES = [

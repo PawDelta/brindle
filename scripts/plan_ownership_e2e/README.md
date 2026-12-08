@@ -73,9 +73,26 @@ uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
   `docs/design/plan-ownership-spec.md` section 6. Each checks what every
   participant sees: board column, owner and builder, the card's actions,
   the Inbox (the server's feed and the app's), the email the server
-  recorded, the org audit log and the machine's local copy. A step the
-  harness can't drive deterministically reports the case `FAIL (blocked)`
-  and names the in-process test that drives it instead.
+  recorded, the org audit log and the machine's local copy. Whatever a step
+  changes outside its plan (a daemon stopped, a checkout moved aside, a
+  membership deactivated, a fault armed) is put back when the case ends,
+  passed or failed.
+  Interruptions (uc21, uc35) are driven from outside brindle only: every
+  caller reaches the local Library through a pass-through proxy in the
+  harness (`harness.FaultProxy`) on the Library's public (issuer) port, and
+  for one installation's requests (told apart by its sign-in's token family)
+  it can lose an answer on the way back or refuse a request; daemons are
+  stopped and started. No product code has
+  a fault hook. A step that runs inside one daemon request with nothing on the
+  wire between (an import failing right after its claim, a Build stopped
+  between its supervisor row and its brief, a release stopped while it stops
+  workers) is listed in the case as not reachable end to end, with the unit
+  tests that stop brindle at exactly that step; the case checks they exist.
+  uc37 starts a second Library with plan ownership off (`web_server.py
+  --ownership off`) and an installation running brindle's `origin/main`
+  (unpacked from git into the run dir). uc38 runs pawdelta-web's own
+  `scripts/check_plan_ownership.py` over the run's database
+  (`web_server.py --check-consistency`).
 - `--store dynamodb-local` (default) runs on the real database engine. With
   `--store memory`, the server runs on pawdelta-web's file-snapshot
   `MemoryStore`, and the report marks the run **NOT VALID for the final

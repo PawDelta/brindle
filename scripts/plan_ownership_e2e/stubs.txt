@@ -1,7 +1,7 @@
 # What check_no_stubs.py scans for the plan-ownership work (docs/design/plan-ownership.md,
 # "Complete and verified"). The final task runs:
 #   PAWDELTA_WEB=<pawdelta-web checkout> python scripts/plan_ownership_e2e/check_no_stubs.py
-# (or --web DIR; without either, the pawdelta-web checkout beside this repository).
+# (or PLAN_E2E_WEB, or --web DIR; with none of them it stops and says which variable to set).
 scan web backend/pro_api/analysis_ownership.py
 scan brindle src/brindle/plan_ownership.py
 scan brindle app/src/screens/Library/LibraryBoard.tsx

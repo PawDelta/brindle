@@ -58,11 +58,24 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--web", required=True, help="the pawdelta-web checkout")
     p.add_argument("--out", required=True, help="where seed.json, mail.jsonl, keys and blobs go")
-    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--port", type=int, required=True,
+                   help="the public port, which the issuer names (the harness's front door listens on it)")
+    p.add_argument("--listen-port", type=int, default=None,
+                   help="the port the server itself listens on, behind the front door (default: --port)")
     p.add_argument("--people", required=True, help="JSON list of {name, email, role}")
     p.add_argument("--dynamo-endpoint", help="DynamoDB Local URL; else --snapshot")
     p.add_argument("--snapshot", action="store_true", help="the file-snapshot MemoryStore (not the real database)")
+    p.add_argument("--ownership", choices=("on", "off"), default="on",
+                   help="off: a server from before plan ownership (its actions turned off, as config has them unset)")
+    p.add_argument("--prefix", default="pe2e", help="table name prefix on DynamoDB Local")
+    p.add_argument("--check-consistency", action="store_true",
+                   help="don't serve: run pawdelta-web's scripts/check_plan_ownership.py over the store a Library "
+                        "started with the same --out, --dynamo-endpoint and --prefix made, print {checked, problems}")
     return p.parse_args()
+
+
+def table_names(specs, prefix: str) -> dict[str, str]:
+    return {env: f"{prefix}-{suffix}" for env, suffix, *_ in specs}
 
 
 def table_specs(web: pathlib.Path) -> list[tuple[str, str, str, str, str, str]]:
@@ -125,8 +138,11 @@ def main() -> None:
         "BRINDLE_STRIPE_WEBHOOK_SECRET": "whsec_local",
         "BRINDLE_STRIPE_SECRET_KEY": "sk_local",
         "BRINDLE_TRUSTED_PROXY_HOPS": "0",
-        "BRINDLE_PLAN_OWNERSHIP": "on",     # the ownership actions (config.plan_ownership_enabled), off unless set
     })
+    if args.ownership == "on":
+        os.environ["BRINDLE_PLAN_OWNERSHIP"] = "on"   # the ownership actions (config.plan_ownership_enabled), off unless set
+    else:
+        os.environ.pop("BRINDLE_PLAN_OWNERSHIP", None)
 
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -178,7 +194,8 @@ def main() -> None:
         from backend.pro_api.dynamo_store import OPTIONAL_TABLE_ENV, TABLE_ENV, DynamoStore
 
         resource = boto3.resource("dynamodb", endpoint_url=args.dynamo_endpoint, region_name="us-east-1")
-        names = make_tables(resource, table_specs(web), "pe2e")
+        specs = table_specs(web)
+        names = table_names(specs, args.prefix) if args.check_consistency else make_tables(resource, specs, args.prefix)
         tables = {name: names[env] for name, env in {**TABLE_ENV, **OPTIONAL_TABLE_ENV}.items() if env in names}
         missing = sorted(set(TABLE_ENV) - set(tables))
         if missing:
@@ -193,6 +210,14 @@ def main() -> None:
         store_kind = "memory-snapshot"
     else:
         raise SystemExit("pass --dynamo-endpoint or --snapshot")
+
+    if args.check_consistency:
+        sys.path.insert(0, str(web / "scripts"))
+        import check_plan_ownership
+
+        checked, found = check_plan_ownership.problems(store)
+        print(json.dumps({"checked": checked, "problems": found}), flush=True)
+        return
 
     signer = LocalSigner(Ed25519PrivateKey.generate())
     rt = runtime.configure(
@@ -222,7 +247,9 @@ def main() -> None:
     # 4. serve, then seed through the routes
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config(app_main.app, host=LOCAL, port=args.port, log_level="warning"))
+    listen = args.listen_port or args.port
+    inner_base = f"http://{LOCAL}:{listen}/api/brindle/v1"     # seeding talks to the server itself
+    server = uvicorn.Server(uvicorn.Config(app_main.app, host=LOCAL, port=listen, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     end = time.monotonic() + 60
@@ -233,7 +260,7 @@ def main() -> None:
 
     def call(method: str, path: str, token: str, body: dict | None = None) -> dict:
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(api_base + path, data=data, method=method,
+        req = urllib.request.Request(inner_base + path, data=data, method=method,
                                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req) as resp:
@@ -284,8 +311,12 @@ def main() -> None:
         # does under the token's org where the access names none (an author on their own plan, say).
         tokens = service.issue_tokens(rt, s["sub"], team)
         web = service.issue_tokens(rt, s["sub"], team)
+        # A third sign-in, for a second machine of the same person (an older brindle, say): two daemons on
+        # one family would present one rotated refresh token twice, which revokes it.
+        spare = service.issue_tokens(rt, s["sub"], team)
         s.update(access_token=tokens["access_token"], refresh_token=tokens["refresh_token"],
-                 web={"access_token": web["access_token"], "refresh_token": web["refresh_token"]})
+                 web={"access_token": web["access_token"], "refresh_token": web["refresh_token"]},
+                 spare={"access_token": spare["access_token"], "refresh_token": spare["refresh_token"]})
 
     raw_pub = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     seed = {"server_url": server_url, "base_url": api_base, "store": store_kind, "org_id": team,

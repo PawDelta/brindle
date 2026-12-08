@@ -86,8 +86,9 @@ def plus(base: str, name: str) -> str:
 
 
 def default_web() -> Path:
-    if os.environ.get("PLAN_E2E_WEB"):
-        return Path(os.environ["PLAN_E2E_WEB"])
+    for var in ("PAWDELTA_WEB", "PLAN_E2E_WEB"):      # as check_no_stubs.py and the pytest reads them
+        if os.environ.get(var):
+            return Path(os.environ[var])
     got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(BRINDLE_ROOT),
                          env=clean_env(), capture_output=True, text=True)
     main = Path(got.stdout.strip()).parent if got.returncode == 0 else BRINDLE_ROOT

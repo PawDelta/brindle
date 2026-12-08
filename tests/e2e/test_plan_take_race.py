@@ -326,7 +326,7 @@ def approved_plan(team, *, no_org_key: bool = False) -> str:
         ok(a.app.post(f"/v1/plans/{pid}/sync", json={}), "sync: the Library's gate")
         ok(a.app.post(f"/v1/plans/{pid}/versions/{version}/approve", json={}), "approve")
         ok(a.app.post(f"/v1/plans/{pid}/sync", json={}), "sync")
-        doc =a.db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["doc_id"]
+        doc = a.db.conn.execute("SELECT doc_id FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()["doc_id"]
     from backend.pro_api import analysis_ownership
 
     team.author_plan = pid
