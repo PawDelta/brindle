@@ -9,7 +9,7 @@
    in the view that holds the records (DocsView), by Library document: a card that changes column,
    or a board re-listed under a scope, keeps them. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnalysisDocDetail, DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
@@ -357,7 +357,8 @@ export function ReaderOwnership({ client, docId, repo, onActive }: {
   }, [client, docId, repo, !!means, changes]);
   const ownership = means?.effective(docId, recorded);
   const active = !!means && !!ownership;
-  useEffect(() => { onActive?.(active); }, [active, onActive]);
+  // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
+  useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
   if (!means || !ownership || !read) return null;
   const { viewer } = means;
   const approved = showsOwner(read.stage);
