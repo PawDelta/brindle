@@ -89,7 +89,8 @@ def test_a_stale_claim_refusal_stops_publishing_for_that_claim(db, session, monk
     assert len(sent) == 1
 
 
-@pytest.mark.parametrize("builder", ["me", "someone else"])
+@pytest.mark.parametrize("builder", ["me", pytest.param("someone else", marks=pytest.mark.variant(
+    "an approved plan another account builds must be neither synced nor published from here"))])
 def test_background_sync_covers_the_approved_plans_this_account_builds(db, session, monkeypatch, builder):
     boss, _ = session
     pid, _, _ = _building(db, boss, by="u_priya" if builder == "me" else "u_maya")
