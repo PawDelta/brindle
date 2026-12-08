@@ -120,6 +120,10 @@ export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecor
 }
 
 export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage {
+  // A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
+  const build = record?.design?.ownership?.build;
+  if (build?.state === "shipped") return "shipped";
+  if (build) return "building";
   const tasks = live(record?.tasks);
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
   if (tasks.some((t) => t.state !== "queued")) return "building";
@@ -204,9 +208,12 @@ export function epicLink(epic: TrackerLink, done: number, total: number): WorkIt
   };
 }
 
-/* The plan's progress once it is building: tasks merged, in review, and in all (cancelled ones left out). */
+/* The plan's progress once it is building: tasks merged, in review, and in all (cancelled ones left
+   out). A plan built on another machine has no tasks here: its builder's published counts stand in. */
 export function taskProgress(record?: DesignRecord | null): { merged: number; review: number; total: number } | null {
   const tasks = live(record?.tasks);
+  const build = record?.design?.ownership?.build;
+  if (tasks.length === 0 && build?.total) return { merged: build.merged ?? 0, review: 0, total: build.total };
   if (tasks.length === 0) return null;
   return { merged: tasks.filter((t) => t.state === "merged").length, review: tasks.filter((t) => t.state === "in review").length, total: tasks.length };
 }

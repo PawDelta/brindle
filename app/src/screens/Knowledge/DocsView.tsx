@@ -27,8 +27,10 @@ import { LIBRARY_STAGES, type LibraryStage } from "../../routes";
 import { atStage, folderOf, folderPlacement, groupDocs, inBoardScope, loadRecords, placedFolders, repoName, scopeName, scopeSpec, signOffRows, withScopes, type DesignRecord, type GroupBy, type Queue } from "../Library/libraryStages";
 import { LibraryList, type BulkDocsClient } from "../Library/LibraryList";
 import { LibraryBoard } from "../Library/LibraryBoard";
+import { useOwnership } from "../Library/PlanOwnership";
 
-export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient;
+export type DocsClient = Pick<DaemonClient, "docs" | "docScopes" | "doc" | "docResults" | "shareDoc" | "unshareDoc" | "deleteDoc"> & Partial<Pick<DaemonClient, "libraryFolders">> & ExportClient & SearchClient & BulkDocsClient
+  & Partial<Pick<DaemonClient, "meta" | "account" | "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">>;
 
 const ReaderMarkdown = memo(Markdown);
 
@@ -594,6 +596,8 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       live = false;
     };
   }, [client, docs, repo, changes]);
+  // Who owns each approved shared plan, and the board's actions on it, from a daemon that has the routes.
+  const ownership = useOwnership(client, repo);
   const placed = useMemo(() => placedFolders(folderGroups), [folderGroups]);
   const placements = useMemo(() => {
     const place = folderPlacement(placed);
@@ -777,7 +781,7 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
         />
       )}
       {shown.length > 0 && layout === "board" && (
-        <LibraryBoard docs={shown} queue={queue} records={records} onOpen={openListed} folderOf={(id) => {
+        <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} onOpen={openListed} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);
