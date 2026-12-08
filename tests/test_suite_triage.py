@@ -34,6 +34,17 @@ def test_a_failure_whose_line_moved_still_lands_in_its_bucket(tmp_path):
     assert done["unbucketed"] == [] and done["buckets"][0]["failures"] == 1
 
 
+def test_what_a_passing_test_recorded_reaches_its_result(tmp_path, monkeypatch):
+    events = tmp_path / "events.jsonl"
+    monkeypatch.setenv(suite_triage.EVENTS, str(events))
+    report = SimpleNamespace(nodeid="tests/test_t.py::test_t", when="call", outcome="passed", failed=False,
+                             skipped=False, duration=1.0, user_properties=[("handles", {"File": 3})])
+
+    suite_triage.pytest_runtest_logreport(report)
+
+    assert json.loads(events.read_text(encoding="utf-8"))["properties"] == {"handles": {"File": 3}}
+
+
 def test_report_marks_each_part_open_or_done_by_what_still_fails(tmp_path):
     results = tmp_path / "results"
     results.mkdir()

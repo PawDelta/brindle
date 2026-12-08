@@ -59,6 +59,22 @@ describe("rollbackManifest", () => {
     });
   });
 
+  it("leaves out a Windows installer signed with another key, which the release's feed never named", () => {
+    const dir = published("0.2.9", production);
+    const installer = Buffer.from("installer");
+    writeFileSync(join(dir, "brindle_0.2.9_x64-setup.exe"), installer);
+    writeFileSync(join(dir, "brindle_0.2.9_x64-setup.exe.sig"), minisignSig(minisignKey(2), installer));
+    const manifest = rollbackManifest({ version: "0.2.9", site: SITE, dir, pubkey: production.pubkey });
+    expect(Object.keys(manifest.platforms)).toEqual(["darwin-aarch64", "darwin-x86_64"]);
+  });
+
+  it("refuses a Windows installer that doesn't match its signature", () => {
+    const dir = published("0.2.9", production);
+    writeFileSync(join(dir, "brindle_0.2.9_x64-setup.exe"), "tampered");
+    writeFileSync(join(dir, "brindle_0.2.9_x64-setup.exe.sig"), minisignSig(production, Buffer.from("installer")));
+    expect(() => rollbackManifest({ version: "0.2.9", site: SITE, dir, pubkey: production.pubkey })).toThrow(/does not match/);
+  });
+
   it.each([
     ["a bundle that doesn't match its signature", "0.2.9", () => published("0.2.9", production, true), /does not match/],
     ["a bundle signed with another key", "0.2.9", () => published("0.2.9", minisignKey(2)), /another key/],

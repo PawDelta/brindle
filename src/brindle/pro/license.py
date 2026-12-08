@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import copy
 import hashlib
 import json
 import logging
@@ -516,10 +517,16 @@ def request_cached(fn):
             try:
                 memo[key] = fn(*args, **kwargs)
             except LicenseError as e:
-                memo[key] = e
+                # A copy, with no traceback, is kept and raised anew each time: the error itself
+                # holds the frames it passed through, and those every caller's locals (the routing
+                # read's thread pool and its locks, a kernel handle each on Windows). Kept in the
+                # memo, which those frames hold, they would last until the cyclic collector ran,
+                # and every raise of the one error would add its frames to them.
+                memo[key] = copy.copy(e)
+                raise
         result = memo[key]
         if isinstance(result, LicenseError):
-            raise result
+            raise copy.copy(result)
         return result
 
     return wrapped

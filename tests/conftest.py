@@ -235,6 +235,8 @@ AMBIENT_BRINDLE_ENV = (
     # identity of the agent (and its workspace) that launched this run
     "BRINDLE_AGENT_ID", "BRINDLE_WORKSPACE_ID", "BRINDLE_WORKSPACE_NAME",
     "BRINDLE_WORKSPACE_PATH", "BRINDLE_ROOT_PATH", "BRINDLE_BRANCH", "BRINDLE_BASE_BRANCH",
+    # the suite run over ssh (a VM, a remote machine): brindle opens no browser for a remote terminal
+    "SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT",
 )
 
 
@@ -309,6 +311,32 @@ def process_scan(request, monkeypatch):
     if "real_process_scan" not in request.fixturenames:
         monkeypatch.setattr(procs, "cwds", lambda ignore=(): {os.getpid(): os.getcwd(), **added})
     return added
+
+
+@pytest.fixture(autouse=True)
+def process_table(monkeypatch):
+    """``procs.table``, ``lineage`` and ``windows_table`` list no process. The
+    real reads list every process on the machine: on Windows a PowerShell call
+    that a loaded CI runner may not answer in time, so a removal keeps the
+    worktree and the test fails. Returns the real ones, for
+    ``real_process_table``."""
+    from brindle import procs
+
+    real = {name: getattr(procs, name) for name in ("table", "lineage", "windows_table")}
+    for name in real:
+        monkeypatch.setattr(procs, name, lambda: {})
+    return real
+
+
+@pytest.fixture
+def real_process_table(process_table, monkeypatch):
+    """Opts a test out of ``process_table``: it stops or looks for processes it
+    started, or fakes what the real read is made from (``ps``, /proc,
+    PowerShell's list)."""
+    from brindle import procs
+
+    for name, real in process_table.items():
+        monkeypatch.setattr(procs, name, real)
 
 
 @pytest.fixture(autouse=True)
@@ -948,6 +976,9 @@ def background_reads_end_with_the_test(request, monkeypatch):
     def ending_with_the_test(later):
         def tracked(*args):
             thread = later(*args)
+            # Only the threads still running are kept: a finished Thread held to the end of the
+            # test keeps its locks (a kernel Semaphore each on Windows), one per daemon read.
+            counts[:] = [t for t in counts if t.is_alive()]
             if thread is not None:
                 counts.append(thread)
             return thread
@@ -1103,6 +1134,26 @@ def agy_settings(tmp_path, monkeypatch):
 @pytest.fixture
 def db(brindle_home):
     return DB()
+
+
+@pytest.fixture
+def distinct_clock(monkeypatch):
+    """A fine wall clock, later at every call: for a test that takes, in an instant, steps a
+    person or a reviewer takes far apart. Python before 3.13 reads a Windows clock that moves in
+    steps of about 16 ms, so two such steps would otherwise share a stamp: this reads Windows'
+    precise clock there instead, as Python 3.13 does."""
+    import time
+
+    from brindle import visual_offers
+
+    real, last, lock = visual_offers._PRECISE or time.time, [0.0], threading.Lock()
+
+    def now() -> float:
+        with lock:
+            last[0] = max(real(), last[0] + 1e-6)
+            return last[0]
+
+    monkeypatch.setattr(time, "time", now)
 
 
 def _build_repo(base: Path, path_first: Path | None = None) -> Path:

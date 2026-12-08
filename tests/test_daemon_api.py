@@ -228,7 +228,8 @@ def test_tcp_daemon_needs_the_token_on_requests_and_as_the_ws_first_frame(tmp_pa
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BRINDLE_HOME", "relative-home")     # a UNC path needs it made absolute
-    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: {})
+    # No panes. A snapshot, as tmux gives it: on Windows each caller is named, and checked against it.
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot(None))
     socks, info = lifecycle.prepare(TOKEN, unix=False, tcp=True)
     conn = lifecycle.connection(lifecycle.read_info())
     assert conn["url"] == f"http://127.0.0.1:{info['port']}" and "token" not in conn

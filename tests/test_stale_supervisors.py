@@ -47,11 +47,18 @@ def test_a_paused_supervisor_with_nothing_running_is_hidden_but_resumable(db, re
     assert agents.latest_paused(db, root).id == "p1"
 
 
-def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root):
+def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root, record_property):
     pane = running_window(root)
     add(db, root, "stale", window=pane, age=LONG_AGO)
     add(db, root, "current", window=pane)
-    alive = view.live_agents(db, tmux.list_panes())
+    # The listing's raw answer goes in the results (once, on psmux, it listed nothing here).
+    try:
+        panes = tmux.list_panes()
+    except tmux.PanesUnknown as e:
+        record_property("pane_listing", e.outcome)
+        raise
+    record_property("pane_listing", {**(panes.outcome or {}), "pane": str(pane), "listed": sorted(panes)})
+    alive = view.live_agents(db, panes)
     assert "current" in alive and "stale" not in alive
     got = shown(db, repo)
     assert "current" in got and "stale" not in got
