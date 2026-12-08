@@ -281,7 +281,8 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("answer", ["claims", "claimed", "offline", "unsigned"])
+@pytest.mark.parametrize("answer", ["claims", "claimed", pytest.param("offline", marks=pytest.mark.variant(
+    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned"])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
     boss, started = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
