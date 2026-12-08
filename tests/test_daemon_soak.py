@@ -104,10 +104,11 @@ class Tracked(sqlite3.Connection):
 
 # Kinds of handle no growth is allowed in: a POSIX descriptor, and on Windows a File (a file, pipe or
 # socket, what a descriptor is on POSIX) or a Process (a child whose Popen was never let go). Other kinds
-# may grow once, by less than one handle per request: two CI runs (47734613858, 47890839488) both found
-# 425 handles after the load against 407 after the warm-up. Our hypothesis, unproven until a Windows run
-# records the kinds (see `record`): those 18 are the system's own handles in this process (thread pool,
-# RPC, registry), opened at a first use and closed on its idle timers, so a count can catch them or not.
+# may grow once, by less than one handle per request: the system's own thread pool workers (Thread, Event,
+# ALPC Port) come and go on idle timers. The 425 handles against 407 that CI runs (47734613858,
+# 47890839488, 47946824961) found were not those: they were Semaphores of locks only a reference cycle
+# held (a cached LicenseError's traceback, fixed in license.request_cached), which the old count, taken
+# without a collection, saw or not by when the collector last ran (soak-handles.md in scripts/windows).
 # A stopped Thread still held (STOPPED_THREAD, counted on every platform) is strict too: it is a few
 # bytes on POSIX but two kernel Semaphores on Windows, and a daemon that runs for days must not keep them.
 STOPPED_THREAD = "stopped Thread"
@@ -227,9 +228,8 @@ def leaks(counts: list[Counter], requests: int) -> dict[str, list[int]]:
 @pytest.mark.parametrize("rounds, leaked", [
     pytest.param([Counter(), Counter({"Event": 8, "IRTimer": 4, "WaitCompletionPacket": 4, "TpWorkerFactory": 1,
                                       "IoCompletion": 1}), Counter({"Event": 8})], False,
-                 marks=pytest.mark.variant("CI runs 47734613858 and 47890839488 (425 handles against 407), as we "
-                                           "suppose them: a bundle opened once, of kinds other than File "
-                                           "(the mix is invented until a Windows run records it)")),
+                 marks=pytest.mark.variant("a bundle of the system thread pool's kinds opened once, other than "
+                                           "File (the mix is invented: a pool's workers come and go)")),
     pytest.param([Counter({"Event": 20, "Semaphore": 20}), Counter({"Event": 40, "Semaphore": 40})], True,
                  marks=pytest.mark.variant("a leak spread over two kinds, each under the limit: only the total shows it")),
     pytest.param([Counter({"File": -1}), Counter()], False,
