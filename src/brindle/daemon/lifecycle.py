@@ -875,23 +875,23 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
         return True
 
 
-def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
-    """Whether Claude's input box came up in session ``root_id``'s pane within
-    RESUME_PROMPT_WAIT. SessionStart marks it idle before a large conversation
-    has finished loading; neither that status nor a live pane means its prompt
-    is up. Read the pane using the provider's existing input detection,
+def _await_resume_prompt(db, root_id: str, recovery: Recovery, until: float) -> bool:
+    """Whether Claude's input box came up in session ``root_id``'s pane by
+    ``until`` (RESUME_PROMPT_WAIT on). SessionStart marks it idle before a
+    large conversation has finished loading; neither that status nor a live
+    pane means its prompt is up. Read the pane using the provider's existing input detection,
     outside the resume/launch locks. False once the daemon is stopping, or for
     other providers and headless sessions (they keep their own readiness path).
 
     A chat whose live pane the reconcile kept (settle_panes: the last daemon's
     pause cut short, its Claude Code never stopped) is 'unknown': its screen
-    gives it its true status first (agents.screen_status). Idle, its prompt
-    is up; at work, False: the turn under way ends with a Stop hook, which
-    releases the queue then (agents._chat_turn_ended).
+    gives it its true status first (agents.read_kept, as for its kept
+    workers). Idle, its prompt is up; at work, False: the turn under way ends
+    with a Stop hook, which releases the queue then (agents._chat_turn_ended).
+    Still unreadable at the end, the cull's sweep reads it again.
     """
     from brindle import agents, providers, tmux
 
-    until = time.monotonic() + RESUME_PROMPT_WAIT
     while not recovery.stopping.is_set():
         root = db.get_agent(root_id)
         if (root is None or root.provider != "claude" or root.headless or root.mode != "interactive"
@@ -902,7 +902,7 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
         if left <= 0:
             return False
         if root.status == "unknown":
-            state = agents.screen_status(db, root, samples=2)
+            state = agents.read_kept(db, root)
             if state in ("processing", "waiting"):
                 return False
             if state is None:   # unreadable, or it changed between reads: looked at again
@@ -920,6 +920,28 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     return False
 
 
+def _read_kept_workers(db, root_id: str, recovery: Recovery, until: float) -> None:
+    """Give each worker and reviewer of session ``root_id`` whose live pane the
+    reconcile kept (agents.kept_unread) its true status from its screen, by
+    the chat's own read (agents.read_kept): each read once, even when the
+    chat's wait used up the time, then again until ``until``. One still
+    unreadable then stays 'unknown' for the cull's sweep to read."""
+    from brindle import agents
+
+    while not recovery.stopping.is_set():
+        kept = [a for a in agents.tree(db, root_id) if a.id != root_id and agents.kept_unread(a)]
+        if not kept:
+            return
+        for a in kept:
+            if recovery.stopping.is_set():
+                return
+            agents.read_kept(db, a)
+        left = until - time.monotonic()
+        if left <= 0:
+            return
+        recovery.stopping.wait(min(left, 0.5))
+
+
 def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     """What of session ``root_id``'s return needs Claude's input box, off
     recovery's path: the session is back as soon as its panes run (the
@@ -934,26 +956,38 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     turn end or a second follow-up at the same moment respects the delivery
     in flight and finds the item gone; a repeat of this start's id releases
     nothing more. An inbox message delivered first makes the chat busy: the
-    item then waits for that turn's end."""
+    item then waits for that turn's end.
+
+    A chat the reconcile kept running releases under its own unseen turn's id
+    (agents.kept_turn), as its screen read does, so the two release one item.
+    Its workers and reviewers kept running are read too, within the same
+    RESUME_PROMPT_WAIT (_read_kept_workers)."""
     from brindle import agents, chat
     from brindle.db import DB
 
     resumed_turn = f"resume:{os.getpid()}:{recovery.born:.6f}"
 
     def follow() -> None:
+        until = time.monotonic() + RESUME_PROMPT_WAIT
         try:
             db = DB()
         except Exception:  # noqa: BLE001 - the next flush (a hook, the sweep) delivers it instead
             log.warning("brindle: couldn't follow session %s's prompt", root_id, exc_info=True)
             return
         try:
-            if _await_resume_prompt(db, root_id, recovery) and not recovery.stopping.is_set():
+            root = db.get_agent(root_id)
+            turn = agents.kept_turn(root) if root is not None and agents.kept_unread(root) else resumed_turn
+            if _await_resume_prompt(db, root_id, recovery, until) and not recovery.stopping.is_set():
                 if db.pending_count(root_id):
                     agents.flush(db, root_id)
-                chat.on_turn_end(db, root_id, resumed_turn)
+                chat.on_turn_end(db, root_id, turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
                         exc_info=True)
+        try:
+            _read_kept_workers(db, root_id, recovery, until)
+        except Exception:  # noqa: BLE001 - the cull's sweep reads them again
+            log.warning("brindle: couldn't read session %s's kept workers", root_id, exc_info=True)
         finally:
             db.conn.close()
 
