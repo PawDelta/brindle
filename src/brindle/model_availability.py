@@ -13,9 +13,9 @@ aliases. Its availabilityNux metadata is a notice, not an entitlement flag;
 the result surfaces its presence without interpreting or echoing provider prose.
 No thread, turn, completion, model pull or server startup is performed.
 
-Built-in discovery runs in a disposable process group on macOS/Linux, with a
-wall timeout (including DNS, login helpers and pagination) and output limits.
-Other platforms return unverified. Claude Code, Bedrock, Vertex and Foundry
+Built-in discovery runs in a disposable process group on macOS/Linux and a job
+object on Windows, with a wall timeout (including DNS, login helpers and
+pagination) and output limits. Other platforms return unverified. Claude Code, Bedrock, Vertex and Foundry
 identity/entitlement discovery is deliberately unsupported: no Claude CLI is
 called. Native OpenAI/Anthropic-compatible HTTP catalogs are supported; generic
 gateway lists are advisory. Ollama uses /api/tags on its conventional port.
@@ -109,7 +109,7 @@ _FAILURES = {
     "auth": "The catalog rejected authentication; check the worker's effective credentials and account.",
     "missing_key": "The configured API key is absent from the worker environment; configure it and retry.",
     "unsupported": "No supported read-only catalog for this provider; verify the model in its account console.",
-    "platform": "Bounded discovery requires macOS or Linux; verify the model in the provider's console.",
+    "platform": "Bounded discovery requires macOS, Linux or Windows; verify the model in the provider's console.",
     "failed": "Could not read a complete model catalog; check the CLI installation, login or endpoint and retry.",
 }
 
@@ -335,22 +335,66 @@ def _selected(model: str, catalog: Catalog) -> Availability:
                         "verify its exact ID or alias with the configured provider.")
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
+def _kill_group(proc: subprocess.Popen, end_job: Callable[[], None] | None = None) -> None:
     # Kill the group even if its leader exited: a CLI's login helper can keep
-    # pipes open. Only processes in our newly created session are targeted.
+    # pipes open. Only processes in our newly created session (on Windows, our
+    # job) are targeted. Without a job there (it couldn't be made), the helper
+    # is still suspended and has started nothing.
     from brindle import pidctl     # not at the top: this file also runs as a script (--discover)
 
     try:
-        pidctl.kill_tree(proc.pid)
+        (end_job or (lambda: pidctl.kill_tree(proc.pid)))()
     except ProcessLookupError:
         pass
     proc.wait(timeout=1)
 
 
-def _isolated_discovery(request: Request, timeout: float) -> Catalog:
-    from brindle import spawn
+def _read_by_selector(proc: subprocess.Popen, deadline: float) -> bytearray:
+    """All the helper prints, at most MAX_BYTES, by ``deadline``."""
+    chunks = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise TimeoutError
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                return chunks
+            chunks.extend(chunk)
+            if len(chunks) > MAX_BYTES:
+                raise _DiscoveryError("failed")
 
-    if sys.platform not in ("darwin", "linux"):
+
+def _read_by_thread(proc: subprocess.Popen, deadline: float) -> bytearray:
+    """``_read_by_selector`` for Windows, whose select waits on sockets only.
+
+    The reading thread takes the pipe over and closes it itself: closing it
+    from here during a read would block until the read ended, past any
+    deadline. Ending the helper's processes is what ends the read."""
+    pipe, proc.stdout = proc.stdout, None
+    chunks, done = bytearray(), threading.Event()
+
+    def drain() -> None:
+        try:
+            with pipe:
+                while len(chunks) <= MAX_BYTES and (chunk := os.read(pipe.fileno(), 65536)):
+                    chunks.extend(chunk)
+        finally:
+            done.set()
+
+    threading.Thread(target=drain, name="brindle-model-discovery", daemon=True).start()
+    if not done.wait(max(0.0, deadline - time.monotonic())):
+        raise TimeoutError
+    if len(chunks) > MAX_BYTES:
+        raise _DiscoveryError("failed")
+    return chunks
+
+
+def _isolated_discovery(request: Request, timeout: float) -> Catalog:
+    from brindle import pidctl, spawn
+
+    if sys.platform not in ("darwin", "linux", "win32"):
         raise _DiscoveryError("platform")
     payload = json.dumps({"provider": request.provider, "base_url": request.base_url,
                           "api": request.api, "api_key_env": request.api_key_env,
@@ -367,29 +411,21 @@ def _isolated_discovery(request: Request, timeout: float) -> Catalog:
 
         proc = spawn.start([*own_invocation(), "_discover-models"], write=False,
                            until=deadline, env=dict(request.env), cwd=request.cwd, stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+                           creationflags=pidctl.CREATE_SUSPENDED if pidctl.WINDOWS else 0)
     except spawn.Busy:
         raise TimeoutError from None
+    end_job = None
     with proc:
         try:
+            if pidctl.WINDOWS:     # no sessions there: a job holds the tree, before the helper runs
+                end_job = pidctl.windows_job(proc.pid)
             try:
                 proc.stdin.write(payload)
                 proc.stdin.close()
             except (BrokenPipeError, OSError):
                 pass
-            chunks = bytearray()
-            with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdout, selectors.EVENT_READ)
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not selector.select(remaining):
-                        raise TimeoutError
-                    chunk = os.read(proc.stdout.fileno(), 65536)
-                    if not chunk:
-                        break
-                    chunks.extend(chunk)
-                    if len(chunks) > MAX_BYTES:
-                        raise _DiscoveryError("failed")
+            chunks = (_read_by_thread if pidctl.WINDOWS else _read_by_selector)(proc, deadline)
             proc.wait(timeout=max(0.001, deadline - time.monotonic()))
             data = json.loads(chunks)
             if "error" in data:
@@ -400,7 +436,7 @@ def _isolated_discovery(request: Request, timeout: float) -> Catalog:
                            data["complete"], data["authoritative"],
                            frozenset(data.get("availability_notices", [])))
         finally:
-            _kill_group(proc)
+            _kill_group(proc, end_job)
 
 
 def _ids(data: object, field_name: str, id_name: str) -> set[str]:

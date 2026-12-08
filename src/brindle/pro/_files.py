@@ -58,7 +58,7 @@ def write_private(path: Path, data: bytes) -> None:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        private_file.replace(tmp, path)   # Windows: also while read_private has it open
     except BaseException:
         try:
             os.unlink(tmp)

@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -12,7 +13,6 @@ from unittest.mock import Mock
 import pytest
 
 from brindle import model_availability as ma
-from brindle import pidctl
 from brindle.profiles import Profile
 
 
@@ -268,32 +268,50 @@ def test_http_failure_does_not_prove_model_absence_and_output_is_limited(monkeyp
         ma._get_json("https://example.com", {}, 1)
 
 
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
 def test_isolation_wall_timeout_kills_mock_child_group(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
     real_popen = subprocess.Popen
-    children = []
-    kill_group = Mock(wraps=pidctl.kill_tree)
-    monkeypatch.setattr(pidctl, "kill_tree", kill_group)
+    children, errors, skipped = [], [], [0.0]
+    monkeypatch.setattr(ma, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + skipped[0]))
+    # A local Python fixture, never a provider, that never answers. The process it
+    # starts has exited by the deadline, leaving a grandchild with no living parent
+    # to find it by. Both hold stdout and stderr.
+    held = "import sys,threading; print('up', file=sys.stderr, flush=True); threading.Event().wait(30)"
+    middle = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {held!r}], stdout=sys.stdout, stderr=sys.stderr)"
+    script = (f"import subprocess,sys,threading; subprocess.run([sys.executable, '-c', {middle!r}], "
+              "stdout=sys.stdout, stderr=sys.stderr); threading.Event().wait(30)")
 
     def fake_worker(argv, **kw):
-        # A local Python fixture, never a provider. Its descendant deliberately
-        # keeps stdout open after the parent exits to exercise group cleanup.
-        script = "import subprocess,sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])"
-        proc = real_popen([sys.executable, "-c", script], **kw)
+        proc = real_popen([sys.executable, "-c", script], **{**kw, "stderr": subprocess.PIPE})
         children.append(proc)
+        errors.append(proc.stderr)
+        proc.stderr = None      # ours to read after discovery closes the rest
+        write = proc.stdin.write
+
+        # Discovery has let the helper run once it writes to it: when the whole
+        # tree is up, bring the deadline to 50 ms from now.
+        def written(data):
+            n = write(data)
+            assert errors[0].readline().strip() == b"up"
+            skipped[0] = budget - 0.05
+            return n
+
+        proc.stdin.write = written
         return proc
 
+    budget = 20.0
     monkeypatch.setattr(ma.subprocess, "Popen", fake_worker)
+    check = ma.ModelAvailabilityChecker(timeout=budget)
     started = time.monotonic()
-    check = ma.ModelAvailabilityChecker(timeout=0.2)
-    result = check.check(profile(), effective_env={}, cwd=str(tmp_path))
+    result = check.check(profile(), effective_env=dict(os.environ), cwd=str(tmp_path))
     assert result.status == "unverified" and "timed out" in result.explanation
-    assert time.monotonic() - started < 2
     assert children[0].poll() is not None
-    kill_group.assert_called_once_with(children[0].pid)
+    with errors[0] as pipe:
+        assert pipe.read() == b""       # ends only once every holder has ended
+    assert time.monotonic() - started < budget / 2
 
 
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
 def test_isolated_helper_passes_exact_env_and_safe_payload(monkeypatch, tmp_path):
     real_popen = subprocess.Popen
     seen = []
@@ -323,7 +341,6 @@ def test_isolated_helper_passes_exact_env_and_safe_payload(monkeypatch, tmp_path
     assert kw["stderr"] == subprocess.DEVNULL
 
 
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
 def test_isolation_caps_output_from_mock_child(monkeypatch, tmp_path):
     real_popen = subprocess.Popen
     children = []
@@ -340,7 +357,6 @@ def test_isolation_caps_output_from_mock_child(monkeypatch, tmp_path):
     assert children[0].poll() is not None
 
 
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
 def test_real_helper_entry_point_with_no_endpoint_cannot_contact_providers(tmp_path):
     result = ma.ModelAvailabilityChecker().check(profile(), effective_env={}, cwd=str(tmp_path))
     assert result.status == "unverified"
@@ -380,7 +396,6 @@ class _AdvancingCondition:
         pass
 
 
-@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="POSIX process groups")
 def test_a_saturated_machine_spends_the_discovery_budget_not_the_request_deadline(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -407,11 +422,11 @@ def test_a_saturated_machine_spends_the_discovery_budget_not_the_request_deadlin
 
 
 def test_unsupported_platform_never_launches(monkeypatch):
-    monkeypatch.setattr(ma.sys, "platform", "win32")
+    monkeypatch.setattr(ma.sys, "platform", "freebsd15")
     popen = Mock()
     monkeypatch.setattr(ma.subprocess, "Popen", popen)
     result = ma.ModelAvailabilityChecker().check(profile(), effective_env={})
-    assert result.status == "unverified" and "macOS or Linux" in result.explanation
+    assert result.status == "unverified" and result.explanation == ma._FAILURES["platform"]
     popen.assert_not_called()
 
 
