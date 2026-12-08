@@ -737,10 +737,15 @@ def card_tasks(db, doc_id: str) -> list[dict] | None:
     (``TAKEN``): a build released from here goes back to Approved for the person who released it,
     as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
     from brindle import plans
+    from brindle.service.dto import DesignTaskDTO
 
-    row = db.conn.execute("SELECT p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?",
-                          (doc_id,)).fetchone()
-    return None if row is not None and row["state"] == TAKEN else plans.doc_tasks(db, doc_id)
+    # The newest copy that is this doc: one released here before a later import of it is history.
+    row = db.conn.execute("SELECT p.id, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?"
+                          " ORDER BY p.created_at DESC LIMIT 1", (doc_id,)).fetchone()
+    if row is None or row["state"] == TAKEN:
+        return None
+    return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
+            for w in plans._board(db, plans._row(db, row["id"]))]
 
 
 def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
@@ -795,12 +800,15 @@ def _worker_ws(db, task):
 
 def _save_wip(ws) -> bool:
     """Commit everything uncommitted in ``ws``'s worktree (untracked files too, ignored ones and
-    brindle's own bookkeeping not) as one work-in-progress commit on its branch. False when it can't
-    be made (a commit hook refused it)."""
+    brindle's own bookkeeping not: the deletion of a claimed ``.brindle/goals.md``, while an edit to
+    it is the worker's) as one work-in-progress commit on its branch. False when it can't be made
+    (a commit hook refused it)."""
     from brindle import git
 
     try:
-        git.run(["add", "-A", "--", ".", f":(exclude){git.CLAIMED_SEED}"], ws.path)
+        claimed = any(git._bookkeeping(line) for line in git.run(
+            ["status", "--porcelain", "--", git.CLAIMED_SEED], ws.path).stdout.splitlines())
+        git.run(["add", "-A", "--", ".", *([f":(exclude){git.CLAIMED_SEED}"] if claimed else [])], ws.path)
         git.run([*git.identity_args(ws.path), "commit", "-q", "-m", WIP_SUBJECT, "-m", WIP_TRAILER], ws.path)
         return True
     except git.GitError:
@@ -810,10 +818,11 @@ def _save_wip(ws) -> bool:
 
 def _stop(db, task) -> str | None:
     """Stop one running worker for a release, its branch kept: read again first, so a worker that
-    ended meanwhile is left alone. Its uncommitted edits are never a reason to refuse, nor lost: once
-    its agents are stopped (nothing writes there any more), the worktree is read again and what is
-    uncommitted is committed on its branch (``_save_wip``: ``SAVED``), or, when that commit can't be
-    made, moved to the trash with the worktree as a forced removal does (``TRASHED``). Then the
+    ended meanwhile is left alone. Its uncommitted edits are never a reason to refuse, nor lost: its
+    agents are stopped first (nothing writes there any more), then the worktree is read and what is
+    uncommitted is committed on its branch (``_save_wip``: ``SAVED``). If that commit can't be made,
+    or something is still uncommitted after it (a submodule's content, a file a hook wrote), the
+    rest is moved to the trash with the worktree as a forced removal does (``TRASHED``). Then the
     workspace goes (``plans._remove_started``), its branch staying."""
     from brindle import agents, git, plans, workspaces
 
@@ -821,15 +830,17 @@ def _stop(db, task) -> str | None:
     if task is None or plans._task_state(db, task) not in RUNNING:
         return None
     ws = _worker_ws(db, task)
-    if ws is None or not _git_says(git.dirty_files, ws.path):
+    if ws is None:
         plans._remove_started(db, task)         # its own refusals for a worker with no worktree of its own
         return None
     for a in db.list_agents(ws.id):
         if agents.is_alive(a):
             agents._stop(db, a)
     outcome = None
-    if _git_says(git.dirty_files, ws.path):     # again, now that its worker is stopped
+    if _git_says(git.dirty_files, ws.path):     # read once its worker is stopped
         outcome = SAVED if _save_wip(ws) else TRASHED
+        if outcome == SAVED and _git_says(git.dirty_files, ws.path):
+            outcome = TRASHED                   # what the commit left: unforced removal would refuse it
     if outcome != TRASHED:
         plans._remove_started(db, task)
         return outcome
@@ -1060,7 +1071,14 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     for w in running:
         # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
         _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
-        outcome = _stop(db, w["task"])
+        try:
+            outcome = _stop(db, w["task"])
+        except Exception:
+            # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
+            with db.tx() as c:
+                c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
+                          "handed_on=?", (plan_id, w["id"], w["task"].id))
+            raise
         if outcome:
             edits[outcome].append(w["id"])
     if running:
