@@ -2405,9 +2405,21 @@ def _prepare_launch_health(db: DB, agent: Agent, ws: Workspace, profile, m=_UNRE
 #   died: wait_for_result reports its last lines, the dashboard shows it
 #   stopped, and send_message refuses.
 
+# The pause can land in the middle of a tool call, or between the calls of one
+# batch. Seen on a real update: of three commands sent together only the later
+# two ran, and the agent, told only to look at its work, took a file viewer's
+# empty last line for the missing one and went on past it.
+INTERRUPTED_CALLS = (
+    " The pause may have cut off tool calls that were under way: any of them may not "
+    "have run, including an earlier one in a batch whose later ones did. Do not assume "
+    "they finished: check the exact result of each (the file's actual last lines, the "
+    "command's effect) and run again any that did not take effect."
+)
+
 HEADLESS_CONTINUE = (
     "You were paused and have just been restarted. Check `git status` and `git log` "
     "in your working directory to see what you already did, then continue your task."
+    + INTERRUPTED_CALLS
 )
 
 
@@ -2548,6 +2560,7 @@ def ready(db: DB, agent_id: str) -> None:
 RESUME_NOTE = (
     "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
     "`git status` and `git log` in your working directory to see what you already did."
+    + INTERRUPTED_CALLS
 )
 
 
