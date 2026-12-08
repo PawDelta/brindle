@@ -2399,6 +2399,10 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
         if p["rev"] != share_["local_rev"]:
             raise ServiceError("stale", "The plan changed during sync.", 409)
     changes = _pull(db, p, share_, view, doc_id=doc_id, owner=names_share["owner"])
+    from brindle import plan_ownership
+
+    # Who owns it now, whatever the send below does (an approval's votes go with its sign-off). Never raises.
+    plan_ownership.at_sync(db, p["id"], view, client=client, store=store)
     if not include_access and share_["doc_id"] == doc_id and (changes or imported or share_["names_pending"]):
         names_share = share_
         names = member_names(doc_id, client=client, store=store)
@@ -2411,10 +2415,6 @@ def _sync(db: DB, plan_id: str, *, client, store, now: float | None, include_acc
     if changes:
         plan_docs._changed(db, p, p["rev"])
     pushed, votes_sent = _send(db, p, view, client, store, time.time() if now is None else now, acked, background)
-    from brindle import plan_ownership
-
-    # Who owns it now, once the votes went (F1: before an approval's sign-off and claim). Never raises.
-    plan_ownership.at_sync(db, p["id"], view, client=client, store=store)
     delivery_changed = pending_threads and pending_threads.difference(row["id"] for row in _unsent(db, p["id"]))
     if pushed or votes_sent or imported or typed or delivery_changed:
         plan_docs._changed(db, p, p["rev"])

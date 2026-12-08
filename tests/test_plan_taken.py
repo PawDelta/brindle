@@ -65,6 +65,22 @@ def test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan(db, sessio
     assert started == []
 
 
+def test_a_sync_whose_send_fails_still_learns_the_plan_changed_hands(db, session, monkeypatch):
+    boss, _ = session
+    pid = approved_shared_plan(db, boss)
+    monkeypatch.setattr(shared_docs, "_require_team", lambda store: type("Ent", (), {"sub": "me", "org_id": None}))
+    monkeypatch.setattr(ad, "_session", lambda client, store: (client, store))
+    monkeypatch.setattr(ad, "_call", lambda method, path, body=None, **kw: (
+        200, {"rev": 1, "reviewers": [], "sign_offs": [], "ownership": ownership("take")}))
+
+    def refused(*a, **kw):          # the Library won't take what this copy sends, on every pass
+        raise ServiceError("library_refused", "refused", 409)
+    monkeypatch.setattr(shared_docs, "_send", refused)
+    with pytest.raises(ServiceError):
+        shared_docs.sync(db, pid)
+    assert plans.get(db, pid)["state"] == po.TAKEN
+
+
 def test_authors_copy_comes_back_once_the_plan_is_handed_back(db, session, monkeypatch):
     boss, _ = session
     pid = approved_shared_plan(db, boss)

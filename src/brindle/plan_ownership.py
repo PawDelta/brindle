@@ -1100,9 +1100,12 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
     build = review.get("build") if isinstance(review.get("build"), dict) else {}
     if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev:
         return
-    try:
-        if _sign_off_owed(review, row["owner"], rev):
+    if _sign_off_owed(review, row["owner"], rev):
+        try:
             _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
+        except Exception:  # noqa: BLE001 - the build route answers for itself; the next sync signs it
+            log.info("brindle: couldn't sign plan %s's approval before its Build", plan_id, exc_info=True)
+    try:
         block = _server(BUILD, row["doc_id"], {"rev": rev}, client=client, store=store)
     except Exception as e:
         if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code != AWAITING_OWNER_SYNC:
