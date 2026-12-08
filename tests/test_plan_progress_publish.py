@@ -84,8 +84,6 @@ def test_a_publish_that_fails_is_sent_again_at_the_next_event(db, session, monke
     assert plan_progress.publish_due(db, pid) is None           # nothing new: nothing sent
 
 
-@pytest.mark.variant("a draft reopens the building plan and changes its split: progress must still go out, "
-                     "with the built version's workers")
 def test_progress_is_published_while_a_draft_revises_the_building_plan(db, session, monkeypatch):
     boss, _ = session
     pid, _, task_id = _building(db, boss)
@@ -110,7 +108,8 @@ def test_a_stale_claim_refusal_stops_publishing_for_that_claim(db, session, monk
     assert len(sent) == 1
 
 
-@pytest.mark.parametrize("builder", ["me", pytest.param("someone else", marks=pytest.mark.variant(
+@pytest.mark.parametrize("builder", [pytest.param("me", marks=pytest.mark.variant(
+    "sync_open's query (SQL, no line of its own) must take an approved plan this account builds")), pytest.param("someone else", marks=pytest.mark.variant(
     "an approved plan another account builds must be neither synced nor published from here"))])
 def test_background_sync_covers_the_approved_plans_this_account_builds(db, session, monkeypatch, builder):
     boss, _ = session
