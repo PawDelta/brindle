@@ -20,12 +20,19 @@ refused), ``release`` hands it to the hook. The one other is a worker's
 supervisor's, while the hold is still with it (``supervise_until``): the
 supervise route, which tells the supervisor by the calling process's
 ancestry (brindle.permission_routing.answer). Nothing in the database is ever
-taken as an answer, and the hook finds the daemon by its fixed socket path,
-not by anything in daemon.json.
+taken as an answer. Where the daemon has a Unix socket the hook finds it by
+its fixed path, not by anything in daemon.json. On Windows (peer.TCP_ONLY)
+it must read the port and token from daemon.json, which any process of this
+user can rewrite, so it takes an answer only from a listener that passes
+_daemon_behind: one traced to an agent, one the kernel can't name, or one
+that isn't the file's pid is refused; one detached or re-parented out of
+every agent's ancestry is still obeyed, the same limit brindle.daemon.peer
+documents for the daemon's own check of who may answer.
 
 The hold routes are the only ones a process descended from an agent may
-call (a hook is one), only over the Unix socket, and without the token:
-the nonce is what they check (see brindle.daemon.auth)."""
+call (a hook is one), over the Unix socket without the token, or on Windows
+over loopback TCP with it: the nonce is what they check (see
+brindle.daemon.auth)."""
 
 from __future__ import annotations
 
@@ -524,13 +531,64 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock.connect(self._path)
 
 
+_DAEMONS: set[tuple[int, int]] = set()     # (pid, when it began) of listeners _daemon_behind passed
+
+
+def _listener(sock: socket.socket):
+    """The process the kernel's TCP table names at the far end of ``sock``,
+    held open (peer.PinnedPeer), or None when it can't be named for sure."""
+    from brindle.daemon import peer
+
+    return peer.pin_tcp_peer(sock.getpeername()[:2], sock.getsockname()[:2])
+
+
+def _daemon_behind(sock: socket.socket, info: dict) -> bool:
+    """Whether to take answers from the process behind ``sock`` as from the
+    daemon ``info`` (daemon.json) names. The file proves nothing alone: any
+    process of this user can rewrite it, an agent's too, to name a listener
+    of its own with that listener's pid and when it began. So the pid the
+    kernel gives for the connection's far end must be the file's, and
+    peer.agent_caller (the rule the daemon refuses an agent's answer by)
+    must find no agent in its ancestry. A listener traced to an agent, one
+    that can't be named or checked, or one that isn't the file's pid is
+    refused. A listener detached or re-parented out of every agent's
+    ancestry is still obeyed: the same limit peer.py documents for that
+    rule, and such a process could read the token and answer through the
+    real daemon anyway."""
+    from brindle.daemon import peer
+
+    pinned = _listener(sock)
+    if pinned is None:
+        return False
+    try:
+        if pinned.pid != info.get("pid"):
+            return False
+        if (pinned.pid, pinned.birth) in _DAEMONS:     # pinned, so no other process with its pid
+            return True
+        try:
+            refused = peer.agent_caller(pinned.pid)
+        except Exception:  # noqa: BLE001 - the listener or the agent panes can't be read: not checked
+            return False
+        if refused is not None:
+            return False
+        _DAEMONS.add((pinned.pid, pinned.birth))
+        return True
+    finally:
+        pinned.close()
+
+
 class _TcpConnection(http.client.HTTPConnection):
     """To the daemon daemon.json names, on loopback, each request with its
     token. Only to one that runs: the port of one that died may be anyone's
-    by now, and whoever has it would get the request and could answer it."""
+    by now, and whoever has it would get the request and could answer it.
+    And only once the process listening there passes _daemon_behind, before
+    anything is sent: a listener traced to an agent, unnameable or not the
+    file's pid is refused; one detached out of every agent's ancestry is
+    still obeyed (the limit peer.py documents)."""
 
     def __init__(self, timeout: float) -> None:
         super().__init__("127.0.0.1", timeout=timeout)
+        self._info: dict | None = None
 
     def request(self, method, url, body=None, headers=None, **kwargs) -> None:
         from brindle.daemon import lifecycle
@@ -538,8 +596,15 @@ class _TcpConnection(http.client.HTTPConnection):
         info = lifecycle.running()
         if info is None or not isinstance(info.get("port"), int) or not isinstance(info.get("token"), str):
             raise ConnectionRefusedError("no brindle daemon listens on TCP")
-        self.port = info["port"]
+        self.port, self._info = info["port"], info
         super().request(method, url, body, {**(headers or {}), "Authorization": f"Bearer {info['token']}"}, **kwargs)
+
+    def connect(self) -> None:
+        super().connect()
+        if self._info is None or not _daemon_behind(self.sock, self._info):
+            self.sock.close()
+            self.sock = None
+            raise ConnectionRefusedError("the process on the daemon's port isn't brindle's daemon")
 
 
 def daemon_connection(seconds: float) -> http.client.HTTPConnection:
