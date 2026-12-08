@@ -314,6 +314,40 @@ def test_license_cache_a_process_could_not_remove_is_not_read_past_its_generatio
     assert license.current().sub == "user_2"
 
 
+@pytest.mark.parametrize("unreadable_too", [
+    False,      # the generation can't be bumped: the cache file must still go, for every process
+    pytest.param(True, marks=pytest.mark.variant(
+        "nothing of the cache can be touched or read at that moment: this process may not answer "
+        "from it once it is released, since it never moved past it")),
+])
+def test_license_cache_whose_generation_cannot_be_bumped_is_not_answered_from(backend, token, monkeypatch,
+                                                                              unreadable_too):
+    from brindle.pro import _files
+
+    os.mkdir(os.environ["BRINDLE_HOME"])
+    logged_in(backend, token(sub="user_1"))
+    license.clear_cache()
+    license.current()                                   # cached on disk for user_1
+    write, unlink, generation = _files.write_private, os.unlink, license._disk_cache_generation
+
+    def held_open(path, *a, **kw):
+        raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+
+    monkeypatch.setattr(_files, "write_private", held_open)
+    if unreadable_too:
+        monkeypatch.setattr(os, "unlink", held_open)
+        monkeypatch.setattr(license, "_disk_cache_generation", lambda d=None: None)
+    logged_in(backend, token(sub="user_2"))
+    license.clear_cache()
+    monkeypatch.setattr(_files, "write_private", write)     # the holder lets go
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(license, "_disk_cache_generation", generation)
+    monkeypatch.setattr(license, "_cache", None)
+    if not unreadable_too:
+        monkeypatch.setattr(license, "_disk_cache_distrusted", None)    # another process: no failed clear of its own
+    assert license.current().sub == "user_2"
+
+
 def test_features_fail_closed_on_a_loose_credentials_file(backend, token):
     store = logged_in(backend, token())
     make_readable_by_others(store.path)
