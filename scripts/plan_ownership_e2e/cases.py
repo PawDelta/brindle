@@ -10,6 +10,7 @@ the report shows ``PASS (remove the expected-fail mark)`` until the mark goes.
 from __future__ import annotations
 
 import json
+import pathlib
 import sqlite3
 import threading
 import time
@@ -1396,9 +1397,11 @@ def ownership_cases() -> list[Case]:
          sees("author", column="building", builder="author", within=BUILD_WAIT),
          still_running("author", 1),
          act("author", "release", "task_running", expected_owner="author"),
+         mid_edit("author"),
          act("author", "release", expected_owner="author", stop_workers=True, push=True, note="e2e: handing on"),
          sees(EVERYONE, column="approved", owner=None, builder=None),
          release_recorded(len(SPLIT)),
+         edit_kept("author"),
          audited("released", 1), cost=WORKERS)
     case(13, "next-builder", "Next builder: merged workers arrive done; branches reach supervisor",
          # The second worker waits for the first to merge, so once that merge lands it is at work for
@@ -1995,6 +1998,54 @@ def still_running(who: str, at_least: int = 1) -> Step:
         return f"committed, not merged, on {who}'s machine: {got}"
     return Step(f"{at_least} worker{'' if at_least == 1 else 's'} of the build committed on its branch, not merged, "
                 f"on {who}'s machine", do)
+
+
+WIP_FILE, WIP_TEXT = "notes/e2e-wip.txt", "e2e: an edit not yet committed\n"
+
+
+def mid_edit(who: str) -> Step:
+    """A worker of the build on ``who``'s machine, still at work and not merged, has an edit it hasn't
+    committed: the harness writes ``WIP_FILE`` into its worktree, as a worker stopped mid-edit leaves it."""
+    def do(ctx: Context) -> str:
+        copy = ctx.copy(who)
+        if copy is None:
+            raise Failed(f"{who} has no copy of the plan")
+        for worker, t in sorted(_workers(ctx, who, copy["id"]).items()):
+            if t["state"] != "started":
+                continue
+            rows = ctx.rows(who, "SELECT w.path, w.branch FROM tasks t JOIN agents a ON a.id = t.agent_id "
+                                 "JOIN workspaces w ON w.id = a.workspace_id WHERE t.id=?", (t["task"],))
+            if rows and rows[0]["path"] and pathlib.Path(rows[0]["path"]).is_dir():
+                path = pathlib.Path(rows[0]["path"]) / WIP_FILE
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(WIP_TEXT)
+                ctx.state["wip"] = {"worker": worker, "branch": rows[0]["branch"]}
+                return f"worker {worker} has an uncommitted {WIP_FILE} in its worktree on {rows[0]['branch']}"
+        raise Failed(f"no worker of the build is at work in a worktree on {who}'s machine")
+    return Step(f"a worker still at work on {who}'s machine has an uncommitted edit ({WIP_FILE})", do)
+
+
+def edit_kept(who: str) -> Step:
+    """The release stopped the worker ``mid_edit`` wrote into without losing its edit: the worker's
+    branch holds ``WIP_FILE`` as it was written, and the release recorded that branch."""
+    def do(ctx: Context) -> str:
+        import subprocess
+
+        wip = ctx.state.get("wip")
+        if not wip:
+            raise Failed("no worker was left mid-edit")
+        named = [b for b in ctx.state.get("branches") or [] if b["worker"] == wip["worker"]]
+        if not named or named[0]["name"] != wip["branch"]:
+            raise Failed(f"the release did not record worker {wip['worker']}'s branch {wip['branch']}: "
+                         f"{ctx.state.get('branches')}")
+        got = subprocess.run(["git", "-C", str(ctx.inst(who).checkout), "show", f"{wip['branch']}:{WIP_FILE}"],
+                             capture_output=True, text=True)
+        if got.returncode != 0 or got.stdout != WIP_TEXT:
+            raise Failed(f"branch {wip['branch']} does not hold the uncommitted edit {WIP_FILE}: "
+                         f"{(got.stderr or got.stdout).strip()}")
+        return f"branch {wip['branch']} holds {WIP_FILE}, and the release recorded it"
+    return Step(f"the stopped worker's branch holds its uncommitted edit ({WIP_FILE}), and the release recorded "
+                "that branch", do)
 
 
 def done_on_copy(who: str) -> Step:
