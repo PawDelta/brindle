@@ -1790,6 +1790,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                                 (p["id"], rev)).fetchone() is not None and _approve_in(c, db, p, approves, at, version)
             if claimed:
                 c.execute("UPDATE plans SET decision=?, updated_at=? WHERE id=?", (record, at, p["id"]))
+                from brindle import plan_ownership
+
+                plan_ownership.cast_picks(c, p, picks, rev, at)     # a shared plan's picks reach the Library (F1)
         else:
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"

@@ -1407,7 +1407,9 @@ def ownership_take(db: DB, params: dict, body: dict) -> Any:
 def ownership_assign(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_ownership as po
 
-    return _ownership_reply(po.assign(db, params["id"], _get(body, "to")))
+    return _ownership_reply(po.assign(db, params["id"], _get(body, "to"),
+                                      stop_workers=_get(body, "stop_workers", bool, default=False),
+                                      push=_get(body, "push", bool)))
 
 
 def _ownership_build(db: DB, params: dict, body: dict, reply: Any) -> Any:
@@ -1422,7 +1424,8 @@ def ownership_release(db: DB, params: dict, body: dict) -> Any:
     from brindle import plan_ownership as po
 
     return _ownership_reply(po.release(db, params["id"], _get(body, "note"),
-                                       stop_workers=_get(body, "stop_workers", bool, default=False)))
+                                       stop_workers=_get(body, "stop_workers", bool, default=False),
+                                       push=_get(body, "push", bool)))
 
 
 def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
