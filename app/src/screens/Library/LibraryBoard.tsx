@@ -5,6 +5,7 @@
    briefs it went into once shipped. A card that waits on you has an orange foot saying what for.
    Cards are not dragged: a stage is a fact about the design, not something set by hand. */
 
+import type { ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
@@ -65,43 +66,48 @@ function Meta({ doc, stage, record }: { doc: AnalysisDoc; stage: DesignStage; re
   return null;
 }
 
-function Card({ doc, record, queue, folder, onOpen }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void }) {
+/* The article draws the card; the button that opens the plan lies over its border (-m-px), so its
+   click target and focus ring are the card's own. A footer's controls sit outside that button. */
+export function Card({ doc, record, queue, folder, onOpen, footer }: { doc: AnalysisDoc; record?: DesignRecord | null; queue: Queue; folder?: { label: string; private: boolean }; onOpen(): void; footer?: ReactNode }) {
   const stage = stageOf(doc.id, queue, record);
   const need = needsYou(doc.id, queue);
   const work = record?.work_item ?? doc.work_item;
   const decide = openItems(doc, record).decide;
   const briefs = doc.used_in_briefs ?? 0;
   return (
-    <button
-      type="button"
-      data-doc={doc.id}
-      data-needs-you={need ?? undefined}
-      onClick={onOpen}
-      className={`grid w-full grid-cols-[minmax(0,1fr)] gap-[7px] rounded-md border bg-canvas-2 px-3 pb-2.5 pt-[11px] text-left transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : "border-line-strong"}`}
-    >
-      <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
-        {folder && <span className="min-w-0 truncate">{folder.label}</span>}
-        {folder?.private && <LockIcon size={13} className="shrink-0" />}
-        <span className="flex-1" />
-        <span className="shrink-0 whitespace-nowrap">{changedAgo(doc.updated_at ?? doc.created_at)}</span>
-      </span>
-      <span className="text-[13.5px] font-semibold leading-[1.3] text-ink">{doc.title || doc.id}</span>
-      {isPlanDoc(doc, record) && <VersionTag line={versionLine(doc, record)} />}
-      {doc.summary && <span className="line-clamp-2 text-xs leading-[1.4] text-ink-3">{doc.summary}</span>}
-      <Meta doc={doc} stage={stage} record={record} />
-      {(work || (stage === "shipped" && briefs > 0)) && (
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
-          <WorkItem item={work} />
-          {stage === "shipped" && briefs > 0 && <span className="ml-auto whitespace-nowrap">{plural(briefs, "brief")}</span>}
+    <article className={`flex flex-col rounded-md border bg-canvas-2 transition-[border-color,transform] duration-[120ms] hover:-translate-y-px hover:border-ink-3 ${need ? "border-[color-mix(in_srgb,var(--sap)_55%,transparent)]" : "border-line-strong"}`}>
+      <button
+        type="button"
+        data-doc={doc.id}
+        data-needs-you={need ?? undefined}
+        onClick={onOpen}
+        className="-m-px grid grid-cols-[minmax(0,1fr)] gap-[7px] rounded-md border border-transparent px-3 pb-2.5 pt-[11px] text-left"
+      >
+        <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
+          {folder && <span className="min-w-0 truncate">{folder.label}</span>}
+          {folder?.private && <LockIcon size={13} className="shrink-0" />}
+          <span className="flex-1" />
+          <span className="shrink-0 whitespace-nowrap">{changedAgo(doc.updated_at ?? doc.created_at)}</span>
         </span>
-      )}
-      {need && (
-        <span className="-mx-3 -mb-2.5 mt-0.5 rounded-b-[5px] border-t border-[color-mix(in_srgb,var(--sap)_35%,transparent)] bg-sap-soft px-3 py-1.5 text-xs text-ink">
-          <b className="font-medium text-sap">{need === "review" ? "Needs your approval" : "Changes requested"}</b>
-          {need === "review" && decide > 0 && ` · ${plural(decide, "decision")} to take`}
-        </span>
-      )}
-    </button>
+        <span className="text-[13.5px] font-semibold leading-[1.3] text-ink">{doc.title || doc.id}</span>
+        {isPlanDoc(doc, record) && <VersionTag line={versionLine(doc, record)} />}
+        {doc.summary && <span className="line-clamp-2 text-xs leading-[1.4] text-ink-3">{doc.summary}</span>}
+        <Meta doc={doc} stage={stage} record={record} />
+        {(work || (stage === "shipped" && briefs > 0)) && (
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+            <WorkItem item={work} />
+            {stage === "shipped" && briefs > 0 && <span className="ml-auto whitespace-nowrap">{plural(briefs, "brief")}</span>}
+          </span>
+        )}
+        {need && (
+          <span className="-mx-3 -mb-2.5 mt-0.5 rounded-b-[5px] border-t border-[color-mix(in_srgb,var(--sap)_35%,transparent)] bg-sap-soft px-3 py-1.5 text-xs text-ink">
+            <b className="font-medium text-sap">{need === "review" ? "Needs your approval" : "Changes requested"}</b>
+            {need === "review" && decide > 0 && ` · ${plural(decide, "decision")} to take`}
+          </span>
+        )}
+      </button>
+      {footer && <div className="px-3 py-2">{footer}</div>}
+    </article>
   );
 }
 
