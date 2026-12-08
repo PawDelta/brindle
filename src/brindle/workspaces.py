@@ -1335,6 +1335,23 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     return found
 
 
+def _ssh_pr_host(cwd: str, hostname: str | None) -> str | None:
+    """Get the API host from the same local SSH configuration gh uses."""
+    if not hostname or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", hostname):
+        return None
+    try:
+        result = spawn.read(["ssh", "-G", hostname], cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
+    except (OSError, subprocess.SubprocessError, spawn.Busy):
+        return None
+    if result.returncode:
+        return None
+    addresses = re.findall(r"(?m)^hostname[ \t]+([A-Za-z0-9][A-Za-z0-9.-]*)[ \t]*$", result.stdout)
+    if not addresses:
+        return None
+    host = addresses[-1].casefold()
+    return "github.com" if host == "ssh.github.com" else host
+
+
 def _configured_pr_repository(cwd: str) -> str | None:
     """Honor a GitHub CLI repository selection before gh filters git remotes by host."""
     if os.environ.get("GH_REPO"):
@@ -1351,11 +1368,16 @@ def _configured_pr_repository(cwd: str) -> str | None:
     url = git.run(["remote", "get-url", "--", remote], cwd, check=False)
     if url.returncode:
         return None
-    upstream = urlsplit(url.stdout.strip())
-    # gh resolves SSH aliases itself. Only an HTTPS URL supplies the API host directly.
-    if upstream.scheme != "https" or upstream.port not in (None, 443):
+    raw_url = url.stdout.strip()
+    if "://" not in raw_url and (scp := re.fullmatch(r"((?:[\w.-]+@)?[\w.-]+):(.+)", raw_url)):
+        raw_url = f"ssh://{scp[1]}/{scp[2].lstrip('/')}"
+    upstream = urlsplit(raw_url)
+    if upstream.scheme == "ssh":
+        host = _ssh_pr_host(cwd, upstream.hostname)
+    elif upstream.scheme == "https" and upstream.port in (None, 443):
+        host = upstream.hostname
+    else:
         return None
-    host = upstream.hostname
     requested_host = os.environ.get("GH_HOST")
     if not host or requested_host and host != requested_host.casefold():
         return None
