@@ -301,6 +301,7 @@ class InboxItemDTO(_DTO):
     # Unrelated to ``section``, a document request's heading.
     inbox_group: str | None = None
     from_person: PersonDTO | None = None   # a teammate's row: who asked for the review, signed or commented
+    to_person: PersonDTO | None = None     # a plan-ownership notice's owner now (None: unassigned)
     read: bool | None = None       # a team row's read state, kept per person in the Library
     item_key: str | None = None    # a team row's key: POST /v1/inbox/read marks it read
     thread_id: int | None = None   # a shared-doc comment's thread in the design

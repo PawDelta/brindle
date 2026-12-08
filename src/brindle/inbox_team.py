@@ -37,11 +37,21 @@ CHANGES = "changes_requested"
 SHARED, ACCESS = "shared_with_you", "access_requested"
 PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-offs ("signed_off" is the
                                     # author's local card once every sign-off is in)
-NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS)     # Inbox kinds that only exist with the team Inbox
+# Plan ownership (the web repo's docs/design/plan-ownership-server.md 2.5): one row per person and plan
+# (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
+TAKEN, RELEASED = "plan_taken", "plan_released"
+ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_released"
+OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED)
+OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
+                    MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan"}
+FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
+NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
-# waits on them, a review request among them: the plan can't go on until they review it.
-TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved")
+# waits on them, a review request among them: the plan can't go on until they review it,
+# and a plan assigned to them: it is theirs to build now.
+TEAM_KINDS = (PROGRESS, COMMENT, SIGNED, SHARED, CHANGES, "org_notice", "plan_approved",
+              TAKEN, RELEASED, MOVED, ADMIN_RELEASED)
 MAX_KEYS = 200                      # per POST /me/inbox/read
 
 _lock = threading.Lock()
@@ -77,7 +87,7 @@ def _rows(raw: object) -> list[dict]:
     rows = raw.get("items") if isinstance(raw, dict) else None
     out = []
     for r in rows if isinstance(rows, list) else []:
-        if not isinstance(r, dict) or r.get("kind") not in (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS):
+        if not isinstance(r, dict) or r.get("kind") not in FEED_KINDS:
             continue
         doc, key = r.get("doc_id"), r.get("item_key")
         if not isinstance(doc, str) or not doc or not isinstance(key, str) or not key:
@@ -90,6 +100,8 @@ def _rows(raw: object) -> list[dict]:
             if r.get("role") not in ("comment", "edit") or person(r.get("requester")) is None:
                 continue
             row.update(requester=person(r["requester"]), role=r["role"])
+        elif r["kind"] in OWNERSHIP:
+            row.update(by=person(r.get("by")), owner=person(r.get("owner")))
         elif r["kind"] in (REVIEW, SHARED):
             row["sender"] = person(r.get("sender"))
             count = r.get("decision_count")
@@ -241,9 +253,40 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-def items(sub: str | None) -> list[InboxItemDTO]:
-    """Sign-off progress, change requests and comments for ``sub``'s Inbox, from the
-    last feed read, newest first. Nothing for no account, or one never read."""
+RELEASE_SKEW = 300     # seconds between a release's last_release.at and its Inbox row's created_at
+
+
+def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
+    """An admin release's reason, from the plan's ownership block as last synced
+    to one of ``sub``'s copies here (plan_shares.review's last_release): the feed
+    row holds only ids. Only the newest release by the notice's admin, made when
+    the notice was, counts: an older copy or an earlier release says nothing."""
+    by = row["by"].sub if row.get("by") else None
+    if db is None or by is None:
+        return None
+    found: list[tuple[int, str]] = []
+    for share in db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=? AND owner=?", (row["doc_id"], sub)):
+        try:
+            review = json.loads(share["review"] or "{}")
+        except ValueError:
+            continue
+        last = review.get("last_release") if isinstance(review, dict) else None
+        if not isinstance(last, dict):
+            continue
+        who = last.get("by")
+        who = who.get("id") if isinstance(who, dict) else who
+        at, reason = last.get("at"), last.get("reason")
+        if who == by and isinstance(at, (int, float)) and abs(at - row["created_at"]) <= RELEASE_SKEW \
+                and isinstance(reason, str) and reason.strip():
+            found.append((at, reason))
+    return max(found)[1] if found else None
+
+
+def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
+    """Sign-off progress, change requests, comments and plan-ownership notices for
+    ``sub``'s Inbox, from the last feed read, newest first. Nothing for no account,
+    or one never read. With ``db``, an admin release carries its reason when the
+    plan's ownership has synced here."""
     if not sub:
         return []
     with _lock:
@@ -266,6 +309,15 @@ def items(sub: str | None) -> list[InboxItemDTO]:
                 inbox_group=group(r["kind"], share_role), doc=r["doc_id"], detail=r["title"],
                 from_person=r["requester"] if access else r["sender"], item_key=r["key"], read=r["read"],
                 access_role=r["role"] if access else None, share_role=share_role)))
+            continue
+        if r["kind"] in OWNERSHIP:
+            out.append((r["created_at"], InboxItemDTO(
+                kind=r["kind"], reason=OWNERSHIP_REASON[r["kind"]], inbox_group=group(r["kind"]),
+                doc=r["doc_id"], detail=r["title"], from_person=r["by"], to_person=r["owner"],
+                item_key=r["key"], read=r["read"],
+                # One key for every change to the plan: its time tells a newer change from one cleared.
+                request_id=str(r["created_at"]),
+                excerpt=_release_reason(db, sub, r) if r["kind"] == ADMIN_RELEASED else None)))
             continue
         if r["kind"] not in (COMMENT, CHANGES):
             continue

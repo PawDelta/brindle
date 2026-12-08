@@ -25,6 +25,12 @@ export function loginProvider(item: InboxItemDTO, provider?: string | null): Log
 /* Shared design docs (service/inbox._review_items): each card opens the doc. */
 export const REVIEW_KINDS = ["review_requested", "changes_requested", "signed_off", "shared_with_you", "access_requested"];
 
+/* A plan changed hands (inbox_team.OWNERSHIP): who did it (from_person), the owner now (to_person), the plan. */
+export const OWNERSHIP_KINDS = ["plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released"];
+
+/* Team rows told apart by their Library key, not an agent's id. */
+const TEAM_ROW_KINDS = ["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested", ...OWNERSHIP_KINDS];
+
 export const KIND_LABEL: Record<string, string> = {
   doc: "Doc to read",
   review_requested: "Needs your approval",
@@ -35,6 +41,11 @@ export const KIND_LABEL: Record<string, string> = {
   changes_requested: "Changes requested",
   signed_off: "Ready to build",
   signoff_progress: "Approvals",
+  plan_taken: "Plan taken",
+  plan_released: "Plan released",
+  plan_assigned: "Assigned to you",
+  plan_moved: "Plan moved",
+  plan_admin_released: "Released by an admin",
   waiting: "Waiting for you",
   permission: "Permission",
   question: "Question",
@@ -84,6 +95,11 @@ export const KIND_SHORT: Record<string, string> = {
   signed_off: "ready to build",
   plan_paused: "building paused",
   plan_approved: "plan approved",
+  plan_taken: "plan taken",
+  plan_released: "plan released",
+  plan_assigned: "assigned to you",
+  plan_moved: "plan moved",
+  plan_admin_released: "plan released",
   waiting: "waiting",
   permission: "permission",
   question: "question",
@@ -247,7 +263,7 @@ export const itemKey = (item: InboxItemDTO) => {
     id = item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
-  } else if (["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested"].includes(item.kind) && item.item_key) {
+  } else if (TEAM_ROW_KINDS.includes(item.kind) && item.item_key) {
     // A team row belongs to no agent: its Library key tells one design's progress, or one thread, from the next.
     id = item.item_key;
   }
@@ -265,7 +281,7 @@ export const prDecision = (item: InboxItemDTO) =>
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
   { key: "permissions", label: "Permissions", kinds: ["permission"] },
-  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved"] },
+  { key: "plans", label: "Plans", kinds: ["plan_offer", "plan_paused", "plan_approved", ...OWNERSHIP_KINDS] },
   { key: "reviews", label: "Reviews", kinds: ["review", "merge_failed"] },
   { key: "checks", label: "Checks", kinds: ["proposed_checks"] },
   { key: "docs", label: "Docs", kinds: ["doc", ...REVIEW_KINDS] },
