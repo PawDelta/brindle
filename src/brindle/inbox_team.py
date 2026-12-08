@@ -253,19 +253,33 @@ def review_row(sub: str | None, doc_id: str) -> dict | None:
                      if r["kind"] == REVIEW and r["doc_id"] == doc_id), None)
 
 
-def _release_reason(db: DB | None, doc_id: str) -> str | None:
-    """An admin release's reason, as the plan's ownership block last synced here
-    (plan_shares.review's last_release): the feed row holds only ids."""
-    if db is None:
+RELEASE_SKEW = 300     # seconds between a release's last_release.at and its Inbox row's created_at
+
+
+def _release_reason(db: DB | None, sub: str, row: dict) -> str | None:
+    """An admin release's reason, from the plan's ownership block as last synced
+    to one of ``sub``'s copies here (plan_shares.review's last_release): the feed
+    row holds only ids. Only the newest release by the notice's admin, made when
+    the notice was, counts: an older copy or an earlier release says nothing."""
+    by = row["by"].sub if row.get("by") else None
+    if db is None or by is None:
         return None
-    row = db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=?", (doc_id,)).fetchone()
-    try:
-        review = json.loads(row["review"] or "{}") if row else {}
-    except ValueError:
-        return None
-    last = review.get("last_release") if isinstance(review, dict) else None
-    reason = last.get("reason") if isinstance(last, dict) else None
-    return reason if isinstance(reason, str) and reason.strip() else None
+    found: list[tuple[int, str]] = []
+    for share in db.conn.execute("SELECT review FROM plan_shares WHERE doc_id=? AND owner=?", (row["doc_id"], sub)):
+        try:
+            review = json.loads(share["review"] or "{}")
+        except ValueError:
+            continue
+        last = review.get("last_release") if isinstance(review, dict) else None
+        if not isinstance(last, dict):
+            continue
+        who = last.get("by")
+        who = who.get("id") if isinstance(who, dict) else who
+        at, reason = last.get("at"), last.get("reason")
+        if who == by and isinstance(at, (int, float)) and abs(at - row["created_at"]) <= RELEASE_SKEW \
+                and isinstance(reason, str) and reason.strip():
+            found.append((at, reason))
+    return max(found)[1] if found else None
 
 
 def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
@@ -301,7 +315,9 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
                 kind=r["kind"], reason=OWNERSHIP_REASON[r["kind"]], inbox_group=group(r["kind"]),
                 doc=r["doc_id"], detail=r["title"], from_person=r["by"], to_person=r["owner"],
                 item_key=r["key"], read=r["read"],
-                excerpt=_release_reason(db, r["doc_id"]) if r["kind"] == ADMIN_RELEASED else None)))
+                # One key for every change to the plan: its time tells a newer change from one cleared.
+                request_id=str(r["created_at"]),
+                excerpt=_release_reason(db, sub, r) if r["kind"] == ADMIN_RELEASED else None)))
             continue
         if r["kind"] not in (COMMENT, CHANGES):
             continue

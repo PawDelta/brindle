@@ -142,11 +142,16 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
     # As the Library's analysis_inbox._shown returns an ownership row: who did it, the owner now (None: unassigned).
     library.items = [{"item_key": "ownership:ad_9", "kind": kind, "created_at": 40, "doc_id": "ad_9",
                       "title": "Rate limits", "by": ANA, "owner": owner}]
-    # The plan's ownership block as last synced here: an admin release's reason lives in it, not in the feed.
-    db.conn.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
-                    " VALUES ('v_000000000009', 'r1', 1, '# Plan', '[]', '[]', 'open', 1, 1)")
-    db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, review) VALUES ('v_000000000009', 'ad_9', ?, ?)",
-                    (ME, json.dumps({"last_release": {"by": {"id": "u_ana"}, "reason": "Left the team"}})))
+    # The plan's ownership block as synced to copies here: an admin release's reason lives in it, not in the
+    # feed. Only this account's copy holding this release counts, not an older copy's earlier release or
+    # another account's copy.
+    for plan, owner_sub, at, reason in (("v_000000000010", ME, 5, "An earlier release"),
+                                        ("v_000000000011", "u_other", 41, "Someone else's copy"),
+                                        ("v_000000000009", ME, 40, "Left the team")):
+        db.conn.execute("INSERT INTO plans (id, root_id, rev, markdown, decisions, split, state, created_at, updated_at)"
+                        " VALUES (?, 'r1', 1, '# Plan', '[]', '[]', 'open', 1, 1)", (plan,))
+        db.conn.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, review) VALUES (?, 'ad_9', ?, ?)",
+                        (plan, owner_sub, json.dumps({"last_release": {"by": {"id": "u_ana"}, "at": at, "reason": reason}})))
     lifecycle._poll_review_queue()
 
     [notice] = _inbox(daemon, kind)
@@ -157,6 +162,20 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
 
     assert daemon.post("/v1/inbox/read", json={"item_keys": ["ownership:ad_9"]}).json() == {"read": ["ownership:ad_9"]}
     assert [i["read"] for i in _inbox(daemon, kind)] == [True]
+
+
+def test_a_newer_ownership_change_comes_back_after_the_last_was_dismissed(library, daemon):
+    # The Library replaces the plan's one ownership row: the same key, the same people, a later time.
+    library.items = [{"item_key": "ownership:ad_9", "kind": "plan_assigned", "created_at": 40, "doc_id": "ad_9",
+                      "title": "Rate limits", "by": ANA, "owner": {"sub": ME, "name": "Me"}}]
+    lifecycle._poll_review_queue()
+    [notice] = _inbox(daemon, "plan_assigned")
+    assert daemon.post("/v1/inbox/x/dismiss", json={"item": notice}).status_code == 200
+    assert _inbox(daemon, "plan_assigned") == []
+
+    library.items[0]["created_at"] = 90
+    lifecycle._poll_review_queue()
+    assert [i["item_key"] for i in _inbox(daemon, "plan_assigned")] == ["ownership:ad_9"]
 
 
 @pytest.mark.variant("a comment invitation arrives through the feed without a review queue entry")
