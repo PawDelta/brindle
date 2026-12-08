@@ -1688,7 +1688,8 @@ export interface PlanOwnershipDTO {
  * the plan's ownership block as the Library left it. A Build also names the local plan it
  * imported and the session it started. A release or assign that stopped workers names those whose
  * uncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the
- * trash because that commit couldn't be made (``work_trashed``).
+ * trash because that commit couldn't be made (``work_trashed``), and the paths of the stopped
+ * workers' worktrees it left in place because something was in them (``worktrees_left``).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanOwnershipReplyDTO".
@@ -1699,6 +1700,7 @@ export interface PlanOwnershipReplyDTO {
   session?: string | null;
   work_saved?: string[];
   work_trashed?: string[];
+  worktrees_left?: string[];
 }
 /**
  * An earlier revision's content: GET /v1/plans/{id}/revisions/{n}.

@@ -551,6 +551,30 @@ def test_automatic_cleanup_keeps_a_worktree_something_else_is_live_in(db, shippe
     assert (db.get_workspace(ws.id) is not None) == (other is not None)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="psmux runs a server per session, with no pid to ask")
+@pytest.mark.variant("regression: brindle's own tmux server, started in a worktree, kept it in use; failed on base")
+def test_brindles_own_tmux_server_never_holds_a_worktree_but_another_process_does(db, process_scan, tmp_path):
+    """A server started from a worktree (before brindle started its server from the home
+    folder) stays there; it is this installation's own, told by its socket, so it doesn't keep
+    the worktree in use. Anything else in it still does."""
+    worktree, elsewhere = tmp_path / "worktree", tmp_path / "elsewhere"
+    worktree.mkdir()
+    elsewhere.mkdir()
+    tmux.kill_server()
+    subprocess.run([*tmux._base(), "-f", os.devnull, "new-session", "-d", "-s", "older", "-c", str(elsewhere),
+                    "/bin/sh"], cwd=worktree, check=True)
+    process_scan[tmux.server_pid()] = os.path.realpath(worktree)
+    assert not disk.live_in(db, worktree)
+    held = subprocess.Popen(["/bin/sh", "-c", "read line"], cwd=worktree, stdin=subprocess.PIPE,
+                            start_new_session=True)
+    process_scan[held.pid] = os.path.realpath(worktree)
+    try:
+        assert disk.live_in(db, worktree)
+    finally:
+        held.kill()
+        held.wait()
+
+
 def test_a_process_that_enters_the_worktree_during_teardown_keeps_it(db, shipped, process_scan, monkeypatch):
     """workspaces.remove (rm, remove_workspace, the removal after a merge)
     asks what is in the worktree before its teardown, which can run long,

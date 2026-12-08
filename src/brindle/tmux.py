@@ -196,7 +196,7 @@ def _start(base: list[str], args: tuple[str, ...], input: str | None = None,
         if authorize is not None:
             authorize()  # after command preparation, immediately before the external write
         try:
-            return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit)
+            return subprocess.run(argv, capture_output=True, text=True, input=input, timeout=limit, cwd=Path.home() if Path.home().is_dir() else os.sep)
         finally:
             # Even a failed batch might have applied some of its commands.
             if _changes_panes(args):

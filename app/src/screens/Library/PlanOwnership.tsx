@@ -9,20 +9,23 @@
    in the view that holds the records (DocsView), by Library document: a card that changes column,
    or a board re-listed under a scope, keeps them. */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Plan, type PlanHandOver } from "../../api/client";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
 import type { PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
 import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
+import { StoreContext } from "../../store/useStore";
+import { CloudLoginStatus, useCloudLogin } from "../Inbox/CloudSignIn";
 import { stageOf } from "./libraryStages";
 import { Face } from "./parts";
 
 /* A design's stage from its own detail, outside any person's queue. */
 const stageOfDetail = (docId: string, detail: AnalysisDocDetail) => stageOf(docId, new Map(), detail);
 
-export type OwnershipClient = Pick<DaemonClient, "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople">;
+/* `accountLogin`, where the client has it: brindle's own sign-in, offered by a refusal that says the person is signed out. */
+export type OwnershipClient = Pick<DaemonClient, "takePlan" | "assignPlan" | "buildFromBoard" | "releasePlan" | "adminReleasePlan" | "designPeople"> & Partial<Pick<DaemonClient, "accountLogin">>;
 type ViewerClient = Pick<DaemonClient, "meta" | "account">;
 const METHODS = ["meta", "account", "takePlan", "assignPlan", "buildFromBoard", "releasePlan", "adminReleasePlan", "designPeople"] as const;
 
@@ -32,8 +35,10 @@ export type Action = "take" | "assign" | "build" | "release" | "admin_release";
 export type Sent = PlanHandOver & { to?: string };
 /* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed).
    `changedHands`: a 409 "conflict" that came with the plan's block (the owner the card showed had lost it
-   by then); `holder` then names who has it now, null for nobody. */
-export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean };
+   by then); `holder` then names who has it now, null for nobody. `signedOut`: refused because nobody is
+   signed in to brindle ("signed_out", or "not_entitled" while the account reads signed out, as the
+   entitlement check refuses before the Library hears it). */
+export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean; signedOut?: boolean };
 /* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
 const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* A card's request: the action out (its buttons disabled) and the last refusal, said on the card. */
@@ -112,7 +117,9 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
     // Who was signed in when the request started, and when its answer came: an unreadable one counts as someone else.
     const before = readViewer().catch(() => null);
     call().then((reply) => ({ reply, error: null as unknown }), (error: unknown) => ({ reply: null, error })).then(async ({ reply, error }) => {
-      const [was, now] = await Promise.all([before, readViewer().catch(() => null)]);
+      const refusedCode = error instanceof DaemonError ? error.code : null;
+      const [was, now, account] = await Promise.all([before, readViewer().catch(() => null),
+        refusedCode === "not_entitled" ? full.account(repo).catch(() => null) : null]);
       out.current.delete(docId);
       if (!mounted.current) return;
       if (now) learnViewer(now);
@@ -135,7 +142,8 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       const latest = code === "conflict" ? daemonError?.ownership : undefined;
       if (latest) setApplied((had) => new Map(had).set(docId, { base: ownershipKey(recordedNow.current(docId)), ownership: latest }));
       const holder = latest ? (latest.owner ? latest.owner.name || latest.owner.id : null) : daemonError?.holder?.name ?? null;
-      setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}) } });
+      const signedOut = code === "signed_out" || (code === "not_entitled" && account?.signed_in === false);
+      setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}), ...(signedOut ? { signedOut } : {}) } });
       // Show the plan as it now is. A missing checkout or unpushed work is refused on this machine before
       // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
@@ -238,6 +246,7 @@ export function OwnerLine({ ownership, viewer }: { ownership: PlanOwnershipDTO; 
    Build needs, the running workers; every other code shares one line. */
 function refusalText(r: Refusal): string {
   const who = r.holder || "A teammate";
+  if (r.signedOut) return "You're signed out of brindle. Sign in to use the Library, then try again.";
   switch (r.code) {
     case "taken": return `${who} took this a moment ago. Nothing changed for you.`;
     case "claimed": return `${who} is building this. Nothing changed for you.`;
@@ -262,6 +271,18 @@ function refusalText(r: Refusal): string {
   return "That didn't go through: the plan has changed or this isn't allowed now.";
 }
 
+/* brindle's own sign-in, from a refusal that says nobody is signed in: the browser sign-in the
+   Inbox and the plan reader offer, and its progress. The person presses the action again once in. */
+function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
+  const login = useCloudLogin(signIn);
+  return (
+    <span className="mt-1 grid justify-items-start gap-1">
+      <button type="button" data-action="sign-in" disabled={login.busy} className={quiet} onClick={login.start}>Sign in with your browser</button>
+      <CloudLoginStatus job={login.job} compact />
+    </span>
+  );
+}
+
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
 export function OwnershipActions({ docId, ownership, rev, means, approved }: {
@@ -275,6 +296,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
 }) {
   const { client, viewer, repo } = means;
   const { busy, refused } = means.request(docId);
+  const store = useContext(StoreContext);      // a sign-in's progress is a job the store follows
   const [form, setForm] = useState<"assign" | "admin" | null>(null);
   const [people, setPeople] = useState<SharePersonDTO[] | "loading" | "failed" | null>(null);
   const [to, setTo] = useState("");
@@ -358,9 +380,10 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
-        <span role="status" data-state="refused" data-code={refused.code} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
+        <span role="status" data-state="refused" data-code={refused.code} data-signed-out={refused.signedOut || undefined} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
           data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-sap">
           {refusalText(refused)}
+          {refused.signedOut && client.accountLogin && store && <OwnershipSignIn signIn={() => client.accountLogin!(false)} />}
           {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
           {handsOver && refused.code === "task_running" && (
             <button type="button" data-action={`${refused.action}-stop-workers`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { stopWorkers: true })}>{`Stop workers and ${verb}`}</button>

@@ -15,6 +15,7 @@
     "plan_id": null,
     "session": null,
     "work_saved": [],
-    "work_trashed": []
+    "work_trashed": [],
+    "worktrees_left": []
   }
 }

@@ -4833,8 +4833,12 @@ def warm_checks(ws: Workspace) -> None:
 
 
 def _detach(args: list[str]) -> None:
-    """Start a brindle helper that outlives this process."""
-    processes.detach(args)
+    """Start a brindle helper that outlives this process, from the home folder: never from
+    the worktree its caller may be in (a worker's MCP server, a review's helper), which it
+    would keep in use while it waits. A release that stopped a just-launched reviewer found
+    its launch-health helper there and was refused (the helper itself names every path)."""
+    home = os.path.expanduser("~")
+    processes.detach(args, cwd=home if os.path.isdir(home) else os.sep)
 
 
 def _detach_orphan(args: list[str]) -> None:

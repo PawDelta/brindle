@@ -289,7 +289,12 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     except OSError:
         pass
     cwds = _cwds(_ignore_for(db, path, own), why) if cwds is False else cwds
-    if cwds is None or any(_inside(c, real) for pid, c in cwds.items() if pid not in excused):
+    if cwds is None:
+        return True
+    inside = {pid for pid, c in cwds.items() if pid not in excused and _inside(c, real)}
+    # This installation's own tmux server, asked on its socket, is nobody in the worktree: one
+    # started before brindle started it from the home folder stays where its first client was.
+    if inside and inside - {tmux.server_pid()}:
         return True
     for ws in db.find_workspaces():
         if own is not None and ws.id == own.id:
