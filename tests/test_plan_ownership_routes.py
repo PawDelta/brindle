@@ -20,15 +20,24 @@ def fixture(name: str, local: bool = False) -> dict:
     return json.loads(((FIXTURES / "local" if local else FIXTURES) / f"{name}.json").read_text())
 
 
+def server_request(action: str) -> dict:
+    """The server request the app's local one becomes: with the owner the app showed
+    (``expected_owner``) where the contract has that request; a plan not built here sends no work done."""
+    named = FIXTURES / f"{action}.request.expected_owner.json"
+    request = json.loads(named.read_text()) if named.exists() else fixture(f"{action}.request")
+    return {**request, "body": {k: v for k, v in request["body"].items() if k not in ("done", "branches")}}
+
+
 @pytest.mark.parametrize("action, answer", [
     ("take", "reply"),
     ("assign", "reply"),
+    ("release", "reply"),
     ("admin-release", "reply"),
     pytest.param("take", "taken", marks=pytest.mark.variant(
         "a refusal reaches the app with its status, code and holder, never as a 500")),
 ])
 def test_board_route_sends_the_contract_request_and_answers_the_app(db, monkeypatch, action, answer):
-    request, server = fixture(f"{action}.request"), fixture(f"{action}.{answer}")
+    request, server = server_request(action), fixture(f"{action}.{answer}")
     sent = []
 
     def call(method, path, body=None, **kw):

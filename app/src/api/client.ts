@@ -1074,12 +1074,17 @@ export interface DocTopic {
 const sameScope = (a: DocScope, b: DocScope) => a.kind === b.kind && a.id === b.id;
 
 const ownershipPath = (docId: string) => `/library/designs/${encodeURIComponent(docId)}/ownership`;
-/* How a build held here is given up by a release or an assign (spec section 2.2): `push` is left
-   out until a 409 "unpushed" asks, then true or false. */
-export type PlanHandOver = { stopWorkers?: boolean; push?: boolean };
+/* How a release or an assign hands the plan over (spec section 2.2): of a build held here, `push` is
+   left out until a 409 "unpushed" asks, then true or false. `expectedOwner`: the owner the card showed
+   when the person pressed the button (a person id, or UNOWNED); the Library refuses the request 409
+   "conflict", with the plan's block now, when someone else has it by then. */
+export type PlanHandOver = { stopWorkers?: boolean; push?: boolean; expectedOwner?: string };
+/* `expected_owner` of a plan nobody owns (plan_ownership.UNOWNED). */
+export const UNOWNED = "~unowned";
 const handOver = (o: PlanHandOver) => ({
   ...(o.stopWorkers ? { stop_workers: true } : {}),
   ...(typeof o.push === "boolean" ? { push: o.push } : {}),
+  ...(o.expectedOwner ? { expected_owner: o.expectedOwner } : {}),
 });
 
 /* A blank or non-text category is no category. */
@@ -2721,8 +2726,9 @@ export class DaemonClient {
     });
   }
 
-  adminReleasePlan(docId: string, reason: string) {
-    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason });
+  /* `expectedOwner` as a release's (PlanHandOver). */
+  adminReleasePlan(docId: string, reason: string, expectedOwner?: string) {
+    return this.post<PlanOwnershipReplyDTO>(`${ownershipPath(docId)}/admin-release`, { reason, ...(expectedOwner ? { expected_owner: expectedOwner } : {}) });
   }
 
   setDesignReviewer(id: string, sub: string, required: boolean, repo?: string) {
@@ -3547,7 +3553,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -3564,6 +3570,7 @@ export class DaemonClient {
       const holder = err?.holder as { id?: unknown; name?: unknown } | null | undefined;
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
+      if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
       throw failure;
     }
     const route = new URL(url).pathname;

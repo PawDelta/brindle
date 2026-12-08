@@ -150,7 +150,7 @@ def library(monkeypatch):
         if tail == "sign-offs":
             return 200, {**view, "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
         if tail == "build" and ("POST", "sign-offs") not in [c[:2] for c in calls]:
-            reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # a gateless plan, unsigned
+            reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # its owner hasn't signed
             return reply["status"], reply["body"]
         return 200, {"ownership": replies[tail]}
 
@@ -282,13 +282,18 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
 
 
 @pytest.mark.parametrize("answer", ["claims", "claimed", pytest.param("offline", marks=pytest.mark.variant(
-    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned"])
+    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned",
+    "gated"])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
     boss, started = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA)["id"]
-    _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})      # no review gate
+    # No review gate; or "gated": its required reviewer signed, and the Library still counts the plan
+    # approved only once its owner signs too (server spec 3.3), so the owner's sign-off goes before the claim.
+    reviewers = [{"sub": "a", "required": True}] if answer == "gated" else []
+    signed = [{"sub": "a", "rev": 1, "at": 5.0}] if answer == "gated" else []
+    _shared(db, pid, {"rev": 1, "reviewers": reviewers, "sign_offs": signed})
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
     replay, offline, limited = ad._call, [answer == "offline"], [answer == "unsigned"]
 

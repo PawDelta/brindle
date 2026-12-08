@@ -1,0 +1,2 @@
+{"method": "POST", "path": "/analysis-docs/doc_plan1/design/ownership/assign",
+ "body": {"to": "u_jon", "expected_owner": "u_priya"}}
