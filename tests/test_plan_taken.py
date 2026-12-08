@@ -318,6 +318,8 @@ def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, sessio
     assert plan_progress.builder_of(review) == "me"
 
 
+@pytest.mark.variant("a block read before a Release applied here, then applied after it: only this test applies "
+                     "an older block over a newer one (the stale guard); fails on base")
 def test_a_sync_read_before_a_release_landed_leaves_the_build_released(db, session, library):
     boss, _ = session
     pid = built_here(db, boss)
