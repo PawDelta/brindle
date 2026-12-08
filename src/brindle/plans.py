@@ -325,6 +325,26 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
         plan_docs._changed(db, get(db, row["id"]), row["rev"])
 
 
+def reopen_with_session(db: DB, root_id: str) -> None:
+    """Continuing session ``root_id`` (its chat launched again) reopens the plan that closed
+    with it, if that is still the session's newest plan, in the state it had: being written
+    (no revision yet), sent back (the person's redirect is its decision), else open. The work
+    close_with_session held stays held for the supervisor's decision. Rows closed before
+    this existed reopen the same way: the state is read from the row, never stored apart."""
+    from brindle import plan_docs
+
+    with db.tx() as c:
+        row = c.execute("SELECT id, rev, decision, state FROM plans WHERE root_id=? ORDER BY created_at DESC LIMIT 1",
+                        (root_id,)).fetchone()
+        if row is None or row["state"] != CLOSED:
+            return
+        sent_back = row["decision"] is not None and json.loads(row["decision"]).get("approved") is False
+        state = WRITING if not row["rev"] else "redirected" if sent_back else "open"
+        c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND state=?",
+                  (state, time.time(), row["id"], CLOSED))
+    plan_docs._changed(db, get(db, row["id"]), row["rev"])
+
+
 def open_plan(db: DB, root_id: str) -> dict | None:
     """Session ``root_id``'s plan the person hasn't approved yet, if any."""
     row = db.conn.execute(f"SELECT id FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "

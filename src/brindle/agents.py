@@ -3174,6 +3174,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         _gate_check()
         if a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
+        if a.id == root_id:
+            from brindle import plans
+
+            plans.reopen_with_session(db, a.id)   # the session's draft, closed with it, is its draft again
         before = "paused" if a.status == "done" else a.status    # a launch records its status before its window opens
         steps: dict[str, float] = {}
         step_token = _launch_steps.set(steps if timing.enabled else None)
