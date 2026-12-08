@@ -6894,7 +6894,7 @@
       "properties": {
         "at": {
           "title": "At",
-          "type": "number"
+          "type": "integer"
         },
         "by": {
           "$ref": "#/$defs/PlanPersonDTO"
@@ -6936,11 +6936,11 @@
           "type": "object"
         }
       },
-      "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
+      "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
       "properties": {
         "at": {
           "title": "At",
-          "type": "number"
+          "type": "integer"
         },
         "by": {
           "$ref": "#/$defs/PlanPersonDTO"
@@ -6948,7 +6948,7 @@
         "last_heard": {
           "anyOf": [
             {
-              "type": "number"
+              "type": "integer"
             },
             {
               "type": "null"
@@ -6965,6 +6965,18 @@
         "rev": {
           "title": "Rev",
           "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
         },
         "state": {
           "enum": [
@@ -10190,11 +10202,11 @@
           "type": "object"
         }
       },
-      "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
+      "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
       "properties": {
         "at": {
           "title": "At",
-          "type": "number"
+          "type": "integer"
         },
         "branches": {
           "default": [],
@@ -10226,6 +10238,18 @@
           ],
           "default": null,
           "title": "Note"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
         }
       },
       "required": [
@@ -10386,7 +10410,7 @@
       "type": "object"
     },
     "PlanOwnerDTO": {
-      "description": "The plan's owner. ``member``: still a member of the organization.",
+      "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
       "properties": {
         "id": {
           "title": "Id",
@@ -10408,6 +10432,18 @@
           ],
           "default": null,
           "title": "Name"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Since"
         }
       },
       "required": [
@@ -10455,7 +10491,7 @@
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "by": {
               "$ref": "#/$defs/PlanPersonDTO"
@@ -10469,11 +10505,11 @@
           "type": "object"
         },
         "PlanBuildDTO": {
-          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
+          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "by": {
               "$ref": "#/$defs/PlanPersonDTO"
@@ -10481,7 +10517,7 @@
             "last_heard": {
               "anyOf": [
                 {
-                  "type": "number"
+                  "type": "integer"
                 },
                 {
                   "type": "null"
@@ -10498,6 +10534,18 @@
             "rev": {
               "title": "Rev",
               "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
             },
             "state": {
               "enum": [
@@ -10524,11 +10572,11 @@
           "type": "object"
         },
         "PlanLastReleaseDTO": {
-          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
+          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "branches": {
               "default": [],
@@ -10560,6 +10608,18 @@
               ],
               "default": null,
               "title": "Note"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
             }
           },
           "required": [
@@ -10570,7 +10630,7 @@
           "type": "object"
         },
         "PlanOwnerDTO": {
-          "description": "The plan's owner. ``member``: still a member of the organization.",
+          "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
           "properties": {
             "id": {
               "title": "Id",
@@ -10592,6 +10652,18 @@
               ],
               "default": null,
               "title": "Name"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
             }
           },
           "required": [
@@ -10755,7 +10827,7 @@
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "by": {
               "$ref": "#/$defs/PlanPersonDTO"
@@ -10769,11 +10841,11 @@
           "type": "object"
         },
         "PlanBuildDTO": {
-          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``\ncome from the progress the building machine published for this claim (``at``).",
+          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "by": {
               "$ref": "#/$defs/PlanPersonDTO"
@@ -10781,7 +10853,7 @@
             "last_heard": {
               "anyOf": [
                 {
-                  "type": "number"
+                  "type": "integer"
                 },
                 {
                   "type": "null"
@@ -10798,6 +10870,18 @@
             "rev": {
               "title": "Rev",
               "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
             },
             "state": {
               "enum": [
@@ -10824,11 +10908,11 @@
           "type": "object"
         },
         "PlanLastReleaseDTO": {
-          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder.",
+          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
           "properties": {
             "at": {
               "title": "At",
-              "type": "number"
+              "type": "integer"
             },
             "branches": {
               "default": [],
@@ -10860,6 +10944,18 @@
               ],
               "default": null,
               "title": "Note"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
             }
           },
           "required": [
@@ -10870,7 +10966,7 @@
           "type": "object"
         },
         "PlanOwnerDTO": {
-          "description": "The plan's owner. ``member``: still a member of the organization.",
+          "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
           "properties": {
             "id": {
               "title": "Id",
@@ -10892,6 +10988,18 @@
               ],
               "default": null,
               "title": "Name"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
             }
           },
           "required": [

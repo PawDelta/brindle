@@ -1,1 +1,2 @@
-{"status": 403, "body": {"error": "forbidden", "error_description": "You need edit access to this plan to assign it."}}
+{"status": 403, "body": {"error": "forbidden",
+                         "error_description": "Assigning this plan needs edit access, or, once its build has started, its owner."}}

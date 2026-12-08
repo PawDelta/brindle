@@ -1,1 +1,1 @@
-{"status": 409, "body": {"error": "not_approved", "error_description": "This plan isn't approved yet."}}
+{"status": 409, "body": {"error": "not_approved", "error_description": "Only an approved plan can be built from the board."}}

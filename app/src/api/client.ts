@@ -1055,7 +1055,7 @@ export interface AnalysisDocDetail extends AnalysisDoc {
     /* `confirmed` belongs to this reader. `votes` maps options to voter subjects. */
     decisions?: { id: string; title?: string; confirmed?: string | null; votes?: Record<string, string[]> }[];
     /* Who owns and who builds an approved shared plan, and what this viewer may do to it
-       (docs/specs/plan-ownership.md). Absent from an older server: the board behaves as before. */
+       (docs/design/plan-ownership-spec.md). Absent from an older server: the board behaves as before. */
     ownership?: PlanOwnershipDTO | null } | null;
   /* The plan's tasks when the design is a plan on this machine, in their board state (GET /analysis-docs/{id} `tasks`). */
   tasks?: DesignTaskDTO[];

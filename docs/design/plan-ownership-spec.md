@@ -1,8 +1,8 @@
 # Plan ownership: specification (brindle and app)
 
-Task w1 of the approved plan "Plan ownership: take an approved plan from the board" (revision 10). The plan is the source of truth for behaviour; this document fixes the contracts, data and tables against the code as it is on 2026-12-07. Where the plan and the code disagree on a fact, the code wins and the row says so (**corrects the plan**). The server half (the six server routes, `owner_of`, the 49 `created_by` uses, deletion, the real-database test run) is specified in pawdelta-web on `design/plan-ownership-server-spec`; the server contracts below are the ones brindle sends and reads, copied from the plan's back-end specification.
+Task w1 of the approved plan "Plan ownership: take an approved plan from the board" (revision 10). The plan is the source of truth for behaviour; this document fixes the contracts, data and tables against the code as it is on 2026-12-07. Where the plan and the code disagree on a fact, the code wins and the row says so (**corrects the plan**). The server half (the seven server routes, `owner_of`, the 49 `created_by` uses, deletion, the real-database test run) is specified in pawdelta-web, `docs/specs/plan-ownership-server.md` on `design/plan-ownership-server-spec`. The two specifications hold one contract: the server contracts below are the ones brindle sends and reads, reconciled with the server spec's section 10 (section 9 here lists what changed and the two behaviours left for the person).
 
-Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the person approved, byte for byte. Contract fixtures: `tests/fixtures/plan_ownership/` (server hop) and `tests/fixtures/plan_ownership/local/` (daemon to app), one file per message, `<route>.<request|reply|refusal code>.json`.
+Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the person approved, byte for byte. Contract fixtures: `tests/fixtures/plan_ownership/` (server hop) and `tests/fixtures/plan_ownership/local/` (daemon to app), one file per message, `<route>.<request|reply|refusal code>.json`, and `common.<code>.json` for the refusals every route shares. The server hop's files are pawdelta-web's own copies: `tests/test_plan_ownership_contract.py` compares them, after JSON normalisation, with a pawdelta-web checkout named by `PAWDELTA_WEB` (at `PAWDELTA_WEB_REF`, a branch or commit, when set), and skips that comparison when none is named.
 
 ## 1. Reuse map
 
@@ -13,7 +13,8 @@ Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the pers
 | Need | Reuse | New |
 |---|---|---|
 | Call the server about a shared plan | `review_policies.ask` `src/brindle/pro/review_policies.py:197` (records org-rule refusals); `analysis_docs._call` `src/brindle/pro/analysis_docs.py:406` for a document with no local plan | None |
-| Read a refusal's status, code, text | `analysis_docs.Refused` `analysis_docs.py:448` (`status`, `code`, `reason`) | `plan_ownership.refusal`: keeps the extra fields (`holder`, `since`, `rev`) that `Refused` drops |
+| Read a refusal's status, code, text | `analysis_docs.Refused` `analysis_docs.py:448` (`status`, `code`, `reason`) | `plan_ownership.refusal`: keeps the extra fields (`holder`, `since`, `rev`, `fields`) that `Refused` drops |
+| The plan's repository on the server | the server already accepts `repo_key` on every create (pawdelta-web `analysis_docs.CreateRequest`, designs included) and returns it in the detail; `orgkey` computes it (`analysis_docs.py:250` sends it for uploads) | `_post_new` sends it (F2); `sync_owner` sends it once for a share made before |
 | Daemon errors to the app | `ServiceError(code, message, status, **extra)` `src/brindle/service/errors.py:28`, `to_json` puts extra beside code and message | None |
 | Replies to the app, app types | `_DTO` `src/brindle/service/dto.py:15`; exported by `daemon/schema.py`; `npm run gen:api` to `app/src/api/schema.ts` | `PlanOwnershipDTO` and seven nested DTOs; `PlanOwnershipReplyDTO`. They keep `_DTO`'s `extra="ignore"`: the server deploys first and may add fields to the block |
 | Keep machines in step | `shared_docs._remember` `src/brindle/pro/shared_docs.py:459` writes `plan_shares.review` (keys in `REVIEW` `shared_docs.py:112`); `shared_docs.sync` `:2325` | Keys `owner`, `assigned`, `build` in that JSON; `apply_ownership` called from `_remember` |
@@ -46,31 +47,42 @@ Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the pers
 
 ### 2.1 Server (pawdelta-web), as brindle sends and reads them
 
-Prefix `/analysis-docs/{doc_id}/design/ownership`. Bearer sign-in as every Library call. Every 200 reply is `{"ownership": <block>}` (section 3.1). Refusals: `{"error": code, "error_description": text, ...extra}`.
+Prefix `/analysis-docs/{doc_id}/design/ownership`. Bearer sign-in as every Library call. Every 200 reply is `{"ownership": <block>}` (section 3.1). Refusals: `{"error": code, "error_description": text, ...extra}`; a body that fails the server's request model is `{"error": "invalid_request", "fields": [...]}` with no text. Times are the server's whole seconds (ints); brindle echoes them unchanged (`claim` is `build.at` as received: a float is refused 422).
 
-| Route | Request body | 200 | Refusals (status `error` extra) |
+| Route | Request body | 200 | Refusals (status `error` extra), beyond the common ones |
 |---|---|---|---|
-| `POST …/take` | `{}` | block, caller owner | 403 `forbidden`; 409 `taken` `holder`,`since`; 409 `not_approved`; 409 `awaiting_owner_sync` |
-| `POST …/assign` | `{to: account id}` | block, `to` owner, `assigned.by` caller | 403 `forbidden`; 404 `not_found` (assignee cannot read); 409 `task_running`; 409 `not_approved`; 409 `awaiting_owner_sync` |
-| `POST …/build` | `{rev: int}` | block, caller owner, `build.state` `claimed` | 403 `forbidden`; 409 `claimed` `holder`,`since`; 409 `stale` `rev`; 409 `not_approved` |
-| `POST …/release` | `{note?: str, done?: [worker id], branches?: [{worker, name, pushed}]}` | block, `owner` null, `last_release` filled | 403 `forbidden`; 409 `task_running`; 409 `shipped` |
-| `POST …/admin-release` | `{reason: str}` | block, `owner` null | 403 `forbidden`; 422 `invalid` (no reason) |
-| `PUT …/progress` | `{claim: time, workers: [{id, state}], session?: str}` | block | 403 `forbidden` (not `build.by`, or `claim` is not the current `build.at`) |
+| `POST …/take` | `{}` | block, caller owner | 403 `forbidden`; 409 `taken` `holder`,`since`; 409 `claimed` `holder`,`since`; 409 `shipped`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder` |
+| `POST …/assign` | `{to: account id, note?, done?, branches?}` (the last three as release, when the owner gives up a started build) | block, `to` owner, `assigned.by` caller | 403 `forbidden`; 404 `not_found` (assignee cannot read the plan or is not in its people org); 409 `task_running`; 409 `shipped`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder`; 422 `invalid_worker` |
+| `POST …/build` | `{rev: int}` | block, caller owner, `build.state` `claimed` | 403 `forbidden`; 409 `claimed` `holder`,`since`; 409 `shipped`; 409 `stale` `rev`; 409 `not_a_version` `rev`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder` |
+| `POST …/release` | `{note?: str, done?: [worker id], branches?: [{worker, name, pushed}]}` | block, `owner` null, `last_release` filled | 403 `forbidden`; 409 `task_running`; 409 `shipped`; 409 `not_shared`; 409 `not_approved`; 409 `awaiting_owner_sync` `holder`; 422 `invalid_worker` |
+| `POST …/admin-release` | `{reason: str}` | block; of an approved plan `owner` null and `last_release.reason` set (section 9 for a plan not approved) | 403 `forbidden`; 409 `shipped`; 422 `invalid_request` `fields` (no reason) |
+| `PUT …/progress` | `{claim: int, workers: [{id, state}], session?: agent id}` | block | 403 `forbidden` (not `build.by`, or `claim` is not the current `build.at`); 422 `invalid_worker` (an id not in the split of `build.rev`) |
+| `POST …/sync` | `{repo_key?: 64 hex}` | block | 403 `forbidden` (not the owner) |
 
-`state` in progress is one of `queued`, `working`, `in review`, `merged`, `cancelled` (`plans._task_state`). Absent optional fields are left out, never sent as null (`plan_ownership.request`). A repeated request whose effect is in place answers 200 and writes nothing (section 5.2).
+Common refusals, any route (`common.<code>.json`): 401 `invalid_token`; 404 `not_found` (the plan cannot be read, or is not a design: the Library hides a plan's existence, never 403); 422 `invalid_request` `fields`; 409 `conflict` (the record kept changing under the write); 403 `ownership_off` (the server's setting is off: take, assign, release, admin release, and build by anyone but the owner). The server's 403 `switch_off`, 403 `team_plan_required` and 503 `key_unavailable`, which every design write gives, have no fixture and are passed on the same way.
 
-Choices this spec made where the plan names no code (for reconciliation with the server spec):
+`state` in progress is one of `queued`, `working`, `in review`, `merged`, `cancelled` (`plans._task_state`); `session` is the building supervisor's agent id, never a session name (the progress item is not sealed). Absent optional fields are left out, never sent as null (`plan_ownership.request`). A repeated request whose effect is in place answers 200 and writes nothing (section 5.2).
+
+**Sync** is how the owner's upgraded app says it speaks ownership (section 0 #3 of the server spec): it sets `ownership_v`, which ends `awaiting_owner_sync`, and stores the plan's `repo_key` when the server holds none (a stored key is never replaced). brindle sends it at the owner's first sync of each shared plan, after the approval sign-off a gateless plan needs and the build claim and progress of a plan this machine builds (`sync_owner`, w7), and again only while the share has no `repo_key`.
+
+**Approved, on the server** (server spec 3.3): the judged revision is ready and either the plan has a gate (a required reviewer or a covering org rule) or that revision carries a sign-off by its author or owner. brindle sends that sign-off (the existing `POST /design/sign-offs`) when the person approves a shared plan with no gate, after casting the approval's picks as votes (F1), and from `sync_owner` for a plan approved here before the release.
+
+Choices made where the plan names no code, as both specifications now hold them:
 
 | Where | Plan says | Chosen |
 |---|---|---|
 | Every 200 | "replies with the ownership block" | `{"ownership": block}`, the shape of the design detail |
+| A plan the caller cannot read | not listed | 404 `not_found`, as every Library route |
 | Assign, assignee cannot read | "404" | code `not_found` |
-| Admin release without reason | "422" | code `invalid` |
-| Build of a plan locked by migration | not listed for build | not added: the server spec should decide whether build also answers 409 `awaiting_owner_sync` to anyone but the owner (the migration rule says it must) |
-| Assign, release, admin release of a shipped plan | only release lists `shipped` | assign: 403; admin release: 403 (a shipped plan is finished; the routes keep their listed codes) |
-| Release of a plan that is not approved | not listed | 403 |
+| Admin release without reason | "422" | `invalid_request` with `fields`, the server's one validation format |
+| Build of a plan locked by migration | not listed for build | 409 `awaiting_owner_sync` to anyone but the owner, as the migration rule says ("cannot be built by someone else"); release is locked the same way |
+| Take, assign, build, release, admin release of a shipped plan | only release lists `shipped` | 409 `shipped` wherever the caller has the right (take and build by others, assign and release by the owner, admin release by an admin) |
+| Take of a claimed plan | `taken` | 409 `claimed` `holder`,`since` (who builds it) |
+| Build at another revision when someone else holds the claim | not listed | 409 `claimed`: a claim stands whatever the revision; `stale` / `not_a_version` only while there is no build |
+| Release of a plan that is not approved | not listed | 409 `not_approved` |
+| Release of a plan only its owner can see | not listed | 409 `not_shared` |
 | Release or admin release of an unassigned plan by someone who did not release it | the repeat rule names only the releaser | 403 (no widening of the repeat to other callers) |
-| Where the repeat check sits | "answers 200 and writes nothing" | before rights, after the approval check (5.1) |
+| Where the repeat check sits | "answers 200 and writes nothing" | before the lock and rights, after the approval check (5.1) |
 | `can` | "for this viewer, from the same checks" | true only for a change (✓), with the two exceptions in 5.1 |
 
 ### 2.2 Local daemon routes (brindle), for the app
@@ -80,12 +92,12 @@ Declared in `daemon/routes_visuals.py` beside the library design routes (`:1408`
 | Route | App request body | Daemon does | Refusals beyond the server's |
 |---|---|---|---|
 | `POST …/take` | `{}` | `plan_ownership.take`: server take; `apply_ownership` on the block if a local plan links the document | none |
-| `POST …/assign` | `{to}` | `plan_ownership.assign` | none |
-| `POST …/build` | `{rev}` | `plan_ownership.build_from_board` through `_PersonPlanAction`: local checks, server build, `import_plan`, session; work is released only once the reply is written | 409 `not_cloned` (no checkout of the plan's repository) before any server call |
+| `POST …/assign` | `{to}` | `plan_ownership.assign`: of a build held here, gathers `done` and `branches` as `release_build` does and sends them with `to` | none |
+| `POST …/build` | `{rev}` | `plan_ownership.build_from_board` through `_PersonPlanAction`: local checks, server build, `import_plan`, session; work is released only once the reply is written | 409 `not_cloned` (no checkout whose `repo_key` matches the plan's) before any server call |
 | `POST …/release` | `{note?, stop_workers?: bool}` | `plan_ownership.release`: of an unbuilt plan, server release; of a build held here, `release_build` (stops workers first when `stop_workers`, gathers `done` and `branches`) | none |
 | `POST …/admin-release` | `{reason}` | `plan_ownership.admin_release` | none |
 
-Progress has no local route: only brindle publishes it. Signed out: 401 `signed_out`; Library unavailable on the plan: 402 `not_entitled`; offline: as every Library route (`ServiceError` map `service/errors.py:42`).
+Each local route passes on every server refusal of its route and the common ones (`local/<route>.<code>.json`, `local/common.<code>.json`) through `plan_ownership.refusal`: same status and code, the server's text as the message (`HTTP <status>` when it sent none), and the extra fields `holder`, `since`, `rev`, `fields`. Progress and sync have no local route: only brindle sends them. Signed out (the server's 401 `invalid_token` included): 401 `signed_out`, from the sign-in layer, so `invalid_token` never reaches the app; Library unavailable on the plan: 402 `not_entitled`; offline: as every Library route (`ServiceError` map `service/errors.py:42`). Before the owner's assign or release of a plan still `awaiting_owner_sync`, the daemon runs `sync_owner` first, so a build this machine runs without a claim is claimed before the plan changes hands.
 
 ## 3. Data structures
 
@@ -95,34 +107,37 @@ Progress has no local route: only brindle publishes it. Signed out: 401 `signed_
 
 | Field | Type | Meaning |
 |---|---|---|
-| `author` | `{id, name}` | `created_by`; never changes |
-| `owner` | `{id, name, member: bool} \| null` | null = unassigned; `member` false once removed from the org |
-| `assigned` | `{by: {id, name}, at} \| null` | set by assign; cleared by take, release, a Build by someone else |
-| `build` | `{by, at, state: claimed\|building\|shipped, rev, merged, total, last_heard} \| null` | `by` is always the owner; counts and `last_heard` from the progress item whose `claim == build.at`, else 0, 0, null |
-| `last_release` | `{by, at, note, done: [worker id], branches: [{worker, name, pushed}]} \| null` | the last build given up; an admin release puts its reason in `note` |
-| `awaiting_owner_sync` | bool | approved before the release and not yet synced by its owner's upgraded app |
-| `can` | `{take, assign, build, release, admin_release}` | for this viewer, from the same checks the routes run (section 5.1) |
+| `author` | `{id, name}` | `created_by`; never changes; `name` null once the account is gone |
+| `owner` | `{id, name, member: bool, since: int} \| null` | null = unassigned; `member` false once removed from every org the plan is in (they then have no owner rights); `since` when they became the owner |
+| `assigned` | `{by: {id, name}, at: int} \| null` | set by assign; cleared by take, release, admin release, a Build by someone else |
+| `build` | `{by, at: int, state: claimed\|building\|shipped, rev, merged, total, last_heard: int \| null, session: agent id \| null} \| null` | `by` is always the owner; counts, `last_heard` and `session` from the progress item whose `claim == build.at`, else 0, 0, null, null |
+| `last_release` | `{by, at: int, note, done: [worker id], branches: [{worker, name, pushed}], reason} \| null` | the last build given up; `note` is the releaser's own; `reason` is set only by an admin release (its `note` is null) |
+| `awaiting_owner_sync` | bool | approved before the release and not yet synced by its owner's upgraded app (section 2.1, Sync) |
+| `can` | `{take, assign, build, release, admin_release}` | for this viewer, from the same checks the routes run (section 5.1); all false while the server's setting is off |
+
+Times are ints (epoch seconds). The DTOs keep `extra="ignore"`, so a field the server adds later is dropped, not refused.
 
 ### 3.2 Server record (fixed by the server spec; listed for what brindle relies on)
 
 | Field | Shape | On old records |
 |---|---|---|
-| `plan_owner` | account id, or the unowned marker | absent = `created_by` |
+| `plan_owner` | account id, or the unowned marker `"~unowned"` | absent = `created_by` |
+| `plan_owner_at` | int | absent = the record's `created_at` |
 | `assigned` | `{by, at}` | absent |
 | `build` | `{by, at, state, rev}` | absent |
-| `last_release` | as in the block | absent |
+| `last_release` | as in the block, in the sealed head (text is never on the record) | absent |
 | `ownership_v` | 1 | absent |
-| progress item | `{claim, workers: [{id, state}], session, at}` | none |
-| `repo_key` on the plan record | HMAC of the repository identity | **new** (finding F2): plans carry none today |
+| progress item | `{claim: int, workers: [{id, state}], session: agent id \| null, at: int}` | none |
+| `repo_key` in the sealed payload | HMAC of the repository identity (64 hex) | exists today and is accepted on every create (finding F2, corrected); null on plans brindle shared before it sent one, until the owner's sync stores it |
 
-The unowned marker's form is the server spec's to fix; brindle reads only `owner: null` in the block.
+brindle reads only `owner: null` in the block, never the marker.
 
 ### 3.3 Local (brindle)
 
 | What | Type | Written by | Read by | On existing rows |
 |---|---|---|---|---|
 | Plan state `taken` (`plan_ownership.TAKEN`) | `plans.state` value; `PlanDTO.state` | `apply_ownership`, `release_build` | reader (no Build, Approve, revise), `plans.HOLDING` excludes it | none have it |
-| `plans.origin` | JSON `{doc_id, rev, author, built_at, from_owner}` (`plan_ownership.Origin`); NULL for a plan written here | `import_plan` | reader byline "written by X, built by you"; a second import finds the plan by `doc_id` | NULL |
+| `plans.origin` | JSON `{doc_id, rev, author, built_at: build.at (int), from_owner}` (`plan_ownership.Origin`); NULL for a plan written here | `import_plan` | reader byline "written by X, built by you"; a second import finds the plan by `doc_id` | NULL |
 | `plans.decision` of an imported plan | gains `by` (builder's account), `via: "board"` | `import_plan` | history, reader | unchanged |
 | `plan_revisions.source` | gains `import` (`plan_ownership.IMPORT`) | `import_plan` | history | unchanged |
 | `plan_shares.review` | gains `owner`, `assigned`, `build` (as in the block) | `_remember` via `apply_ownership` | `release`, `publish_progress`, reader | keys absent = unknown, treated as "owned by the share's owner" |
@@ -143,7 +158,8 @@ As the plan's front-end specification; this fixes names.
 | A daemon without the routes | **corrects the plan**: "new app, old brindle" does *not* hide the block, because the daemon proxies the server's detail unchanged (`routes_read.py:1613`). w6 raises the daemon's `API_VERSION` (`src/brindle/daemon/app.py:37`, read as `api_version` `client.ts:471`); the app shows no ownership actions below that version |
 | Card states | the plan's table (Unassigned, Owned, Build claimed, Building, Shipped, Waiting for the owner's app); the viewer's own name as "you"; a card the viewer owns outlined; `owner.member == false` marked |
 | Columns | `stageOf`: Shipped when `ownership.build.state == "shipped"`; Building when `ownership.build`; otherwise as today |
-| Refusal | `DaemonError.code` in an inline `role="status"` line on that card; `taken` and `claimed` name `holder.name`; `not_cloned` says to clone the repository |
+| Refusal | `DaemonError.code` in an inline `role="status"` line on that card; `taken`, `claimed` and `awaiting_owner_sync` name `holder.name`; `not_cloned` says to clone the repository; `ownership_off`, `not_shared`, `not_a_version`, `invalid_worker`, `conflict` and any other code share one generic line |
+| Released card | `last_release.reason` shown as an admin's reason, apart from the owner's own `note`; "owner since" from `owner.since` |
 | In flight | the button is disabled while its request is out; the reply is dropped if the viewer switched account or org meanwhile |
 | Reader | byline "written by" and, when different, "owned by"; `taken` banner naming the owner, `builds` false; imported plan "written by X, built by you"; timeline lines |
 | Tests | `libraryStages.test.ts` rows for the two rules; one board test with `library()` per card state and action, asserting `data-state`, not wording |
@@ -152,43 +168,52 @@ As the plan's front-end specification; this fixes names.
 
 ### 5.1 State × action × caller
 
-States: **NA** not approved, **UN** unassigned, **OW** owned and unbuilt, **BU** build claimed or building, **SH** shipped. Callers: **Own** the owner (any access), **Aut** the author who is not the owner (edit access), **Edt** a teammate with edit, **Com** a teammate with comment only, **Adm** an org admin with read only (an admin with edit is **Edt** plus admin release), **Out** cannot read the plan. Checks run in this order: can read (else 403); approved (else 409 `not_approved`, take/assign/build); **repeat** (the same actor's request whose effect is already in place answers 200 and writes nothing, whatever the caller's rights are now; section 5.2 defines each); migration lock (else 409 `awaiting_owner_sync`, take/assign); rights (else 403); state conflicts.
+States: **NA** not approved, **UN** unassigned, **OW** owned and unbuilt, **WA** approved before the release and awaiting its owner's sync (owned, no claim), **BU** build claimed or building, **SH** shipped. Callers: **Own** the owner while a member of an org the plan is in (an owner who is no longer a member has their access column's answers), **Aut** the author who is not the owner (edit access), **Edt** a teammate with edit, **Com** a teammate with comment only, **Adm** an org admin with read only (an admin with edit is **Edt** plus admin release), **Out** cannot read the plan.
+
+Checks run in this order, on both sides (server spec 2.1): sign-in (else 401 `invalid_token`); request model (else 422 `invalid_request` with `fields`); can read (else 404 `not_found`); the write gates every design write has (403 `switch_off`, 403 `team_plan_required`, 503 `key_unavailable`); the server's setting (else 403 `ownership_off`: take, assign, release, admin release, and build by anyone but the owner); approved (else 409 `not_approved`: take, assign, build, release, and only while there is no build); **repeat** (the same actor's request whose effect is already in place answers 200 and writes nothing, whatever the caller's rights are now; section 5.2 defines each); migration lock (else 409 `awaiting_owner_sync` with `holder`: take, assign, build, release, to anyone but the owner); rights (else 403 `forbidden`); state conflicts, in the cell's order; the assignee (404 `not_found`) and the worker ids (422 `invalid_worker`); the write, which answers 409 `conflict` only after losing every one of the server's version races.
 
 The repeat check comes before rights so that a caller who loses rights through their own action can still send it again: an owner with comment access who releases, or assigns the plan on, is **Com** when the second copy arrives and still gets 200.
 
-Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; ʳ the cell's answer, except 200 = for the actor whose request this repeats (5.2); T 409 `taken`; C 409 `claimed`; R 409 `task_running` when a task runs, else ✓; S 409 `shipped`; N 409 `not_approved`; — no such caller.
+Cells: ✓ 200 and written; = 200, nothing written (repeat); 403; ʳ the cell's answer, except 200 = for the actor whose request this repeats (5.2); T 409 `taken`; C 409 `claimed`; R 409 `task_running` when a task runs, else ✓ (the build is given up and recorded in `last_release`); S 409 `shipped`; N 409 `not_approved`; A 409 `awaiting_owner_sync`; — no such caller. Out is 404 in every row.
 
 | Action | State | Own | Aut | Edt | Com | Adm | Out |
 |---|---|---|---|---|---|---|---|
-| take | NA | N | N | N | N | N | 403 |
-| take | UN | — | ✓ | ✓ | 403 | 403 | 403 |
-| take | OW | = | T | T | 403 | 403 | 403 |
-| take | BU | = | T | T | 403 | 403 | 403 |
-| take | SH | = | T | T | 403 | 403 | 403 |
-| assign | NA | N | N | N | N | N | 403 |
-| assign | UN | — | ✓ | ✓ | 403 | 403 | 403 |
-| assign | OW | ✓ (= to self) | ✓ | ✓ | 403ʳ | 403ʳ | 403 |
-| assign | BU | R | 403 | 403 | 403 | 403 | 403 |
-| assign | SH | 403 | 403 | 403 | 403 | 403 | 403 |
-| build | NA | N | N | N | N | N | 403 |
-| build | UN | — | ✓ | ✓ | 403 | 403 | 403 |
-| build | OW | ✓ | ✓ | ✓ | 403 | 403 | 403 |
-| build | BU | = (same rev) | C | C | 403 | 403 | 403 |
-| build | SH | = (same rev) | C | C | 403 | 403 | 403 |
-| release | NA | 403 | 403 | 403 | 403 | 403 | 403 |
-| release | UN | — | 403ʳ | 403ʳ | 403ʳ | 403 | 403 |
-| release | OW | ✓ | ✓ | ✓ | 403 | 403 | 403 |
-| release | BU | R | 403 | 403 | 403 | 403 | 403 |
-| release | SH | S | 403 | 403 | 403 | 403 | 403 |
-| admin-release | NA | 403 | 403 | 403 | 403 | ✓ | 403 |
-| admin-release | UN | 403 | 403 | 403 | 403 | 403ʳ | 403 |
-| admin-release | OW | 403 | 403 | 403 | 403 | ✓ | 403 |
-| admin-release | BU | 403 | 403 | 403 | 403 | ✓ | 403 |
-| admin-release | SH | 403 | 403 | 403 | 403 | 403 | 403 |
-| progress | NA, UN, OW | 403 | 403 | 403 | 403 | 403 | 403 |
-| progress | BU, SH | ✓ (current claim) | 403 | 403 | 403 | 403 | 403 |
+| take | NA | N | N | N | N | N | 404 |
+| take | UN | — | ✓ | ✓ | 403 | 403 | 404 |
+| take | OW | = | T | T | 403 | 403 | 404 |
+| take | WA | = | A | A | A | A | 404 |
+| take | BU | = | C | C | 403 | 403 | 404 |
+| take | SH | = | S | S | 403 | 403 | 404 |
+| assign | NA | N | N | N | N | N | 404 |
+| assign | UN | — | ✓ | ✓ | 403 | 403 | 404 |
+| assign | OW | ✓ (= to self) | ✓ | ✓ | 403ʳ | 403ʳ | 404 |
+| assign | WA | ✓ (= to self) | A | A | A | A | 404 |
+| assign | BU | R | 403 | 403 | 403 | 403 | 404 |
+| assign | SH | S | 403 | 403 | 403 | 403 | 404 |
+| build | NA | N | N | N | N | N | 404 |
+| build | UN | — | ✓ | ✓ | 403 | 403 | 404 |
+| build | OW | ✓ | ✓ | ✓ | 403 | 403 | 404 |
+| build | WA | ✓ | A | A | A | A | 404 |
+| build | BU | = (same rev), else C | C | C | 403 | 403 | 404 |
+| build | SH | = (same rev), else S | S | S | 403 | 403 | 404 |
+| release | NA | N | N | N | N | N | 404 |
+| release | UN | — | 403ʳ | 403ʳ | 403ʳ | 403ʳ | 404 |
+| release | OW | ✓ | ✓ | ✓ | 403 | 403 | 404 |
+| release | WA | ✓ | A | A | A | A | 404 |
+| release | BU | R | 403 | 403 | 403 | 403 | 404 |
+| release | SH | S | 403 | 403 | 403 | 403 | 404 |
+| admin-release | NA | 403 | 403 | 403 | 403 | ✓ (effect open: section 9) | 404 |
+| admin-release | UN | 403 | 403 | 403 | 403 | 403ʳ | 404 |
+| admin-release | OW, WA | 403 | 403 | 403 | 403 | ✓ (WA: also ends the lock) | 404 |
+| admin-release | BU | 403 | 403 | 403 | 403 | ✓ (workers are not stopped; `done` from the last progress) | 404 |
+| admin-release | SH | 403 | 403 | 403 | 403 | S | 404 |
+| progress | NA, UN, OW, WA | 403 | 403 | 403 | 403 | 403 | 404 |
+| progress | BU, SH | ✓ (current claim; = same content; SH stays shipped) | 403 | 403 | 403 | 403 | 404 |
+| sync | NA, OW, BU, SH | = (✓ the first time, or when it brings the first `repo_key`) | 403 | 403 | 403 | 403 | 404 |
+| sync | WA | ✓ | 403 | 403 | 403 | 403 | 404 |
+| sync | UN | — | 403 | 403 | 403 | 403 | 404 |
 
-Also: build with a `rev` that is not the current approved revision answers 409 `stale` with `rev`, after rights and before the claim. Assign to someone who cannot read the plan answers 404 `not_found` wherever the cell is ✓. Admin release without a reason answers 422 `invalid` where the cell is ✓. Progress from an older claim answers 403.
+Also: build while there is no build, with a `rev` that is not the judged revision, answers 409 `stale` (or `not_a_version` while the design has a live draft) with `rev`, after rights; with a build, the claim answers first (C or S), because a claim stands whatever later revisions do. Assign to someone who cannot read the plan, or is not in its people org, answers 404 `not_found` wherever the cell is ✓. Release of a plan whose only scope is its owner's answers 409 `not_shared` where the cell is ✓ and no build is claimed. Admin release without a reason answers 422 `invalid_request` before any cell (the request model). Progress from an older claim answers 403; a worker id not in the split of `build.rev` (progress, or `done` and `branches` of a release or assign) answers 422 `invalid_worker`.
 
 `can` (what the card offers) is true only where the action would change something:
 
@@ -198,7 +223,7 @@ Also: build with a `rev` that is not the current approved revision answers 409 `
 | `assign`, `release` in an R cell | no worker of the current claim's progress is `working` or `in review` (a claimed build with no progress yet counts as none running) |
 | `build` | also for the holder of a build in state `claimed` at the current revision: pressing Build again resumes an import that stopped (use case 21; the server answers = and brindle resumes) |
 
-Open for the server spec: admin release of an NA plan (the plan says "any plan, at any time" and also that an unapproved plan cannot sit unassigned).
+While the server's setting is off, every `can` is false. Open for the person: what an admin release of an NA plan leaves (section 9).
 
 ### 5.2 Repeats
 
@@ -210,7 +235,8 @@ Open for the server spec: admin release of an NA plan (the plan says "any plan, 
 | release by `last_release.by` of a plan still unassigned | 200 =, whatever the releaser's access now | one audit entry |
 | admin release by `last_release.by` of a plan still unassigned | 200 = | one audit entry |
 | release or admin release of an unassigned plan by anyone else | 403 (nothing of theirs to repeat) | no audit entry |
-| progress with the same content | 200 | no notice |
+| progress with the same workers and session | 200 =, the item not rewritten | no notice |
+| sync once `ownership_v` is set, with no `repo_key` to store | 200 = | one audit entry |
 | app double press | one request (button disabled while out) | one call to the client |
 | local import of a document already imported | `import_plan` finds the plan by `origin.doc_id` and returns it | one plans row |
 
@@ -242,14 +268,16 @@ All four owner writes change one record under one version check; the loser is re
 
 | Pair | First wins; the other | Test |
 |---|---|---|
-| take + take; build + build; take + build | `taken` or `claimed` with holder | server races (w5); end to end (w11) |
+| take + take; build + build; build, then take | `taken` or `claimed` with holder | server races (w5); end to end (w11) |
+| take, then build (by an editor) | build applies to the owned plan: the builder owns it, the taker is told | w5 |
+| progress + progress | the item's own version check: the second re-reads and writes if different | w5 |
 | take, then assign (UN) | assign applies (an unbuilt plan may be reassigned) | w5 |
 | assign, then take (UN) | `taken` | w5 |
 | build, then release (OW) | release 403 unless it is the builder's | w5 |
 | release, then build (OW) | build applies to the unassigned plan | w5 |
 | build, then assign | assign 403 unless the builder's | w5 |
 | assign, then build | build applies, assignee told | w5 |
-| admin release + anything | admin release applies; the other is checked against an unassigned plan | w5 |
+| admin release + anything | admin release applies (except on a shipped plan); the other is checked against an unassigned plan | w5 |
 | progress + release or assign | progress for a gone claim 403; readers ignore an item whose `claim != build.at` | w5, w8 |
 | any write + comment or sign-off | both apply (version re-read) | w5 |
 | local: `apply_ownership` (sync) + the person's Build of the same copy | `plans.build` re-reads the share's `owner` in its transaction; a `taken` copy refuses | w7 |
@@ -307,8 +335,8 @@ The plan's 38, numbered as there, each with the task that implements it; 39 to 4
 
 | # | Not checked | Checked fact | Changes |
 |---|---|---|---|
-| F1 | Whether the author's picks made at approval reach the server | They do not. `plans.decide` puts `picks` only in the local verdict JSON (`plans.py:1728`, `:1750`). `_send_votes` (`shared_docs.py:2081`) sends only `plan_docs.confirmed` (`plan_docs.py:1179`), which reads person votes from `plan_votes`; an unpicked decision falls back to `mine` only in the local approval record (`plans.py:1968`) | w7: at approval of a shared plan (and before its claim), cast each pick as the author's vote so `_send_votes` sends it. w6: `import_plan` takes each decision's confirmed option from the server's `decisions[].confirmed` |
-| F2 | How `repo_key` is matched to a checkout; multi-repo plans | **Corrects the plan**: a plan's server record carries no `repo_key`. `_post_new` (`shared_docs.py:813`) sends scope, files, title, source, design. Only analysis-doc uploads send one (`analysis_docs.py:250`), an HMAC (`orgkey.py:72`) of `repo_identity` (`orgkey.py:149`: smallest root commit, else normalised origin URL). The split has no per-worker repo and `session_repos` (`db.py:291`) is local, so attached repos are not on the plan | Server spec: store `repo_key` on design create. w6: `_post_new` and the first sync of an existing share send `repo_key` of the plan's primary repo (`visuals.repo_root`); Build matches it by computing the key for each known checkout, else `not_cloned`. Multi-repo plans import into the primary repo; attached repos are named in the supervisor's first message |
+| F1 | Whether the author's picks made at approval reach the server | They do not. `plans.decide` puts `picks` only in the local verdict JSON (`plans.py:1728`, `:1750`). `_send_votes` (`shared_docs.py:2081`) sends only `plan_docs.confirmed` (`plan_docs.py:1179`), which reads person votes from `plan_votes`; an unpicked decision falls back to `mine` only in the local approval record (`plans.py:1968`) | w7: at approval of a shared plan (and before its claim and its approval sign-off), cast each pick as the author's vote so `_send_votes` sends it. w6: `import_plan` takes, for each decision, the option whose `decisions[].votes[option]` (voter ids, current revision) include `ownership.author.id`. **Corrected on reconciliation**: not `decisions[].confirmed`, which is the *viewer's own* vote (pawdelta-web `analysis_designs.py:670`), so for a builder who is not the author it is their own vote or null. `tests/test_plan_take.py` holds w6 to it |
+| F2 | How `repo_key` is matched to a checkout; multi-repo plans | **Corrects the plan**: brindle's plans carry no `repo_key` on the server, because brindle never sends one. `_post_new` (`shared_docs.py:813`) sends scope, files, title, source, design. Only analysis-doc uploads send one (`analysis_docs.py:250`), an HMAC (`orgkey.py:72`) of `repo_identity` (`orgkey.py:149`: smallest root commit, else normalised origin URL). **Corrected on reconciliation**: the server already accepts `repo_key` on every create, designs included, keeps it in the sealed payload and returns it in the detail and index entries; it needs no change. The split has no per-worker repo and `session_repos` (`db.py:291`) is local, so attached repos are not on the plan | w6: `_post_new` sends `repo_key` of the plan's primary repo (`visuals.repo_root`); for a share made before, `sync_owner` (w7) sends it in `POST …/ownership/sync {repo_key}`, which stores it once and never replaces it. Build matches it by computing the key for each known checkout, else `not_cloned`. Multi-repo plans import into the primary repo; attached repos are named in the supervisor's first message |
 | F3 | Comment sync for a plan that did not start on this machine | `_import` (`shared_docs.py:1618`) only adds a revision to an existing `open` plan. `_own` (`:169`) requires `plan_shares.owner` = this account. `sync_open` (`:2701`) syncs only `open` and `redirected` plans, so after approval nobody's background sync pulls comments | w6: `import_plan` writes `plan_shares` with owner = builder. w7/w8: `sync_open` also syncs approved plans this account owns or builds |
 | F4 | Whether worker branches are pushed before they merge | They are not. `merge_workspace` merges locally into the session branch (`pipeline.py:2178`). `git.push` (`git.py:1712`) is called only for the session PR (`daemon/routes_actions.py:1171`, `:1483`) and `open_pull_request` (`workspaces.py:1378`). "Merged" therefore means merged into a local session branch, invisible elsewhere until its PR lands | w7: `release_build` records a worker in `done` only when its merge has reached the remote (session branch pushed or PR landed); it offers to push the session branch first. Each unfinished branch is recorded with `pushed` from the remote |
 | F5 | How the server tells clients which features it has | The synced review state has `features` (`shared_docs.py:113`), today only `live_restore`. The app needs none: the block's presence is the signal. The daemon's own features are not signalled (see section 4) | w6: bump `API_VERSION`; w10 gates actions on it |
@@ -330,6 +358,33 @@ Every stub this task added, and the task that replaces it. The final task (w12) 
 | `src/brindle/plan_ownership.py` | `release` | w7 | via `release_build` |
 | `src/brindle/plan_ownership.py` | `release_build` | w7 | added by w7 |
 | `src/brindle/plan_ownership.py` | `apply_ownership` | w7 | `tests/test_plan_taken.py::test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan` |
+| `src/brindle/plan_ownership.py` | `sync_owner` | w7 | added by w7 |
 | `src/brindle/plan_ownership.py` | `publish_progress` | w8 | `tests/test_plan_progress_publish.py::test_merging_a_plan_task_publishes_its_state_to_the_library` |
 
 Not stubs, and final: route paths, request builder, refusal codes and `refusal`, `TAKEN`, `IMPORT`, `VIA_BOARD`, `Origin`, the DTOs. w9's test is written by the handover worker on its own branch.
+
+## 9. Reconciliation with the server spec
+
+Against pawdelta-web `docs/specs/plan-ownership-server.md` section 10 on `design/plan-ownership-server-spec`. Every "brindle to change" item is applied here, in the tables above, `plan_ownership` (codes, `REFUSALS`, `COMMON_REFUSALS`, `REFUSAL_EXTRA`, `SYNC`), the DTOs (regenerated into `app/src/api/schema.ts`) and the fixtures, which are now the server's files:
+
+| # (server 10.2) | Change |
+|---|---|
+| 9 | A plan the caller cannot read: 404 `not_found` (was 403) |
+| 10 | Times are ints; `claim` echoes `build.at` unchanged; `Origin.built_at` is an int |
+| 11 | Progress `session` is the supervisor's agent id |
+| 12, 13, 24 | The block's `owner.since`, `build.session`, and `holder` on `awaiting_owner_sync`, read into the DTOs and passed on |
+| 14 | An admin release's reason is `last_release.reason` (its `note` null) |
+| 15 | Admin release without a reason: 422 `invalid_request` with `fields` (was `invalid`) |
+| 16 | Build by anyone but the owner while awaiting owner sync: 409 `awaiting_owner_sync` (the design's migration rule: "cannot change owner or be built by someone else") |
+| 18-22 | Take of a claimed or shipped plan: `claimed` / `shipped` (was `taken`); build of a shipped plan by someone else: `shipped` (was `claimed`); assign by the owner, and admin release, of a shipped plan: `shipped` (was 403); release of a plan not approved: `not_approved` (was 403) |
+| 23 | With a build, the claim answers before `stale` |
+| 25 | New codes `ownership_off`, `not_shared`, `not_a_version`, `invalid_worker`, `conflict` (and the common `invalid_token`, `invalid_request`, `not_found`) |
+| 26 | Assign takes `note`, `done`, `branches` when a started build is given up |
+| 27 | The sync route, sent by `sync_owner` (w7) |
+| F1, F2 | Section 7, both corrected |
+
+Left for the person, because the server's choice changes behaviour the approved design states:
+
+| Server spec | Approved design | Here |
+|---|---|---|
+| Section 0 #6, 2.2, 5.1: "Admin release of an unapproved plan: `plan_owner = caller` (the admin owns it so its review can go on)" for any plan not approved, whoever owns it; 200 = when the admin already owns it | "Release always ends unassigned" (state diagram); admin release is "Release any plan, with a reason"; and, for departures only, "Plans not yet approved … owned by a departed member: an unapproved plan cannot sit unassigned … An admin makes themselves the owner on the server, so the review can continue", "Ownership of an unapproved plan changes only through an admin, for someone who has left" | Not applied: the NA admin-release cell is ✓ with its effect open. The fixtures do not depend on it (`admin-release.reply.json` releases an approved plan) |

@@ -1,1 +1,1 @@
-{"status": 403, "body": {"error": {"code": "forbidden", "message": "You need edit access to this plan to build it."}}}
+{"status": 403, "body": {"error": {"code": "forbidden", "message": "Building this plan needs edit access, or to own it."}}}

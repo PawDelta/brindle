@@ -1193,8 +1193,9 @@ export interface PlanPersonDTO {
   name?: string | null;
 }
 /**
- * The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``
- * come from the progress the building machine published for this claim (``at``).
+ * The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /
+ * ``session`` (the building supervisor's agent id) come from the progress the building
+ * machine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanBuildDTO".
@@ -1205,6 +1206,7 @@ export interface PlanBuildDTO {
   last_heard?: number | null;
   merged?: number;
   rev: number;
+  session?: string | null;
   state: "claimed" | "building" | "shipped";
   total?: number;
 }
@@ -1610,7 +1612,8 @@ export interface PlanVersionSummaryDTO {
 }
 /**
  * The last build given up: the split workers already merged (``done``) and the branches
- * of unfinished ones, for the next builder.
+ * of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
+ * set only by an admin release (whose ``note`` is None).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanLastReleaseDTO".
@@ -1621,6 +1624,7 @@ export interface PlanLastReleaseDTO {
   by: PlanPersonDTO;
   done?: string[];
   note?: string | null;
+  reason?: string | null;
 }
 /**
  * Unfinished work a released build left on its machine's branch.
@@ -1634,7 +1638,8 @@ export interface PlanReleaseBranchDTO {
   worker: string;
 }
 /**
- * The plan's owner. ``member``: still a member of the organization.
+ * The plan's owner. ``member``: still a member of the organization. ``since``: when
+ * they became the owner (server time, whole seconds).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanOwnerDTO".
@@ -1643,6 +1648,7 @@ export interface PlanOwnerDTO {
   id: string;
   member?: boolean;
   name?: string | null;
+  since?: number | null;
 }
 /**
  * What this viewer may do to the plan now, worked out by the server from the same

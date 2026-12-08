@@ -1,1 +1,1 @@
-{"status": 403, "body": {"error": {"code": "forbidden", "message": "You need edit access to this plan to take it."}}}
+{"status": 403, "body": {"error": {"code": "forbidden", "message": "Taking a plan needs edit access to it."}}}
