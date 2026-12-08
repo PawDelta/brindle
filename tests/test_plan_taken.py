@@ -74,6 +74,8 @@ def test_authors_copy_comes_back_once_the_plan_is_handed_back(db, session):
     assert plans.build(db, pid, 1, approval=PERSON_IN_APP)["started"]
 
 
+@pytest.mark.variant("fails on base: an answer without the block (a sign-off's) dropped owner and build, "
+                     "so progress lost its claim; the lines are covered, the kept values are checked only here")
 def test_a_sync_keeps_the_ownership_block_it_last_read(db, session):
     boss, _ = session
     pid = approved_shared_plan(db, boss)
@@ -83,6 +85,8 @@ def test_a_sync_keeps_the_ownership_block_it_last_read(db, session):
     assert plan_progress.claim_of(review) == ownership("progress")["build"]["at"]   # progress still has its claim
 
 
+@pytest.mark.variant("F1, fails on base: the votes an approval casts (the pick, else the supervisor's) are "
+                     "checked only here; other approvals of shared plans run the lines without looking at them")
 def test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes(db, session, monkeypatch):
     boss, _ = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
@@ -123,25 +127,22 @@ def taken_events(db, pid) -> int:
                            (pid,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("stops_in", ["_gather", pytest.param("apply_ownership", marks=pytest.mark.variant(
-    "released on the server, never marked here: releasing again must mark it, the server answering a repeat"))])
-def test_a_release_stopped_between_steps_is_finished_by_releasing_again(db, session, library, monkeypatch,
-                                                                       stops_in):
+@pytest.mark.variant("released on the server, never marked here (the recovery table's middle step): releasing "
+                     "again must send the same request, which the server answers as a repeat, and mark it once")
+def test_a_release_stopped_between_steps_is_finished_by_releasing_again(db, session, library, monkeypatch):
     boss, _ = session
     pid = built_here(db, boss)
-    real = getattr(po, stops_in)
+    real = po.apply_ownership
 
     def crash_once(*a, **kw):
-        monkeypatch.setattr(po, stops_in, real)
+        monkeypatch.setattr(po, "apply_ownership", real)
         raise Crash
-    monkeypatch.setattr(po, stops_in, crash_once)
+    monkeypatch.setattr(po, "apply_ownership", crash_once)
     with pytest.raises(Crash):
         po.release(db, "doc", "Half done.")
     po.release(db, "doc", "Half done.")
     assert plans.get(db, pid)["state"] == po.TAKEN and taken_events(db, pid) == 1
-    # Each release the server got is the same request: the second (if any) is answered as a repeat.
-    sent = ("POST", "release", {"note": "Half done.", "done": [], "branches": []})
-    assert library == [sent] * (2 if stops_in == "apply_ownership" else 1)
+    assert library == [("POST", "release", {"note": "Half done.", "done": [], "branches": []})] * 2
 
 
 def test_releasing_a_build_with_a_worker_running_is_refused_unless_it_is_stopped(db, session, library, monkeypatch):

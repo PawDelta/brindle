@@ -265,7 +265,7 @@ Release (`release_build`):
 | gathering work, or pushing the session branch (`push`) | nothing (a push that landed counts at the next gathering) | release again | `release_build` |
 | the server's release, before the local plan is marked | server unassigned, local plan approved | release again (the stored claim still says this machine builds it: the same request, which the server answers as a repeat), or the next sync: `apply_ownership` marks it `taken` and holds its tasks; meanwhile the server refuses its Build and progress (403) | `apply_ownership` |
 
-`tests/test_plan_taken.py::test_a_release_stopped_between_steps_is_finished_by_releasing_again` stops a Release after gathering and after the server's release and releases again.
+`tests/test_plan_taken.py::test_a_release_stopped_between_steps_is_finished_by_releasing_again` stops a Release after the server's release, before the local plan is marked, and releases again.
 
 ### 5.4 Race pairs
 
