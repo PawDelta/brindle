@@ -27,9 +27,13 @@ VIEW = {"rev": 3, "title": "Org presets", "markdown": PLAN, "ask": "Presets per 
         "split": [{"id": "schema", "title": "Schema"}], "created_by": "u_maya"}
 
 
-def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session):
+# A view with no title of its own (the Library names none for a plan saved without one) is named by
+# the text's heading.
+@pytest.mark.parametrize("view", [VIEW, {k: v for k, v in VIEW.items() if k != "title"}], ids=["titled", "untitled"])
+def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session, view):
     boss, started = session
-    pid = po.import_plan(db, DOC, VIEW, ownership("build"), root_id=boss.id)
+    pid = po.import_plan(db, DOC, view, ownership("build"), root_id=boss.id)
+    assert po._title_of(db, plans.get(db, pid)) == "Org presets"
     assert plans.get(db, pid)["root_id"] == boss.id
     assert plans.get(db, pid)["state"] == "approved"
     origin = json.loads(db.conn.execute("SELECT origin FROM plans WHERE id=?", (pid,)).fetchone()["origin"])
@@ -59,7 +63,9 @@ def board(db, session, monkeypatch):
     def call(method, path, body=None, **kw):
         line.calls.append((method, path))
         if (method, path) == ("GET", f"/analysis-docs/{DOC}/design"):
-            return 200, {**VIEW, "rev": line.rev, "repo_key": KEY}
+            return 200, {**VIEW, "rev": line.rev}
+        if (method, path) == ("GET", f"/analysis-docs/{DOC}"):       # the key is on the doc's detail (F2)
+            return 200, {"id": DOC, "repo_key": KEY}
         assert (method, path, body) == ("POST", f"/analysis-docs/{DOC}/design/ownership/build", {"rev": line.rev})
         block = reply["body"]["ownership"]
         builder = {**block["build"]["by"], "id": line.me}
@@ -218,4 +224,5 @@ def test_build_without_a_checkout_of_the_plans_repository_claims_nothing(db, boa
     with pytest.raises(ServiceError) as e:
         po.build_from_board(db, DOC, 3)
     assert (e.value.http_status, e.value.code) == (409, po.NOT_CLONED)
-    assert board.calls == [("GET", f"/analysis-docs/{DOC}/design")] and board.sessions == []
+    assert board.calls == [("GET", f"/analysis-docs/{DOC}/design"), ("GET", f"/analysis-docs/{DOC}")]
+    assert board.sessions == []

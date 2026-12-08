@@ -65,6 +65,17 @@ dev = [
     "python-hcl2>=8.1.4",
     "pyyaml>=6.0.3",
 ]
+# pawdelta-web's backend, imported in-process by tests/e2e/test_plan_take_race.py (not installed by
+# default): `PAWDELTA_WEB=<checkout> uv run --group plan-e2e pytest tests/e2e/test_plan_take_race.py`.
+# stripe, boto3 and anthropic at the versions pawdelta-web pins (its package imports them); fastapi at a
+# release that runs on brindle's starlette.
+plan-e2e = [
+    "fastapi>=0.165",
+    "stripe==7.0.0",
+    "boto3==1.34.0",
+    "anthropic==0.125.0",
+    "requests>=2.32",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]

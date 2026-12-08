@@ -38,12 +38,33 @@ def passed_on(server: dict[str, dict], local: dict[str, dict]) -> None:
         assert (err.http_status, err.to_json()) == (local[code]["status"], local[code]["body"]), code
 
 
-def round_trip(action: str) -> None:
+def on_the_wire(monkeypatch, action: str, sent: dict, reply: dict) -> dict:
+    """The request ``po._server`` sends for ``sent``, through analysis_docs._call and its masking
+    (the signed-in session stood in for, the transport answering ``reply``)."""
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import auth
+
+    wire = []
+
+    def authed(client, store, method, path, form=None, **kw):
+        wire.append({"method": method, "path": path, "body": None if form is None else dict(form)})
+        return reply["status"], reply["body"]
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(ad, "require_entitlement", lambda store=None: None)
+    monkeypatch.setattr(auth, "authed", authed)
+    po._server(action, DOC, sent["body"])
+    (got,) = wire
+    return got
+
+
+def round_trip(monkeypatch, action: str) -> None:
     server, local = messages(FIXTURES, action), messages(FIXTURES / "local", action)
     request, reply = server.pop("request"), server.pop("reply")
-    # brindle builds exactly the request the server is tested with, and with the owner the app showed.
+    # brindle builds exactly the request the server is tested with, and with the owner the app showed;
+    # and sends it so: masking never touches an identifier such as the repository key.
     for sent in (request, server.pop("request.expected_owner", request)):
         assert po.request(action, DOC, sent["body"]) == sent
+        assert on_the_wire(monkeypatch, action, sent, reply) == sent
     # The server's ownership block reads into brindle's DTO and back unchanged.
     block = reply["body"]["ownership"]
     assert PlanOwnershipDTO.model_validate(block).to_json() == block
@@ -61,12 +82,12 @@ def round_trip(action: str) -> None:
     passed_on(server, local)
 
 
-def test_take_request_and_reply_round_trip_between_brindle_and_server_models():
+def test_take_request_and_reply_round_trip_between_brindle_and_server_models(monkeypatch):
     # Take first, then every other route: each holds what take's fixtures lack (an assignment,
     # a build claim, a release, an unassigned owner, a stale rev, a local-only refusal, progress
     # and sync, which have no local route), then the refusals every route shares.
     for action in (po.TAKE, po.ASSIGN, po.BUILD, po.RELEASE, po.ADMIN_RELEASE, po.PROGRESS, po.SYNC):
-        round_trip(action)
+        round_trip(monkeypatch, action)
     server, local = messages(FIXTURES, "common"), messages(FIXTURES / "local", "common")
     assert set(server) == set(po.COMMON_REFUSALS)
     assert set(local) == set(po.LOCAL_COMMON_REFUSALS)

@@ -232,7 +232,7 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
 
     if type(rev) is not int:
         raise ServiceError("invalid", "rev (the approved revision on the card) is required", 400)
-    with _building(doc_id):
+    with _building(db, doc_id):
         me, org = _account(client, store)
         pid = _imported(db.conn, doc_id, me, rev)
         view = repo_root = None
@@ -242,7 +242,8 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
                                    409)
             view = _approved_view(doc_id, rev, client=client, store=store)
             _content(view)                  # an unreadable revision stops here, before the claim
-            repo_root = _checkout(db, view.get("repo_key"), org, client=client, store=store)
+            repo_root = _checkout(db, _repo_key(doc_id, client=client, store=store), org, client=client,
+                                  store=store)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         if pid is None:
             root = _builder(db, doc_id) or _start_builder(db, doc_id, repo_root)
@@ -280,7 +281,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
         return found
     new = _content(view)
     named = view.get("title").strip() if isinstance(view.get("title"), str) else ""
-    title = (named or visuals._title(new["markdown"]) or "Plan")[:visuals.MAX_TITLE]
+    title = (named or plans._title(new["markdown"]) or "Plan")[:visuals.MAX_TITLE]
     picks = _author_picks(view, new["decisions"], author)
     before = ((view.get("ownership") or {}).get("owner") or {}).get("id")
     origin = Origin(doc_id=doc_id, rev=view["rev"], author=author, built_at=build.get("at"),
@@ -346,16 +347,18 @@ log = logging.getLogger(__name__)
 # supervisor it made for the document (one that holds no plan yet), and how the brief is sent
 # once (it replaces this task, in the transaction that queues it).
 BUILDER_TASK = "Build the Library plan {doc_id} from the board."
-_build_locks: dict[str, threading.Lock] = {}
+_build_locks: dict[tuple[str, str], threading.Lock] = {}
 _build_locks_lock = threading.Lock()
 
 
 @contextmanager
-def _building(doc_id: str):
-    """One Build of ``doc_id`` at a time in this daemon: a second press (another window) waits
-    and then finds the first one's claim, supervisor and plan."""
+def _building(db, doc_id: str):
+    """One Build of ``doc_id`` at a time on this database: a second press (another window) waits
+    and then finds the first one's claim, supervisor and plan. Keyed by the database too, so
+    two installations in one process (tests/e2e/test_plan_take_race.py) don't wait on each other,
+    as two daemons never do."""
     with _build_locks_lock:
-        lock = _build_locks.setdefault(doc_id, threading.Lock())
+        lock = _build_locks.setdefault((str(getattr(db, "path", "")), doc_id), threading.Lock())
     with lock:
         yield
 
@@ -377,7 +380,11 @@ def _server(action: str, doc_id: str, body: dict[str, Any] | None = None, *, cli
     from brindle.service.dto import PlanOwnershipDTO
 
     req = request(action, doc_id, body)
-    status, resp = ad._call(req["method"], req["path"], req["body"], client=client, store=store)
+    sent = dict(req["body"]) if req["body"] is not None else None
+    # The repository key is an HMAC, which masking takes for a secret: sent beside the masked body
+    # (as a share's first save sends it), or the Library refuses the owner's sync.
+    keys = {"repo_key": sent.pop("repo_key")} if sent and sent.get("repo_key") else None
+    status, resp = ad._call(req["method"], req["path"], sent, client=client, store=store, keys=keys)
     if status == 401:
         raise _signed_out()
     if status != 200:
@@ -397,6 +404,19 @@ def _read_design(doc_id: str, tail: str = "", *, client=None, store=None) -> dic
     if status != 200:
         raise refusal(status, resp)
     return resp
+
+
+def _repo_key(doc_id: str, *, client=None, store=None) -> Any:
+    """The plan's repository key as the Library holds it: on the document's detail (GET
+    /analysis-docs/{id}, F2), never on the design's view, which carries none."""
+    from brindle.pro import analysis_docs as ad
+
+    status, resp = ad._call("GET", ad._doc_path(doc_id), client=client, store=store)
+    if status == 401:
+        raise _signed_out()
+    if status != 200:
+        raise refusal(status, resp)
+    return resp.get("repo_key")
 
 
 def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
