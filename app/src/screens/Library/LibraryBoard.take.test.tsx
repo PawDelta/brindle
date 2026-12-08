@@ -241,7 +241,7 @@ it("assigns through the teammate picker, and an admin releases with a reason", a
   fireEvent.change(picker, { target: { value: "u_jon" } });
   press("assign-confirm");
   await waitFor(() => expect(owner().getAttribute("data-owner")).toBe("u_jon"));
-  expect(d.client.assignPlan).toHaveBeenCalledWith(DOC, "u_jon");
+  expect(d.client.assignPlan).toHaveBeenCalledWith(DOC, "u_jon", {});
 
   cleanup();
   const admin = daemon(block({ owner: { id: "u_sam", name: "Sam", member: false, since: 1796000050 }, can: { admin_release: true } }));
@@ -301,6 +301,25 @@ it.each([
   await waitFor(() => expect(owner().getAttribute("data-owner")).toBe(handedOver(action)));
   expect(call).toHaveBeenLastCalledWith(...sent);
   expect(within(card()).queryByRole("status")).toBeNull();
+});
+
+it("a push that fails says so, and still offers to give the build up without the work", async () => {
+  const d = daemon(block({}));
+  d.client.releasePlan.mockImplementationOnce(async () => { throw refusal(releaseUnpushed); });
+  // The daemon answers a failed git push with "unpushed" again, its message saying why.
+  d.client.releasePlan.mockImplementationOnce(async () => {
+    const e = refusal(releaseUnpushed);
+    throw new DaemonError(e.code, "The session branch couldn't be pushed: rejected (non-fast-forward)", e.status);
+  });
+  await board(d);
+  press("release");
+  expect((await within(card()).findByRole("status")).hasAttribute("data-push")).toBe(false);
+  press("release-push");
+  await waitFor(() => expect(within(card()).getByRole("status").getAttribute("data-push")).toBe("failed"));
+  expect(within(card()).getByRole("status").getAttribute("data-code")).toBe("unpushed");
+  press("release-without");
+  await waitFor(() => expect(owner().getAttribute("data-owner")).toBe(null));
+  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, { push: false });
 });
 
 it("a choice after stopping the workers keeps what the first answer sent", async () => {

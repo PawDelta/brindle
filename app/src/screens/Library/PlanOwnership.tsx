@@ -30,8 +30,10 @@ export type Viewer = { id: string | null; org: string | null };
 export type Action = "take" | "assign" | "build" | "release" | "admin_release";
 /* What a release or an assign sent, so a refusal's choice (stop the workers, push or not) sends it again with that one change. */
 export type Sent = PlanHandOver & { to?: string };
-/* `workers`: the ids a 409 "unpushed" named. */
-export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; sent: Sent };
+/* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed). */
+export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent };
+/* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
+const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* A card's request: the action out (its buttons disabled) and the last refusal, said on the card. */
 export type CardRequest = { busy: Action | null; refused: Refusal | null };
 const IDLE: CardRequest = { busy: null, refused: null };
@@ -126,7 +128,7 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       }
       const daemonError = error instanceof DaemonError ? error : null;
       const code = daemonError?.code ?? "failed";
-      setRequest(docId, { busy: null, refused: { action, code, holder: daemonError?.holder?.name ?? null, workers: daemonError?.workers ?? [], sent } });
+      setRequest(docId, { busy: null, refused: { action, code, holder: daemonError?.holder?.name ?? null, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent } });
       // Show the plan as it now is. A missing checkout or unpushed work is refused on this machine before
       // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
@@ -237,7 +239,10 @@ function refusalText(r: Refusal): string {
     case "task_running": return "Refused while a task is running. Stop the workers first.";
     case "unpushed": {
       const named = r.workers.length ? r.workers.join(", ") : "Some workers";
-      return `${named}: merged only on this machine's session branch, so the next builder can't see ${r.workers.length === 1 ? "it" : "them"}. Push the branch first, or ${r.action === "assign" ? "assign" : "release"} without ${r.workers.length === 1 ? "it" : "them"} (recorded unfinished).`;
+      const them = r.workers.length === 1 ? "it" : "them";
+      const verb = r.action === "assign" ? "assign" : "release";
+      if (pushFailed(r)) return `${r.message || "The session branch couldn't be pushed."} ${named} still merged only on this machine. Try the push again, or ${verb} without ${them} (recorded unfinished).`;
+      return `${named}: merged only on this machine's session branch, so the next builder can't see ${them}. Push the branch first, or ${verb} without ${them} (recorded unfinished).`;
     }
     default: return "That didn't go through: the plan has changed or this isn't allowed now.";
   }
@@ -283,7 +288,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   // A release or an assign sends only the options it has: a refusal's choice adds one to what was sent.
   const release = (options: PlanHandOver = {}) => run("release", () => client.releasePlan(docId, options), options);
   const assignTo = (who: string, options: PlanHandOver = {}) =>
-    run("assign", () => (Object.keys(options).length ? client.assignPlan(docId, who, options) : client.assignPlan(docId, who)), { ...options, to: who });
+    run("assign", () => client.assignPlan(docId, who, options), { ...options, to: who });
   const assign = () => { if (to) assignTo(to); };
   /* Send the refused release or assign again, with `change` over what it sent. */
   const again = (r: Refusal, change: PlanHandOver) => {
@@ -292,7 +297,12 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
     else if (r.action === "assign" && who) assignTo(who, { ...sent, ...change });
   };
   const handsOver = !!refused && (refused.action === "release" || (refused.action === "assign" && !!refused.sent.to));
-  const verb = refused?.action === "assign" ? "assign" : "release";
+  // A refused assign's choices go to the teammate it was refused for, named, whatever the picker shows since.
+  const refusedTo = refused?.action === "assign" ? refused.sent.to : undefined;
+  const refusedName = refusedTo && (viewer.id === refusedTo ? "me"
+    : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
+  const verb = refusedTo ? `assign to ${refusedName}` : "release";
+  const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
   const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim())); };
   const loadPeople = () => {
     setPeople("loading");
@@ -330,17 +340,18 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   return (
     <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2" data-field="ownership-actions" data-state={state} data-busy={busy ?? undefined}>
       {refused && (
-        <span role="status" data-state="refused" data-code={refused.code} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined} className="basis-full text-sap">
+        <span role="status" data-state="refused" data-code={refused.code} data-workers={refused.workers.length ? refused.workers.join(" ") : undefined}
+          data-push={pushFailed(refused) ? "failed" : undefined} className="basis-full text-sap">
           {refusalText(refused)}
           {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
           {handsOver && refused.code === "task_running" && (
-            <button type="button" data-action={`${verb}-stop-workers`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { stopWorkers: true })}>{`Stop workers and ${verb}`}</button>
+            <button type="button" data-action={`${refused.action}-stop-workers`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { stopWorkers: true })}>{`Stop workers and ${verb}`}</button>
           )}
-          {/* Merged work only on this machine's branch: push it first, or give the build up without it. */}
+          {/* Merged work only on this machine's branch: push it first (again, after a failed push), or give the build up without it. */}
           {handsOver && refused.code === "unpushed" && (
             <>
-              <button type="button" data-action={`${verb}-push`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: true })}>{`Push and ${verb}`}</button>
-              <button type="button" data-action={`${verb}-without`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: false })}>{`${verb === "assign" ? "Assign" : "Release"} without them`}</button>
+              <button type="button" data-action={`${refused.action}-push`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: true })}>{`${pushFailed(refused) ? "Push again" : "Push"} and ${verb}`}</button>
+              <button type="button" data-action={`${refused.action}-without`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: false })}>{without}</button>
             </>
           )}
         </span>
