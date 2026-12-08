@@ -1,4 +1,4 @@
-"""A local copy of a shared plan its person no longer owns (docs/specs/plan-ownership.md, w7):
+"""A local copy of a shared plan its person no longer owns (docs/design/plan-ownership-spec.md, w7):
 the author's copy, once someone else owns the plan, becomes ``taken`` and cannot be built."""
 
 import json

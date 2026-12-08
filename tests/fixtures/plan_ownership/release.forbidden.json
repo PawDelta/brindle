@@ -1,1 +1,2 @@
-{"status": 403, "body": {"error": "forbidden", "error_description": "Only its owner can release a build that has started."}}
+{"status": 403, "body": {"error": "forbidden",
+                         "error_description": "Releasing this plan needs edit access, or, once its build has started, its owner."}}

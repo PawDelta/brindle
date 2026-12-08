@@ -14,7 +14,6 @@ graphify-out/
 # private, kept local for now
 docs/*
 !docs/agents-and-routing.md
-!docs/specs/
 .brindle/config.local.json
 .brindle/bench.json
 .DS_Store

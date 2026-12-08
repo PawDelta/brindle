@@ -1,1 +1,1 @@
-{"status": 403, "body": {"error": "forbidden", "error_description": "Only an organization admin can do this."}}
+{"status": 403, "body": {"error": "forbidden", "error_description": "Only an organization admin can release a plan this way."}}

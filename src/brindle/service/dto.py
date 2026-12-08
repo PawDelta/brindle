@@ -700,26 +700,30 @@ class PlanPersonDTO(_DTO):
 
 
 class PlanOwnerDTO(PlanPersonDTO):
-    """The plan's owner. ``member``: still a member of the organization."""
+    """The plan's owner. ``member``: still a member of the organization. ``since``: when
+    they became the owner (server time, whole seconds)."""
     member: bool = True
+    since: int | None = None
 
 
 class PlanAssignedDTO(_DTO):
     """How the current owner got the plan, when it was by assignment."""
     by: PlanPersonDTO
-    at: float
+    at: int
 
 
 class PlanBuildDTO(_DTO):
-    """The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard``
-    come from the progress the building machine published for this claim (``at``)."""
+    """The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /
+    ``session`` (the building supervisor's agent id) come from the progress the building
+    machine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``)."""
     by: PlanPersonDTO
-    at: float
+    at: int
     state: Literal["claimed", "building", "shipped"]
     rev: int
     merged: int = 0
     total: int = 0
-    last_heard: float | None = None
+    last_heard: int | None = None
+    session: str | None = None
 
 
 class PlanReleaseBranchDTO(_DTO):
@@ -731,12 +735,14 @@ class PlanReleaseBranchDTO(_DTO):
 
 class PlanLastReleaseDTO(_DTO):
     """The last build given up: the split workers already merged (``done``) and the branches
-    of unfinished ones, for the next builder."""
+    of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
+    set only by an admin release (whose ``note`` is None)."""
     by: PlanPersonDTO
-    at: float
+    at: int
     note: str | None = None
     done: list[str] = []
     branches: list[PlanReleaseBranchDTO] = []
+    reason: str | None = None
 
 
 class PlanOwnershipCanDTO(_DTO):

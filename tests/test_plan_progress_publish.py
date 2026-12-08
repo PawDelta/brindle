@@ -1,4 +1,4 @@
-"""Progress for the plan this machine builds, published to the Library (docs/specs/plan-ownership.md,
+"""Progress for the plan this machine builds, published to the Library (docs/design/plan-ownership-spec.md,
 w8): each split worker's state from ``plans._board``, with the build claim it belongs to."""
 
 import asyncio
