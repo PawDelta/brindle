@@ -2,8 +2,9 @@
 raises Failed (with what it saw instead), or Blocked (with what it needs).
 
 A case marked ``expected_fail`` checks behaviour the plan-ownership feature
-adds: today it must fail, and the report says so (XFAIL). When the feature
-lands it passes and the report shows XPASS until the mark is removed.
+adds: today it must fail with ``Gap`` (that gap and nothing else), and the
+report says ``FAIL (expected today)``. When the feature lands it passes, and
+the report shows ``PASS (remove the expected-fail mark)`` until the mark goes.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from common import Blocked, Failed, until
+from common import Blocked, Failed, Gap, until
 from driver import View
 from harness import Run
 
@@ -237,7 +238,7 @@ def baseline_build(ctx: Context) -> str:
     until("the author's board to show Shipped (both tasks merged)", shipped, BUILD_WAIT, LOOK)
     seen.append(f"author's board: Shipped ({ctx.state['author_tasks']})")
     merged = {w["file"]: a.checkout.joinpath(w["file"]).read_text().strip() for w in SPLIT}
-    wrong = {f: v for f, v in merged.items() if v not in {w["after"] for w in SPLIT}}
+    wrong = {w["file"]: merged[w["file"]] for w in SPLIT if merged[w["file"]] != w["after"]}
     if wrong:
         raise Failed(f"merged but the author's checkout says {wrong}")
     seen.append("both notes say done in the author's checkout")
@@ -264,7 +265,7 @@ def teammate_sees_shipped(ctx: Context) -> str:
     mate = ctx.person("edit")
     stage = ctx.view(mate).card(ctx.state["doc"]).stage
     if stage != "shipped":
-        raise Failed(f"{mate}'s board shows {stage!r} while the author's shows shipped")
+        raise Gap(f"{mate}'s board shows {stage!r} while the author's shows shipped")
     return f"{mate}'s board shows shipped"
 
 

@@ -32,6 +32,11 @@ class Failed(AssertionError):
     """A use case's check did not hold."""
 
 
+class Gap(Failed):
+    """The one failure an expected-fail case expects (behaviour plan ownership adds). Any other
+    failure of that case, such as an HTTP error on the way, is a plain FAIL."""
+
+
 class Blocked(Exception):
     """Something the run needs is missing (a credential, a download, a permission): say exactly what."""
 

@@ -4,7 +4,8 @@ Everything a run makes lives under its run directory, which ``Run.close``
 removes. The person's own ~/.brindle, its database, its tmux server and its
 running sessions are never touched: each installation has its own
 BRINDLE_HOME, its own private tmux server (``tmux -L``), file-based
-credentials, a TCP-only daemon (no Unix socket) and its own checkout.
+credentials, a daemon on its own Unix socket ($BRINDLE_HOME/daemon.sock)
+and TCP port, and its own checkout.
 
 What is shared with the person's machine, and why (see README):
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -34,6 +36,25 @@ from common import (BRINDLE_ROOT, HERE, LOCAL, Blocked, Failed, cache_dir, clean
 
 STARTUP = 120.0           # seconds a process gets to come up
 SOCKET_PATH_MAX = 103     # bytes in a Unix socket path on macOS (sun_path is 104, with its NUL)
+OWNER = "owner.pid"       # in the run dir: the pid of the run.py that made it
+
+
+def dashed(path: Path | str) -> str:
+    """Claude Code's folder name for ``path`` under its projects/ (every character but a letter or
+    digit a dash, as brindle.claude_scratch.dashed_name; a path past 200 characters gets a hash
+    after its first 200, so the run dir's own name is still a prefix of its folders')."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def owner_alive(run_dir: Path) -> bool:
+    """Whether the harness process that made ``run_dir`` is still running (its pid, still a Python
+    running this harness, so a reused pid doesn't count)."""
+    try:
+        pid = int((run_dir / OWNER).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    got = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    return got.returncode == 0 and "plan_ownership_e2e" in got.stdout
 
 # A daemon trusts only entitlement keys pinned in brindle/pro/keys.py: each test
 # daemon pins this run's local Library key in its own process, in memory only
@@ -95,7 +116,7 @@ class DynamoLocal:
         self.data.mkdir(parents=True, exist_ok=True)
         self.proc = subprocess.Popen(
             [str(self.java), f"-Djava.library.path={self.folder / 'DynamoDBLocal_lib'}", "-jar",
-             str(self.folder / "DynamoDBLocal.jar"), "-sharedDb", "-dbPath", str(self.data), "-port", str(self.port)],
+             str(self.folder / "DynamoDBLocal.jar"), "-sharedDb", "-disableTelemetry", "-dbPath", str(self.data), "-port", str(self.port)],
             cwd=str(self.folder), stdout=open(self.log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
 
         def up():
@@ -296,6 +317,19 @@ def claude_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "brindle" / "config" / "claude"
 
 
+def require_claude_home() -> Path:
+    """claude_home(), once it is signed in. brindle runs Claude Code with a home of its own only after
+    a status check there said signed in (provider_homes.SIGNED_IN); without that the installations'
+    agents would run in ~/.claude, and the clean-up would look for their records in the wrong place."""
+    from brindle import provider_homes
+
+    home = claude_home()
+    if not (home / provider_homes.SIGNED_IN).exists():
+        raise Blocked(f"{home} isn't a signed-in Claude config home (no {provider_homes.SIGNED_IN} there): sign "
+                      "in to Claude inside the brindle app once, or set PLAN_E2E_CLAUDE_CONFIG_HOME to one that is")
+    return home
+
+
 @dataclass
 class Installation:
     person: Person
@@ -417,7 +451,7 @@ def _own_chain() -> set[int]:
 def _run_processes(run_dir: Path) -> list[int]:
     """Processes whose command line names the run dir, other than this one and its parents."""
     mine = _own_chain()
-    got = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True)
+    got = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True)   # untruncated
     out = []
     for line in got.stdout.splitlines():
         pid, _, command = line.strip().partition(" ")
@@ -481,7 +515,10 @@ class Run:
     def open(self, people: list[str] | None = None) -> None:
         if self.dir.exists():
             raise Blocked(f"run dir {self.dir} already exists")
+        require_claude_home()
         (self.dir / "logs").mkdir(parents=True)
+        # Whose run this is, so cleanup.py with no arguments leaves a run in progress alone.
+        (self.dir / OWNER).write_text(f"{os.getpid()}\n")
         if self.store_kind == "dynamodb-local":
             self.dynamo = DynamoLocal(self.dir)
             self.dynamo.start()
@@ -522,7 +559,7 @@ class Run:
         transcripts folder per working directory, and its per-folder entries in
         .claude.json (through brindle's own locked writer for that file)."""
         home = claude_home()
-        prefix = str(self.dir).replace("/", "-").replace(".", "-")
+        prefix = dashed(self.dir)
         projects = home / "projects"
         if projects.is_dir():
             for d in projects.iterdir():
@@ -539,7 +576,7 @@ class Run:
             "    for key in [k for k in (data.get('projects') or {}) if k == run or k.startswith(run + '/')]:\n"
             "        del data['projects'][key]\n"
             "with providers._config_lock():\n"
-            "    providers._update_config(path, forget)\n")
+            "    providers._update_config(path, forget, lock_path=path)\n")
         python = brindle_python()
         # brindle's lock file lives in BRINDLE_HOME: a run-local one, never the person's ~/.brindle.
         # (_update_config re-reads the file and never drops a write Claude Code made meanwhile.)
@@ -566,7 +603,7 @@ class Run:
                 pid = int(json.loads(info.read_text()).get("pid") or 0)
             except (ValueError, OSError):
                 continue
-            got = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+            got = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
             if pid and "keys.PINNED_KEYS" in got.stdout:
                 try:
                     os.killpg(pid, signal.SIGTERM)
@@ -587,13 +624,13 @@ class Run:
         # Every private tmux server of the run still up; a stopped server's leftover socket file is removed.
         left += [f"tmux server -L {s} still running" for s in tmux_sockets(self.tag)]
         mine = _own_chain()
-        got = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True)
+        got = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True)
         for line in got.stdout.splitlines():
             pid = line.strip().partition(" ")[0]
             if str(self.dir) in line and pid.isdigit() and int(pid) not in mine:
                 left.append(f"process still running: {line.strip()[:200]}")
         home = claude_home()
-        prefix = str(self.dir).replace("/", "-").replace(".", "-")
+        prefix = dashed(self.dir)
         if (home / "projects").is_dir() and any(d.name.startswith(prefix) for d in (home / "projects").iterdir()):
             left.append(f"Claude transcripts for the run under {home / 'projects'}")
         config = home / ".claude.json"

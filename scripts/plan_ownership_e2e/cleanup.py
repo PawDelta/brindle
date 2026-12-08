@@ -2,7 +2,7 @@
 """Remove what a plan-ownership e2e run left behind, when it couldn't clean up itself
 (killed with SIGKILL, the machine slept through it, or it was run with --keep).
 
-    uv run python scripts/plan_ownership_e2e/cleanup.py            # every run under the cache
+    uv run python scripts/plan_ownership_e2e/cleanup.py            # every run under the cache not in progress
     uv run python scripts/plan_ownership_e2e/cleanup.py RUN_DIR    # just that one
 
 For each run it stops the run's private tmux servers (tmux -L pe2e-<tag>-*) and
@@ -21,7 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import cache_dir  # noqa: E402
-from harness import Run  # noqa: E402
+from harness import Run, owner_alive  # noqa: E402
 
 
 def main() -> int:
@@ -33,6 +33,9 @@ def main() -> int:
     for run in runs:
         if not run.name.startswith("run-"):
             print(f"skipping {run}: not a run dir", file=sys.stderr)
+            continue
+        if not args.runs and owner_alive(run):
+            print(f"skipping {run}: its run.py is still running (name it to sweep it anyway)", file=sys.stderr)
             continue
         got = Run.sweep(run)
         left += got

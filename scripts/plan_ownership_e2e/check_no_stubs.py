@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Fail on any stub, placeholder or switched-off path left in the plan-ownership work.
 
-    python scripts/plan_ownership_e2e/check_no_stubs.py stubs.txt [--brindle DIR] [--web DIR]
+    python scripts/plan_ownership_e2e/check_no_stubs.py [LIST] [--brindle DIR] [--web DIR]
+
+LIST defaults to the stubs.txt beside this script.
 
 The list file names what to scan and what must be gone, one entry per line
 (a line starting with ``#`` is a comment, blank lines are skipped):
@@ -80,7 +82,8 @@ def parse(path: Path) -> tuple[list, list, list, list[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("list", type=Path)
+    ap.add_argument("list", type=Path, nargs="?", default=Path(__file__).resolve().parent / "stubs.txt",
+                    help="the list file (default: stubs.txt beside this script)")
     ap.add_argument("--brindle", type=Path, default=None)
     ap.add_argument("--web", type=Path, default=None)
     args = ap.parse_args()

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -30,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cases import CASES, Context, mail_lines  # noqa: E402
-from common import BRINDLE_ROOT, Blocked, Failed, clean_env  # noqa: E402
+from common import BRINDLE_ROOT, Blocked, Failed, Gap, clean_env  # noqa: E402
 from harness import Person, Run, claude_home  # noqa: E402
 
 PEOPLE = [
@@ -40,6 +41,29 @@ PEOPLE = [
     Person("commenter", role="member", access="comment"),
     Person("admin", role="admin", access="admin"),
 ]
+
+
+# The report's verdicts. Only PASS is a pass: every other one starts with FAIL, so a reader (or a
+# check grepping the report for FAIL) can't take a skipped, expected or not-valid case for a pass.
+PASS = "PASS"
+FAIL = "FAIL"
+BLOCKED = "FAIL (blocked)"                       # something the case needs is missing; the row says what
+EXPECTED = "FAIL (expected today)"               # the gap plan ownership closes (common.Gap); exits 0
+XPASS = "PASS (remove the expected-fail mark)"   # that gap is closed now; exits 1 until the mark goes
+NOT_VALID = "FAIL (passed on the memory store: not valid)"
+
+
+def redact(text: str, base: str) -> str:
+    """The report without the person's address or home folder: every address built from
+    PLAN_E2E_EMAIL becomes <PLAN_E2E_EMAIL>, keeping its +tag (<PLAN_E2E_EMAIL>+pe2e-mate1),
+    and the home folder becomes ~."""
+    local, sep, host = base.partition("@")
+    if sep and local and host:
+        local = local.split("+", 1)[0]
+        pattern = re.compile(re.escape(local) + r"(\+[^@\s<>`\"]*)?@" + re.escape(host), re.IGNORECASE)
+        text = pattern.sub(lambda m: "<PLAN_E2E_EMAIL>" + (m.group(1) or ""), text)
+    home = str(Path.home())
+    return text.replace(os.path.realpath(home), "~").replace(home, "~")
 
 
 def plus(base: str, name: str) -> str:
@@ -74,7 +98,7 @@ def cell(text: str) -> str:
 
 
 def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path, leftovers: list[str],
-           started: float, mail: list[str]) -> None:
+           started: float, mail: list[str], base: str) -> None:
     commits = f"brindle {commit(BRINDLE_ROOT)}, pawdelta-web {commit(web)}"
     valid = store == "dynamodb-local"
     lines = [
@@ -98,7 +122,7 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path
     lines += [f"- LEFT BEHIND: {x}" for x in leftovers] or ["- nothing left behind (run dir, processes, tmux servers, "
                                                             "Claude transcripts and .claude.json entries checked)"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text(redact("\n".join(lines) + "\n", base))
 
 
 def main() -> int:
@@ -154,30 +178,37 @@ def main() -> int:
         for case in selected:
             print(f"--- {case.id}: {case.title}", flush=True)
             if any(n not in done for n in case.needs):
-                rows.append((case.id, case.title, "BLOCKED", f"needs {', '.join(case.needs)} in the same run"))
+                rows.append((case.id, case.title, BLOCKED, f"needs {', '.join(case.needs)} in the same run"))
                 continue
             try:
                 seen = case.run(ctx)
-                verdict = "XPASS (remove the expected-fail mark)" if case.expected_fail else "PASS"
                 done.add(case.id)
+                if args.store != "dynamodb-local":
+                    verdict = NOT_VALID
+                elif case.expected_fail:
+                    verdict = XPASS
+                else:
+                    verdict = PASS
+            except Gap as e:
+                verdict, seen = (EXPECTED if case.expected_fail else FAIL), str(e)
             except Failed as e:
-                verdict, seen = ("XFAIL (expected today)" if case.expected_fail else "FAIL"), str(e)
+                verdict, seen = FAIL, str(e)
             except Blocked as e:
-                verdict, seen = "BLOCKED", str(e)
+                verdict, seen = BLOCKED, str(e)
             except Exception as e:  # noqa: BLE001 - one broken case must not hide the rest
                 traceback.print_exc()
-                verdict, seen = "FAIL", f"{type(e).__name__}: {e}"
+                verdict, seen = FAIL, f"{type(e).__name__}: {e}"
             rows.append((case.id, case.title, verdict, seen))
             print(f"[{verdict}] {case.id}: {seen}", flush=True)
         mail = mail_lines(run.server.mail(), run.server.seed.get("accounts", {}))
     except Blocked as e:
-        rows += [(c.id, c.title, "BLOCKED", f"set-up: {e}") for c in selected if c.id not in {r[0] for r in rows}]
+        rows += [(c.id, c.title, BLOCKED, f"set-up: {e}") for c in selected if c.id not in {r[0] for r in rows}]
     except Exception as e:  # noqa: BLE001 - every unrun case fails with the set-up's reason
         traceback.print_exc()
-        rows += [(c.id, c.title, "FAIL", f"set-up: {type(e).__name__}: {e}") for c in selected
+        rows += [(c.id, c.title, FAIL, f"set-up: {type(e).__name__}: {e}") for c in selected
                  if c.id not in {r[0] for r in rows}]
     except KeyboardInterrupt as e:
-        rows += [(c.id, c.title, "FAIL", f"interrupted ({e or 'Ctrl-C'})") for c in selected
+        rows += [(c.id, c.title, FAIL, f"interrupted ({e or 'Ctrl-C'})") for c in selected
                  if c.id not in {r[0] for r in rows}]
     finally:
         if run is not None:
@@ -187,11 +218,13 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - the report still gets written
                 pass
             leftovers = run.close()
-    report(args.report, rows, run, args.store, web, leftovers, started, mail)
+    report(args.report, rows, run, args.store, web, leftovers, started, mail,
+           os.environ.get("PLAN_E2E_EMAIL", "").strip())
     print(f"\nreport: {args.report}")
     for cid, _, verdict, seen in rows:
         print(f"  {verdict:10} {cid}: {seen[:160]}")
-    ok = all(v == "PASS" or v.startswith("XFAIL") for _, _, v, _ in rows) and not leftovers
+    # The exit status allows the expected gap; the report's rows still say FAIL for it (only PASS is a pass).
+    ok = all(v in (PASS, EXPECTED) for _, _, v, _ in rows) and not leftovers
     return 0 if ok else 1
 
 

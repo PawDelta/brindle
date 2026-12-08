@@ -37,8 +37,10 @@ safeguards 5-7).
   libraries and is imported only for SAML SSO. The repo's own `.venv` is not
   used.
 - **`PLAN_E2E_EMAIL`**: the base address for the test people. Each person
-  gets a plus-address, `local+pe2e-<person>@host`. The harness never writes an
-  address into a file in the repo.
+  gets a plus-address, `local+pe2e-<person>@host`. No address is written into
+  the repo. The report, which may be committed, shows every address built from
+  it as `<PLAN_E2E_EMAIL>+pe2e-<person>` and your home folder as `~`. The run
+  dir (outside the repo, removed at the end) holds the real addresses.
 - **A signed-in Claude Code** in brindle's Claude config home
   (`~/Library/Application Support/brindle/config/claude`, or set
   `PLAN_E2E_CLAUDE_CONFIG_HOME` to another signed-in one). The supervisor and
@@ -63,25 +65,31 @@ uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
 - `--store dynamodb-local` (default) runs on the real database engine. With
   `--store memory`, the server runs on pawdelta-web's file-snapshot
   `MemoryStore`, and the report marks the run **NOT VALID for the final
-  verification**.
+  verification**. A case that passes there is reported as
+  `FAIL (passed on the memory store: not valid)`.
 - `--keep` keeps the run dir for inspection. Processes are stopped either way.
   Afterwards, `cleanup.py <run dir>` removes the kept dir.
 - `--run-dir PARENT` puts the run dir somewhere other than
   `~/.cache/plan-ownership-e2e/runs/`.
 
 The report has one row per use case: id, title, result, what was observed, and
-the brindle and pawdelta-web commits. The results:
+the brindle and pawdelta-web commits. Only **PASS** is a pass; every other
+result starts with FAIL, so a grep of the report for `| FAIL` catches all of
+them:
 
-- **PASS**: the case passed.
+- **PASS**: the case passed on the real database.
 - **FAIL**: the case failed.
-- **BLOCKED**: something the case needs is missing, and the row says what.
-- **XFAIL**: a check of behaviour that plan ownership adds failed, as it
-  should until that work lands.
-- **XPASS**: that check now passes; remove its expected-fail mark.
+- **FAIL (blocked)**: something the case needs is missing, and the row says
+  what.
+- **FAIL (expected today)**: the gap that plan ownership closes, as the case
+  expects until that work lands (`common.Gap`). Any other failure of that case,
+  such as an HTTP error on the way, is a plain FAIL.
+- **FAIL (passed on the memory store: not valid)**: see `--store`.
+- **PASS (remove the expected-fail mark)**: the expected gap is closed.
 
 The report also lists every email the server tried to send, with the Gmail
 search that finds it. It ends with the clean-up check. `run.py` exits 0 only
-if every case is PASS or XFAIL and nothing was left behind.
+if every case is PASS or FAIL (expected today) and nothing was left behind.
 
 The throwaway test repo's `.brindle/config.json` (`harness.TEST_FILES`)
 names Claude workers and reviewers only, one trivial check (`git diff
@@ -143,7 +151,8 @@ tmux session, no transcripts and no `.claude.json` entries. The report lists
 anything it finds. The harness also cleans up on Ctrl-C or SIGTERM. If a run is
 killed outright (`kill -9`, a crash), run `uv run python
 scripts/plan_ownership_e2e/cleanup.py` to sweep every run dir under the cache,
-or give it one run dir.
+or give it one run dir. With no arguments it skips a run whose `run.py` is
+still running (the run dir's `owner.pid`); naming a run dir sweeps it anyway.
 
 ## Answers to the set-up questions
 
@@ -220,7 +229,9 @@ SMTP, which is off unless `BRINDLE_SMTP_PASSWORD` is set. The harness records
 every send attempt in `mail.jsonl` in the run dir. Each entry has the
 recipient, the subject, whether it was sent, and whether SMTP was configured.
 The report lists each attempt with the Gmail search that finds it, for example
-`to:you+pe2e-mate1@example.com subject:"You're invited to join ..." after:2026/12/07`.
+`to:<PLAN_E2E_EMAIL>+pe2e-mate1 subject:"You're invited to join ..." after:2026/12/07`.
+Put your base address's local part and host back in before searching:
+`to:you+pe2e-mate1@example.com ...`.
 Without the app password, the report says "not sent: BRINDLE_SMTP_PASSWORD
 unset". The deployed Library reads that password from SSM, so supply it to
 send real mail.
