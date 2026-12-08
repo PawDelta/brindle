@@ -315,7 +315,9 @@ def test_license_cache_a_process_could_not_remove_is_not_read_past_its_generatio
 
 
 @pytest.mark.parametrize("unreadable_too", [
-    False,      # the generation can't be bumped: the cache file must still go, for every process
+    pytest.param(False, marks=pytest.mark.variant(
+        "the generation can't be bumped: the cache file must still go, for every process; "
+        "the same lines as a clear that works, in an order only a failed write shows")),
     pytest.param(True, marks=pytest.mark.variant(
         "nothing of the cache can be touched or read at that moment: this process may not answer "
         "from it once it is released, since it never moved past it")),
