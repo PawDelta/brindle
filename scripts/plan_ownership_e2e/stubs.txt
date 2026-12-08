@@ -8,7 +8,7 @@ scan brindle app/src/screens/Library/LibraryBoard.tsx
 scan brindle app/src/screens/Library/libraryStages.ts
 scan brindle app/src/screens/Session/Visuals/PlanReader.tsx
 
-# The stubs the specification step made (docs/design/plan-ownership-spec.md section 8): take,
+# The stubs the specification step made (docs/design/plan-ownership/spec.md section 8): take,
 # assign, admin_release, build_from_board, import_plan, release, release_build, apply_ownership,
 # sync_owner and publish_progress raised NotImplementedError, and their failing tests were strict
 # xfail until the task that replaced each one.

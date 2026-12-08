@@ -24,7 +24,7 @@ export function compatibility(apiVersion: string | undefined): Compatibility {
 }
 
 /* The first API version whose daemon has the plan ownership routes (POST
-   /v1/library/designs/{id}/ownership/..., docs/design/plan-ownership-spec.md section 4). The
+   /v1/library/designs/{id}/ownership/..., docs/design/plan-ownership/spec.md section 4). The
    daemon proxies the server's ownership block whatever its version, so the block alone says
    nothing: below this the app shows no ownership on the board or in the reader. */
 export const OWNERSHIP_API: readonly [number, number] = [1, 1];

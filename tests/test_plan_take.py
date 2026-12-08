@@ -1,5 +1,5 @@
 """Build a shared plan from the board on a machine it was not written on
-(docs/design/plan-ownership-spec.md, w6): the server's claim, the import as an approved plan,
+(docs/design/plan-ownership/spec.md, w6): the server's claim, the import as an approved plan,
 and a linked assign that starts at once."""
 
 import asyncio

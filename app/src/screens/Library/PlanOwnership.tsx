@@ -1,6 +1,6 @@
 /* Who owns an approved shared plan and what this viewer may do about it, on a Library board card and
-   in the plan reader (docs/design/plan-ownership-spec.md section 4; the approved mock is
-   docs/design/plan-ownership-mock.html). The server's ownership block decides everything: the owner
+   in the plan reader (docs/design/plan-ownership/spec.md section 4; the approved mock is
+   docs/design/plan-ownership/mock.html). The server's ownership block decides everything: the owner
    (or Unassigned), the build and the actions its `can` allows. Take it keeps the plan in Approved
    under the taker; Build claims it, and the column follows the server's build state. A refusal is
    said in place, on the card. Shown only by a daemon whose API has the ownership routes.

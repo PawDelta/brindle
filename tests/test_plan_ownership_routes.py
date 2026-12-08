@@ -1,4 +1,4 @@
-"""The daemon's board routes for plan ownership (docs/design/plan-ownership-spec.md 2.2): each
+"""The daemon's board routes for plan ownership (docs/design/plan-ownership/spec.md 2.2): each
 sends the server the request its contract fixture holds and answers the app with the local
 fixture, a refusal passed on with who won the race."""
 

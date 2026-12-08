@@ -1,5 +1,5 @@
 """Progress of a plan this machine builds, published to the Library
-(docs/design/plan-ownership-spec.md, w8).
+(docs/design/plan-ownership/spec.md, w8).
 
 The progress item is each split worker's state as the plan's reader shows it
 (``plans._board``: queued, working, in review, merged, cancelled), tied to the

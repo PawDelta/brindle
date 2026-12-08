@@ -1,4 +1,4 @@
-"""The plan-ownership contract (docs/design/plan-ownership-spec.md): the canonical
+"""The plan-ownership contract (docs/design/plan-ownership/spec.md): the canonical
 fixtures under tests/fixtures/plan_ownership/, one file per message, named
 <route>.<request|reply|refusal code>.json (common.<code>.json for the refusals
 every route shares). The top level is the server hop (pawdelta-web holds the

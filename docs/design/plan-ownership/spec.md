@@ -1,8 +1,8 @@
 # Plan ownership: specification (brindle and app)
 
-Task w1 of the approved plan "Plan ownership: take an approved plan from the board" (revision 10). The plan is the source of truth for behaviour; this document fixes the contracts, data and tables against the code as it is on 2026-12-07. Where the plan and the code disagree on a fact, the code wins and the row says so (**corrects the plan**). The server half (the seven server routes, `owner_of`, the 49 `created_by` uses, deletion, the real-database test run) is specified in pawdelta-web, `docs/specs/plan-ownership-server.md` on `design/plan-ownership-server-spec`. The two specifications hold one contract: the server contracts below are the ones brindle sends and reads, reconciled with the server spec's section 10 (section 9 here lists what changed and the two behaviours left for the person).
+Task w1 of the approved plan "Plan ownership: take an approved plan from the board" (revision 10). The plan is the source of truth for behaviour; this document fixes the contracts, data and tables against the code as it is on 2026-12-07. Where the plan and the code disagree on a fact, the code wins and the row says so (**corrects the plan**). The server half (the seven server routes, `owner_of`, the 49 `created_by` uses, deletion, the real-database test run) is specified in pawdelta-web, `docs/design/plan-ownership/server.md`. The two specifications hold one contract: the server contracts below are the ones brindle sends and reads, reconciled with the server spec's section 10 (section 9 here lists what changed and the two behaviours left for the person).
 
-Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the person approved, byte for byte. Contract fixtures: `tests/fixtures/plan_ownership/` (server hop) and `tests/fixtures/plan_ownership/local/` (daemon to app), one file per message, `<route>.<request|reply|refusal code>.json`, and `common.<code>.json` for the refusals every route shares. The server hop's files are pawdelta-web's own copies: `tests/test_plan_ownership_contract.py` compares them, after JSON normalisation, with a pawdelta-web checkout named by `PAWDELTA_WEB` (at `PAWDELTA_WEB_REF`, a branch or commit, when set), and skips that comparison when none is named.
+Mock: [plan-ownership/mock.html](mock.html), the version the person approved, byte for byte. Contract fixtures: `tests/fixtures/plan_ownership/` (server hop) and `tests/fixtures/plan_ownership/local/` (daemon to app), one file per message, `<route>.<request|reply|refusal code>.json`, and `common.<code>.json` for the refusals every route shares. The server hop's files are pawdelta-web's own copies: `tests/test_plan_ownership_contract.py` compares them, after JSON normalisation, with a pawdelta-web checkout named by `PAWDELTA_WEB` (at `PAWDELTA_WEB_REF`, a branch or commit, when set), and skips that comparison when none is named.
 
 ## 1. Reuse map
 
@@ -391,7 +391,7 @@ Not stubs, and final: route paths, request builder, refusal codes and `refusal`,
 
 ## 9. Reconciliation with the server spec
 
-Against pawdelta-web `docs/specs/plan-ownership-server.md` section 10 on `design/plan-ownership-server-spec`. Every "brindle to change" item is applied here, in the tables above, `plan_ownership` (codes, `REFUSALS`, `COMMON_REFUSALS`, `REFUSAL_EXTRA`, `SYNC`), the DTOs (regenerated into `app/src/api/schema.ts`) and the fixtures, which are now the server's files:
+Against pawdelta-web `docs/specs/plan-ownership/server.md` section 10 on `design/plan-ownership-server-spec`. Every "brindle to change" item is applied here, in the tables above, `plan_ownership` (codes, `REFUSALS`, `COMMON_REFUSALS`, `REFUSAL_EXTRA`, `SYNC`), the DTOs (regenerated into `app/src/api/schema.ts`) and the fixtures, which are now the server's files:
 
 | # (server 10.2) | Change |
 |---|---|

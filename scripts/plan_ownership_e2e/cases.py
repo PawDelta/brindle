@@ -426,7 +426,7 @@ def baseline_build(ctx: Context) -> str:
     return "; ".join(seen)
 
 
-# -- the plan-ownership use cases (docs/design/plan-ownership-spec.md section 6) -------------------
+# -- the plan-ownership use cases (docs/design/plan-ownership/spec.md section 6) -------------------
 #
 # Each is a list of steps. A step either acts, through the daemon route the app calls (or, where the
 # person's own app has no route for it, the call the person's brindle makes), or checks what one or more
@@ -2271,7 +2271,7 @@ PRE_OWNERSHIP = "2fe9acf9e7ca1bbbd061e1394fb840dc56399299"
 
 def _old_client_new_server(ctx: Context) -> str:
     """brindle from before plan ownership (``PRE_OWNERSHIP``) as a second machine of the author's, on this
-    server, refused where the server's rules say (plan-ownership-server.md 0 #3, #14 and 3.3): its
+    server, refused where the server's rules say (plan-ownership/server.md 0 #3, #14 and 3.3): its
     approved plan is locked until an owner's app syncs (a teammate's take refused
     ``awaiting_owner_sync``); once the admin releases it, nobody owns it and the old client's revision
     is refused, the head staying; once a teammate takes it, the old client revises as any editor may

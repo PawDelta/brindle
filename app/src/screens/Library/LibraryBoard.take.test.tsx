@@ -1,4 +1,4 @@
-/* Plan ownership on the Library board and in the plan reader (docs/design/plan-ownership-spec.md
+/* Plan ownership on the Library board and in the plan reader (docs/design/plan-ownership/spec.md
    section 4), with the daemon mocked at the client boundary: each call answers with the contract's
    own fixture (tests/fixtures/plan_ownership/local). Asserts state and roles, never wording. */
 

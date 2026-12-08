@@ -37,7 +37,7 @@ CHANGES = "changes_requested"
 SHARED, ACCESS = "shared_with_you", "access_requested"
 PROGRESS = "signoff_progress"       # the Inbox's own kind for a design's sign-offs ("signed_off" is the
                                     # author's local card once every sign-off is in)
-# Plan ownership (the web repo's docs/design/plan-ownership-server.md 2.5): one row per person and plan
+# Plan ownership (the web repo's docs/design/plan-ownership/server.md 2.5): one row per person and plan
 # (ownership:<doc_id>), a newer change replacing an older one, holding who did it ("by") and the owner now.
 TAKEN, RELEASED = "plan_taken", "plan_released"
 ASSIGNED, MOVED, ADMIN_RELEASED = "plan_assigned", "plan_moved", "plan_admin_released"

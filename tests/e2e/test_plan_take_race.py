@@ -1,4 +1,4 @@
-"""Two people press Build on the same approved plan (docs/design/plan-ownership-spec.md, use case 18):
+"""Two people press Build on the same approved plan (docs/design/plan-ownership/spec.md, use case 18):
 brindle's real daemon routes for three accounts, each in a home of its own (its own database,
 sign-in and checkout), in front of pawdelta-web's real Library app and ownership handlers, run in
 this process on its MemoryStore. Every Library call brindle makes goes through its own client to

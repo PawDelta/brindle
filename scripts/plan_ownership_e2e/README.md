@@ -70,7 +70,7 @@ uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
   only the daemon routes and the Library (a plan is proposed by a session
   whose supervisor runs no process), `workers` cases start real supervisors
   and workers. The `uc01`..`uc41` cases are the 41 use cases of
-  `docs/design/plan-ownership-spec.md` section 6. Each checks what every
+  `docs/design/plan-ownership/spec.md` section 6. Each checks what every
   participant sees: board column, owner and builder, the card's actions,
   the Inbox (the server's feed and the app's), the email the server
   recorded, the org audit log and the machine's local copy. Whatever a step

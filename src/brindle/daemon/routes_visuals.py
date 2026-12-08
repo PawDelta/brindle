@@ -1387,7 +1387,7 @@ def _directory_rows(members: Any, sub: str) -> list[dict]:
             if isinstance(m, dict) and isinstance(m.get("sub"), str) and m["sub"] != sub]
 
 
-# Plan ownership on the board (docs/design/plan-ownership-spec.md 2.2), by Library document: the
+# Plan ownership on the board (docs/design/plan-ownership/spec.md 2.2), by Library document: the
 # person may have no local plan. Each answers PlanOwnershipReplyDTO; a server refusal keeps its
 # status, code and extra fields (plan_ownership.refusal), so the card can name who won a race.
 

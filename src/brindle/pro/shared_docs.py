@@ -2752,7 +2752,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     _send_unshares(db, ent.sub, client, store)
     done = 0
     # An approved plan's comments keep coming back while this account owns or builds it (finding F3,
-    # docs/design/plan-ownership-spec.md): the ownership block a sync stored with the share says so.
+    # docs/design/plan-ownership/spec.md): the ownership block a sync stored with the share says so.
     for row in db.conn.execute("SELECT s.plan_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
                                " WHERE s.doc_id IS NOT NULL AND (p.state IN ('open','redirected')"
                                " OR (p.state='approved' AND ? IN (json_extract(s.review, '$.owner.id'),"

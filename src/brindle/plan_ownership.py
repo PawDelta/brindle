@@ -1,4 +1,4 @@
-"""Plan ownership (docs/design/plan-ownership-spec.md): who owns a shared plan and
+"""Plan ownership (docs/design/plan-ownership/spec.md): who owns a shared plan and
 who builds it, as the Library records them.
 
 The server's plan record holds the owner and the build claim; every change of
