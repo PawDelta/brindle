@@ -403,13 +403,17 @@ def require_entitlement(store=None):
     return ent
 
 
-def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None) -> tuple[int, dict]:
-    """Call a Bearer endpoint once entitled: ``(status, response)``."""
+def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
+          keys: dict | None = None) -> tuple[int, dict]:
+    """Call a Bearer endpoint once entitled: ``(status, response)``. ``keys`` are fields added to
+    ``body`` as they are, never masked: identifiers such as a repository key, which masking would
+    mistake for a secret, as ``Uploader.upload`` sends them."""
     from brindle.pro import auth
 
     client, store = _session(client, store)
     require_entitlement(store)
-    sent = auth.JSONBody(mask_data(body)) if body is not None else None   # briefs, drafts: agent text
+    masked = mask_data(body) if body is not None else ({} if keys else None)   # briefs, drafts: agent text
+    sent = auth.JSONBody({**masked, **(keys or {})}) if masked is not None else None
     status, resp = auth.authed(client, store, method, path, sent)
     return status, resp if isinstance(resp, dict) else {}
 

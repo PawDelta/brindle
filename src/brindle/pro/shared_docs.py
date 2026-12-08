@@ -813,18 +813,25 @@ def _create(db: DB, p: dict, claim: dict, cur: dict, content: dict, resumed: boo
 def _post_new(p: dict, owner: str, cur: dict, content: dict, client, store) -> tuple[int, dict, dict]:
     """Make the plan's document in ``owner``'s Library, private (scope user), holding revision
     ``cur``: ``(status, answer, body sent)``. An older server refusing Decision.section gets the
-    text without it."""
+    text without it. The key of the plan's repository goes with it, so a teammate's Build finds
+    their checkout of it (plan_ownership, F2)."""
+    from brindle import plan_ownership
+
     sent = _payload(content, client)
+    repo_key = plan_ownership.share_repo_key(p, client=client, store=store)
     # The plan's own title: without it the Library names the doc by the text's first # heading, which a
     # plan's text (its lede and ## sections) seldom has, else by the plan's id.
     title = p["visual"].get("title") if isinstance(p.get("visual"), dict) else None
     body = {"scope": {"kind": "user", "id": owner}, "files": [{"name": f"plan-{p['id']}.md", "md": cur["markdown"]}],
             **({"title": title.strip()[:TITLE_MAX]} if isinstance(title, str) and title.strip() else {}),
             "source": {"kind": "goal", "ref": p["id"], "session": p["root_id"]}, "design": sent}
-    status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store)
+    # The key is an HMAC, which masking would take for a secret: sent beside the masked body, and only
+    # when there is one.
+    keys = {"keys": {"repo_key": repo_key}} if repo_key else {}
+    status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
     if _refused_section(status, made, sent):
         body = {**body, "design": _without_section(sent)}
-        status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store)
+        status, made = ad._call("POST", "/analysis-docs", body, client=client, store=store, **keys)
         if status == 200:
             _no_decision_section.add(_server_key(client))
     return status, made, body

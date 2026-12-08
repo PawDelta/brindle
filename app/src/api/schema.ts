@@ -1481,8 +1481,9 @@ export interface PlanPausedDTO {
 /**
  * One revision of a plan: the supervisor's proposal, the person's edit
  * or accepted suggestion, a teammate's text from the Library (``author``
- * is teammate:<sub>), or a new draft opened from a version (``draft``, the
- * version's text unchanged); ``changed``, the sections it changed.
+ * is teammate:<sub>), a new draft opened from a version (``draft``, the
+ * version's text unchanged), or a teammate's approved plan this machine built
+ * from the Library board (``import``); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -1492,7 +1493,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
   title?: string | null;
 }
 /**
@@ -1710,7 +1711,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
   split: PlanWorkerDTO[];
   title?: string | null;
 }

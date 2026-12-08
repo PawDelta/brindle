@@ -532,12 +532,13 @@ class PlanThreadDTO(_DTO):
 class PlanRevisionDTO(_DTO):
     """One revision of a plan: the supervisor's proposal, the person's edit
     or accepted suggestion, a teammate's text from the Library (``author``
-    is teammate:<sub>), or a new draft opened from a version (``draft``, the
-    version's text unchanged); ``changed``, the sections it changed."""
+    is teammate:<sub>), a new draft opened from a version (``draft``, the
+    version's text unchanged), or a teammate's approved plan this machine built
+    from the Library board (``import``); ``changed``, the sections it changed."""
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion", "restore", "draft"]
+    source: Literal["proposal", "edit", "suggestion", "restore", "draft", "import"]
     changed: list[str] = []
     at: float
     title: str | None = None
