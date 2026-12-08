@@ -323,10 +323,6 @@ RULES = [
      "why": "Sandboxed jobs run only under macOS Seatbelt, their wrapper watching with kqueue: "
             "spawn.trusted_sandbox_launcher refuses other platforms ('run this command in the worker's native "
             "shell')."},
-    {"match": r"^tests/test_model_availability\.py::", "class": "feature-absent",
-     "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires "
-            "macOS or Linux; verify the model in the provider's console'): its helper is read through a "
-            "selector on a pipe in its own session, which Windows' select can't wait on."},
     {"match": r"^tests/test_overhead_fixes\.py::test_messages_go_through_the_inbox", "class": "feature-absent",
      "why": "inbox.deliverable needs socket.AF_UNIX, which Windows' Python lacks: Claude Code's messages go "
             "through the pane there."},

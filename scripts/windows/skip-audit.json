@@ -4,11 +4,11 @@
   "id": 47962336353,
   "branch": "main",
   "commit": "2fe9acf9",
-  "skipped": 123
+  "skipped": 118
  },
  "elsewhere_counts": null,
  "counts": {
-  "feature-absent": 115,
+  "feature-absent": 110,
   "also-skipped-elsewhere": 8,
   "blocked": 0,
   "could-run": 0
@@ -612,36 +612,6 @@
    "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
    "class": "feature-absent",
    "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_a_saturated_machine_spends_the_discovery_budget_not_the_request_deadline",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolated_helper_passes_exact_env_and_safe_payload",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolation_caps_output_from_mock_child",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolation_wall_timeout_kills_mock_child_group",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_real_helper_entry_point_with_no_endpoint_cannot_contact_providers",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
   },
   {
    "test": "tests/test_overhead_fixes.py::test_messages_go_through_the_inbox_without_waiting_for_idle",
