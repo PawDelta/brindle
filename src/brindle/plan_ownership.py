@@ -731,6 +731,18 @@ def inherited_done(db, plan_id: str) -> set[str]:
     return {w for w in done or [] if isinstance(w, str)} if isinstance(done, list) else set()
 
 
+def card_tasks(db, doc_id: str) -> list[dict] | None:
+    """The tasks the Library card of doc ``doc_id`` shows from this machine (``plans.doc_tasks``),
+    or None, so the card follows the Library's ownership block, for a copy that has changed hands
+    (``TAKEN``): a build released from here goes back to Approved for the person who released it,
+    as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
+    from brindle import plans
+
+    row = db.conn.execute("SELECT p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?",
+                          (doc_id,)).fetchone()
+    return None if row is not None and row["state"] == TAKEN else plans.doc_tasks(db, doc_id)
+
+
 def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
     """``plans._board``'s cards as a build handed from one builder to the next has them, for the
     card, the reader and the progress the Library reads Building and Shipped from

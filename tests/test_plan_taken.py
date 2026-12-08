@@ -355,6 +355,10 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     assert library[-1][2]["done"] == ["a"]
     assert library[-1][2]["branches"] == [{"worker": "b", "name": b.branch, "pushed": False}]
     assert plans.get(db, pid)["state"] == po.TAKEN
+    # Released, the card follows the Library (Approved, nobody's), not the merged task on this copy,
+    # which keeps its own record of what merged.
+    assert po.card_tasks(db, "doc") is None
+    assert [t["state"] for t in plans.doc_tasks(db, "doc")] == ["merged", "queued"]
 
 
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):

@@ -152,6 +152,8 @@ brindle reads only `owner: null` in the block, never the marker; it sends the ma
 
 Additive changes in `db.py`: the `origin` column; the `plan_progress` table (w8), so a progress publish that did not land is sent again at the next event; and the `plan_task_work` table (w7), so a build given up still knows its workers' merges and branches after their workspaces are cleaned up, and after brindle stopped between stopping a worker and the release.
 
+A released copy (state `taken`) follows the Library's ownership block on its card: the analysis-doc read route takes its `tasks` from `plan_ownership.card_tasks`, which gives none for a `taken` copy, so a build released from here shows Approved, unassigned, for the person who released it as for everyone else; the copy's own board and reader keep what merged.
+
 A block is never applied over a newer one: `plan_ownership.older` compares its latest time (`owner.since`, `assigned.at`, `last_release.at`, `build.at`) with what the share holds, and `apply_ownership` and `_remember` skip one read before a change applied here (a sync whose GET came before a Release, w7). `at_sync` then decides from what the share holds, not from the block it was handed.
 
 ## 4. Front-end specification

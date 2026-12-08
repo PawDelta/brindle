@@ -118,6 +118,34 @@ class Context:
             self.state.pop(k, None)
         self.state["t0"] = time.time()
         self.undos = []
+        before = {name: self._sessions(name) for name in self.run.installs}
+        self.undo("close the sessions the case started", lambda: self._close_sessions_since(before))
+
+    def _sessions(self, name: str) -> set[str]:
+        """The ids of one installation's open sessions (supervisors not closed), from its database."""
+        try:
+            return {r["id"] for r in self.rows(name, "SELECT id FROM agents WHERE parent_id IS NULL"
+                                                     " AND dismissed_at IS NULL")}
+        except sqlite3.Error:             # no database yet: no session
+            return set()
+
+    def _close_sessions_since(self, before: dict[str, set[str]]) -> None:
+        """Close every session an installation opened since ``before`` (its supervisor and every
+        agent under it, as the app's Close does), so a case never leaves one running for the next:
+        a session running in a checkout makes the next one started there ask where to run
+        (409 ``running``). Registered at the case's start, this undo runs last, after any that
+        starts a stopped installation again; one still stopped is skipped."""
+        failed = []
+        for name, inst in self.run.installs.items():
+            if not inst.running:
+                continue
+            for root in sorted(self._sessions(name) - before.get(name, set())):
+                try:
+                    inst.call("POST", f"/sessions/{quote(root, safe='')}/close", {})
+                except Exception as e:  # noqa: BLE001 - close the rest; report each that stayed open
+                    failed.append(f"{name}'s session {root}: {e}")
+        if failed:
+            raise Failed("sessions left open: " + "; ".join(failed))
 
     def undo(self, label: str, fn: Callable[[], None]) -> None:
         """Run ``fn`` when the case ends, however it ends (it must do nothing when already undone)."""
