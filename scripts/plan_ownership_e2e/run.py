@@ -120,9 +120,10 @@ def cell(text: str) -> str:
     return " ".join(str(text).replace("|", "/").split())
 
 
-def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path, leftovers: list[str],
+def report(path: Path, rows: list[tuple], run: Run | None, store: str, code: tuple[str, str], leftovers: list[str],
            started: float, mail: list[str], base: str) -> None:
-    commits = f"brindle {commit(BRINDLE_ROOT)}, pawdelta-web {commit(web)}"
+    """``code``: both repositories' commits as the run started, which is the code it loaded."""
+    commits = f"brindle {code[0]}, pawdelta-web {code[1]}"
     valid = store == "dynamodb-local"
     lines = [
         "# Plan ownership: end-to-end report",
@@ -148,8 +149,8 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(redact("\n".join(lines) + "\n", base))
     # The same, as data, for merging several runs into one report (merge_reports.py).
-    data = {"run": run.dir.name if run else None, "store": store, "brindle": commit(BRINDLE_ROOT),
-            "web": commit(web), "started": started, "minutes": (time.time() - started) / 60,
+    data = {"run": run.dir.name if run else None, "store": store, "brindle": code[0],
+            "web": code[1], "started": started, "minutes": (time.time() - started) / 60,
             "rows": [{"id": cid, "title": title, "result": verdict, "observed": seen, "seconds": secs}
                      for cid, title, verdict, seen, secs in rows],
             "mail": mail, "leftovers": leftovers}
@@ -198,6 +199,7 @@ def main() -> int:
     signal.signal(signal.SIGHUP, interrupted)
 
     started = time.time()
+    code = (commit(BRINDLE_ROOT), commit(web))
     rows: list[tuple] = []
     run: Run | None = None
     leftovers: list[str] = []
@@ -257,7 +259,7 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - the report still gets written
                 pass
             leftovers = run.close()
-    report(args.report, rows, run, args.store, web, leftovers, started, mail, email_base())
+    report(args.report, rows, run, args.store, code, leftovers, started, mail, email_base())
     print(f"\nreport: {args.report}")
     for cid, _, verdict, seen, _secs in rows:
         print(redact(f"  {verdict:10} {cid}: {seen[:160]}", email_base()))

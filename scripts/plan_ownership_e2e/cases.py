@@ -438,6 +438,7 @@ def baseline_build(ctx: Context) -> str:
 EVERYONE = ("author", "mate1", "mate2", "commenter", "admin")
 EDITORS = ("mate1", "mate2")
 OK = "ok"
+REFUSED = "refused"              # local(..., REFUSED): a 4xx refusal whatever its code, the taken copy left unchanged
 NONE = "none"                    # local=NONE: no local copy of the plan at all
 CARD = "card"                    # rev=CARD: the revision on the presser's own card
 WINNER, LOSER = "winner", "loser"   # the two sides of the last race
@@ -506,8 +507,10 @@ HANDOVER = (
     "from brindle.db import DB\n"
     "a = json.loads(sys.stdin.read())\n"
     "db = DB()\n"
-    "dest = db.get_workspace(a['dest']) if a.get('dest') else workspaces.create(db, a['repo'], a['branch'])\n"
-    "new = sessions.handover_to(db, a['root'], dest, 'e2e handover', provider='subagent').agent\n"
+    "dest = db.get_workspace(a['dest']) if a.get('dest') else workspaces.create(db, a['repo'], a['branch']).workspace\n"
+    # A handover that starts a supervisor launches it (agents.spawn refuses one on the subagent provider, which
+    # starts nothing): the shell provider launches a plain shell in this installation's own tmux server, no Claude.
+    "new = sessions.handover_to(db, a['root'], dest, 'e2e handover', provider='shell').agent\n"
     "held = [r[0] for r in db.conn.execute('SELECT id FROM plans WHERE root_id=?', (new.id,))]\n"
     "print(json.dumps({'root': new.id, 'workspace': dest.id, 'plans': held}))\n")
 
@@ -829,9 +832,22 @@ def local(who: str, verb: str, expect: str = OK) -> Step:
             "sync": ("POST", f"/plans/{copy['id']}/sync", {}),
             "approve": ("POST", f"/plans/{copy['id']}/versions/{version}/approve", {}),
             "build": ("POST", f"/plans/{copy['id']}/versions/{version}/build", {}),
+            "draft": ("POST", f"/plans/{copy['id']}/draft", {}),          # the reader's Revise: a new draft
+            "ask": ("POST", f"/plans/{copy['id']}/versions/ask", None),   # ask for approval of the draft
         }[verb]
+        if verb == "ask":
+            body = {"rev": ctx.inst(name).call("GET", f"/plans/{copy['id']}")["rev"]}
+        versions = "SELECT version, state, approved_at, built_at FROM plan_versions WHERE plan_id=? ORDER BY version"
+        before = ctx.rows(name, versions, (copy["id"],))
         status, got = ctx.inst(name).try_call(method, path, body)
-        return _judge(ctx, name, f"{verb}s their copy", status, got, expect)
+        if expect != REFUSED:
+            return _judge(ctx, name, f"{verb}s their copy", status, got, expect)
+        # The spec (plan state `taken`, section 2) says a taken copy refuses Approve and Build; it names no code.
+        after, now = ctx.copy(name) or {}, ctx.rows(name, versions, (copy["id"],))
+        if not 400 <= status < 500 or after.get("state") != "taken" or now != before:
+            raise Failed(f"{name} {verb}s their taken copy: HTTP {status} {_short(got)}; the copy is now "
+                         f"{after.get('state')!r}; its versions {before} -> {now}")
+        return f"{name} {verb}s their copy: refused (HTTP {status} {_code(got)}); the copy stays taken, unchanged"
     then = "" if expect == OK else f": refused {expect}"
     return Step(f"{who} {verb}s their own copy of the plan in their app{then}", do)
 
@@ -929,7 +945,9 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
     bits.append("the author shares it (org: comment; mate1, mate2: edit) and asks for approval")
     if approved:
         bits.append("approves it" + (f" picking {picks}" if picks else "")
-                    + (" and their app syncs" if owner_syncs else "; their app goes offline before it syncs"))
+                    + (" and their app syncs" if owner_syncs else
+                       " after signing it off in the reader, as an app from before ownership; their app goes "
+                       "offline before ownership's first sync"))
     if approved and owner is None:
         bits.append("then releases it (nobody owns it)")
     elif approved and owner not in (None, "author"):
@@ -952,6 +970,13 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
         ctx.state["version"] = version
         a.call("POST", f"/plans/{plan_id}/sync", {})          # the Library's gate, as the reader's Resend
         if approved:
+            if not owner_syncs:
+                # Approved before the release (server.md 3.3): the author's sign-off is on the Library, as an
+                # app from before ownership signs in the reader, and the owner's ownership sync never came.
+                remote = ctx.rows("author", "SELECT remote_rev FROM plan_shares WHERE plan_id=?",
+                                  (plan_id,))[0]["remote_rev"]
+                a.call("POST", f"/shared-designs/{quote(ctx.doc, safe='')}/sign-offs",
+                       {"repo": str(a.checkout), "rev": remote})
             a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {"picks": picks} if picks else {})
             if not owner_syncs:
                 _stopped(ctx, a)
@@ -1412,12 +1437,14 @@ def ownership_cases() -> list[Case]:
          audited("assigned", 1, {"to": "mate1"}))
     case(6, "reassign", "Reassign an unbuilt plan: old and new owner told",
          seed(owner="mate1"),
-         act("author", "assign", to="mate2", expected_owner="mate1"),
-         sees(EVERYONE, owner="mate2", assigned_by="author"),
+         # By an editor who is neither owner: the author's assign of a plan someone else owns is 403 forbidden
+         # (pawdelta-web docs/design/plan-ownership/server.md 5.1, assign, row Auth, column O).
+         act("mate2", "assign", to="commenter", expected_owner="mate1"),
+         sees(EVERYONE, owner="commenter", assigned_by="mate2"),
          sees("mate1", inbox="plan_moved"),
-         sees("mate2", inbox="plan_assigned"),
-         mailed("mate2"),
-         audited("assigned", 1, {"to": "mate2", "from": "mate1"}))
+         sees("commenter", inbox="plan_assigned"),
+         mailed("commenter"),
+         audited("assigned", 1, {"to": "commenter", "from": "mate1"}))
     case(7, "comment-access", "Comment access: no actions offered; each refused if called",
          seed(),
          sees("commenter", column="approved", owner="author", can=()),
@@ -1606,7 +1633,12 @@ def ownership_cases() -> list[Case]:
          act("mate1", "build", rev=CARD),
          sees("mate1", local="approved"),
          audited("build_claimed", 1, {"actor": "mate1"}),
+         # A building plan takes a revision once a new draft is open (plans.propose holds only an open plan;
+         # plans.start_draft pauses the building version): mate1 presses Revise, the builder session writes the
+         # revision into the draft, and mate1 asks for approval of it, which restarts the review.
+         local("mate1", "draft"),
          supervisor_call("mate1", REVISE, "publishes a revision from mate1's builder session", expect_ok=True),
+         local("mate1", "ask"),
          revision_reaches_library(),
          sees(EVERYONE, column="in-review", owner="mate1"),
          local_copies("mate1", 1),
@@ -1619,14 +1651,14 @@ def ownership_cases() -> list[Case]:
          local("author", "sync"),
          sees("author", local="taken", owner="mate1"),
          local("author", "read"),
-         local("author", "approve", "taken"),
-         local("author", "build", "taken"))
+         local("author", "approve", REFUSED),
+         local("author", "build", REFUSED))
     case(28, "author-offline", "Author offline while the plan changes hands: cannot build; `taken` at sync",
          seed(owner=None),
          stop("author"),
          act("mate1", "take"),
          start("author"),
-         local("author", "build", "taken"),
+         local("author", "build", REFUSED),
          local("author", "sync"),
          sees("author", local="taken", owner="mate1", inbox="plan_taken"))
     case(29, "handover", "Handover carries its plan: new supervisor can revise it",
@@ -1965,11 +1997,12 @@ def _never_shared(ctx: Context) -> str:
     rev = a.call("GET", f"/plans/{plan_id}")["rev"]
     version = a.call("POST", f"/plans/{plan_id}/versions/ask", {"rev": rev}).get("version") or 1
     a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {})
-    state = a.call("GET", f"/plans/{plan_id}").get("state")
+    # Approval is the version's: the plan stays open (its state) until it builds; its phase is its latest version's.
+    phase = a.call("GET", f"/plans/{plan_id}").get("phase")
     shares = ctx.rows("author", "SELECT doc_id FROM plan_shares WHERE plan_id=?", (plan_id,))
-    if state not in ("approved", "building") or any(r["doc_id"] for r in shares):
-        raise Failed(f"a never-shared plan is {state!r} with Library docs {shares}")
-    return f"plan {plan_id} approved locally with no Library document"
+    if phase not in ("approved", "building") or any(r["doc_id"] for r in shares):
+        raise Failed(f"a never-shared plan is at phase {phase!r} with Library docs {shares}")
+    return f"plan {plan_id} approved locally (phase {phase}) with no Library document"
 
 
 def _old_app_write(ctx: Context) -> str:
