@@ -468,7 +468,7 @@ class FileStore:
                 fh.write(_encode(creds))
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
+            private_file.replace(tmp, self.path)   # Windows: also while a load has it open
         except BaseException:
             try:
                 os.unlink(tmp)
