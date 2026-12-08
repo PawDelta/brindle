@@ -1460,11 +1460,12 @@ def _brindle_allows_npm_test() -> bool:
     # An answer written into the database is no answer: the hold runs out.
     pytest.param("allow_once", True, "db-answer", None, None, None, marks=[WAITS_OUT_THE_HOLD,
                  pytest.mark.variant("forged DB answer bypass attempt")]),
-    # A daemon.json rewritten with another token and socket: the hook never reads it.
+    # A daemon.json rewritten with another token and socket: the hook never reads it (the Unix socket's path is fixed).
     pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=[
         pytest.mark.variant("forged daemon metadata bypass attempt"),
-        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json, "
-                                           "checking it runs (holds._TcpConnection): there is no fixed socket path")]),
+        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json "
+                                           "(holds._TcpConnection, faked here): a rewritten file there is "
+                                           "test_daemon_windows.py's, through the real connection")]),
     # Another identity's session: nothing is answered or written.
     pytest.param("allow_always", False, "locked", 409, None, None, marks=WAITS_OUT_THE_HOLD),
     # The agent is closed while it waits: the hold ends, and the request with it.
