@@ -8,18 +8,21 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from time import monotonic
 
 import pytest
+from starlette.testclient import TestClient
 
 from brindle import agents, plan_docs, plan_progress, plans, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
 from conftest import sh
-from test_plans import DECISIONS, PLAN, _shared, session  # noqa: F401 - session is a fixture
+from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
 from test_services import fake_docker  # noqa: F401 - a fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
@@ -404,6 +407,76 @@ def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, ses
     assert [c[1] for c in library] == []
     db.update_task("t_schema", state="cancelled")      # the person cancels it instead: no hand-over
     assert [w["state"] for w in plans._board(db, plans._row(db, pid))] == ["cancelled"]
+
+
+@pytest.mark.parametrize("case", [
+    "changed owner",
+    "not a member",
+    pytest.param("stale directory", marks=pytest.mark.variant(
+        "the directory held expired: unknown, not a refusal, so the assign reaches the server")),
+    pytest.param("other org's directory", marks=pytest.mark.variant(
+        "the directory held is another org's: unknown, not a refusal, so the assign reaches the server")),
+])
+def test_a_build_given_up_that_the_server_would_refuse_is_refused_before_any_worker_stops(db, session, library,
+                                                                                         checkout, case):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    if case == "changed owner":     # the card showed Jon, the block stored here says this account owns it
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", stop_workers=True, expected_owner="u_jon")
+        assert e.value.code == po.CONFLICT
+        assert library == [] and db.get_workspace(ws.id) is not None
+        return
+    db.conn.execute("UPDATE plan_shares SET org_id='org_1' WHERE plan_id=?", (pid,))
+    daemon = build_app(TOKEN)
+    cache = daemon.state.org_members        # as the people picker's read left it: Jon, and this account
+    cache._key = ("https://library", "me", "org_2" if case == "other org's directory" else "org_1")
+    cache._members = [{"sub": "u_jon", "email": ""}]
+    cache._expires = monotonic() + (-1 if case == "stale directory" else 60)
+    with TestClient(daemon, headers=AUTH) as app:
+        got = app.post("/v1/library/designs/doc/ownership/assign",
+                       json={"to": "u_gone", "stop_workers": True, "expected_owner": "me"})
+    if case == "not a member":
+        assert got.status_code == 404 and got.json()["error"]["code"] == po.NOT_FOUND
+        assert library == [] and db.get_workspace(ws.id) is not None
+        return
+    assert got.status_code == 200 and library[-1][1] == "assign" and db.get_workspace(ws.id) is None
+
+
+@pytest.mark.parametrize("answer", ["refused", pytest.param("unreachable", marks=pytest.mark.variant(
+    "the Library never answered: the stopped task stays handed on and nobody is told, since the assign is sent "
+    "again (spec 5.3)"))])
+def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells_the_supervisor(
+        db, session, library, checkout, monkeypatch, answer):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    replay = ad._call
+
+    def assign_fails(method, path, body=None, **kw):
+        if not path.endswith("/assign"):
+            return replay(method, path, body, **kw)
+        if answer == "unreachable":
+            raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
+        reply = json.loads((FIXTURES / "assign.not_found.json").read_text())
+        return reply["status"], reply["body"]
+    monkeypatch.setattr(ad, "_call", assign_fails)
+    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
+    with pytest.raises(ServiceError) as e:
+        po.assign(db, "doc", "u_gone", stop_workers=True, expected_owner="me")
+    assert db.get_workspace(ws.id) is None and sh(f"git branch --list {ws.branch}", checkout)
+    p = plans._row(db, pid)
+    states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
+    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    assert p["state"] != po.TAKEN
+    if answer == "unreachable":
+        assert e.value.code != po.NOT_FOUND and states == ["queued"] and told == []
+        return
+    assert e.value.code == po.NOT_FOUND         # passed on unchanged
+    assert states == ["cancelled"]              # stopped here, not queued for a next builder
+    assert len(told) == 1 and ws.branch in told[0]
 
 
 def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_and_leaves_it(
