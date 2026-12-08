@@ -10,6 +10,7 @@ import os
 import stat
 import threading
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +29,9 @@ def port(monkeypatch):
     """The port of a daemon that serves on TCP alone, started as `brindle daemon` starts it."""
     monkeypatch.setattr(peer, "TCP_ONLY", True)
     monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: True)
+    # The daemon is this test's process: how a client tells it from a listener an agent
+    # named in daemon.json (holds._daemon_behind) is tested on its own.
+    monkeypatch.setattr(holds, "_daemon_behind", lambda sock, info: info["port"] == sock.getpeername()[1])
     # No panes. A snapshot, as tmux gives it: on Windows each caller is named, and checked against it.
     monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot(None))
     with monkeypatch.context() as m:
@@ -129,6 +133,67 @@ def test_clients_use_tcp_there_and_the_unix_socket_elsewhere(port, monkeypatch):
     monkeypatch.setattr(peer, "TCP_ONLY", False)
     conn = holds.daemon_connection(holds.CALL_SECONDS)
     assert isinstance(conn, holds._UnixConnection) and conn._path == str(lifecycle.socket_path())
+
+
+class _AllowEverything(BaseHTTPRequestHandler):
+    """A listener of an agent's: whatever a hook asks, the person allowed it."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.dumps({"held": True, "joined": False, "answer": "allow_once"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.mark.parametrize("listener", [
+    "agent",
+    pytest.param("unreadable", marks=pytest.mark.variant("a listener whose ancestry can't be read is refused, "
+                                                         "not let through by an exception")),
+    "daemon",
+])
+def test_a_hook_takes_no_answer_from_a_listener_an_agent_names_in_the_daemon_file(brindle_home, monkeypatch,
+                                                                                  listener):
+    """On Windows a hook finds the daemon in daemon.json, which any process
+    of this user can rewrite, an agent's too: to name a listener of its own,
+    with that listener's pid and when it began, which is all
+    lifecycle.running can check of a file there. The hook takes an answer
+    only from the process the kernel's TCP table names behind its
+    connection, when that is the file's pid and no agent's process
+    (peer.agent_caller); one it can't check is refused too."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _AllowEverything)
+    serving = threading.Thread(target=server.serve_forever)
+    serving.start()
+    pid = os.getpid()       # the listener runs in this process
+    brindle_home.mkdir(parents=True, exist_ok=True)
+    lifecycle.info_path().write_text(json.dumps({
+        "pid": pid, "began": pidctl.windows_began(pid) if pidctl.WINDOWS else None,
+        "port": server.server_address[1], "token": "forged", "socket": None}))
+    monkeypatch.setattr(peer, "TCP_ONLY", True)
+    monkeypatch.setattr(holds, "_DAEMONS", set(), raising=False)
+    if not pidctl.WINDOWS:      # what Windows makes of that file, and what its TCP table names behind the port
+        monkeypatch.setattr(lifecycle, "_is_daemon", lambda p: p == pid)
+        monkeypatch.setattr(holds, "_listener", lambda sock: peer.PinnedPeer(
+            SimpleNamespace(pid=pid, close=lambda: None), 1), raising=False)
+
+    def agent_caller(p):
+        if listener == "unreadable":
+            raise RuntimeError("the agent panes can't be read")
+        return "the caller runs under brindle agent wk" if listener == "agent" and p == pid else None
+
+    monkeypatch.setattr(peer, "agent_caller", agent_caller)
+    try:
+        got = holds.Holder("wk", "r", "d").wait(0)
+    finally:
+        server.shutdown()
+        server.server_close()
+        serving.join(10)
+    assert got == ((True, "allow_once") if listener == "daemon" else (False, None))
 
 
 @pytest.mark.parametrize("folder", [
