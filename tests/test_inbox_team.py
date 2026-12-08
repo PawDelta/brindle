@@ -164,6 +164,7 @@ def test_each_plan_ownership_notice_is_an_item_that_marks_read(db, library, daem
     assert [i["read"] for i in _inbox(daemon, kind)] == [True]
 
 
+@pytest.mark.variant("regression: a newer change on the one ownership row stayed hidden by the last one's dismissal")
 def test_a_newer_ownership_change_comes_back_after_the_last_was_dismissed(library, daemon):
     # The Library replaces the plan's one ownership row: the same key, the same people, a later time.
     library.items = [{"item_key": "ownership:ad_9", "kind": "plan_assigned", "created_at": 40, "doc_id": "ad_9",
