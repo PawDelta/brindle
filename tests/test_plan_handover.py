@@ -45,19 +45,27 @@ def _asked(db, root) -> None:
     visual_offers.person_spoke(db, root, "Make a planning doc.")
 
 
-def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_path, monkeypatch):
+@pytest.mark.parametrize("declined", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant(
+        "the person said no to planning first, then asked for a plan: the offer stays dismissed, not planned")),
+])
+def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_path, monkeypatch, declined):
     boss, _ = session
     # A goal big enough to be offered a plan first: the plan below answers that offer.
     db.add_autopilot("boss")
     autopilot.set_goal(db, "boss", "Org presets", [(f"step {i}", "true", None) for i in range(5)])
+    if declined:
+        plans.answer_offer(db, "boss", plans.open_offer_id(db.get_autopilot("boss").plan_offer), False)
     _asked(db, boss)
     pid = plans.propose(db, boss, PLAN)["id"]
+    answer = db.get_autopilot("boss").plan_offer
     h = _hand_over(db, monkeypatch, _dest(db, tmp_path))
 
     new = h.agent
     assert plans.open_plan(db, new.id)["id"] == pid and plans.open_plan(db, "boss") is None
-    # The carried goal is planned already: no fresh offer waits to hold the new session's work.
-    assert db.get_autopilot(new.id).plan_offer == plans.OFFER_PLANNED
+    # The person's answer comes across: no fresh offer asks again, or holds the new session's work.
+    assert db.get_autopilot(new.id).plan_offer == answer
     revised = plans.propose(db, new, PLAN + "\n\nAnd a third worker.", plan_id=pid)
     assert revised["rev"] == 2 and revised["root_id"] == new.id
     # Its earlier revision's page still opens in the reader.
@@ -70,7 +78,7 @@ def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_
     pytest.param("approved", marks=pytest.mark.variant(
         "an approved plan is history, not a clash: the live supervisor still takes the session over")),
 ])
-def test_a_live_supervisor_with_its_own_open_plan_keeps_it_and_a_new_one_takes_the_session(
+def test_a_live_supervisor_takes_the_session_over_unless_both_have_an_open_plan(
         db, session, tmp_path, monkeypatch, their_plan):
     boss, _ = session
     _asked(db, boss)

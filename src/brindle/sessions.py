@@ -198,14 +198,17 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
         f"AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))]
     if not moved:
         return []
-    # The carried goal's plan-first offer was answered by these plans: the new session's own
-    # offer (set_goal opened one before they arrived) would hold its work after the approval.
+    # The person already answered the carried goal's plan-first offer there (planned it, said no
+    # and asked for a plan anyway, or said yes and its draft is being written): the new session's
+    # own offer (set_goal opened one before the plans arrived) would ask again, and hold its work
+    # after the approval. Its answer comes across instead, never over a settled one.
+    answered = (plans.OFFER_PLANNED, plans.OFFER_DISMISSED, plans.OFFER_ACCEPTED)
     old_offer = c.execute("SELECT offer FROM goal_doc_requests WHERE root_id=?", (old_root_id,)).fetchone()
-    if old_offer and old_offer["offer"] == plans.OFFER_PLANNED:
+    if old_offer and old_offer["offer"] in answered:
         c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
                   "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (new_root_id,))
         c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? "
-                  "OR offer=?)", (plans.OFFER_PLANNED, new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
+                  "OR offer=?)", (old_offer["offer"], new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for plan_id, _repo in moved:
         c.execute("UPDATE plans SET root_id=? WHERE id=?", (new_root_id, plan_id))
         c.execute("UPDATE visuals SET root_id=? WHERE id=?", (new_root_id, plan_id))
