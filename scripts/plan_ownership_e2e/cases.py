@@ -118,6 +118,9 @@ class Context:
             self.state.pop(k, None)
         self.state["t0"] = time.time()
         self.undos = []
+        # Undos run last first: the case's sessions are closed, then main is put back under them.
+        mains = self.run.repo.mains([inst.checkout for inst in self.run.installs.values()])
+        self.undo("put main back in origin and every checkout", lambda: self.run.repo.put_back(mains))
         before = {name: self._sessions(name) for name in self.run.installs}
         self.undo("close the sessions the case started", lambda: self._close_sessions_since(before))
 

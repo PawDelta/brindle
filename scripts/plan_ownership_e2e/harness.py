@@ -600,6 +600,26 @@ class TestRepo:
         self._git("clone", "-q", str(self.origin), str(into), cwd=into.parent)
         return into
 
+    def mains(self, checkouts: list[Path]) -> dict[Path, str]:
+        """Where ``main`` points in origin and in each of ``checkouts`` that exists (``Context.begin``)."""
+        return {p: self._git("rev-parse", "main", cwd=p) for p in [self.origin, *checkouts] if p.exists()}
+
+    def put_back(self, mains: dict[Path, str]) -> None:
+        """``main`` back where :meth:`mains` found it, in origin and each checkout, so what one case
+        merged or pushed (a session works on its checkout's ``main``) is never a later case's start: a
+        worker whose note already reads done has nothing to commit. A checkout on ``main`` is reset to
+        it (its worktree too); one on another branch only has the ref moved. Its ``origin/main`` follows."""
+        for path, sha in mains.items():
+            if path == self.origin:
+                self._git("update-ref", "refs/heads/main", sha, cwd=path)
+                continue
+            if self._git("rev-parse", "--abbrev-ref", "HEAD", cwd=path) == "main":
+                self._git("reset", "-q", "--hard", sha, cwd=path)
+            else:
+                self._git("update-ref", "refs/heads/main", sha, cwd=path)
+            if self.origin in mains:
+                self._git("update-ref", "refs/remotes/origin/main", mains[self.origin], cwd=path)
+
     def origin_file(self, rel: str, ref: str = "main") -> str:
         got = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(self.origin), env=clean_env(),
                              capture_output=True, text=True)
