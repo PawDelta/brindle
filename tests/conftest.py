@@ -314,6 +314,32 @@ def process_scan(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def process_table(monkeypatch):
+    """``procs.table``, ``lineage`` and ``windows_table`` list no process. The
+    real reads list every process on the machine: on Windows a PowerShell call
+    that a loaded CI runner may not answer in time, so a removal keeps the
+    worktree and the test fails. Returns the real ones, for
+    ``real_process_table``."""
+    from brindle import procs
+
+    real = {name: getattr(procs, name) for name in ("table", "lineage", "windows_table")}
+    for name in real:
+        monkeypatch.setattr(procs, name, lambda: {})
+    return real
+
+
+@pytest.fixture
+def real_process_table(process_table, monkeypatch):
+    """Opts a test out of ``process_table``: it stops or looks for processes it
+    started, or fakes what the real read is made from (``ps``, /proc,
+    PowerShell's list)."""
+    from brindle import procs
+
+    for name, real in process_table.items():
+        monkeypatch.setattr(procs, name, real)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_google_token_cache():
     """The Google token-expiry cache is process-wide; a test never inherits one."""
     from brindle import cloud_login

@@ -67,7 +67,7 @@ SERVE = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', '
 
 
 @pytest.fixture
-def fake_serve():
+def fake_serve(real_process_table):
     """A process whose command line reads like `ollama serve`, leading its own
     process group with a child standing in for the model runner."""
     import subprocess
