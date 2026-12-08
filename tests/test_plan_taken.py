@@ -3,6 +3,9 @@ the author's copy, once someone else owns the plan, becomes ``taken`` and cannot
 build given up records the work done (F4); the owner's first sync; the author's picks (F1)."""
 
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from brindle.pro import auth, shared_docs
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_plans import DECISIONS, PLAN, _shared, session  # noqa: F401 - session is a fixture
+from test_services import fake_docker  # noqa: F401 - a fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plan_ownership"
 SCHEMA = [{"id": "schema", "title": "Schema"}]
@@ -392,14 +396,36 @@ def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, ses
     pid = built_here(db, boss)
     launch(db, pid, "schema", checkout)
 
-    def kept(db_, task):
-        raise ServiceError("kept", "its worktree is in use", 409)
-    monkeypatch.setattr(po, "_stop", kept)
+    def fails(db_, task, left):
+        raise ServiceError("busy", "this task is starting", 409)
+    monkeypatch.setattr(po, "_stop", fails)
     with pytest.raises(ServiceError):
         po.release(db, "doc", stop_workers=True)
     assert [c[1] for c in library] == []
     db.update_task("t_schema", state="cancelled")      # the person cancels it instead: no hand-over
     assert [w["state"] for w in plans._board(db, plans._row(db, pid))] == ["cancelled"]
+
+
+def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_and_leaves_it(
+        db, session, library, checkout, process_scan, fake_docker):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    # A shell the person has open in the worker's worktree: its unforced removal is refused as in use.
+    waiting = [sys.executable, "-c", "input()"] if sys.platform == "win32" else ["/bin/sh", "-c", "read line"]
+    held = subprocess.Popen(waiting, cwd=ws.path, stdin=subprocess.PIPE, start_new_session=True)
+    process_scan[held.pid] = os.path.realpath(ws.path)
+    try:
+        got = po.release(db, "doc", stop_workers=True)
+    finally:
+        held.kill()
+        held.wait()
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+    assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
+    assert Path(ws.path).is_dir() and got["worktrees_left"] == [ws.path]     # never forced: left for the sweep
+    # Its service containers stop with it: once its record is gone, nothing finds them by the workspace.
+    asked = [c for c in fake_docker() if f"label=brindle.workspace={ws.id}" in c]
+    assert asked and fake_docker()[-1].startswith("rm -f")
 
 
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):
@@ -501,3 +527,20 @@ def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(
                                             ("POST", "sync"), ("POST", "release")]
     assert sent[1][2] == {"rev": 1} and sent[3][2] == {"repo_key": "a" * 64}
     assert plans.get(db, pid)["state"] == po.TAKEN
+
+
+@pytest.mark.parametrize("action,body", [("take", {}), ("release", {}), ("assign", {"to": "u_jon"}),
+                                         ("build", {"rev": 1})])
+def test_a_signed_out_persons_card_action_is_refused_as_the_library_refuses_it_never_a_500(db, session, action,
+                                                                                         body):
+    """No sign-in held: the Library's own entitlement check refuses before anything is sent, and
+    every ownership route answers what the rest of the Library answers then, which the app shows
+    as its sign-in prompt."""
+    from starlette.testclient import TestClient
+
+    from brindle.daemon.app import build_app
+    from test_plans import AUTH, TOKEN
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        got = app.post(f"/v1/library/designs/doc_1/ownership/{action}", json=body)
+    assert (got.status_code, got.json()["error"]["code"]) == (402, "not_entitled")
