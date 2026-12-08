@@ -28,7 +28,8 @@ def port(monkeypatch):
     """The port of a daemon that serves on TCP alone, started as `brindle daemon` starts it."""
     monkeypatch.setattr(peer, "TCP_ONLY", True)
     monkeypatch.setattr(lifecycle, "_is_daemon", lambda pid: True)
-    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: {})
+    # No panes. A snapshot, as tmux gives it: on Windows each caller is named, and checked against it.
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot(None))
     with monkeypatch.context() as m:
         m.setattr(lifecycle, "_is_daemon", lambda pid: False)     # none runs yet
         socks, info = lifecycle.prepare(TOKEN)

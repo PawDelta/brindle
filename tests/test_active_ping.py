@@ -3368,8 +3368,17 @@ def _fake_kernel(monkeypatch, chain, platform, *, pid=None):
         env = b"".join(f"{k}={v}\0".encode() for k, v in p["env"].items())
         return p["ppid"], b"\0".join(a.encode() for a in p["argv"]) if command else b"", env if environment else b""
 
+    def arguments(pid):
+        try:
+            found = read(pid, environment=False, command=True)
+        except OSError:
+            return None
+        return None if found is None else [a.decode() for a in found[1].split(b"\0") if a]
+
     monkeypatch.setattr(os, "getuid", lambda: ME, raising=False)
     monkeypatch.setattr(process_probe, "_read", read)
+    if sys.platform == "win32":     # there the real one reads the process itself, not through _read
+        monkeypatch.setattr(process_probe, "arguments", arguments)
     monkeypatch.setattr(process_probe, "identity", lambda pid: (
         (table[pid]["ppid"], table[pid]["uids"]) if pid in table else None))
     monkeypatch.setattr(process_probe, "executable", lambda pid: table.get(pid, {}).get("exe"))
