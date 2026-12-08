@@ -23,7 +23,7 @@ def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
     assert local_setup.machine_memory_gb() == 16     # the local-model guard's own read
 
 
-def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch):
+def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch, real_process_table):
     home = r"C:\Users\me\.brindle"
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("BRINDLE_HOME", home)

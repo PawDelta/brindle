@@ -7,12 +7,14 @@ taking its name off. The list ends up empty, and nothing may be added to it.
 """
 
 import ctypes
+import importlib.util
 import io
 import os
 import queue
 import re
 import sys
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -20,8 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, doctor, spawn, tmux
+from brindle import agents, cull, doctor, spawn, tmux, view, workspaces
 from brindle.daemon import pty_view
+from brindle.db import Agent
 
 PANE_INPUT = tmux.pane_input    # before conftest's nobody_typing
 
@@ -42,7 +45,7 @@ class FakePsmux:
     session, so ``%1`` is in both, and so are buffers kept."""
 
     def __init__(self):
-        self.calls, self.buffers, self.answers = [], {}, {}
+        self.calls, self.buffers, self.answers, self.once, self.unanswering = [], {}, {}, {}, set()
         self.panes = [self.pane("$3", "brindle_a"), self.pane("$4", "brindle_b")]
 
     @staticmethod
@@ -78,11 +81,13 @@ class FakePsmux:
     def start(self, base, args, input=None, **kwargs):
         self.calls.append(args)
         out, command = "", args[0]
+        if command in self.once:        # an answer given one time, then psmux as usual
+            return CompletedProcess(args, *self.once.pop(command))
         if command in self.answers:
             return CompletedProcess(args, *self.answers[command])
         if command == "list-panes" and "-a" in args:
             out = "".join(self.render(args[args.index("-F") + 1], {**p, "window_panes": str(len(self.window(p)))})
-                          + "\n" for p in self.panes)
+                          + "\n" for p in self.panes if p["session_id"] not in self.unanswering)
         elif command in ("display-message", "list-panes"):
             out = self.render(next(a for a in args if "#{" in a), self.find(args)) + "\n"
         elif command == "new-window":
@@ -127,6 +132,18 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
     monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
     return fake
+
+
+@pytest.fixture
+def running_sessions(monkeypatch, tmp_path):
+    """psmux's registry: both fake sessions' server processes run, since before any listing."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / ".psmux").mkdir()
+    for session in ("brindle_a", "brindle_b"):
+        pid = tmp_path / ".psmux" / f"{tmux.current_server()}__{session}.pid"
+        pid.write_text(f"{os.getpid()}:0")
+        os.utime(pid, (time.time() - 60, time.time() - 60))
 
 
 # ---- commands ----
@@ -231,6 +248,20 @@ def test_a_panes_window_is_closed_not_the_sessions_active_one(psmux):
 
 
 @workaround
+def test_a_busy_session_does_not_stop_another_sessions_window_closing(psmux, running_sessions, monkeypatch):
+    """The listing that left out a busy session is no listing to judge panes by,
+    but a pane it did list is there: its window is still closed, and once its
+    session lists without it, it is gone, without waiting on the busy one."""
+    monkeypatch.setattr(tmux.Psmux, "GATE_POLL", 0)
+    psmux.panes.append(psmux.pane("$3", "brindle_a", 2, window_id="@2"))
+    psmux.unanswering.add("$4")
+    tmux.kill_window("%300002")
+    assert psmux.sent("kill-window") == [("kill-window", "-t", "$3:@2")]
+    assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$3", "%1"), ("$4", "%1")]
+    assert len(psmux.sent("list-panes")) == 2       # the window's, then one look that it's gone
+
+
+@workaround
 @pytest.mark.variant("ids in a listing's output, not in a target")
 def test_panes_of_two_sessions_stay_apart(psmux):
     psmux.panes[1].update({"pane_dead": "1", tmux.AGENT_TAG: "b"})
@@ -252,6 +283,33 @@ def test_a_server_that_is_gone_is_not_one_without_panes(psmux):
     """A launch is confirmed gone only by a server that answered."""
     psmux.answers.update({"list-panes": (0, "", ""), "list-sessions": (1, "", "psmux: no server running on x")})
     assert tmux.launch_pane_gone("%300001", "", None) is False
+
+
+@workaround
+@pytest.mark.parametrize("unanswering, sessions", [
+    pytest.param({"$3", "$4"}, None, marks=pytest.mark.variant(
+        "the CI failure's path: list-sessions still answers, so the listing's own exit 1 must not read as no panes")),
+    pytest.param({"$3", "$4"}, (1, "", "psmux: no server running on x"),
+                 marks=pytest.mark.variant("list-sessions reached no session either, but their servers run")),
+    pytest.param({"$3"}, None, marks=pytest.mark.variant("one session of two left out: the listing isn't empty")),
+])
+def test_a_listing_psmux_left_unanswered_is_no_verdict_on_any_agent(psmux, running_sessions, db, repo,
+                                                                    unanswering, sessions):
+    """psmux's list-panes -a leaves out, and still exits 0, every session that
+    doesn't answer it within half a second. Once, on a Windows runner, the
+    listing right after a new-window came back empty, and an empty listing read
+    as "every pane is dead": a sweep would pause a live session's chat."""
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("chat1", ws.id, "supervisor", "claude", None, "interactive", "processing", "%300001",
+                       None, time.time() - 7200, tmux_server=tmux.current_server()))
+    psmux.unanswering.update(unanswering)       # no answer in time from these
+    if sessions:
+        psmux.once["list-sessions"] = sessions
+    with pytest.raises(tmux.TmuxTimeout):
+        cull.sweep(db)
+    assert db.get_agent("chat1").status == "processing"
+    psmux.unanswering.clear()
+    assert "chat1" in view.live_agents(db, tmux.list_panes())      # the next listing is answered
 
 
 @workaround
@@ -738,3 +796,22 @@ def test_the_first_run_check_takes_the_binary_brindle_runs(psmux, monkeypatch, t
     exe.chmod(0o755)
     monkeypatch.setenv("BRINDLE_TMUX_BIN", str(exe))     # not on PATH: the override is what runs
     assert doctor.preflight("native") == []
+
+
+# ---- scripts/tmux_conformance.py ----
+
+@pytest.mark.parametrize("system, binary, forgiven", [
+    pytest.param("linux", "tmux", False,
+                 marks=pytest.mark.variant("psmux's resolutions applied to tmux would hide its failures")),
+    ("win32", "psmux", True),
+])
+def test_conformance_picks_the_multiplexer(monkeypatch, system, binary, forgiven):
+    path = Path(__file__).parents[1] / "scripts" / "tmux_conformance.py"
+    spec = importlib.util.spec_from_file_location("tmux_conformance", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.delenv("BRINDLE_TMUX_BIN", raising=False)
+    name, found, known = script.multiplexer(system, which=lambda n: f"/fake/{n}")
+    assert (name, found) == (binary, f"/fake/{binary}")
+    assert bool(known) is forgiven
+    assert known <= {case for case, _group, _fn in script.CASES}    # a renamed case loses its resolution

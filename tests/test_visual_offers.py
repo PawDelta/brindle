@@ -27,7 +27,7 @@ def terminal_input(client, root):
 
 
 @pytest.fixture
-def session(db, tmp_path, monkeypatch):
+def session(db, tmp_path, monkeypatch, distinct_clock):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
     monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: True)

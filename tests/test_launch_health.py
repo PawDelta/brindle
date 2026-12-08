@@ -1084,6 +1084,17 @@ def test_mcp_retry_extends_inherited_startup_budget(db, root, launches, detached
     assert budgets[-1] > budgets[0] if extended else budgets[-1] == budgets[0]
 
 
+def _claude_cache(monkeypatch, home):
+    """Moves Claude Code's cache folder into ``home`` (on Windows it is in
+    %LOCALAPPDATA%, which HOME doesn't move) and gives it back: where Claude
+    Code 2.1.337 (env-paths' ``claude-cli-nodejs``) writes its MCP logs."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    return {"darwin": home / "Library" / "Caches" / "claude-cli-nodejs",
+            "win32": home / "claude-cli-nodejs" / "Cache"}.get(sys.platform, home / ".cache" / "claude-cli-nodejs")
+
+
 @pytest.mark.parametrize("stamp,sid,outcome", [
     ("1970-01-01T00-01-40-800Z", "sess-1", "mcp-failed"),     # same second as the launch
     ("1970-01-01T00-01-40-800Z", "other-session", None),      # another session's failure
@@ -1094,7 +1105,7 @@ def test_failed_brindle_mcp_start_is_told_to_the_supervisor(db, health, monkeypa
     lh, a, now, _, _, reports = health
     now[0] = 100.5
     lh.prepare(db, a, "effective-account")      # launched at t=100.5s
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_cache(monkeypatch, tmp_path)
     db.update_agent(a.id, provider="claude", session_ref="sess-1")
     logs = lh.mcp_log_dir(db.get_workspace(a.workspace_id).path)
     logs.mkdir(parents=True)
@@ -1130,7 +1141,7 @@ CONNECT_FAILED = {"error": "Connection failed (404): Error POSTing to endpoint: 
 def test_mcp_tool_error_is_not_a_failed_start(tmp_path, monkeypatch, files, failed):
     from brindle import launch_health
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_cache(monkeypatch, tmp_path)
     worktree = str(tmp_path / "wt")
     logs = launch_health.mcp_log_dir(worktree)
     logs.mkdir(parents=True)
@@ -1139,3 +1150,22 @@ def test_mcp_tool_error_is_not_a_failed_start(tmp_path, monkeypatch, files, fail
             "".join(json.dumps(row) + "\n" for row in rows))
 
     assert launch_health.mcp_failed(worktree, "sess-ok", 0.0) is failed
+
+
+@pytest.mark.variant("pins mcp_log_dir to where Claude Code writes a long worktree's logs (cut name, cache root): "
+                     "the other log tests make the folder with mcp_log_dir itself, so a wrong folder passes them")
+def test_a_long_worktrees_failed_mcp_start_is_read_where_claude_code_logs_it(tmp_path, monkeypatch):
+    """Claude Code cuts a worktree's dashed name at 200 characters and adds a
+    hash, as for its scratchpads; on Windows its cache is in %LOCALAPPDATA%,
+    and a long name takes its logs past the 260-character limit, where Claude
+    Code (Node) still writes them and brindle must still read them."""
+    from pathlib import Path
+
+    from brindle import launch_health, paths
+    from test_permission_grants import LONG_NAME, LONG_START
+
+    logs = Path(paths.extended(_claude_cache(monkeypatch, tmp_path) / LONG_NAME / "mcp-logs-brindle"))
+    logs.mkdir(parents=True)
+    (logs / "2026-11-09T17-50-37-437Z.jsonl").write_text(json.dumps(CONNECT_FAILED) + "\n")
+
+    assert launch_health.mcp_failed(LONG_START, "sess-ok", 0.0)

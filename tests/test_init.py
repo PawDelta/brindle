@@ -189,14 +189,15 @@ def test_demo_repo_has_failing_goal(brindle_home):
 
     root = demo.create()
     plan = autopilot.load_goals_file(str(root))
-    assert [m[1] for m in plan.milestones] == ["python3 -m unittest tests.test_slug -q",
-                                               "python3 -m unittest tests.test_wrap -q"]
+    assert [m[1] for m in plan.milestones] == [f"{demo.PYTHON} -m unittest tests.test_slug -q",
+                                               f"{demo.PYTHON} -m unittest tests.test_wrap -q"]
     # Each branch can pass the merge check alone; the milestone checks fail until the work is done.
     # Always fast: the demo shows parallel workers, never a supervisor doing it all.
     assert load_repo_config(root).delegation == "fast"
     check = load_repo_config(root).checks[0].split()
     assert subprocess.run(check, cwd=root, capture_output=True).returncode == 0
-    assert subprocess.run(["python3", "-m", "unittest", "-q"], cwd=root, capture_output=True).returncode != 0
+    # Failing tests (unittest's 1), not a Python that isn't there (the Windows Store stub's 9009).
+    assert subprocess.run(plan.milestones[0][1].split(), cwd=root, capture_output=True).returncode == 1
     assert subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout == ""
     assert demo.create() != root
     assert load_repo_config(demo.create(local=True)).default_agent == "dev.qwen3-coder"

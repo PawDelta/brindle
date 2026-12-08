@@ -158,7 +158,7 @@ class _Machine:
 
 
 @pytest.fixture
-def machine(db, monkeypatch):
+def machine(db, monkeypatch, real_process_table):
     return _Machine(db, monkeypatch)
 
 

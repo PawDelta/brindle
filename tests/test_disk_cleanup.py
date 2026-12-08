@@ -787,8 +787,8 @@ def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_loo
     pytest.param("resumed", None, False, marks=pytest.mark.variant(
         "a race from review: the retired sweep's worker resumes between selection and removal")),
 ])
-def test_a_command_in_the_workspaces_own_pane_keeps_its_worktree(db, repo, shipped, monkeypatch, cleanup, child,
-                                                                 onlooker):
+def test_a_command_in_the_workspaces_own_pane_keeps_its_worktree(db, repo, shipped, monkeypatch, real_process_table,
+                                                                 cleanup, child, onlooker):
     """What the removal ends (the pane's own process when its session is
     killed, the agents it stops: by default every live one, with its CLI and
     MCP server) is excused, and so is the app's view of that pane; a dev

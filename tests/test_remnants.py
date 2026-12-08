@@ -161,7 +161,7 @@ def test_orphan_brindle_sessions_are_killed(db, repo):
     assert tmux.has_session("brindle_proj_devserver")  # something the person runs
 
 
-def test_a_session_whose_worktree_is_gone_is_killed_with_the_cli_in_it(db, tmp_path):
+def test_a_session_whose_worktree_is_gone_is_killed_with_the_cli_in_it(db, tmp_path, real_process_table):
     """#167: prune kept these for the agent CLI (agy) still running in them."""
     gone = tmp_path / "gone"
     if sys.platform == "win32":

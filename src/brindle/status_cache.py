@@ -562,8 +562,16 @@ def _source_stamps(paths: list[Path], common: Path, head: str) -> tuple:
     return tuple(out)
 
 
-def _settled_since(stats: tuple, before_ns: int) -> bool:
-    return all(s is None or max(s[0], s[1]) < before_ns for pair in stats for s in pair)
+def _settled_since(paths: list[Path], stats: tuple, known: dict[Path, tuple], before_ns: int) -> bool:
+    """Whether every one of ``paths`` (``stats``: ``_watched`` of each, after
+    git read the config) stayed put while git read it. A file stat'ed before
+    git ran (``known``) by being the same after: no clock, since Windows'
+    (Python 3.12 reads it every 15.6 ms) can read no later than a file
+    written just before it, as if written while git read. One only git named
+    by its times being older than the read began (``before_ns``)."""
+    return all(known[p] == pair if p in known else
+               all(s is None or max(s[0], s[1]) < before_ns for s in pair)
+               for p, pair in zip(paths, stats))
 
 
 # Per worktree: (what the list was read against, the list, git's config listing) for _outside_sources.
@@ -609,6 +617,7 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path, *, read: bool = 
         found += [path / system] if system else _system_configs()
     glob = os.environ.get("GIT_CONFIG_GLOBAL")
     found += [path / glob] if glob else [Path.home() / ".gitconfig", xdg / "config"]
+    known = {p: _watched(p) for p in found}
     before_ns = time.time_ns()
     budget = None if deadline is None else deadline - time.monotonic()
     if budget is not None and budget <= 0:
@@ -643,7 +652,7 @@ def _outside_sources(path: Path, wt_gitdir: Path, common: Path, *, read: bool = 
     stamps = _source_stamps(found, common, head)
     stats = tuple(_watched(p) for p in found)
     # The settings alone, without where each was read from: the same in every checkout that reads the same config.
-    _sources[key] = ((head if _settled_since(stats, before_ns) else _UNSETTLED, env, stamps), found,
+    _sources[key] = ((head if _settled_since(found, stats, known, before_ns) else _UNSETTLED, env, stamps), found,
                      "\0".join(fields[1::2]))
     return found
 

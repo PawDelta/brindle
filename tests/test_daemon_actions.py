@@ -117,7 +117,7 @@ def test_repo_git_identity_is_set_for_that_repo_only(db, world, tmp_path, monkey
 
 
 def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None = None,
-          token: str | None = TOKEN) -> tuple[int, dict]:
+          token: str | None = TOKEN, tcp: bool = False) -> tuple[int, dict]:
     raw = json.dumps(body or {}).encode()
     path, _, query = path.partition("?")
     sent: list[dict] = []
@@ -135,6 +135,8 @@ def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None
                          (b"content-type", b"application/json")]}
     if peer_pid is not None:
         scope[peer.PEER_PID] = peer_pid
+    if tcp:     # on loopback TCP, as on Windows, where peer.with_peer names the caller as the peer pid
+        scope[peer.PEER_TCP] = (scope["client"], scope["server"])
     asyncio.run(build_app(TOKEN)(scope, receive, send))
     out = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
     return sent[0]["status"], json.loads(out)
@@ -1354,20 +1356,18 @@ CLAUDE_PROMPT = "Bash command\n  npm test\nDo you want to proceed?\n" + "\n".joi
 HOLD = 2    # the repo's permission_hold_seconds in these tests
 # A hold running out is the behaviour: the hook's real wait can't be faked away.
 WAITS_OUT_THE_HOLD = pytest.mark.slow("waits out the hook's real permission hold (HOLD seconds)")
-# A hook reaches the daemon over loopback TCP on Windows, and holds.register takes only a caller it can name.
-HELD_BY_THE_DAEMON = pytest.mark.skipif(WINDOWS, reason="Windows: the daemon cannot yet name a loopback TCP caller")
-
-
 class _HookConnection:
     """A hook's connection to the daemon's Unix socket, served by the real app
     as an agent's own process reaches it: a peer pid, and no token."""
     paths: list[str] = []
+    tcp = False
 
     def __init__(self, path, timeout):
         _HookConnection.paths.append(path)
 
     def request(self, method, url, body, headers):
-        self.reply = _send(method, url, json.loads(body), peer_pid=310, token=None)
+        self.reply = _send(method, url, json.loads(body), peer_pid=310, token=TOKEN if self.tcp else None,
+                           tcp=self.tcp)
 
     def getresponse(self):
         status, data = self.reply
@@ -1375,6 +1375,18 @@ class _HookConnection:
 
     def close(self):
         pass
+
+
+class _HookTcpConnection(_HookConnection):
+    """The same hook where the daemon has only loopback TCP (Windows): the
+    token, and its process named from the TCP table as the peer pid."""
+    tcp = True
+
+    def __init__(self, timeout):
+        _HookConnection.paths.append(HOOK_TCP)
+
+
+HOOK_TCP = "loopback TCP"
 
 
 @pytest.fixture
@@ -1387,6 +1399,7 @@ def answering(db, world, monkeypatch):
     _HookConnection.paths = []
     monkeypatch.setattr(events, "connected", 1)      # the app is open
     monkeypatch.setattr(holds, "_UnixConnection", _HookConnection)
+    monkeypatch.setattr(holds, "_TcpConnection", _HookTcpConnection)
     monkeypatch.setattr(agents, "HOLD_LOOK_SECONDS", 0.05)
     monkeypatch.setattr(inbox, "STEP_SECONDS", 0.01)
     monkeypatch.setattr(inbox, "CONFIRM_SECONDS", 0.5)
@@ -1448,7 +1461,10 @@ def _brindle_allows_npm_test() -> bool:
     pytest.param("allow_once", True, "db-answer", None, None, None, marks=[WAITS_OUT_THE_HOLD,
                  pytest.mark.variant("forged DB answer bypass attempt")]),
     # A daemon.json rewritten with another token and socket: the hook never reads it.
-    pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=pytest.mark.variant("forged daemon metadata bypass attempt")),
+    pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=[
+        pytest.mark.variant("forged daemon metadata bypass attempt"),
+        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json, "
+                                           "checking it runs (holds._TcpConnection): there is no fixed socket path")]),
     # Another identity's session: nothing is answered or written.
     pytest.param("allow_always", False, "locked", 409, None, None, marks=WAITS_OUT_THE_HOLD),
     # The agent is closed while it waits: the hold ends, and the request with it.
@@ -1459,7 +1475,6 @@ def _brindle_allows_npm_test() -> bool:
 ], ids=["once", "always-brindle", "always-claude", "deny", "terminal", "codex", "antigravity", "native",
         "in-flight", "lost", "expired-once", "expired-always", "shared-rule", "retried", "mutated", "db-answer", "forged-json", "locked",
         "closed", "agent"])
-@HELD_BY_THE_DAEMON
 def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answering, monkeypatch, choice,
                                                        suggested, race, status, verdict, rule):
     from brindle import antigravity, identity_lock, permissions
@@ -1591,14 +1606,14 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
     if rule == "claude":
         assert out[0]["hookSpecificOutput"]["decision"]["updatedPermissions"] == SUGGESTED
     assert _brindle_allows_npm_test() == (rule == "brindle")
-    assert set(_HookConnection.paths) == {str(lifecycle.socket_path())}    # never daemon.json's
+    # Never daemon.json's socket. Windows has none: its hooks reach the daemon on loopback TCP.
+    assert set(_HookConnection.paths) == {HOOK_TCP if peer.TCP_ONLY else str(lifecycle.socket_path())}
     if status == 200 and verdict is not None:
         assert (reply["via"], reply["cleared"], bool(reply["rule"])) == ("hook", True, rule is not None)
         assert [e["payload"]["choice"] for e in bus.tail(db, kinds=("permission.answered",))] == [choice]
 
 
 @WAITS_OUT_THE_HOLD
-@HELD_BY_THE_DAEMON
 def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, world, answering, monkeypatch):
     from brindle import permissions
     from brindle.db import DB
@@ -1703,7 +1718,6 @@ def test_a_permission_request_at_the_clis_own_prompt_gets_no_keys(db, repo, worl
                  False, marks=pytest.mark.variant("review: allowed in the pane, its tool still running, so no PostToolUse yet")),
     pytest.param([""] + [CLAUDE_BUSY] * 11 + [CLAUDE_PROMPT] * 5 + [CLAUDE_IDLE], list(range(17)), True, marks=pytest.mark.variant("race: permission prompt drawn late"))],
     ids=["denied", "allowed", "prompt-drawn-late"])
-@HELD_BY_THE_DAEMON
 def test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered(db, repo, answering, monkeypatch, reads, looks, deny):
     from brindle import tmux
     from brindle.db import DB

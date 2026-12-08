@@ -23,6 +23,13 @@ installs the project into a scratch environment with uv's ARM64 pick, to record 
 one, holding what is there, since brindle runs checks in a git worktree and api-schema diffs
 against it. --workers caps pytest-xdist's `-n auto` (PYTEST_XDIST_AUTO_NUM_WORKERS, default 2), so
 the gate's lines run as written on a machine short of memory.
+
+--rerun FILE: run again only what failed in the full run recorded in gate-run.json, on the code as
+it is now, without the hour the whole suite takes here. A pytest check that failed is run again
+for the tests FILE lists (one test id a line: the ones that failed); any other check that failed
+is run again whole. Each such check gains a `rerun` entry beside its first result, which stays as
+it was, and ok becomes true only when every check either passed in the full run or passes in its
+rerun. The report says so (`rerun_note`): it is not a second full run.
 """
 from __future__ import annotations
 
@@ -48,6 +55,9 @@ from mvp_demo import redacted  # noqa: E402  (scripts/windows: the account's nam
 from suite_triage import MASKED  # noqa: E402  (words the repo's rules refuse on an added line)
 
 REPORT = HERE / "gate-run.json"
+LOG = ROOT / ".gate-run.log"       # every line of every check, UTF-8; not committed
+FAILURES = ROOT / ".gate-run-failures.txt"    # each failing test as it fails (live_failures.py); not committed
+_log: list[Path] = []              # main names it: nothing is written for a caller that does not
 X64 = "cpython-3.12-windows-x86_64-none"      # as scripts/winvm_run.py installs the VM's copy
 ARM64 = "cpython-3.12-windows-aarch64-none"
 MACHINES = {0x8664: "AMD64", 0xAA64: "ARM64", 0x014C: "x86"}
@@ -96,20 +106,30 @@ def run(command: str, cwd: Path, env: dict[str, str], echo: bool = True) -> dict
     for raw in proc.stdout:
         line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
         if echo:
-            print(line, flush=True)
+            say(line)
         if line.strip():
             tail.append(clean(line)[:400])
     return {"command": command, "exit": proc.wait(), "seconds": round(time.monotonic() - start, 1),
             "tail": list(tail)}
 
 
+def say(line: str) -> None:
+    """A line of the run, to the console and to LOG. A console over ssh speaks a code page that
+    can't hold every character a test prints: one it can't show never ends the run."""
+    for path in _log:
+        with open(path, "a", encoding="utf-8") as log:
+            log.write(line + "\n")
+    encoding = sys.stdout.encoding or "utf-8"
+    print(line.encode(encoding, errors="replace").decode(encoding), flush=True)
+
+
 def run_checks(checks: list[str], cwd: Path, env: dict[str, str], echo: bool = True) -> tuple[bool, list[dict]]:
     """Each check in turn, every one of them whatever the others did: ok only when all exited 0."""
     results = []
     for command in checks:
-        print(f"gate_run: {command}", flush=True)
+        say(f"gate_run: {command}")
         results.append(run(command, cwd, env, echo))
-        print(f"gate_run: exit {results[-1]['exit']} after {results[-1]['seconds']} s", flush=True)
+        say(f"gate_run: exit {results[-1]['exit']} after {results[-1]['seconds']} s")
     return bool(results) and all(r["exit"] == 0 for r in results), results
 
 
@@ -152,17 +172,49 @@ def arm64_probe(env: dict[str, str]) -> dict:
     return {"command": done["command"], "exit": done["exit"], "tail": done["tail"]}
 
 
+RERUN_NOTE = ("Not one run. `checks` holds the full run of {measured}; a check that failed in it has a "
+              "`rerun`: the same check on {checkout}, a pytest check for the tests that had failed "
+              "(scripts/windows/gate-rerun-tests.txt), any other check whole. ok means every check "
+              "passed in the full run or in its rerun.")
+
+
+def rerun(args, env: dict[str, str], where: str) -> int:
+    """Only what failed in the recorded full run, run again on the code as it is now."""
+    report = json.loads(args.out.read_text(encoding="utf-8"))
+    tests = [line.strip() for line in args.rerun.read_text(encoding="utf-8").splitlines()
+             if line.strip() and not line.startswith("#")]
+    for check in report["checks"]:
+        if check["exit"] == 0:
+            continue
+        command = check["command"]
+        if " -m pytest " in command:
+            command = "uv run python -m pytest -q -p scripts.windows_allowlist " + " ".join(tests)
+        say(f"gate_run: rerun: {command}")
+        done = run(command, ROOT, env)
+        say(f"gate_run: exit {done['exit']} after {done['seconds']} s")
+        check["rerun"] = {**done, "measured": datetime.date.today().isoformat(), "checkout": where}
+    report["ok"] = all(c["exit"] == 0 or c["rerun"]["exit"] == 0 for c in report["checks"])
+    report["rerun_note"] = RERUN_NOTE.format(measured=report["measured"], checkout=where)
+    args.out.write_text(json.dumps(redacted(report), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"gate_run: ok={report['ok']} after reruns, written to {args.out}")
+    return 0 if report["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--arm64-probe", action="store_true")
     parser.add_argument("--workers", default="2")
     parser.add_argument("--out", type=Path, default=REPORT)
+    parser.add_argument("--rerun", type=Path, metavar="FILE")
+    parser.add_argument("--code", default="", help="what code a rerun ran, for the report (a commit of the repo)")
     args = parser.parse_args(argv)
     if sys.platform != "win32":
         sys.exit("gate_run: runs on native Windows only (it runs the gate as brindle does there, under cmd.exe)")
 
     where = checkout(args.snapshot)
+    LOG.unlink(missing_ok=True)
+    _log[:] = [LOG]
     checks = json.loads((ROOT / ".brindle" / "config.json").read_text(encoding="utf-8"))["checks"]
     machine = native_machine()
     env = dict(os.environ)
@@ -170,8 +222,17 @@ def main(argv: list[str] | None = None) -> int:
     added, why = interpreter(machine, env)
     env.update(added)
     env["PYTEST_XDIST_AUTO_NUM_WORKERS"] = args.workers
+    # Failures are written down as they happen: the suite takes over an hour here.
+    FAILURES.unlink(missing_ok=True)
+    env["GATE_RUN_FAILURES"] = str(FAILURES)
+    # The app's end-to-end check downloads its browser where it is told to: inside this copy (in a
+    # folder git ignores), never in the account's own AppData, which is not this run's to fill.
+    env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(ROOT / ".venv" / "pw-browsers"))
+    env["PYTEST_ADDOPTS"] = " ".join(filter(None, [env.get("PYTEST_ADDOPTS"), "-p scripts.windows.live_failures"]))
     tools = {name: shutil.which(name) for name in TOOLS}
 
+    if args.rerun:
+        return rerun(args, env, args.code or where)
     report = {"ok": False, "shell": PureWindowsPath(shell_line("x").split(" /d /s /c ", 1)[0].strip('"')).name.lower(),
               "measured": datetime.date.today().isoformat(), "machine": machine,
               "windows": platform.platform(), "checkout": where,

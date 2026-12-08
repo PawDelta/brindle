@@ -442,7 +442,8 @@ class _FakePs:
         return "5001 1 cat\n5002 5001 node dev-server\n5003 5002 python -m pytest\n", ""
 
 
-def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, repo, tmp_path, monkeypatch):
+def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, repo, tmp_path, monkeypatch,
+                                                                          real_process_table):
     """Stopping the agent's processes, ending its native subagents and
     recording it paused once failed on the stopped deadline, after its window
     was already gone."""
