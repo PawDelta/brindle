@@ -1,0 +1,2 @@
+{"status": 409, "body": {"error": {"code": "taken", "message": "Sam took this plan.",
+                                   "holder": {"id": "u_sam", "name": "Sam"}, "since": 1796000100}}}

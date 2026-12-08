@@ -273,8 +273,10 @@ export function ModePicker({ modes, current, allowed, onPick, draft }: { modes: 
   return draft ? <span className="inline-flex items-center gap-1.5">{group}{draft.node}</span> : group;
 }
 
-export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion }: {
+export function PlanReader({ client, visual, repo, onBack, asking, onChanged, backLabel, hideSidebar = false, work, initialShare, initialVersion, buildElsewhere }: {
   client: Client;
+  /* The plan's Build is offered elsewhere on the page (the Library's ownership strip): no Build button of its own. */
+  buildElsewhere?: boolean;
   /* The design's work items, when it was opened from the Library. */
   work?: Work;
   initialShare?: boolean;
@@ -395,7 +397,7 @@ export function PlanReader({ client, visual, repo, onBack, asking, onChanged, ba
           ) : <p role="status" className="p-s3 text-sm text-ink-3">{`Opening Version ${viewed.version}…`}</p>}
         </>
       ) : shown ? (
-        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
+        <PlanDeliveryProvider key={shown.id} rev={shown.rev} items={shown.outbox ?? []}><DesignDoc source={source} author={{ client, buildElsewhere }} plan={viewed?.doc ? versionPlan(shown, viewed.doc) : shown} mode={current} writes={writes} work={work}
           versions={{ shown: viewed?.doc ? { version: viewed.version, state: viewed.doc.state, readOnly: true } : currentVersion(shown), current: shown, onPick: pickVersion }}
           shareLink={planLinkTarget(client, shown.id, repo)} initialShare={initialShare}
           chrome={{ lead, title: visual.title, badges, actions, modes: MODES, allowed, onMode: setMode, onBack }}
@@ -510,7 +512,7 @@ export function DesignDoc({ source, author, teammate: receivedTeammate, plan: re
   /* The design's work items in the tracker, from the Library: the Tasks tab, the status line, "Create work item". */
   work?: Work;
   /* The doc's author, on this machine: sharing, the verdict and the build. */
-  author?: { client: Client };
+  author?: { client: Client; buildElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -541,7 +543,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   shareLink?: ShareLinkTarget;
   initialShare: boolean;
   source: DocSource;
-  author?: { client: Client };
+  author?: { client: Client; buildElsewhere?: boolean };
   teammate?: Teammate;
   plan: Plan;
   mode: Mode;
@@ -1427,7 +1429,7 @@ function DesignDocBody({ source, author, teammate: receivedTeammate, plan: recei
   const step: "ask" | "approve" | "build" | null = readOnly || teammate || !builds || !open ? null
     : phase === "draft" || phase === "paused" ? (askForApproval ? "ask" : null)
     : phase === "asking" ? (approveVersion ? "approve" : null)
-    : phase === "approved" ? (buildVersion ? "build" : null) : null;
+    : phase === "approved" ? (buildVersion && !author?.buildElsewhere ? "build" : null) : null;
   const gateShut = !!gate && gate.state !== "ready" && gate.state !== "closed";
   const stepSentence = step === "ask" ? "Ask for approval when the draft is ready."
     : step && gateShut ? gateWhy || summary

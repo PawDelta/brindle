@@ -68,6 +68,8 @@ export interface ApiSchema {
   PlanAlongsideDTO: PlanAlongsideDTO;
   PlanAnchorDTO: PlanAnchorDTO;
   PlanAnswerDTO: PlanAnswerDTO;
+  PlanAssignedDTO: PlanAssignedDTO;
+  PlanBuildDTO: PlanBuildDTO;
   PlanCommentDTO: PlanCommentDTO;
   PlanDTO: PlanDTO;
   PlanDecisionDTO: PlanDecisionDTO;
@@ -76,13 +78,20 @@ export interface ApiSchema {
   PlanGateDTO: PlanGateDTO;
   PlanGatePolicyDTO: PlanGatePolicyDTO;
   PlanGateRowDTO: PlanGateRowDTO;
+  PlanLastReleaseDTO: PlanLastReleaseDTO;
   PlanOfferDTO: PlanOfferDTO;
   PlanOfferMilestoneDTO: PlanOfferMilestoneDTO;
   PlanOptionDTO: PlanOptionDTO;
+  PlanOwnerDTO: PlanOwnerDTO;
+  PlanOwnershipCanDTO: PlanOwnershipCanDTO;
+  PlanOwnershipDTO: PlanOwnershipDTO;
+  PlanOwnershipReplyDTO: PlanOwnershipReplyDTO;
   PlanPausedDTO: PlanPausedDTO;
+  PlanPersonDTO: PlanPersonDTO;
   PlanPolicyOpenDTO: PlanPolicyOpenDTO;
   PlanPolicyStandInDTO: PlanPolicyStandInDTO;
   PlanPolicyWaiverDTO: PlanPolicyWaiverDTO;
+  PlanReleaseBranchDTO: PlanReleaseBranchDTO;
   PlanReplyDTO: PlanReplyDTO;
   PlanRevisionDTO: PlanRevisionDTO;
   PlanRevisionDetailDTO: PlanRevisionDetailDTO;
@@ -1163,6 +1172,45 @@ export interface PlanAnswerDTO {
   text: string;
 }
 /**
+ * How the current owner got the plan, when it was by assignment.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanAssignedDTO".
+ */
+export interface PlanAssignedDTO {
+  at: number;
+  by: PlanPersonDTO;
+}
+/**
+ * A person on a shared plan's ownership block (brindle.plan_ownership): an account id
+ * and the name the Library knows them by.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanPersonDTO".
+ */
+export interface PlanPersonDTO {
+  id: string;
+  name?: string | null;
+}
+/**
+ * The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /
+ * ``session`` (the building supervisor's agent id) come from the progress the building
+ * machine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanBuildDTO".
+ */
+export interface PlanBuildDTO {
+  at: number;
+  by: PlanPersonDTO;
+  last_heard?: number | null;
+  merged?: number;
+  rev: number;
+  session?: string | null;
+  state: "claimed" | "building" | "shipped";
+  total?: number;
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanCommentDTO".
  */
@@ -1205,7 +1253,7 @@ export interface PlanDTO {
   session: string;
   shared?: boolean;
   split: PlanWorkerDTO[];
-  state: "open" | "redirected" | "approved" | "writing" | "superseded" | "cancelled" | "closed";
+  state: "open" | "redirected" | "approved" | "writing" | "superseded" | "cancelled" | "closed" | "taken";
   team_ended?: boolean;
   teammate_names?: {
     [k: string]: string;
@@ -1433,8 +1481,9 @@ export interface PlanPausedDTO {
 /**
  * One revision of a plan: the supervisor's proposal, the person's edit
  * or accepted suggestion, a teammate's text from the Library (``author``
- * is teammate:<sub>), or a new draft opened from a version (``draft``, the
- * version's text unchanged); ``changed``, the sections it changed.
+ * is teammate:<sub>), a new draft opened from a version (``draft``, the
+ * version's text unchanged), or a teammate's approved plan this machine built
+ * from the Library board (``import``); ``changed``, the sections it changed.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "PlanRevisionDTO".
@@ -1444,7 +1493,7 @@ export interface PlanRevisionDTO {
   author: string;
   changed?: string[];
   rev: number;
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
   title?: string | null;
 }
 /**
@@ -1563,6 +1612,90 @@ export interface PlanVersionSummaryDTO {
   version?: number | null;
 }
 /**
+ * The last build given up: the split workers already merged (``done``) and the branches
+ * of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
+ * set only by an admin release (whose ``note`` is None).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanLastReleaseDTO".
+ */
+export interface PlanLastReleaseDTO {
+  at: number;
+  branches?: PlanReleaseBranchDTO[];
+  by: PlanPersonDTO;
+  done?: string[];
+  note?: string | null;
+  reason?: string | null;
+}
+/**
+ * Unfinished work a released build left on its machine's branch.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanReleaseBranchDTO".
+ */
+export interface PlanReleaseBranchDTO {
+  name: string;
+  pushed: boolean;
+  worker: string;
+}
+/**
+ * The plan's owner. ``member``: still a member of the organization. ``since``: when
+ * they became the owner (server time, whole seconds).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanOwnerDTO".
+ */
+export interface PlanOwnerDTO {
+  id: string;
+  member?: boolean;
+  name?: string | null;
+  since?: number | null;
+}
+/**
+ * What this viewer may do to the plan now, worked out by the server from the same
+ * checks its routes enforce: the app shows these actions and holds no rules of its own.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanOwnershipCanDTO".
+ */
+export interface PlanOwnershipCanDTO {
+  admin_release?: boolean;
+  assign?: boolean;
+  build?: boolean;
+  release?: boolean;
+  take?: boolean;
+}
+/**
+ * A shared plan's ownership block (the Library's design detail ``ownership``): its author,
+ * its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
+ * approved before ownership existed, and locked until its owner's upgraded app syncs it.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanOwnershipDTO".
+ */
+export interface PlanOwnershipDTO {
+  assigned?: PlanAssignedDTO | null;
+  author: PlanPersonDTO;
+  awaiting_owner_sync?: boolean;
+  build?: PlanBuildDTO | null;
+  can: PlanOwnershipCanDTO;
+  last_release?: PlanLastReleaseDTO | null;
+  owner: PlanOwnerDTO | null;
+}
+/**
+ * The daemon's answer to a board action (take, assign, build, release, admin release):
+ * the plan's ownership block as the Library left it. A Build also names the local plan it
+ * imported and the session it started.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "PlanOwnershipReplyDTO".
+ */
+export interface PlanOwnershipReplyDTO {
+  ownership: PlanOwnershipDTO;
+  plan_id?: string | null;
+  session?: string | null;
+}
+/**
  * An earlier revision's content: GET /v1/plans/{id}/revisions/{n}.
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -1578,7 +1711,7 @@ export interface PlanRevisionDetailDTO {
   markdown: string;
   rev: number;
   sections: PlanSectionDTO[];
-  source: "proposal" | "edit" | "suggestion" | "restore" | "draft";
+  source: "proposal" | "edit" | "suggestion" | "restore" | "draft" | "import";
   split: PlanWorkerDTO[];
   title?: string | null;
 }
@@ -2042,7 +2175,7 @@ export interface SharedDesignDTO {
   sign_offs?: DesignSignOffDTO[];
   signed_off?: boolean;
   split: PlanWorkerDTO[];
-  state: "open" | "redirected" | "approved" | "writing" | "superseded" | "cancelled" | "closed";
+  state: "open" | "redirected" | "approved" | "writing" | "superseded" | "cancelled" | "closed" | "taken";
   team_ended?: boolean;
   teammate_names?: {
     [k: string]: string;

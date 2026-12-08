@@ -23,6 +23,19 @@ export function compatibility(apiVersion: string | undefined): Compatibility {
   return "ok";
 }
 
+/* The first API version whose daemon has the plan ownership routes (POST
+   /v1/library/designs/{id}/ownership/..., docs/design/plan-ownership-spec.md section 4). The
+   daemon proxies the server's ownership block whatever its version, so the block alone says
+   nothing: below this the app shows no ownership on the board or in the reader. */
+export const OWNERSHIP_API: readonly [number, number] = [1, 1];
+
+export function speaksOwnership(apiVersion: string | undefined): boolean {
+  const m = /^(\d+)\.(\d+)$/.exec(apiVersion?.trim() ?? "");
+  if (!m) return false;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  return major > OWNERSHIP_API[0] || (major === OWNERSHIP_API[0] && minor >= OWNERSHIP_API[1]);
+}
+
 /* What the app knows about its engine, for the EngineBanner. */
 export type EngineStatus =
   | { state: "connecting" }

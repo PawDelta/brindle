@@ -532,12 +532,13 @@ class PlanThreadDTO(_DTO):
 class PlanRevisionDTO(_DTO):
     """One revision of a plan: the supervisor's proposal, the person's edit
     or accepted suggestion, a teammate's text from the Library (``author``
-    is teammate:<sub>), or a new draft opened from a version (``draft``, the
-    version's text unchanged); ``changed``, the sections it changed."""
+    is teammate:<sub>), a new draft opened from a version (``draft``, the
+    version's text unchanged), or a teammate's approved plan this machine built
+    from the Library board (``import``); ``changed``, the sections it changed."""
 
     rev: int
     author: str
-    source: Literal["proposal", "edit", "suggestion", "restore", "draft"]
+    source: Literal["proposal", "edit", "suggestion", "restore", "draft", "import"]
     changed: list[str] = []
     at: float
     title: str | None = None
@@ -692,6 +693,91 @@ class DesignTaskDTO(_DTO):
     state: str
 
 
+class PlanPersonDTO(_DTO):
+    """A person on a shared plan's ownership block (brindle.plan_ownership): an account id
+    and the name the Library knows them by."""
+    id: str
+    name: str | None = None
+
+
+class PlanOwnerDTO(PlanPersonDTO):
+    """The plan's owner. ``member``: still a member of the organization. ``since``: when
+    they became the owner (server time, whole seconds)."""
+    member: bool = True
+    since: int | None = None
+
+
+class PlanAssignedDTO(_DTO):
+    """How the current owner got the plan, when it was by assignment."""
+    by: PlanPersonDTO
+    at: int
+
+
+class PlanBuildDTO(_DTO):
+    """The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /
+    ``session`` (the building supervisor's agent id) come from the progress the building
+    machine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``)."""
+    by: PlanPersonDTO
+    at: int
+    state: Literal["claimed", "building", "shipped"]
+    rev: int
+    merged: int = 0
+    total: int = 0
+    last_heard: int | None = None
+    session: str | None = None
+
+
+class PlanReleaseBranchDTO(_DTO):
+    """Unfinished work a released build left on its machine's branch."""
+    worker: str
+    name: str
+    pushed: bool
+
+
+class PlanLastReleaseDTO(_DTO):
+    """The last build given up: the split workers already merged (``done``) and the branches
+    of unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is
+    set only by an admin release (whose ``note`` is None)."""
+    by: PlanPersonDTO
+    at: int
+    note: str | None = None
+    done: list[str] = []
+    branches: list[PlanReleaseBranchDTO] = []
+    reason: str | None = None
+
+
+class PlanOwnershipCanDTO(_DTO):
+    """What this viewer may do to the plan now, worked out by the server from the same
+    checks its routes enforce: the app shows these actions and holds no rules of its own."""
+    take: bool = False
+    assign: bool = False
+    build: bool = False
+    release: bool = False
+    admin_release: bool = False
+
+
+class PlanOwnershipDTO(_DTO):
+    """A shared plan's ownership block (the Library's design detail ``ownership``): its author,
+    its owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:
+    approved before ownership existed, and locked until its owner's upgraded app syncs it."""
+    author: PlanPersonDTO
+    owner: PlanOwnerDTO | None
+    assigned: PlanAssignedDTO | None = None
+    build: PlanBuildDTO | None = None
+    last_release: PlanLastReleaseDTO | None = None
+    awaiting_owner_sync: bool = False
+    can: PlanOwnershipCanDTO
+
+
+class PlanOwnershipReplyDTO(_DTO):
+    """The daemon's answer to a board action (take, assign, build, release, admin release):
+    the plan's ownership block as the Library left it. A Build also names the local plan it
+    imported and the session it started."""
+    ownership: PlanOwnershipDTO
+    plan_id: str | None = None
+    session: str | None = None
+
+
 class PlanDeliveryItemDTO(_DTO):
     client_id: str
     tail: str
@@ -765,7 +851,8 @@ class PlanDTO(_DTO):
     session: str
     title: str
     rev: int
-    state: Literal["open", "redirected", "approved", "writing", "superseded", "cancelled", "closed"]
+    # taken: a shared plan's copy this person no longer owns (brindle.plan_ownership.TAKEN).
+    state: Literal["open", "redirected", "approved", "writing", "superseded", "cancelled", "closed", "taken"]
     # The person's request as the supervisor restated it; a comment on it
     # names the section "ask".
     ask: str | None = None
