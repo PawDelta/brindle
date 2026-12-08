@@ -1335,15 +1335,44 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     return found
 
 
+def _configured_pr_repository(cwd: str) -> str | None:
+    """Honor a GitHub CLI repository selection before gh filters git remotes by host."""
+    if os.environ.get("GH_REPO"):
+        return None
+    config = git.run(["config", "--get-regexp", r"^remote\..*\.gh-resolved$"], cwd, check=False)
+    if config.returncode == 1:
+        return None
+    if config.returncode:
+        raise WorkspaceError("Could not read the configured GitHub repository.")
+    selection = re.fullmatch(r"remote\.(.+)\.gh-resolved[ \t]+(\S+)", config.stdout.strip())
+    if not selection:
+        return None
+    remote, repo = selection.groups()
+    url = git.remote_web_url(cwd, remote)
+    if not url:
+        return None
+    upstream = urlsplit(url)
+    host = upstream.hostname
+    requested_host = os.environ.get("GH_HOST")
+    if not host or requested_host and host != requested_host.casefold():
+        return None
+    name = upstream.path.strip("/") if repo == "base" else repo
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+        return f"{host}/{name}"
+    return None
+
+
 def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
+        repo = _configured_pr_repository(cwd)
+        listing = ["gh", "pr", "list"] + (["--repo", repo] if repo else [])
+        out = spawn.read([*listing, "--state", "open", "--search", sha, "--json",
                           "number,title,url,headRefName,createdAt"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
+    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError, git.GitError, WorkspaceError):
         return None
     if not isinstance(found, list):
         return None
@@ -1356,7 +1385,7 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     try:
         limit = 30
         while True:
-            out = spawn.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
+            out = spawn.read([*listing, "--state", "open", "--limit", str(limit), "--json",
                               "number,title,url,headRefName,headRefOid,baseRefOid,createdAt"],
                              cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
             candidates = json.loads(out.stdout) if out.returncode == 0 else None
