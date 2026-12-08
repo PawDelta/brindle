@@ -505,6 +505,8 @@ def test_servers_are_found_by_their_files(psmux, monkeypatch, tmp_path):
     assert tmux.other_servers() == ["brindle-y"]
 
 
+@pytest.mark.variant("the environment a server starts with, not a line of its own: psmux started able to "
+                     "keep a spare is what held the old engine folder on a real update")
 def test_a_session_starts_no_spare_server(psmux, monkeypatch):
     """A session's server started a spare (__warm__) from its own psmux.exe that
     outlived the update and kept the old engine folder: none is started."""

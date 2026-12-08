@@ -64,7 +64,8 @@ IDLE = "❯ \n? for shortcuts"
     pytest.param(IDLE, "idle", None, None, id="idle", marks=pytest.mark.variant(
         "an idle chat has no turn end coming: its queue must go in at once, not wait for a Stop hook")),
     # The follow-up can't read the pane: the status stays 'unknown', and the turn's end releases the queue.
-    pytest.param(None, "unknown", None, None, id="unreadable"),
+    pytest.param(None, "unknown", None, None, id="unreadable", marks=pytest.mark.variant(
+        "a screen that can't be read: no status may be inferred, and the turn's own end must still release the queue")),
     # Readable only once the follow-up has given up: the cull's sweep reads it then, and
     # the chat takes sends again; before, it stayed 'unknown' (sends refused) until a hook fired.
     # A sidebar's single cheap read first must neither do the turn end's work nor take it away.
