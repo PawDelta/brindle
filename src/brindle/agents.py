@@ -7613,13 +7613,34 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
-def turn_succeeded(agent: Agent) -> None:
+def turn_succeeded(db: DB, agent: Agent) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
-    errors (provider_health's erroring) is broken. Every provider's turn-end
-    path calls this, including ones that skip the Stop hook."""
-    from brindle import provider_health
+    errors (provider_health's erroring) is broken, and a limit recorded on
+    its route before the turn began is lifted (``quota.note_success``).
+    ``agent`` is its row as the turn ended, before the turn end changes it.
+    Every provider's turn-end path calls this, including ones that skip the
+    Stop hook."""
+    from brindle import provider_health, quota
 
     _note_health(provider_health.record_success, agent.provider)
+    if not agent.provider or agent.status != "processing" or not agent.status_since:
+        # When the turn began isn't known: it proves nothing about a limit.
+        return
+    try:
+        if not quota.recorded_limit(agent.provider):
+            return
+        from brindle import limit_report
+
+        ws = db.get_workspace(agent.workspace_id)
+        # status_since: when it last went into "processing", no earlier than
+        # the turn began (a permission prompt in between moves it later, past
+        # the model calls that resumed the turn).
+        quota.note_success(agent.provider, began_at=agent.status_since,
+                           model=limit_report.model_of(agent, ws) or None,
+                           repo_root=ws.repo_root if ws else None,
+                           env=limit_report._agent_route_env(agent, ws))
+    except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
+        log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
 
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
@@ -7831,7 +7852,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
-        turn_succeeded(agent)
+        turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
         # turn wasn't approved (or we can't tell): drop it, learn nothing.
         # Terminal approval commands must remain usable after this reply.
@@ -7899,7 +7920,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
-            turn_succeeded(agent)
+            turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
                 _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
@@ -7982,7 +8003,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             route_env = limit_report._agent_route_env(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
                          until=quota.parse_limit_reset(raw_err),
-                         repo_root=ws.repo_root if ws else None, env=route_env)
+                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         model=limit_report.model_of(agent, ws) or None)
             try:
                 provider_switch.sweep(db, time.time())
             except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep

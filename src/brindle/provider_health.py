@@ -276,7 +276,13 @@ def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
     state = _windows_state(provider, model, now, entry, q=q)
     if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env):
-        return None
+        # A limit error kept on its model only (quota.note_success) is no
+        # subscription window: it holds that model on any route.
+        held = [w for w in q.windows if w.held and _cap_applies(w.name or "", model)]
+        if not held:
+            return None
+        w = max(held, key=lambda w: w.resets_at or 0)
+        return Health(LIMITED, w.resets_at, f"{label} {w.name} limit reached")
     return state
 
 

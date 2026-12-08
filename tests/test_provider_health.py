@@ -192,3 +192,44 @@ def _status_line_jitter(ph):
 def test_limit_states(health, setup, model, expected):
     setup(health)
     assert health.limit("antigravity", model).state == expected
+
+
+def _agy_profiles(repo):
+    for name, model in (("gemini-pro", "gemini-3-pro"), ("gemini-flash", "gemini-3-flash")):
+        _profile(repo, name, f"---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: {model}\n---\n")
+
+
+@pytest.mark.parametrize("profile,began,pro,flash", [
+    pytest.param("gemini-pro", NOW - HOUR / 2, "ok", "ok", id="same model after the limit lifts it"),
+    pytest.param("gemini-flash", NOW - HOUR / 2, "limited", "ok",
+                 id="another model after the limit holds only the limit's model"),
+    pytest.param("gemini-pro", NOW - 2 * HOUR, "limited", "limited",
+                 id="a turn begun before the limit proves nothing"),
+])
+def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profile, began, pro, flash):
+    """Regression 2026-12-06: a limit recorded with no reset time held every
+    model of the provider for five hours after credits were added, though
+    turns were completing again."""
+    _agy_profiles(repo)
+    quota.record_limit("antigravity", now=NOW - HOUR, model="gemini-3-pro")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("w", ws.id, profile, "antigravity", None,
+                       "interactive", "processing", "@1", None, NOW - DAY, status_since=began))
+
+    agents.handle_hook(db, "w", "stop", {})
+
+    assert (health.limit("antigravity", "gemini-3-pro").state,
+            health.limit("antigravity", "gemini-3-flash").state) == (pro, flash)
+
+
+@pytest.mark.parametrize("before,expected", [
+    pytest.param(quota.Window(40, NOW + DAY, 10080), "limited", id="room before and after proves nothing"),
+    pytest.param(quota.Window(100, NOW + HOUR, 300), "ok", id="full then room lifts it"),
+])
+def test_quota_cooldown_lifts_on_a_reading_only_after_a_full_one(health, before, expected):
+    quota.record("antigravity", [before])
+    quota.record_limit("antigravity", now=NOW - HOUR)
+
+    quota.record("antigravity", [quota.Window(10, NOW + 5 * HOUR, 300)], source="agy /usage", keep_limit=True)
+
+    assert health.limit("antigravity").state == expected

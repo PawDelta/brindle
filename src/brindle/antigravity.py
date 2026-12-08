@@ -372,7 +372,7 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity") -
             if not limit_report.told(db, failed):   # at its limit: stop-failure told its parent in full
                 _tell_parent_stopped_on_error(db, failed, error_type)
         return
-    agents.turn_succeeded(agent)   # before the queued-mail path, which skips the Stop hook
+    agents.turn_succeeded(db, agent)   # before the queued-mail path, which skips the Stop hook
     if db.pending_count(agent_id):
         # A new turn, not a continuation: only then does agy give the
         # agent its MCP tools.

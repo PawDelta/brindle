@@ -66,6 +66,12 @@ _SPEND_RATIO_PAIRS = (
 _CODEX_PLAN_NAMES = frozenset({
     "codex", "default", "all", "workspace", "organization", "org", "team", "enterprise", "seat",
 })
+# Stored with a recorded limit (record_limit): what may lift it early.
+_LIMIT_AT = "limit_at"          # when it was recorded
+_LIMIT_MODEL = "limit_model"    # the model that hit it; None: unknown
+_LIMIT_ROOM = "limit_room"      # whether the usage reading stored then showed room; None: no reading
+_LIMIT_META = (_LIMIT_AT, _LIMIT_MODEL, _LIMIT_ROOM)
+_HOLDS = "model_holds"          # [{name, until, at}]: a limit kept on its model only (note_success)
 
 
 @dataclass
@@ -75,6 +81,7 @@ class Window:
     minutes: int | None = None
     name: str | None = None    # a cap on one model ("Fable"); None for the plan's own window
     overage: bool = False      # optional paid overage (extra_usage / credits): serves work when included is full
+    held: bool = False         # a recorded limit kept on its model only (``note_success``), not a reading
 
 
 @dataclass
@@ -186,11 +193,13 @@ def _percent_from_dict(w: dict) -> float | None:
 def record(provider: str, windows: list[Window] | None = None, *,
            limited_until: float | None = None, source: str = "", keep_limit: bool = False,
            identity_key: str | None = None, overage_unlimited: bool | None = None,
-           event_seen: dict[str, float] | None = None) -> None:
+           event_seen: dict[str, float] | None = None, limit_meta: dict | None = None) -> None:
     """Replace what's known about ``provider``. ``windows=None`` keeps the
     windows it has (for recording only a limit); ``keep_limit`` keeps a
-    ``limited_until`` still in the future. ``identity_key`` binds an answer
-    to the subscription that was queried, even if the login changes."""
+    ``limited_until`` still in the future (and its ``limit_meta``, the
+    evidence ``record_limit`` stores with it), unless ``windows`` lifts it.
+    ``identity_key`` binds an answer to the subscription that was queried,
+    even if the login changes."""
     key = identity_key or subscription_usage.cache_key(provider)
     if key is None:
         return
@@ -206,7 +215,7 @@ def record(provider: str, windows: list[Window] | None = None, *,
                 "used": w.used, "resets_at": w.resets_at, "minutes": w.minutes, "name": w.name,
                 **({"overage": True} if w.overage else {}),
             }
-            for w in windows
+            for w in windows if not w.held
         ]
         unlimited = bool(overage_unlimited)
     entry = {
@@ -225,8 +234,20 @@ def record(provider: str, windows: list[Window] | None = None, *,
         # even across independent CLI limit errors so re-reading an unchanged
         # rollout never renews relative window resets or inferred cooldowns.
         entry["event_seen"] = old["event_seen"]
-    if limited_until is None and keep_limit and (_number(old.get("limited_until")) or 0) > now:
+    if limited_until is not None:
+        entry.update(limit_meta or {})
+    elif keep_limit and (_number(old.get("limited_until")) or 0) > now and not (
+            windows is not None and old.get(_LIMIT_ROOM) is False
+            and _room(Quota(provider, windows, overage_unlimited=unlimited), now) is True):
+        # A reading lifts a recorded limit only when the one stored as it was
+        # recorded showed no room and this one does: a reading that already
+        # showed room then proves nothing.
         entry["limited_until"] = old["limited_until"]
+        entry.update({k: old[k] for k in _LIMIT_META if k in old})
+    if limited_until is not None or keep_limit:
+        holds = _live_holds(old, now)
+        if holds:
+            entry[_HOLDS] = holds
     data[key] = entry
     _save(data)
     if windows is not None:
@@ -241,22 +262,122 @@ def record(provider: str, windows: list[Window] | None = None, *,
                 pass
 
 
+def _limit_store_key(provider: str, *, repo_root: str | None = None,
+                     env: dict[str, str] | None = None) -> tuple[str, bool]:
+    """The quota.json key a limit error on this route is stored under, and
+    whether that route is a subscription (so its readings share the entry)."""
+    scope = _route_scope(provider, repo_root=repo_root, env=env)
+    if scope is not None:
+        return subscription_usage.route_limit_key(provider, scope), False
+    return subscription_usage.limit_key(provider), True
+
+
 def record_limit(provider: str, cfg: RepoConfig | None = None, *, now: float | None = None,
                  until: float | None = None, repo_root: str | None = None,
-                 env: dict[str, str] | None = None) -> float:
+                 env: dict[str, str] | None = None, model: str | None = None) -> float:
     """The provider just refused work on its limit: it's unavailable until
     ``until`` (when the error gave a future reset time) or for the repo's
-    ``limit_cooldown_minutes`` (default 300 for Antigravity)."""
+    ``limit_cooldown_minutes`` (default 300 for Antigravity). Stored with it,
+    for ``note_success`` and ``record`` to lift it early on evidence dated
+    after it: when it was recorded, the ``model`` that hit it ("" or None:
+    unknown), and whether the usage reading stored then showed room."""
     cur = time.time() if now is None else now
     minutes = getattr(cfg, "limit_cooldown_minutes", None) or DEFAULT_COOLDOWN_MINUTES.get(
         provider, FALLBACK_COOLDOWN_MINUTES)
     parsed_until = _number(until)
     target = parsed_until if parsed_until is not None and parsed_until > cur else cur + minutes * 60
-    scope = _route_scope(provider, repo_root=repo_root, env=env)
-    key = (subscription_usage.route_limit_key(provider, scope)
-           if scope is not None else subscription_usage.limit_key(provider))
-    record(provider, None, limited_until=target, source="limit error", identity_key=key)
+    key, subscription = _limit_store_key(provider, repo_root=repo_root, env=env)
+    room = None
+    reading_key = subscription_usage.cache_key(provider) if subscription else None
+    entry = _load().get(reading_key) if reading_key else None
+    if isinstance(entry, dict):
+        room = _room(_live(provider, _from_entry(provider, entry), cur), cur)
+    meta = {_LIMIT_AT: cur, _LIMIT_MODEL: model or None, _LIMIT_ROOM: room}
+    record(provider, None, limited_until=target, source="limit error", identity_key=key, limit_meta=meta)
     return target
+
+
+def _room(q: Quota, now: float) -> bool | None:
+    """Whether the plan windows of reading ``q`` show room (True), show none
+    (False), or show nothing current (None). A recorded limit isn't a reading
+    and is not looked at."""
+    if not any(w.name is None for w in q.windows):
+        return None
+    serving, plan_limited, _ = effective_windows(q, now=now)
+    if plan_limited is not None or any(w.used >= 100.0 for w in serving):
+        return False
+    return True if serving else None
+
+
+def _live_holds(entry: dict, now: float) -> list[dict]:
+    """The one-model holds ``note_success`` left in ``entry`` that still stand."""
+    holds = entry.get(_HOLDS)
+    if not isinstance(holds, list):
+        return []
+    return [h for h in holds if isinstance(h, dict) and isinstance(h.get("name"), str) and h["name"]
+            and (_number(h.get("until")) or 0) > now and _number(h.get("at")) is not None]
+
+
+def _hold_windows(entry: dict, now: float) -> list[Window]:
+    return [Window(100.0, float(h["until"]), None, h["name"], held=True) for h in _live_holds(entry, now)]
+
+
+def recorded_limit(provider: str, *, now: float | None = None) -> bool:
+    """Whether any route of ``provider`` holds a limit ``note_success`` could
+    lift: a cheap test before the turn-end hook works out the route."""
+    cur = time.time() if now is None else now
+    for key, e in _load().items():
+        if (key == provider or key.startswith(provider + ":")) and isinstance(e, dict):
+            if ((_number(e.get("limited_until")) or 0) > cur and _number(e.get(_LIMIT_AT)) is not None) \
+                    or _live_holds(e, cur):
+                return True
+    return False
+
+
+def note_success(provider: str, *, began_at: float | None, model: str | None = None,
+                 now: float | None = None, repo_root: str | None = None,
+                 env: dict[str, str] | None = None) -> bool:
+    """A turn on ``provider`` that began at ``began_at`` completed without a
+    provider error: positive evidence for the limit stored on the same route
+    (account or route key), if the turn began after that limit was recorded.
+    On ``model`` the limit was recorded for (or for an unknown model) the
+    limit is dropped; on another model the provider is no longer held and
+    only the limit's model stays held, until the same time, as a one-model
+    cap. A hold is dropped by such a success on its own model. A turn begun
+    before the limit, a turn on another route, or a limit stored without its
+    evidence changes nothing. Returns whether anything was lifted."""
+    if began_at is None:
+        return False
+    from brindle.provider_health import _cap_applies
+
+    cur = time.time() if now is None else now
+    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env)
+    data = _load()
+    e = data.get(key)
+    if not isinstance(e, dict):
+        return False
+    changed = False
+    holds = _live_holds(e, cur)
+    until = _number(e.get("limited_until"))
+    at = _number(e.get(_LIMIT_AT))
+    if until is not None and until > cur and at is not None and began_at > at:
+        limit_model = e.get(_LIMIT_MODEL) if isinstance(e.get(_LIMIT_MODEL), str) else None
+        if limit_model and not _cap_applies(limit_model, model):
+            holds.append({"name": limit_model, "until": until, "at": at})
+        e["limited_until"] = None
+        for k in _LIMIT_META:
+            e.pop(k, None)
+        changed = True
+    kept = [h for h in holds if not (began_at > float(h["at"]) and _cap_applies(h["name"], model))]
+    changed = changed or len(kept) != len(holds)
+    if not changed:
+        return False
+    if kept:
+        e[_HOLDS] = kept
+    else:
+        e.pop(_HOLDS, None)
+    _save(data)
+    return True
 
 
 def _from_entry(provider: str, e: dict) -> Quota:
@@ -274,10 +395,32 @@ def _route_limit_only(provider: str, data: dict, now: float, *, route: str | Non
     if not isinstance(entry, dict):
         return None
     until = _number(entry.get("limited_until"))
-    if until is None or until <= now:
+    if until is not None and until <= now:
+        until = None
+    holds = _hold_windows(entry, now)
+    if until is None and not holds:
         return None
-    return Quota(provider, [], until, _number(entry.get("updated_at")) or 0.0,
+    return Quota(provider, holds, until, _number(entry.get("updated_at")) or 0.0,
                  str(entry.get("source") or "limit error"))
+
+
+def _live(provider: str, q: Quota, now: float) -> Quota:
+    """``q`` with the windows past their reset, or too old to trust, dropped."""
+    live = []
+    stale_claude = provider == "claude" and now - q.updated_at > CLAUDE_FRESH_SECONDS
+    for w in q.windows:
+        if w.resets_at:  # 0 or missing: unknown, so only its age counts
+            if w.resets_at <= now:
+                if w.overage and w.name is None and not stale_claude:
+                    q.overage_reset = True
+                continue
+        elif now - q.updated_at > CLAUDE_FRESH_SECONDS:
+            continue
+        if stale_claude:
+            continue
+        live.append(w)
+    q.windows = live
+    return q
 
 
 def get(provider: str, *, identity_key: str | None = None, now: float | None = None,
@@ -300,21 +443,8 @@ def get(provider: str, *, identity_key: str | None = None, now: float | None = N
     entry = data.get(key)
     if not isinstance(entry, dict):
         return None
-    q = _from_entry(provider, entry)
-    live = []
-    stale_claude = provider == "claude" and now - q.updated_at > CLAUDE_FRESH_SECONDS
-    for w in q.windows:
-        if w.resets_at:  # 0 or missing: unknown, so only its age counts
-            if w.resets_at <= now:
-                if w.overage and w.name is None and not stale_claude:
-                    q.overage_reset = True
-                continue
-        elif now - q.updated_at > CLAUDE_FRESH_SECONDS:
-            continue
-        if stale_claude:
-            continue
-        live.append(w)
-    q.windows = live
+    q = _live(provider, _from_entry(provider, entry), now)
+    q.windows += _hold_windows(entry, now)   # a recorded limit, not a reading: it doesn't go stale
     if q.limited_until is not None and q.limited_until <= now:
         q.limited_until = None
     return q if q.windows or q.limited_until else None
