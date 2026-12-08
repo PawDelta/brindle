@@ -11,9 +11,14 @@ import type { AccountInfo } from "../api/client";
 import type { AppUpdateStatus } from "../api/tauri";
 import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/events";
 import { busyLane } from "../api/errors";
+import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
 
 export const RECENT_EVENTS = 50;
+
+type InboxActionState =
+  | { decision: string; phase: "pending"; hide: boolean }
+  | { decision: string; phase: "settled"; after: number; until: "snapshot" | "removed" | "read" };
 
 export interface AppState {
   connection: StreamState | "idle";
@@ -39,6 +44,8 @@ export interface AppState {
   libraryPlanEvent: number;
   workspaces: WorkspaceDTO[];
   inbox: InboxItemDTO[];
+  /* Inbox decisions in flight or acknowledged since the last relevant read. */
+  inboxActions: ReadonlyMap<string, InboxActionState>;
   /* Past ids also suppress independently fetched permission groups. A live
      snapshot of the same id clears it when a session is continued. */
   pastWorkers: string[];
@@ -82,6 +89,7 @@ export interface AppState {
 export type Action =
   | { type: "account"; account: AccountInfo; began?: number }
   | { type: "app_update"; status: AppUpdateStatus }
+  | { type: "inbox_action"; key: string; entry: InboxActionState | null }
   | { type: "connection"; state: StreamState }
   /* `since`: the newest bus event applied when the reads began (sync.ts); the store's own when absent. */
   | { type: "snapshot"; workspaces: WorkspaceDTO[]; inbox?: InboxItemDTO[]; began?: number; since?: number }
@@ -103,6 +111,7 @@ export const initialState: AppState = {
   libraryPlanEvent: 0,
   workspaces: [],
   inbox: [],
+  inboxActions: new Map(),
   pastWorkers: [],
   alive: {},
   liveness: 0,
@@ -139,6 +148,12 @@ export function reduce(state: AppState, action: Action): AppState {
       return { ...state, account: action.account, accountBegan: action.began ?? state.accountBegan };
     case "app_update":
       return { ...state, appUpdate: action.status };
+    case "inbox_action": {
+      const inboxActions = new Map(state.inboxActions);
+      if (action.entry) inboxActions.set(action.key, action.entry);
+      else inboxActions.delete(action.key);
+      return { ...state, inboxActions };
+    }
     case "connection":
       return { ...state, connection: action.state,
         connectionGeneration: state.connectionGeneration + Number(state.connection !== action.state),
@@ -163,9 +178,11 @@ export function reduce(state: AppState, action: Action): AppState {
       const panes = Object.fromEntries(Object.entries(state.panes).filter(([, p]) => p.event > announcedSince));
       const workspaces = withPanes(
         Object.values(sessionViews).reduce((rows, v) => withChat(rows, v.workspace), action.workspaces), panes);
-      return { ...state, ...liveSnapshot(workspaces, inbox, state.pastWorkers), stale: false,
+      const live = liveSnapshot(workspaces, inbox, state.pastWorkers);
+      return { ...state, ...live, stale: false,
         synced: state.synced || action.inbox !== undefined, error: null,
         snapshotVersion: state.snapshotVersion + 1, snapshotBegan: Math.max(state.snapshotBegan, action.began ?? 0),
+        inboxActions: action.inbox === undefined ? state.inboxActions : reconcileInboxActions(state.inboxActions, live.inbox, action.began),
         settledVisuals, sessionViews, panes };
     }
     case "session_view": {
@@ -183,6 +200,27 @@ export function reduce(state: AppState, action: Action): AppState {
       return applyMessage(ended ? { ...state, lifecycleVersion: state.lifecycleVersion + 1 } : state, message);
     }
   }
+}
+
+function reconcileInboxActions(actions: AppState["inboxActions"], inbox: InboxItemDTO[], began?: number): AppState["inboxActions"] {
+  if (actions.size === 0) return actions;
+  // A read begun before acknowledgment can still carry the original item.
+  // A current read can also confirm a dismissal or mark a replied comment read.
+  const next = new Map([...actions].filter(([key, entry]) =>
+    entry.phase === "pending" || (began !== undefined && began <= entry.after) ||
+    (entry.until !== "snapshot" && inbox.some((item) => itemKey(item) === key && hidesInboxItem(entry, item))),
+  ));
+  return next.size === actions.size ? actions : next;
+}
+
+export function inboxActionHidden(actions: AppState["inboxActions"], item: InboxItemDTO): boolean {
+  const entry = actions.get(itemKey(item));
+  return entry !== undefined && hidesInboxItem(entry, item);
+}
+
+function hidesInboxItem(entry: InboxActionState, item: InboxItemDTO): boolean {
+  return entry.decision === itemDecision(item) &&
+    (entry.phase === "pending" ? entry.hide : entry.until !== "read" || item.read === false);
 }
 
 /* `rows` with a chat read alone (`row`: its workspace with that agent only) in its place: its agent put

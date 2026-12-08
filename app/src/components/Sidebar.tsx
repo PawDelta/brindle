@@ -27,7 +27,7 @@
    where brindle's layer lives. The site's surfaces, purple (branch) only
    as the accent (styles.css .side-*). */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import type { DaemonClient } from "../api/client";
 import { DaemonContext } from "../api/context";
 import { openExternal, type OpenUrl } from "../api/open";
@@ -45,13 +45,13 @@ import { goalPhase, SessionGoal, useGoal } from "../screens/Session/GoalPanel";
 import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
-import { teamNews, waitingCount } from "../store/appUpdates";
+import { subscribeInboxAttention, teamNews, waitingCount } from "../store/appUpdates";
 import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { planWindows, providerName, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
 import { useAppState, useStore } from "../store/useStore";
-import { accountTicket } from "../store/store";
+import { accountTicket, type AppState } from "../store/store";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
@@ -161,6 +161,12 @@ function LibraryButton({ open, waiting, onToggle }: { open: boolean; waiting: nu
   );
 }
 
+function useInboxAttention<T>(select: (state: AppState) => T): T {
+  const store = useStore();
+  const subscribe = useCallback((listener: () => void) => subscribeInboxAttention(store, listener), [store]);
+  return useSyncExternalStore(subscribe, () => select(store.getState()));
+}
+
 /* The first run's slim rail (no project yet, on New session): nothing to list,
    so the column narrows to the mark, the Inbox and Settings, and at its foot
    the terminal switch and the profile. The full sidebar comes back with the
@@ -168,7 +174,7 @@ function LibraryButton({ open, waiting, onToggle }: { open: boolean; waiting: nu
 const RAIL_BUTTON = "relative flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-2 focus-visible:outline-branch";
 
 function SlimRail({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
-  const total = useAppState(waitingCount);
+  const total = useInboxAttention(waitingCount);
   const terminals = useTerminals();
   return (
     <aside className="side flex w-16 shrink-0 flex-col items-center gap-[10px] border-r border-line bg-canvas-2 pb-3.5 pt-[18px]" aria-label="Sidebar" data-testid="slim-rail">
@@ -655,8 +661,8 @@ function PausedRow({ session, repo, route, navigate, refresh, cursor, setCursor,
    counts too (store/appUpdates.ts). */
 function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate">) {
   // Only waits count; what the team did that stops nothing is a dot beside the count.
-  const total = useAppState(waitingCount);
-  const news = useAppState(teamNews);
+  const total = useInboxAttention(waitingCount);
+  const news = useInboxAttention(teamNews);
   const on = route.screen === "inbox";
   // A count that rose since last drawn: the pill glows once (a new key restarts the animation).
   // The sidebar is always there: an item that leaves the inbox while the page is closed is new when it returns.
