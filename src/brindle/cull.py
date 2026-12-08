@@ -1644,6 +1644,8 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
     their workspace is merged or missing, keeping them visible serves no
     purpose; use the workspace's configured stale_after retention period.
     """
+    from brindle import plans
+
     now = time.time() if now is None else now
     limits: dict[str, float] = {}
     panes = tmux.list_panes()
@@ -1673,6 +1675,8 @@ def prune_stale_agents(db: DB, now: float | None = None) -> list[str]:
         merged = not missing and ws.kind == "worktree" and workspaces_merged(ws)
         if not missing and not merged:
             continue
+        if a.parent_id is None and plans.open_plan(db, a.id) is not None:
+            continue    # its draft plan is work it still has: closing the session would close the plan
         agents.close(db, a.id)
         state = "paused" if a.status == "paused" else "exited"
         workspace_state = "gone" if missing else "merged"
