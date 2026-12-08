@@ -161,9 +161,7 @@ def test_pull_request_no_match_reuses_immutable_patches(tmp_path, monkeypatch, r
     def read(args, **kwargs):
         return SimpleNamespace(returncode=0, stdout=json.dumps([] if "--search" in args else candidates))
 
-    def run(args, cwd, **kwargs):
-        if args[0] == "config":
-            return SimpleNamespace(returncode=1, stdout="")
+    def run(args, cwd):
         diffs.append(args[-1])
         return SimpleNamespace(stdout=f"diff --git a/file b/file\n+{args[-1]}\n")
 

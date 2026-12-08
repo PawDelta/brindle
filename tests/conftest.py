@@ -941,7 +941,7 @@ def daemon_read_caches_fresh(monkeypatch):
 
 @pytest.fixture
 def real_github_lookups():
-    """Opts a test out of ``background_reads_end_with_the_test``'s stubbed GitHub
+    """Opts a test out of ``background_reads_end_with_the_test``'s stubbed PR
     lookups: it runs the real ``workspaces`` ones (against a fake gh or
     spawn.read of its own)."""
 
@@ -963,7 +963,6 @@ def background_reads_end_with_the_test(request, monkeypatch):
     from brindle.daemon import session_review as review
 
     if "real_github_lookups" not in request.fixturenames:
-        monkeypatch.setattr(workspaces, "github_launch_accounts", lambda: None, raising=False)
         monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd: None)
         monkeypatch.setattr(workspaces, "pull_request_checks", lambda url, cwd: None)
     for name in ("_pr_cache", "_pr_flights", "_head_cache", "_head_roots"):
