@@ -29,7 +29,11 @@ VIEW = {"rev": 3, "title": "Org presets", "markdown": PLAN, "ask": "Presets per 
 
 # A view with no title of its own (the Library names none for a plan saved without one) is named by
 # the text's heading.
-@pytest.mark.parametrize("view", [VIEW, {k: v for k, v in VIEW.items() if k != "title"}], ids=["titled", "untitled"])
+@pytest.mark.parametrize("view", [
+    pytest.param(VIEW, id="titled"),
+    pytest.param({k: v for k, v in VIEW.items() if k != "title"}, id="untitled", marks=pytest.mark.variant(
+        "the Library's design view has no title: the plan is named by its heading instead of failing or 'Plan'")),
+])
 def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session, view):
     boss, started = session
     pid = po.import_plan(db, DOC, view, ownership("build"), root_id=boss.id)

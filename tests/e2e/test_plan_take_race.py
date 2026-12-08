@@ -61,6 +61,10 @@ SERVER_ENV = {
     "BRINDLE_ENTERPRISE_PRICE_ID": "price_local_ent", "BRINDLE_STRIPE_WEBHOOK_SECRET": "whsec_local",
     "BRINDLE_STRIPE_SECRET_KEY": "sk_local", "BRINDLE_TRUSTED_PROXY_HOPS": "0", "BRINDLE_PLAN_OWNERSHIP": "on",
 }
+# brindle's side of these paths is covered by its unit tests on a fake Library; what these add is the
+# real server's handlers and conditional write behind it, which line coverage of brindle can't show
+# (and without PAWDELTA_WEB they skip).
+pytestmark = pytest.mark.variant("brindle against pawdelta-web's real ownership handlers and store, not a fake")
 
 
 def _server_code(monkeypatch):
