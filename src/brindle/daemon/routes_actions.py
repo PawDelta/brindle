@@ -1132,11 +1132,11 @@ def open_session_pr(db: DB, params: dict, body: Body) -> Any:
                                key).fetchone()
         passed = (prep["sha"], json.loads(prep["checks"] or "[]")) if prep else None
         with _checked(db, ws, job, passed=passed, root_id=root.id) as head, _refusal_said(ws):
-            url = workspaces.open_pull_request(ws, title, draft, body=text, sha=head)
+            url, created = workspaces.open_pull_request_result(ws, title, draft, body=text, sha=head)
         if url is None:     # the person opens it from the compare page: no PR to record yet
             url = workspaces.compare_url(ws)
         else:
-            _record_pr(db, key, url, head)
+            _record_pr(db, key, url, head, created=created)
             # The person opened it themselves: no "PR opened" card to tell them so.
             db.conn.execute("INSERT INTO session_pr_declined (root_id, branch, sha) VALUES (?, ?, ?)"
                             " ON CONFLICT(root_id, branch) DO UPDATE SET sha = excluded.sha", (*key, f"{head}|{url}"))
@@ -1199,15 +1199,15 @@ def _end_pr_work(key: tuple[str, str]) -> None:
         _PR_WORK.discard(key)
 
 
-def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> None:
-    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
-                    " VALUES (?, ?, ?, ?, ?) ON CONFLICT (root_id, branch) DO UPDATE SET"
+def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None, *, created: bool) -> None:
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, auto)"
+                    " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (root_id, branch) DO UPDATE SET"
                     " url = excluded.url, pushed_sha = excluded.pushed_sha,"
                     # a different PR on the branch starts afresh; the same one keeps its merge
                     " merged_at = CASE WHEN url = excluded.url THEN merged_at END,"
-                    " auto = CASE WHEN url = excluded.url THEN auto ELSE excluded.auto END,"
+                    " auto = CASE WHEN url = excluded.url AND excluded.auto = 0 THEN auto ELSE excluded.auto END,"
                     " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
-                    (*key, url, pushed, time.time()))
+                    (*key, url, pushed, time.time(), review.SESSION_PR_CREATED if created else 0))
     db.conn.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)    # brindle's own PR is on the session branch
     bus.publish_agent(db, "session.pr_opened", key[0], url=url)
 
@@ -1497,10 +1497,10 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
                       "", *(f"- [x] {m.title}" for m in done)])
     _check_phase_publication(db, root, ws, phase, sha)
-    url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
+    url, created = workspaces.open_pull_request_result(ws, title, body=body, sha=sha)
     if url is None:
         raise workspaces.WorkspaceError(f"pushed {sha[:12]}, but gh couldn't open the PR: {workspaces.compare_url(ws)}")
-    _record_pr(db, key, url, sha)
+    _record_pr(db, key, url, sha, created=created)
     number = re.search(r"/pull/(\d+)", url)
     review.note_head_pr(sha, ws.path, {"number": int(number.group(1)) if number else None,
                                        "title": title, "url": url, "headRefName": ws.branch})

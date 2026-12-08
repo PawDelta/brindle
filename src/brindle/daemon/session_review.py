@@ -59,6 +59,7 @@ SQUASHED_RE = re.compile(r"^Squash merge (\S+)$")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 BLAME_RE = re.compile(r"^([0-9a-f]{40}) \d+ (\d+)")
 SUPERVISOR, YOU = "supervisor", "you"
+SESSION_PR_CREATED = 2  # 1 is a retired automatic-PR flag, with no proof of creation
 AUDIT_REASONS = {
     "start": "the completion audit hasn't approved the session's current commit",
     "gaps": "the completion audit found gaps in the work",
@@ -306,9 +307,11 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
         # head_ref: where the PR really lives, when that isn't the session's branch: a Push must not go to ws.branch.
         db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, auto) VALUES (?, ?, ?, ?, ?, ?)"
                         " ON CONFLICT (root_id, branch) DO UPDATE SET url = excluded.url,"
-                        " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at, auto = excluded.auto,"
+                        " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at,"
+                        " auto = CASE WHEN url = excluded.url AND auto = ? THEN auto ELSE excluded.auto END,"
                         " merged_at = CASE WHEN url = excluded.url THEN merged_at END",
-                        (root_id, ws.branch, found["url"], found.get("headRefOid") or head, time.time(), auto))
+                        (root_id, ws.branch, found["url"], found.get("headRefOid") or head, time.time(), auto,
+                         SESSION_PR_CREATED))
         db.conn.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?", (root_id, ws.branch))
         # Every adopted PR is managed outside brindle (its head may be another branch or a fork): Push is refused.
         db.conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
@@ -676,8 +679,8 @@ def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
     if not load_repo_config(ws.repo_root).auto_merge_session_prs:
         return
     current = ("SELECT 1 FROM session_prs WHERE root_id = ? AND branch = ? AND url = ?"
-               " AND pushed_sha IS ? AND merged_at IS NULL AND auto >= 0")
-    identity = (row["root_id"], row["branch"], url, row["pushed_sha"])
+               " AND pushed_sha IS ? AND merged_at IS NULL AND auto = ?")
+    identity = (row["root_id"], row["branch"], url, row["pushed_sha"], row["auto"])
     owner = uuid4().hex
     with gates.marker("session-pr-merge", owner):
         if not db.conn.execute(
@@ -693,15 +696,22 @@ def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
                 return
             head = payload.get("headRefOid")
             root = db.get_agent(row["root_id"])
-            if (not head or not root or db.get_workspace(root.workspace_id) != ws
+            if not head or not root:
+                return
+            # A failed create can return an existing PR URL. That PR needs the
+            # same evidence of authorship and timing as any other adopted PR.
+            if row["auto"] != SESSION_PR_CREATED and (
+                not _pr_created_during_session(payload.get("createdAt"), root)
+                or not workspaces.pull_request_authored_by_viewer(url, ws.path, payload.get("author"))
+            ):
+                db.conn.execute("UPDATE session_prs SET auto = -1 WHERE root_id = ? AND branch = ? AND url = ?"
+                                " AND pushed_sha IS ? AND merged_at IS NULL AND auto = ?", identity)
+                return
+            current_root = db.get_agent(root.id)
+            if (not current_root or current_root.created_at != root.created_at
+                    or db.get_workspace(current_root.workspace_id) != ws
                     or not load_repo_config(ws.repo_root).auto_merge_session_prs
                     or not db.conn.execute(current, identity).fetchone()):
-                return
-            # Existing records may predate this check, and Open PR can return
-            # an existing URL when GitHub refuses to create a PR.
-            if not _pr_created_during_session(payload.get("createdAt"), root):
-                db.conn.execute("UPDATE session_prs SET auto = -1 WHERE root_id = ? AND branch = ? AND url = ?"
-                                " AND pushed_sha IS ? AND merged_at IS NULL", identity)
                 return
             acting = True
             workspaces.merge_pull_request(url, ws.repo_root, head)

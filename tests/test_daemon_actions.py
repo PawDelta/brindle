@@ -1767,6 +1767,7 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
                                      "createdAt": "2024-01-01T00:00:00Z",
+                                     "author": {"login": "supervisor"},
                                      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
     class Inline:
@@ -1785,6 +1786,8 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
             hook()
         if argv[0] == "git":
             return done(argv, 0, "", "", text)
+        if argv[:2] == ["gh", "api"]:
+            return done(argv, 0, "supervisor\n", "", text)
         if forge.payload is None:
             return done(argv, 0, "null", "", text)
         if argv[:3] == ["gh", "pr", "list"]:
@@ -1874,19 +1877,24 @@ def test_auto_merge_session_pr_rechecks_forge_and_record(db, session_pr_forge):
     assert len(forge.merges) == 1
 
 
-@pytest.mark.parametrize(("created_at", "adopt", "merges"), [
-    pytest.param("2023-12-31T23:59:59Z", True, False, id="before-session"),
-    pytest.param("2024-01-01T00:00:01Z", True, True, id="during-session"),
-    pytest.param("2023-12-31T23:59:59Z", False, False, id="legacy-record"),
-    pytest.param(None, True, False, id="missing-creation-time",
+@pytest.mark.parametrize(("created_at", "author", "adopt", "merges"), [
+    pytest.param("2023-12-31T23:59:59Z", "supervisor", True, False, id="before-session"),
+    pytest.param("2024-01-01T00:00:01Z", "supervisor", True, True, id="during-session"),
+    pytest.param("2024-01-01T00:00:01Z", "collaborator", True, False, id="collaborator",
+                 marks=pytest.mark.variant("A collaborator can open a PR on the session HEAD after it starts")),
+    pytest.param("2024-01-01T00:00:00Z", "supervisor", True, False, id="ambiguous-same-second",
+                 marks=pytest.mark.variant("An external timestamp at session start does not establish ordering")),
+    pytest.param("2023-12-31T23:59:59Z", "supervisor", False, False, id="legacy-record"),
+    pytest.param(None, "supervisor", True, False, id="missing-creation-time",
                  marks=pytest.mark.variant("An adopted PR without a creation time must fail closed")),
 ])
-def test_auto_merge_adopted_pr_respects_session_start(db, session_pr_forge, monkeypatch, created_at, adopt, merges):
+def test_auto_merge_adopted_pr_respects_session_origin(db, session_pr_forge, monkeypatch, created_at, author, adopt, merges):
     from brindle.daemon import session_review
 
     forge = session_pr_forge
-    db.conn.execute("UPDATE agents SET created_at = 1704067200 WHERE id = 'lead'")  # 2024-01-01 UTC
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")  # 2024-01-01 UTC
     forge.payload["createdAt"] = created_at
+    forge.payload["author"] = {"login": author}
     if adopt:
         db.conn.execute("DELETE FROM session_prs WHERE root_id = 'lead'")
         monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head")
@@ -2401,23 +2409,29 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     from brindle.daemon import session_review
 
     forge = SimpleNamespace(remote={}, opened=[], merged=[], state="OPEN", before_job=lambda: None,
+                            existing_url=None,
+                            created_at="2099-01-01T00:00:00Z",
                             sess=Path(lead.path))
     passing: set[str] = set()
     real_read, real_action = spawn.read, spawn.action
 
     def payload() -> dict:
         return {"state": forge.state, "mergeable": "MERGEABLE", "headRefOid": forge.remote.get("sess"),
-                "createdAt": "2099-01-01T00:00:00Z",
+                "createdAt": forge.created_at,
                 "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
 
     def read(argv, **kwargs):
         if argv[:3] != ["gh", "pr", "view"]:
             return real_read(argv, **kwargs)
+        if argv[-1] == ".url":
+            return SimpleNamespace(returncode=0, stdout=forge.existing_url, stderr="")
         return SimpleNamespace(returncode=0, stdout=forge.state if argv[-1] == ".state" else json.dumps(payload()),
                                stderr="")
 
     def action(argv, **kwargs):
         if argv[:3] == ["gh", "pr", "create"]:
+            if forge.existing_url:
+                return SimpleNamespace(returncode=1, stdout="", stderr="PR already exists")
             forge.opened.append({"title": argv[argv.index("--title") + 1]})
             forge.state = "OPEN"
             return SimpleNamespace(returncode=0, stdout=f"https://github.com/o/r/pull/{len(forge.opened)}", stderr="")
@@ -2466,6 +2480,22 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
     forge.pr = lambda: tuple(db.conn.execute("SELECT url, pushed_sha, merged_at FROM session_prs").fetchone())
     forge.states = lambda: [tuple(r) for r in db.conn.execute("SELECT phase, state FROM phase_prs ORDER BY rowid")]
     return forge
+
+
+def test_auto_merge_treats_existing_url_from_failed_create_as_external(db, phase_pr_forge):
+    from brindle.daemon import session_review
+
+    forge = phase_pr_forge
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")
+    forge.created_at = "2024-01-01T00:00:00Z"
+    forge.existing_url = "https://github.com/o/r/pull/42"
+    _commit(forge.sess, "api.py", "ready\n")
+    forge.land("api")
+    session_review.refresh_pr_states(db)
+
+    assert forge.pr()[0] == forge.existing_url
+    assert session_review.session_pr_state(db, "lead", forge.existing_url)["state"] == "ready"
+    assert not forge.merged
 
 
 def test_phase_pr_lands_each_phase_at_its_passed_commit_mid_goal(db, phase_pr_forge):
@@ -2703,6 +2733,8 @@ def test_phase_pr_push_cut_short_is_reconciled_before_its_pr_merges(db, phase_pr
         """The daemon's process ending: nothing after the push runs."""
 
     forge, left = phase_pr_forge, []
+    db.conn.execute("UPDATE agents SET created_at = 1704067200.25 WHERE id = 'lead'")
+    forge.created_at = "2024-01-01T00:00:00Z"  # GitHub reports creation in the session's start second.
     first = _commit(forge.sess, "a.py", "a\n")
     pin = forge.land("api")
 
@@ -2723,7 +2755,7 @@ def test_phase_pr_push_cut_short_is_reconciled_before_its_pr_merges(db, phase_pr
     merge = db.conn.execute("SELECT state FROM session_pr_merges").fetchone()
     expected = {"reached": ([pin], pin, "submitted"), "lost": ([first], first, "submitted"),
                 "unknown": ([], first, "failed")}[outcome]
-    assert (forge.merged, forge.pr()[1], merge["state"]) == expected
+    assert (forge.merged, forge.pr()[1], merge["state"] if merge else None) == expected
 
 
 def _provider_setup(tmp_path, monkeypatch, onboarded: bool = True) -> tuple:

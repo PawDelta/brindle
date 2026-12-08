@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 # rewind and history are imported here, not when they're needed: brindle may
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
@@ -1146,17 +1147,34 @@ def pull_request_merged(url: str, cwd: str) -> bool:
 
 
 def pull_request_checks(url: str, cwd: str) -> dict | None:
-    """``gh``'s view of the PR at ``url``: state, mergeable, check rollup and creation time
+    """``gh``'s view of the PR at ``url``: state, mergeable, check rollup, creation time and author
     (None when ``gh`` is missing or can't say)."""
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid,createdAt"],
+        out = spawn.read(["gh", "pr", "view", url, "--json",
+                          "state,mergeable,statusCheckRollup,headRefOid,createdAt,author"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def pull_request_authored_by_viewer(url: str, cwd: str, author: object) -> bool:
+    """Check the PR author against the GitHub CLI account for its host."""
+    login = author.get("login") if isinstance(author, dict) else None
+    if not isinstance(login, str) or not login:
+        return False
+    try:
+        host = urlsplit(url).hostname
+        if not host:
+            return False
+        out = spawn.read(["gh", "api", "user", "--hostname", host, "--jq", ".login"],
+                         cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
+    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
+        return False
+    return out.returncode == 0 and out.stdout.strip().casefold() == login.casefold()
 
 
 def merge_pull_request(url: str, cwd: str, head: str) -> None:
@@ -1368,9 +1386,13 @@ def _default_pr_body(ws: Workspace, target: str, head: str) -> str:
 
 def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = False,
                       body: str | None = None, sha: str | None = None) -> str | None:
-    """Push (``sha``: exactly that commit), then open a PR with ``gh``: its
-    URL (or the one already open for the branch), or None when ``gh`` isn't
-    there or can't open one. Refuse to push a head with no changes to land."""
+    """Push and return the PR URL if GitHub has one for the branch."""
+    return open_pull_request_result(ws, title, draft, body, sha)[0]
+
+
+def open_pull_request_result(ws: Workspace, title: str | None = None, draft: bool = False,
+                             body: str | None = None, sha: str | None = None) -> tuple[str | None, bool]:
+    """Push exactly ``sha`` and return (PR URL, whether gh created the PR)."""
     base = require_base(ws)
     target = git.out(["rev-parse", "--verify", git.pr_base_ref(ws.path, base)], ws.path)
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
@@ -1388,9 +1410,10 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
             args.append("--draft")
         proc = spawn.action(args, cwd=ws.path)
         if proc.returncode == 0:
-            return proc.stdout.strip()
-        return existing_pull_request(ws)
-    return None
+            url = proc.stdout.strip()
+            return url or None, bool(url)
+        return existing_pull_request(ws), False
+    return None, False
 
 
 def keeps_merged_branches(repo_root: str) -> bool:
