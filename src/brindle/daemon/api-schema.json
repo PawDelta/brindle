@@ -1,5 +1,5 @@
 {
-  "api_version": "1.0",
+  "api_version": "1.1",
   "models": {
     "AccountDTO": {
       "$defs": {
@@ -21153,6 +21153,26 @@
     {
       "method": "GET",
       "path": "/v1/library/designs/{id}/access"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/admin-release"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/assign"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/release"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/take"
     },
     {
       "method": "GET",

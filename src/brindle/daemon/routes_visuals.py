@@ -1387,6 +1387,50 @@ def _directory_rows(members: Any, sub: str) -> list[dict]:
             if isinstance(m, dict) and isinstance(m.get("sub"), str) and m["sub"] != sub]
 
 
+# Plan ownership on the board (docs/design/plan-ownership-spec.md 2.2), by Library document: the
+# person may have no local plan. Each answers PlanOwnershipReplyDTO; a server refusal keeps its
+# status, code and extra fields (plan_ownership.refusal), so the card can name who won a race.
+
+
+def _ownership_reply(got: dict) -> Any:
+    from brindle.service.dto import PlanOwnershipReplyDTO
+
+    return PlanOwnershipReplyDTO.model_validate(got).to_json()
+
+
+def ownership_take(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.take(db, params["id"]))
+
+
+def ownership_assign(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.assign(db, params["id"], _get(body, "to")))
+
+
+def _ownership_build(db: DB, params: dict, body: dict, reply: Any) -> Any:
+    """The person's Build on the board: the session's work waits for the reply to be written."""
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.build_from_board(db, params["id"], _get(body, "rev", int, required=True),
+                                                reply=reply))
+
+
+def ownership_release(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.release(db, params["id"], _get(body, "note"),
+                                       stop_workers=_get(body, "stop_workers", bool, default=False)))
+
+
+def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
+    from brindle import plan_ownership as po
+
+    return _ownership_reply(po.admin_release(db, params["id"], _get(body, "reason")))
+
+
 @_json
 def kept_list(db: DB, request: Request) -> Any:
     visuals.require_enabled()
@@ -1430,6 +1474,13 @@ ROUTES = [
     Route("/v1/plans/{id}/reviewers/{sub}", _endpoint(plan_reviewer_delete), methods=["DELETE"]),
     Route("/v1/plans/{id}/share-link", _endpoint(plan_share_link_update), methods=["PUT"]),
     WebSocketRoute("/v1/visuals/{id}/live", visual_live),
+    Route("/v1/library/designs/{id}/ownership/take", _endpoint(ownership_take), methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/assign", _endpoint(ownership_assign), methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/build", _PersonPlanAction(_ownership_build), methods=["POST"],
+          name="build_from_board"),
+    Route("/v1/library/designs/{id}/ownership/release", _endpoint(ownership_release), methods=["POST"]),
+    Route("/v1/library/designs/{id}/ownership/admin-release", _endpoint(ownership_admin_release),
+          methods=["POST"]),
     Route("/v1/library/designs/{id}/question", _endpoint(doc_question), methods=["POST"]),
     Route("/v1/library/designs/{id}/plan", library_design_plan),
     Route("/v1/library/designs/{id}/share-link", share_link),

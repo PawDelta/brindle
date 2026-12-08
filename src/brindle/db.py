@@ -3068,6 +3068,10 @@ class DB:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN verifying INTEGER NOT NULL DEFAULT 0")
         if "delivery_lead" not in health_cols:
             self.conn.execute("ALTER TABLE launch_health ADD COLUMN delivery_lead TEXT")
+        if "origin" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plans)")}:
+            # JSON (plan_ownership.Origin): where a plan this machine built from the Library board came
+            # from; NULL for a plan written here.
+            self.conn.execute("ALTER TABLE plans ADD COLUMN origin TEXT")
         try:   # only brindle.kb needs FTS5: a SQLite built without it still opens
             if not self._has_schema_object("kb_fts"):
                 self.conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5("
