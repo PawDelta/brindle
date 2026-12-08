@@ -118,8 +118,8 @@ export interface DoneEntry {
 interface Triage {
   day: string;
   done: DoneEntry[];
-  /* Rows set aside (Later): until when, or until the row changes (`sig`). */
-  later: Record<string, { until: number; sig?: string }>;
+  /* Timed entries are keyed by member item. The original row links them to Put back. */
+  later: Record<string, { until: number; sig?: string; rowKey?: string }>;
   /* Team rows cleared with Done, as they read when cleared: a change brings them back. */
   cleared: Record<string, string>;
 }
@@ -192,9 +192,14 @@ export function recordDone(entry: DoneEntry) {
   save({ ...t, done: [entry, ...t.done.filter((d) => d.key !== entry.key || d.what !== entry.what)] });
 }
 
-export function setAside(key: string, until: number, sig?: string) {
+export function setAside(row: Row, until: number, sig?: string) {
   const t = triageState();
-  save({ ...t, later: { ...t.later, [key]: { until, ...(sig === undefined ? {} : { sig }) } } });
+  const later = { ...t.later };
+  if (sig !== undefined) later[row.key] = { until, sig };
+  else {
+    for (const item of row.items) later[itemKey(item)] = { until, rowKey: row.key };
+  }
+  save({ ...t, later });
 }
 
 export function clearRow(key: string, sig: string) {
@@ -205,7 +210,7 @@ export function clearRow(key: string, sig: string) {
 /* Put back: the row set aside or cleared comes back, and leaves Done today. */
 export function putBack(key: string) {
   const t = triageState();
-  const { [key]: _l, ...later } = t.later;
+  const later = Object.fromEntries(Object.entries(t.later).filter(([item, entry]) => (entry.rowKey ?? item) !== key));
   const { [key]: _c, ...cleared } = t.cleared;
   save({ ...t, later, cleared, done: t.done.filter((d) => !(d.key === key && d.back)) });
 }
@@ -214,13 +219,19 @@ export function putBack(key: string) {
 export function hiddenByTriage(row: Row, now = Date.now()): boolean {
   const t = triageState();
   const later = t.later[row.key];
+  // Older releases used the row key even for timed entries.
   if (later && (later.sig !== undefined ? later.sig === signoffSig(row) : now < later.until)) return true;
   return t.cleared[row.key] !== undefined && t.cleared[row.key] === rowSig(row);
 }
 
 export function activeRows(items: InboxItemDTO[], part: Part, settled?: ReadonlyMap<string, string> | null): Row[] {
   const now = Date.now();
-  return rowsOf(items, part).filter((row) => {
+  const { later } = triageState();
+  const ready = items.filter((item) => {
+    const entry = later[itemKey(item)];
+    return !entry || entry.sig !== undefined || now >= entry.until;
+  });
+  return rowsOf(ready, part).filter((row) => {
     const sig = settled?.get(row.key);
     return !hiddenByTriage(row, now) && (sig === undefined || sig !== rowSig(row));
   });

@@ -6,9 +6,8 @@
    `automatic`) has one. */
 
 import type { AppUpdateStatus, AppUpdates } from "../api/tauri";
-import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { activeRows, onTriage, unread, type Part } from "../screens/Inbox/queue";
-import type { AppState, AppStore } from "./store";
+import { inboxActionHidden, type AppState, type AppStore } from "./store";
 
 export interface AppUpdateItem {
   kind: "pending" | "updated";
@@ -24,9 +23,8 @@ export function appUpdateItem(status: AppUpdateStatus | null): AppUpdateItem | n
 }
 
 function attentionRows(state: AppState, part: Part) {
-  const { inbox, inboxHidden, inboxSettledRows } = state;
-  const items = inboxHidden ? inbox.filter((item) => inboxHidden.get(itemKey(item)) !== itemDecision(item)) : inbox;
-  return activeRows(items, part, inboxSettledRows);
+  const { inbox, inboxActions } = state;
+  return activeRows(inbox.filter((item) => !inboxActionHidden(inboxActions, item)), part);
 }
 
 /* Everything waiting on the person: the engine's inbox and the app's own item. What the team did that

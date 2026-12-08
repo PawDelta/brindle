@@ -1,8 +1,6 @@
 /* Runs inbox actions (POST /inbox/{id}/{action}) the moment they are
    clicked: no undo window, no delayed request, no interim state. The card
-   acted on leaves the list at once and stays out until the next inbox
-   snapshot, which is authoritative (an item the engine still lists, a
-   later plan from the same agent, shows again). A decision binds to what
+   acted on stays out while the daemon catches up. A decision binds to what
    the card showed: an item the engine has replaced since (its detail,
    reason or request id differ in the inbox as it now stands) isn't acted
    on from the old card. The engine's refusal that nothing waits on it any
@@ -10,9 +8,11 @@
    on) drops the card and refetches the inbox; any other refusal brings the
    card back with its message in one line. */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { DaemonError, type DaemonClient, type InboxAction } from "../../api/client";
 import type { InboxItemDTO } from "../../api/schema";
+import { inboxActionHidden, snapshotTicket } from "../../store/store";
+import { useAppState, useStore } from "../../store/useStore";
 import { actionId, itemDecision, itemKey, prDecision } from "./items";
 
 /* The engine's 409 wording for "nothing waits on that any more" (service/inbox.answer_permission, agents.approve_plan,
@@ -29,8 +29,8 @@ export interface InboxActions {
   run(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>, acked?: (ok: boolean) => void): void;
   /* The same (kept for the callers that say so). */
   now(item: InboxItemDTO, action: InboxAction, body?: Record<string, unknown>): void;
-  /* Keys and versions of items acted on, to leave out of the list until the next inbox. */
-  hidden: ReadonlyMap<string, string>;
+  /* Keys of items whose current version is hidden while the daemon catches up. */
+  hidden: ReadonlySet<string>;
   busy: Set<string>;
   notes: Record<string, Note>;
   /* Forget an item's note (a refusal, once read). */
@@ -42,81 +42,54 @@ export interface InboxActions {
   report(item: InboxItemDTO, text: string, failed?: boolean): void;
 }
 
-const without = (set: Set<string>, key: string) => {
-  const next = new Set(set);
-  next.delete(key);
-  return next;
-};
-
-export function useInboxActions(client: DaemonClient, refresh: () => Promise<void>, _undoMs: number, inbox: InboxItemDTO[]): InboxActions {
-  const [busy, setBusy] = useState<Set<string>>(new Set());
-  const inFlight = useRef(new Set<string>());
-  /* PR dismissals stay hidden through snapshots received before the ack. */
-  const [dismissing, setDismissing] = useState<Map<string, string>>(new Map());
-  /* Acknowledged, waiting for the next inbox to say what became of the item. */
-  const [settled, setSettled] = useState<Map<string, string>>(new Map());
+export function useInboxActions(client: DaemonClient, refresh: () => Promise<void>): InboxActions {
+  const store = useStore();
+  const inbox = useAppState((state) => state.inbox);
+  const entries = useAppState((state) => state.inboxActions);
   const [notes, setNotes] = useState<Record<string, Note>>({});
-  const latest = useRef(inbox);
-  latest.current = inbox;
-
-  // A fresh inbox after an ack is the truth about the items acted on.
-  useEffect(() => {
-    setSettled((s) => (s.size === 0 ? s : new Map()));
-  }, [inbox]);
 
   const run = useCallback<InboxActions["run"]>(
     (item, action, body = {}, acked) => {
       const key = itemKey(item);
       const chosen = itemDecision(item);
-      if (inFlight.current.has(key)) return;
+      const state = store.getState();
+      if (state.inboxActions.get(key)?.phase === "pending") return;
       setNotes((n) => {
         const { [key]: _, ...rest } = n;
         return rest;
       });
       // The decision binds to what the card showed: an item the engine has since replaced (another plan, other
       // checks, a different request) isn't acted on from the old card; it says so and shows the new one.
-      const now = latest.current.find((i) => itemKey(i) === key);
+      const now = state.inbox.find((i) => itemKey(i) === key);
       if (!now || itemDecision(now) !== chosen) {
         setNotes((n) => ({ ...n, [key]: { text: "This changed while you decided; have another look.", failed: true } }));
         acked?.(false);
         return;
       }
-      inFlight.current.add(key);
-      setBusy((b) => new Set(b).add(key));
-      if (action === "pr-not-now") {
-        setDismissing((s) => new Map(s).set(key, chosen));
-      }
+      store.dispatch({ type: "inbox_action", key, entry: { decision: chosen, phase: "pending", hide: action === "pr-not-now" } });
+      const acknowledge = () => store.dispatch({ type: "inbox_action", key, entry: {
+        decision: chosen, phase: "settled", after: snapshotTicket(), dismissed: action === "dismiss" || action === "pr-not-now",
+      } });
       const requestId = action === "pr-not-now" ? prDecision(item) : null;
       void client
         .inboxAction(actionId(item) || "item", action, requestId ? { ...body, request_id: requestId } : body)
         .then(() => {
-          setSettled((s) => new Map(s).set(key, chosen));
+          acknowledge();
           acked?.(true);
           void refresh();
-        })
-        .catch((e: unknown) => {
+        }, (e: unknown) => {
           acked?.(false);
           // The engine has moved on from the snapshot the card came from: drop it and fetch the truth.
           if (e instanceof DaemonError && e.status === 409 && NO_LONGER.test(e.message)) {
-            setSettled((s) => new Map(s).set(key, chosen));
+            acknowledge();
             void refresh();
             return;
           }
+          store.dispatch({ type: "inbox_action", key, entry: null });
           setNotes((n) => ({ ...n, [key]: { text: e instanceof Error ? e.message : String(e), failed: true } }));
-        })
-        .finally(() => {
-          inFlight.current.delete(key);
-          setBusy((b) => without(b, key));
-          if (action === "pr-not-now") {
-            setDismissing((s) => {
-              const next = new Map(s);
-              next.delete(key);
-              return next;
-            });
-          }
         });
     },
-    [client, refresh],
+    [client, refresh, store],
   );
 
   const dismiss = useCallback((key: string) => {
@@ -133,21 +106,19 @@ export function useInboxActions(client: DaemonClient, refresh: () => Promise<voi
       const { [key]: _, ...rest } = n;
       return rest;
     });
-    setSettled((s) => new Map(s).set(key, chosen));
-  }, []);
+    if (store.getState().inboxActions.get(key)?.phase === "pending") return;
+    store.dispatch({ type: "inbox_action", key, entry: {
+      decision: chosen, phase: "settled", after: snapshotTicket(), dismissed: false,
+    } });
+  }, [store]);
 
   const report = useCallback((item: InboxItemDTO, text: string, failed = true) => {
     setNotes((n) => ({ ...n, [itemKey(item)]: { text, failed } }));
   }, []);
 
   const hidden = useMemo(() => {
-    const keys = new Map<string, string>();
-    for (const item of inbox) {
-      const key = itemKey(item);
-      const shown = itemDecision(item);
-      if (settled.get(key) === shown || dismissing.get(key) === shown) keys.set(key, shown);
-    }
-    return keys;
-  }, [inbox, settled, dismissing]);
+    return new Set(inbox.filter((item) => inboxActionHidden(entries, item)).map(itemKey));
+  }, [inbox, entries]);
+  const busy = useMemo(() => new Set([...entries].filter(([, entry]) => entry.phase === "pending").map(([key]) => key)), [entries]);
   return { run, now: run, hidden, busy, notes, dismiss, settle, report };
 }

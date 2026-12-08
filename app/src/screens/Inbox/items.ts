@@ -264,7 +264,7 @@ export const prDecision = (item: InboxItemDTO) =>
 /* The version acted on can change under the same item key. */
 export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.stringify([
   item.detail, item.reason, item.request_id, item.permission?.request_id,
-  item.permission?.digest, item.plan_offer,
+  item.permission?.digest, item.plan_offer, item.excerpt,
 ]);
 
 /* The groups the inbox can be filtered to, by kind. */

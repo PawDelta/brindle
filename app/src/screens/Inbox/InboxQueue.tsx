@@ -26,7 +26,6 @@ import { BrindleAvatar } from "../../components/BrindleAvatar";
 import { CheckIcon, ChevronRightIcon, ClockIcon, FileIcon, GearIcon, LockIcon } from "../../components/icons";
 import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
-import { useStore } from "../../store/useStore";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
@@ -225,7 +224,6 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
 }
 
 export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
-  const store = useStore();
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {
     let active = true;
@@ -270,10 +268,6 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   /* A grey line stands in for its row only while the row reads as it did when acted on: a new question from the
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
   const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
-  useLayoutEffect(() => {
-    store.dispatch({ type: "inbox_settled_rows", rows: settledRows.size ? settledRows : null });
-  }, [store, settledRows]);
-  useLayoutEffect(() => () => store.dispatch({ type: "inbox_settled_rows", rows: null }), [store]);
   const shown = (row: Row) => !kinds || kinds.includes(row.kind);
   const waitRows = activeRows(items, "wait", settledRows).filter(shown).map(withNames);
   const teamRows = activeRows(items, "team", settledRows).filter(shown).map(withNames);
@@ -355,7 +349,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
 
   const later = (row: Row, until: number, sig?: string) => {
     supersede(row.key);
-    setAside(row.key, until, sig);
+    setAside(row, until, sig);
     settle(row, { what: "Set aside", text: titleOf(row), where: ctx.sessionTitle(row.items[0]) ?? ctx.repoName(row.items[0]) ?? "", back: true });
   };
 
@@ -908,7 +902,7 @@ function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest
    words), each with its reply box. A reply posts to that thread; the row then settles as replied, and is read. */
-function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { triage: ReactNode }) {
+function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowProps & { triage: ReactNode }) {
   const item = row.items[0];
   const doc = String(item.doc ?? "");
   const repo = ctx.repo(item) ?? undefined;
@@ -947,6 +941,7 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
     <>
       {threads.map((t, i) => <Thread key={t.id} thread={t} doc={doc} rev={design!.rev} repo={repo} client={client} after={i === threads.length - 1 ? rest : null}
         onSent={(text) => {
+          for (const item of row.items) actions.settle(item);
           markRead();
           settle({ what: "Replied", text, where: titleOf(row), back: false });
         }} />)}

@@ -35,14 +35,14 @@ const comment = (thread: number, sub: string, key: string): InboxItemDTO => ({
 });
 
 /* The Inbox as everyone sees it by default: the inbox_queue_v2 switch on. */
-function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient) {
+function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient, inboxSession?: string) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox, ...data });
   const { client, store, sync } = connectDaemon(daemon, wrap ? wrap(daemon, daemon.client()) : daemon.client());
   const onOpen = vi.fn();
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
-  const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} />, { client, store }, { daemon: true, sessions: true }));
-  const { unmount } = view();
+  const view = (session?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} />, { client, store }, { daemon: true, sessions: true }));
+  const { unmount } = view(inboxSession);
   return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
 }
 
@@ -400,6 +400,23 @@ describe("the Inbox queue", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("defers only the review selected in a session when the full Inbox groups that teammate's requests", async () => {
+    const other = { ...review, root_id: "sup2", doc: "ad_3", item_key: "review:ad_3" };
+    const { store, unmount, view } = mount([{ ...review, root_id: "sup1" }, other], {}, undefined, "sup1");
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
+
+    fireEvent.click(within(await opened("review_requested")).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    expect(row("review_requested")).toBeNull();
+    unmount();
+
+    view();
+    const active = await opened("review_requested");
+    expect(active.dataset.key).toBe("review_requested:ad_3:");
+    expect(counts).toEqual([1]);
   });
 
   it.each(["row", "all"])("Done on a team row the Library refuses keeps its error until marked read: %s", async (scope) => {
