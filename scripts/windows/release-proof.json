@@ -1,136 +1,227 @@
 {
+  "notes_by_hand": [
+    "This record is run 5, final: one uninterrupted run of every phase (probe, prep, update, daemon_stop, uninstall, arm64, restore), 2026-12-08 08:35:38 to 08:45:12 UTC, with no phase stopped and no reset, of scripts/windows/real_machine_proof.py as committed at bd615a45, unchanged during and after the run. OLD: workflow run 47970624888, main 2fe9acf9 (engine 60e160073b3d6859). NEW: workflow run 48018662952, fix/win-update-carry-on 7bfa9606 (engine 2e050f74db179424): run 4's NEW plus only a stronger resume note. The run worked in C:\\bw\\46a30d01 with its own BRINDLE_HOME there; run 4's files on the VM are in C:\\bw\\46a30d01\\run4 (its set-aside first attempt's in run4a, run 3's in run3).",
+    "The script before run 5 (its header's 'Changed after run 4'): on the relaunched path each agent's status now counts only once read after session.resumed and after that agent's relaunched conversation's first hook (the first hook_* record Claude Code writes into its transcript since NEW's daemon began), since a relaunch records a status itself before Claude Code starts. The worker's task, the 'nothing lost' check and daemon_stop_pauses are as in run 4.",
+    "update_while_running true, on the relaunched path. The 13 watched processes from OLD's folder and the agents were the same after the silent install (23.5 s), no file of OLD's folder changed (of 7006), the worker was mid-task (5 of 150 lines as the install began, 14 -> 26 over the next 30 s), the chat's count 86 -> 110. Then OLD's pause finished (agents paused 4.9 s after the app opened, session.paused at 7.2 s), NEW's daemon answered at 8.8 s and relaunched both (chat starting 11.1 s, idle 13.1 s, processing 15.2 s; worker processing 14.5 s), session.resumed at 19.5 s; each relaunched conversation's first hook: the chat's at 13.1 s, the worker's at 20.3 s; the status read after both and session.resumed: chat processing and worker processing at 23.5 s; the same Claude Code conversations (session_ref unchanged after a turn under NEW; transcripts grew), no 'unknown' left, worker-update.txt 1 to 32 in order (nothing lost, no restart), the queued message delivered.",
+    "Did the pause cut off a tool call this time? No (the worker's transcript, read read-only). The worker was making one call at a time: echo 31's result was recorded at 08:40:06.3, and OLD's pause ended its Claude Code before it issued the next call, so no call was left without a result and none was marked interrupted. After the restart it got NEW's stronger resume note (the pause may have cut off tool calls, including an earlier one in a batch whose later ones ran; check the exact result of each, the file's actual last lines, and run again any that did not take effect). It ran git status, git log and `tail -n 3 worker-update.txt` (29, 30, 31), said 'The file ends at 31, so I'll continue from 32' and went on from 32. So the note was followed, but the case it was written for (a call cut off, as in run 4) did not arise in this run.",
+    "old_engine_gone true: NEW ended OLD's spare (13580; none running after the hand-over); nothing ran from OLD's folder while the sessions lived (both agents relaunched under NEW); update's session (20c3fd24 and worker b055cc13) closed at 08:40:31; within 180 s nothing ran from engine\\60e160073b3d6859; at the next launch (the same daemon 12344) that folder was gone (a .sweep-60e160073b3d6859-13804 folder, its rename for removal, beside NEW's), and at the end the engine folder held only 2e050f74db179424 and BUILD.",
+    "daemon_stop_pauses false, cause (the same as runs 3 and 4): three processes outlived the daemon: 9552 psmux.exe, NEW's `server -s brindle_repo1_proof-worker-update -L rmp46a30d01` (read read-only from the process list during the phase, running only a shell), its shell 12824 powershell.exe and 12792 conhost.exe. That is the mux session brindle keeps for update's closed session's unfinished (unmerged) worker workspace, a psmux server of its own on Windows, which `brindle daemon stop` does not end; the uninstall ended it. No process of the session open at the stop outlived it, and everything else held: no earlier worker counted, the worker mid-task (5 of 150 lines), `brindle daemon stop` exited 0 in 4.0 s and the daemon exited, session status paused; the app's reopening resumed it (daemon 13184 after 2.8 s, claude.exe 14020, status idle), the worker went on (7 -> 8 lines) and the queued message was delivered. The check is as in run 3; what the product should do about the leftover is the person's decision.",
+    "silent_update_over_ssh true (NEW's /S /UPDATE from ssh, session 0, ended the app open in session 1 and finished in 23.5 s); silent_uninstall_over_ssh true (uninstall.exe /S from ssh with the app open finished); uninstall_keeps_data true (15.7 s; ~/.brindle's 432935 files unchanged, the install and its entry gone, nothing of the 42 processes the app started left); probe_psmux_listing true.",
+    "arm64_in_use true: NEW installed again in 14.1 s, app process after 2.3 s, its daemon answering after 4.1 s; the supervisor's assign (3 s), report (61 s), review (80 s) and merge (96 s); whole flow 100.6 s. Disk floor, said plainly: brindle's default min_free_disk_gb is 10 and the VM had 6.2 GB free, so this run lowered it to 1 GB in repo1's config (prep) and repo2's (arm64_in_use).",
+    "VM end state (restore): NEW (run 48018662952) installed, the engine folder holding only 2e050f74db179424 and BUILD; nothing of this run running; the VM owner's Claude Code (10464) untouched; C:\\bw\\92dc8188\\app-backup kept; C:\\bw\\3c927442 (runs 1 and 2) untouched (q-3ce8aa39.py there was not deleted). The record was scrub-checked: no hex-encoded or account-identity value, the VM's account, profile, machine and domain names 0 times.",
+    "Run 4's notes follow, as written after run 4 (its full record is release-proof.json at commit 35b75ac2).",
+    "This record is run 4, final: one uninterrupted run of every phase (probe, prep, update, daemon_stop, uninstall, arm64, restore), 2026-12-08 08:03:56 to 08:12:53 UTC, with no phase stopped and no reset, of scripts/windows/real_machine_proof.py as committed at ed458edb, unchanged during and after the run. OLD: workflow run 47970624888, main 2fe9acf9 (engine 60e160073b3d6859). NEW: workflow run 48012502726, fix/win-update-carry-on 59ffaf5a (engine 82b83b0b423cf655), with the follow-up fix for workers and unreadable chats left 'unknown'. The run worked in C:\\bw\\46a30d01 with its own BRINDLE_HOME there; run 3's files on the VM are in C:\\bw\\46a30d01\\run3.",
+    "The script before run 4 (its header's 'Changed after run 3'): update_while_running tells the two hand-over paths apart and requires what each promises (relaunched, when OLD's pause finished: session.resumed and the same Claude Code conversations, session_ref unchanged after a turn under NEW; kept, when it was cut short: the same claude.exe processes), and on both a true status written by NEW's daemon for the chat and the worker, no 'unknown' left, the worker's file in order and the queued message delivered; the status is read from agent.status events in the main thread. The scrub replaces hex-encoded env values, IDENTITY_ENV values and the machine's name. daemon_stop_pauses is exactly as in run 3: changing what it counts, or adding a `brindle prune` before it, was refused by the worker's permission check, and the supervisor decided to run it as is.",
+    "A first attempt at run 4 (08:03 is the second) ran every phase from 07:53:40 to 08:02:5x with the same builds and was set aside, its VM files in C:\\bw\\46a30d01\\run4a: update_while_running was false only because the script read session.resumed once, at 07:58:40.0, the moment the chat and the worker first had a true status, and agents.resume publishes it last (after the workers' launches): it was written at 07:58:41.0. The script now waits for it (300 s, as for the status) on the relaunched path and still requires it (ed458edb), and every phase was run again. That attempt's other results were as in this record (daemon_stop_pauses false for the same leftover server, 2356; the rest true) and its worker file was in order (1 to 37).",
+    "update_while_running false, cause: worker-update.txt is not in order: 1 to 47, then 49 onwards, line 48 missing. Everything else held, on the relaunched path: the 13 watched processes from OLD's folder and the agents the same after the silent install (18.6 s), no file of OLD's folder changed (of 7006), the worker mid-task (5 of 150 lines as the install began, 19 -> 40 over the next 30 s), the chat's count 86 -> 116; then OLD's pause finished (agents paused 3.6 s after the app opened, session.paused at 5.8 s), NEW's daemon answered at 7.5 s and relaunched both (chat starting 9.4 s, idle 10.9 s, processing 13.1 s; worker processing 12.9 s), session.resumed at 16.3 s, both in the same Claude Code conversations (chat 7c7ad204..., worker 9841c263..., session_ref unchanged after a turn under NEW, claude.exe 7780's command line naming its conversation), no 'unknown' left, the queued message delivered. Why one claude.exe was listed after the relaunch against two before (reviewer's point): the list was read at 08:08:26.8, as both had a true status, and the worker's relaunched Claude Code had not started then. The run home's events and the worker's transcript show NEW recording the worker 'processing' at 08:08:26.6, the relaunched conversation's resume prompt at 08:08:28.3 and its first tool call at 08:08:30.2, with session.resumed (published after the workers' launches) at 08:08:30.1; so 7780 was the chat's. The worker's 'processing' at 08:08:26.6 is the launch's own write, recorded before Claude Code starts (agents._launch: 'Recorded before launching'), not a status read from the agent: for the worker, the check's 'true status written by NEW' was met by that write. That the worker itself ran under NEW is shown by what else the check requires: its conversation's turn and transcript growth (1275638 -> 1950019 bytes) and its file going on (to 53). What happened to line 48 (the worker's transcript, read read-only): the worker had issued echo 48, 49 and 50 in one batch; 41 to 47 completed and OLD's pause ended Claude Code before 48 ran. On the relaunch Claude Code marked the three calls 'interrupted ... outcome unknown. Check whether it took effect', and brindle's resume prompt told the worker to check what it had already done. The worker read the file: the Read tool's output ended '47<tab>47', then '48<tab>' (the empty line after the last newline, numbered 48). The worker said 'The file holds 1 through 48 ... Continuing from 49' and went on from 49. So the line was lost by the worker's own misreading after a correct resume, not by brindle's hand-over or by the script. The check is not relaxed and the product not changed; whether brindle's resume prompt should name interrupted calls more plainly is a decision for the person.",
+    "old_engine_gone true: NEW ended OLD's spare (12452; none running after the hand-over); nothing ran from OLD's folder while the sessions lived (both agents were relaunched under NEW); update's session (24c707a6 and worker aefaf212) closed at 08:08:42; within 180 s nothing ran from engine\\60e160073b3d6859; at the next launch (the same daemon 10300) that folder was gone and the engine folder held only 82b83b0b423cf655 and BUILD.",
+    "daemon_stop_pauses false, cause: three processes outlived the daemon: 5088 psmux.exe, NEW's `server -s brindle_repo1_proof-worker-update -L rmp46a30d01` (read read-only from the process list during the phase), its shell 13704 powershell.exe and 8060 conhost.exe. That is the psmux server of update's worker workspace: old_engine_gone's close of update's session ended the worker's window but kept the workspace's mux session with its 'shell' window, as brindle keeps the session of a workspace whose work is unfinished (unmerged), on every platform; on Windows that session is a psmux server of its own, so it runs on through `brindle daemon stop`, and only `brindle prune` or the uninstall ends it (the uninstall did). Run 3 had the same cause (13012). No process of the session open at the stop outlived it, and everything else held: no earlier worker counted, the worker mid-task (6 of 150 lines), `brindle daemon stop` exited 0 and the daemon exited, session status paused; the app's reopening resumed it (daemon 504 after 2.9 s, claude.exe 388, status idle), the worker went on (7 -> 8 lines) and the queued message was delivered. What the product should do about a closed session's leftover workspace server is the person's decision (supervisor).",
+    "silent_update_over_ssh true (NEW's /S /UPDATE from ssh, session 0, ended the app open in session 1 and finished in 18.6 s); silent_uninstall_over_ssh true (uninstall.exe /S from ssh with the app open finished); uninstall_keeps_data true (17.5 s; ~/.brindle's 432935 files unchanged, the install and its entry gone, nothing of the 36 processes the app started left); probe_psmux_listing true.",
+    "arm64_in_use true: NEW installed again in 14.6 s, app process after 2.0 s, its daemon answering after 2.4 s; the supervisor's assign (3 s), report (61 s), review (78 s, approved) and merge (90 s), on main at 92 s; whole flow 92.6 s. Disk floor, said plainly: brindle's default min_free_disk_gb is 10 and the VM had 6.1 to 6.2 GB free, so this run lowered it to 1 GB in repo1's config (prep) and repo2's (arm64_in_use).",
+    "VM end state (restore): NEW (run 48012502726) installed, the engine folder holding only 82b83b0b423cf655 and BUILD; nothing of this run running; the VM owner's Claude Code (10464) untouched; C:\\bw\\92dc8188\\app-backup kept; C:\\bw\\3c927442 (runs 1 and 2) untouched (q-3ce8aa39.py there was not deleted). The record was scrub-checked: no hex-encoded or account-identity value, the VM's account, profile, machine and domain names 0 times. Claude Code conversation ids (session_ref) are kept: they are per conversation and are this check's evidence.",
+    "Run 3's notes follow, as written after run 3 (its full record is release-proof.json at commit 25bcc4be; run 2's at d95ab326, run 1's at 129bdb25).",
+    "This record is run 3: one uninterrupted run of every phase (probe, prep, update, daemon_stop, uninstall, arm64, restore), 2026-12-08 07:22:42 to 07:32:47 UTC, of scripts/windows/real_machine_proof.py as committed at 11a7d3c1, unchanged during and after the run, with no phase stopped. OLD: workflow run 47970624888, main 2fe9acf9 (engine 60e160073b3d6859). NEW: workflow run 48007358462, fix/win-update-carry-on e67f734a (engine 81cf2bf082d17e0a). The run worked in C:\\bw\\46a30d01, with its own BRINDLE_HOME there.",
+    "The script before run 3 (its header's 'Changed after the review of those changes'): earlier_workers now runs autopilot.active_workers itself (reviewers left out, as check_capacity calls it) on the installed engine, so a failed or dead worker is not counted; reset starts update's session again under OLD when old_engine_gone has closed it (reset was not needed in this run); update_while_running records the session's status changes from the app's reopening and, new, requires the Claude Code processes to be the same once the status is true (kept by the reconcile, not relaunched).",
+    "update_while_running false, cause: the one condition that failed is the one added for run 3, that the claude.exe processes be the same after the hand-over. Every condition the check had before held: the 13 watched processes from OLD's folder and the agents were the same running processes after the silent install, no file of OLD's folder changed (of 7006), the worker had 5 of 150 lines as the install began and went 15 -> 27 over the next 30 s, the status became a true one, the worker's work went on and the queued message was delivered. What happened (the run home's events table): when the app opened again, OLD's daemon paused both agents at 07:27:36.1 and its close finished (session.paused at 07:27:40.4, which run 2 never reached), ending claude.exe 1488 (the chat) and 2604 (the worker). NEW's daemon answered 16.1 s after the app opened (about 07:27:42.8) and relaunched both into their Claude Code sessions: the chat 'starting' at 07:27:44.1 (17.4 s after the opening, 1.3 s after NEW answered), idle at 07:27:46.5, its chat queue released at 07:27:49.5; the worker 'processing' at 07:27:49.7 in a new psmux server (13012); session.resumed at 07:27:51.1. The run's status timeline: processing (OLD's, before its pause) at 3.4 s, paused at 9.3 s, starting at 17.4 s. No 'unknown' was written: the reconcile had no live pane to keep, so the path run 2 hit, which NEW's hand-over fix (7a53b42b: a kept chat gets its true status and its queue) serves, was not exercised in this run. A relaunch after a pause that finished is the designed path (7a53b42b's message: 'there the pause's close normally finishes and the chat is relaunched'; agents.resume, _needs_a_turn). So this false is the run-3 requirement of no relaunch meeting the other, designed path, not a fault seen in the product. The requirement is not relaxed here: whether to keep it is a decision for the supervisor. gone_command_lines names 20 processes: the app and its 6 msedgewebview2 processes, and hooks' python, bash and conhost processes that end by themselves (not in the twice-listed set the check requires).",
+    "old_engine_gone true: NEW ended OLD's spare (12796; none running after the hand-over). Because the hand-over relaunched both agents under NEW, no process OLD started outlived the hand-over and nothing ran from OLD's folder while the sessions lived, so run 2's case (OLD's session servers living on and starting a spare of their own) did not arise. Update's session was closed as the app closes it at 07:28:05 (agents 5fc6dc61 and 2e4c7c86); within 180 s nothing ran from OLD's folder (nothing ran from the start); at the app's next launch (closed and opened again; the same daemon 10476 still ran, as on Windows the daemon outlives the app) engine\\60e160073b3d6859 was gone, a .sweep-60e160073b3d6859-7644 folder (its rename for removal) beside NEW's, and the engine folder held only 81cf2bf082d17e0a and BUILD at the end.",
+    "daemon_stop_pauses false, cause: three processes outlived the daemon: 13012 psmux.exe (NEW's, `server -s brindle_repo1_proof-worker-update -L rmp46a30d01`), its shell 8904 powershell.exe and 7320 conhost.exe, read read-only at about 07:30. That is the psmux server of update's worker workspace, started by NEW at 07:27:49 when it relaunched the worker. old_engine_gone's close of update's session killed the worker's window but kept the workspace's psmux session with its initial 'shell' window, as brindle keeps the session of a workspace whose work is unfinished (the worker's branch was not merged): reap.py's 'empty shells' step ends such a session only once its workspace's work is finished, and cull.orphan_sessions runs only in `brindle prune`. On Windows each psmux session is a server process of its own, so it ran on, and `brindle daemon stop` does not end it (it is no live session's; on macOS the same tmux session would outlive a daemon stop inside the one tmux server). The uninstall ended it (uninstall_keeps_data: nothing the app started left). It was counted because the check counts everything running from the engine as the session's; it is new in run 3 because old_engine_gone now closes update's session before this phase. Everything else the phase tests held: no earlier worker counted by active_workers, the worker mid-task (5 of 150 lines as the stop began and once the app had closed), `brindle daemon stop` exited 0 in 6.4 s and the daemon exited, no agent and no process of the stopped session outlived it, the app's reopening resumed the session (status starting, claude.exe 12864), the worker's work went on (7 -> 8 lines) and the queued message was delivered. Whether a closed session's unfinished workspace may keep a psmux server and its shell running on Windows (a product question) or is outside this check is a decision; neither the check nor the product was changed.",
+    "silent_update_over_ssh true (NEW's /S /UPDATE from ssh, session 0, ended the app open in session 1 and finished in 24.3 s); silent_uninstall_over_ssh true (uninstall.exe /S from ssh with the app open finished, 17.4 s); uninstall_keeps_data true (~/.brindle's 432935 files unchanged, the install and its entry gone, nothing of the app's left).",
+    "arm64_in_use true: install 16.6 s, app process after 2.5 s, its daemon answering after 5.9 s, the supervisor's assign, report, review and merge in 93.7 s (run 2: 455 s, run 1: 98 s), `brindle --version` on the engine 0.45 s three times. Disk floor, said plainly: brindle's default min_free_disk_gb is 10 and the VM had 6.1 to 6.3 GB free, so this run lowered it to 1 GB in repo1's config (prep) and repo2's (arm64_in_use).",
+    "VM end state (restore): NEW installed (engine holds only 81cf2bf082d17e0a), nothing of this run running, its scheduled task removed, the VM owner's Claude Code (10464) untouched, C:\\bw\\92dc8188\\app-backup kept, C:\\bw\\3c927442 (runs 1 and 2) untouched (q-3ce8aa39.py there was not deleted). The app needed taskkill /F in restore (no exit within 10 s of the plain one).",
+    "Run 2's notes follow, as written after run 2 (its full record is release-proof.json at commit d95ab326; run 1's is at 129bdb25).",
+    "This record is run 2: one uninterrupted run of every phase (probe, prep, update, daemon_stop, uninstall, arm64, restore), 2026-12-08 05:59:20 to 06:28:04 UTC, of scripts/windows/real_machine_proof.py as committed at 129bdb25 (the two-listings watched-process check, the silent update recorded on its own, the scrub of cut names), unchanged during and after the run. OLD: workflow run 47970624888, main 2fe9acf9. NEW: workflow run 47995830968, fix/win-update-carry-on 295dcac2, which is 08612de0 (run 1's NEW) plus only the fix of close-app-in-other-sessions.ps1 under x86 PowerShell (f76751c6).",
+    "Run 1 (2026-12-08 05:17 to 05:46 UTC, same script before the review fixes and the two-listings check, NEW = run 47990154090, 08612de0; its full record, with its notes, is release-proof.json at commit 129bdb25): update_while_running false (a one-shot psmux list-panes client was in the before-listing and counted as a process that disappeared); silent_update_over_ssh false (the installer's hook runs under WOW64 x86 PowerShell, where the ARM64 app's Get-Process Path is empty, so the app was not closed and the install aborted, exit 2); silent_uninstall_over_ssh false (uninstall.exe /S exited 0, handing over to its copy in %TEMP%, but after 300 s the install and the app were still there; the likely cause was the same skipped close, and the copy's own exit code was not read); daemon_stop_pauses false (the stop-phase worker's task stayed queued, waiting for disk: 6.4 GB free, under the default 10 GB floor, which repo1's config did not lower then); old_engine_gone true; uninstall_keeps_data true; arm64_in_use true.",
+    "silent_update_over_ssh and silent_uninstall_over_ssh are true in run 2: NEW's /S /UPDATE and uninstall.exe /S, both from ssh (session 0) with the app open on the desktop (session 1), ended the app and finished. This is the WOW64 fix working; nothing was closed by hand first.",
+    "update_while_running false, cause: two of its conditions failed: 'the session resumed under NEW's daemon' (the root agent's status was still 'paused') and 'the queued chat message delivered within 300 s'. The others held (all 13 watched processes the same after the install, the worker went on 41 -> 150 lines after the hand-over). The status was read once NEW's daemon answered and OLD's had exited, about 06:05:30, before the 300 s waits; 06:10:31 is when the check finished. The generated text's '(queued.txt has QUEUED-update, the chat queue empty)' names the condition checked, not what was seen: the script prints it either way; queued.txt had no QUEUED-update then. After the hand-over the root agent stayed 'paused' while its Claude Code kept running its turn. That turn ended at 06:09:36, inside the window, but the Stop hook's chat release (agents._chat_turn_ended, the same in OLD and NEW; OLD's hooks ran it) acts only when the status before the turn was processing or waiting, so the message stayed queued. NEW's daemon did not resume the session, which never restarted (resume releases the queue in daemon.lifecycle._after_prompt). The message was typed at 06:18:45, at the first turn end after the stop phase's resume (supervisor transcript). A product finding, not fixed here.",
+    "old_engine_gone false, two causes. (1) The check: its 'settled' test counts every process from OLD's folder that is not a live session's psmux server, so the live sessions' own pane processes (brindle.tmux runners, the agents' MCP servers and hooks, all run from OLD's python) make it unable to settle while sessions survive the update, which update_while_running requires. Found after this run; the check is unchanged here. (2) The product, which keeps the result false on its own: NEW ended OLD's spare (10156, gone after the hand-over), but OLD's live session servers, started by OLD without PSMUX_NO_WARM, start a new spare from OLD's psmux.exe: seen read-only at about 06:13 as 4348 `psmux.exe server -s __warm__ -L rmp3c927442 ... --spawner 8656:...` with OLD's image (8656 is the live worker session's server), 12700 psmux.exe in the check's list (its command line was not recorded), and 7728 from OLD's psmux in daemon_stop. So OLD's folder stays held after the hand-over, and its removal at the first launch at which nothing runs from it is not shown in this run.",
+    "daemon_stop_pauses false, cause: the worker was not mid-task as the stop began (0 of 150 lines). The stop phase asked for its worker at 06:12:37 while the update phase's worker (182b0eb2) still ran, finished but waiting on its review and merge (merged about 06:16). repo1's config, written by mvp_demo, sets max_agents 1, so brindle cancelled the queued task at once ('1 workers are already running, the most allowed at once'). The supervisor assigned it again at 06:18:30, after the resume. So the record's worker_continued_after_resume true and 'worker-stop.txt 0 -> 5 lines (its work went on within 300 s)' are not evidence of a resume: those lines are a worker newly assigned after it, and no worker existed to resume. Neither run 1 nor run 2 tested a worker carrying on across `brindle daemon stop`. What this phase did show: the daemon stopped in 6.8 s, no session process outlived it except psmux's spare and its shells, the session came back, and the queued message was delivered after the resume. A flaw in the run's set-up (the phase should wait for the earlier worker, or the config allow two), not the product.",
+    "Disk floor, said plainly: brindle's default min_free_disk_gb is 10 and the VM had 6.2 to 6.4 GB free, so this run lowered it to 1 GB in repo1's config (prep) and repo2's config (arm64_in_use). uninstall_keeps_data does not depend on it; arm64_in_use's flow ran under the lowered floor.",
+    "arm64_in_use's flow took 455 s against 98 s in run 1, almost all between the reviewer's approval (79 s) and the merge (453 s; run 1: 81 s and 96 s). Its cause was not looked into.",
+    "gone_command_lines names all 7 processes that disappeared in the update (the app and its 6 msedgewebview2 processes). Command lines are kept to their first 240 characters; the account name is redacted to <user>, and one line cut right after 'Users\\\\' keeps no part of it.",
+    "VM end state (restore): NEW installed (engine holds only 84bfb21baeeb70ec), nothing of this run running, the scheduled task removed, the VM owner's Claude Code (10464) untouched, C:\\bw\\92dc8188\\app-backup kept. Run 1's files on the VM were moved to C:\\bw\\3c927442\\run1 before run 2."
+  ],
   "update_while_running": {
-    "ok": false,
-    "observed": "The app open (the installer's hook ended it), NEW installed over OLD with /S /UPDATE from ssh in 30.8 s at 2026-12-08T06:03:26+00:00: engine\\BUILD 60e160073b3d6859 -> 84bfb21baeeb70ec; of the 13 processes running from engine\\60e160073b3d6859 and the agent, 13 are the same running processes after it; of the 51 processes of the app's and the engine's, gone: {'1576 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=gpu-process --gpu-recent-crash-count=0 --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView\" --webview', '4260 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\', '5364 brindle-desktop.exe': '\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\brindle-desktop.exe\" ', '6952 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=renderer --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView\" --webview-exe-name=brindle-desktop.exe ', '8636 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=crashpad-handler --user-data-dir=C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView /prefetch:4 /pfhostedapp:1ff8cb574fe103a2d53e302', '8872 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>', '12912 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --embedded-browser-webview=1 --webview-exe-name=brindle-desktop.exe --webview-exe-version=0.6.17 --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.p'}; files of engine\\60e160073b3d6859 changed: none (of 7006); the app was not running after it; count.txt 86 lines before, 105 30 s after; worker-update.txt had 5 of 150 lines as it began (the worker had not finished), 15 -> 22 over those 30 s; the queued message still waited in the queue as the update began. Then: app opened again (NEW): daemon pid 12984 from engine\\84bfb21baeeb70ec, answering 51.5 s after the app opened; OLD's daemon pid 5564 exited; the session's agents ['1564 claude.exe', '12740 claude.exe'] -> ['1564 claude.exe', '12740 claude.exe'] (status paused, Claude Code session edab2e4d-11cf-42ee-b979-f4dfe3f38a0e); worker-update.txt 41 -> 150 lines (its work went on within 300 s); the message queued for the chat was not delivered (queued.txt has QUEUED-update, the chat queue empty); the chat's own count.txt 126 -> 230 (observed only: a chat whose turn the pause cut short waits at its prompt by design, agents.resume and _needs_a_turn)",
-    "started": "2026-12-08T05:59:57+00:00",
-    "finished": "2026-12-08T06:10:31+00:00",
+    "ok": true,
+    "observed": "The app open (the installer's hook ended it), NEW installed over OLD with /S /UPDATE from ssh in 23.5 s at 2026-12-08T08:39:04+00:00: engine\\BUILD 60e160073b3d6859 -> 2e050f74db179424; of the 13 processes running from engine\\60e160073b3d6859 and the agent, 13 are the same running processes after it; of the 51 processes of the app's and the engine's, gone: {'1792 brindle-desktop.exe': '\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\brindle-desktop.exe\" ', '2752 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=crashpad-handler --user-data-dir=C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView /prefetch:4 /pfhostedapp:1ff8cb574fe103a2d53e302', '9996 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>', '12588 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --embedded-browser-webview=1 --webview-exe-name=brindle-desktop.exe --webview-exe-version=0.6.17 --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.p', '13332 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=gpu-process --gpu-recent-crash-count=0 --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView\" --webview', '13448 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=renderer --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\com.pawdelta.brindle\\\\EBWebView\" --webview-exe-name=brindle-desktop.exe ', '13600 msedgewebview2.exe': '\"C:\\\\Program Files (x86)\\\\Microsoft\\\\EdgeWebView\\\\Application\\\\158.0.4370.61\\\\msedgewebview2.exe\" --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service --noerrdialogs --user-data-dir=\"C:\\\\Users\\\\'}; files of engine\\60e160073b3d6859 changed: none (of 7006); the app was not running after it; count.txt 86 lines before, 110 30 s after; worker-update.txt had 5 of 150 lines as it began (the worker had not finished), 14 -> 26 over those 30 s; the queued message still waited in the queue as the update began. Then: app opened again (NEW): daemon pid 12344 from engine\\2e050f74db179424, answering 8.8 s after the app opened; OLD's daemon pid 11824 exited. Hand-over path: relaunched (OLD's pause finished: session.paused at [7.2] s after the app opened, session.resumed at [19.5]; required: session.resumed recorded, the same Claude Code conversations (session_ref unchanged after a turn under NEW), a true status written by NEW and, for each agent, one read after session.resumed and its relaunched conversation's first hook, no 'unknown' left). The session's claude.exe ['8696 claude.exe', '13292 claude.exe'] -> ['13924 claude.exe'] once OLD's daemon had gone, ['13924 claude.exe'] once the status was true (not the same processes; command line naming its conversation: {'13924 claude.exe': True}); statuses after the app opened (NEW's daemon answering at 8.8 s): chat paused at 4.9 s, starting at 11.1 s, idle at 13.1 s, processing at 15.2 s; worker paused at 4.9 s, processing at 14.5 s; a true status written by NEW for both (chat processing, worker processing), no 'unknown' left at the end; conversations chat 14f6d2db-d1b4-4265-ab1c-8f4d9603de6f (1085221 bytes) -> 14f6d2db-d1b4-4265-ab1c-8f4d9603de6f (1344352 bytes), a turn under NEW; worker c1854f15-c392-4496-8690-c95d51fdafe6 (1748193 bytes) -> c1854f15-c392-4496-8690-c95d51fdafe6 (1962858 bytes), a turn under NEW (the same conversations); first hook of each relaunched conversation: chat at 13.1 s, worker at 20.3 s; status read after it and session.resumed: chat processing at 23.5 s, worker processing at 23.5 s; worker-update.txt: 32 lines, 1 to 32, repeated none, out of order nowhere (in order: nothing lost, no restart); worker-update.txt 31 -> 32 lines (its work went on within 300 s); the message queued for the chat was delivered (queued.txt has QUEUED-update, the chat queue empty); the chat's own count.txt 117 -> 118 (observed only: a chat whose turn the pause cut short waits at its prompt by design, agents.resume and _needs_a_turn)",
+    "started": "2026-12-08T08:36:08+00:00",
+    "finished": "2026-12-08T08:40:27+00:00",
     "old_build": "60e160073b3d6859",
-    "new_build": "84bfb21baeeb70ec",
+    "new_build": "2e050f74db179424",
     "count_samples": [
       [
-        "2026-12-08T06:04:02+00:00",
+        "2026-12-08T08:39:31+00:00",
         97,
-        15
+        14
       ],
       [
-        "2026-12-08T06:04:07+00:00",
+        "2026-12-08T08:39:36+00:00",
         99,
         17
       ],
       [
-        "2026-12-08T06:04:12+00:00",
-        101,
-        18
-      ],
-      [
-        "2026-12-08T06:04:17+00:00",
+        "2026-12-08T08:39:41+00:00",
         102,
         19
       ],
       [
-        "2026-12-08T06:04:22+00:00",
-        103,
-        20
+        "2026-12-08T08:39:46+00:00",
+        104,
+        21
       ],
       [
-        "2026-12-08T06:04:27+00:00",
-        105,
-        22
+        "2026-12-08T08:39:51+00:00",
+        107,
+        24
+      ],
+      [
+        "2026-12-08T08:39:56+00:00",
+        110,
+        26
       ]
     ],
+    "handover_path": "relaunched",
+    "status_after_open": {
+      "chat": [
+        [
+          4.9,
+          "paused"
+        ],
+        [
+          11.1,
+          "starting"
+        ],
+        [
+          13.1,
+          "idle"
+        ],
+        [
+          15.2,
+          "processing"
+        ]
+      ],
+      "worker": [
+        [
+          4.9,
+          "paused"
+        ],
+        [
+          14.5,
+          "processing"
+        ]
+      ]
+    },
+    "new_daemon_answered_after_open": 8.8,
+    "agents_kept_across_handover": false,
+    "conversations_before": {
+      "chat": {
+        "session_ref": "14f6d2db-d1b4-4265-ab1c-8f4d9603de6f",
+        "transcript_bytes": 1085221
+      },
+      "worker": {
+        "session_ref": "c1854f15-c392-4496-8690-c95d51fdafe6",
+        "transcript_bytes": 1748193
+      }
+    },
+    "conversations_after": {
+      "chat": {
+        "session_ref": "14f6d2db-d1b4-4265-ab1c-8f4d9603de6f",
+        "transcript_bytes": 1344352
+      },
+      "worker": {
+        "session_ref": "c1854f15-c392-4496-8690-c95d51fdafe6",
+        "transcript_bytes": 1962858
+      }
+    },
+    "same_conversations": true,
+    "worker_output_in_order": true,
+    "first_hook_after_relaunch": {
+      "chat": 13.1,
+      "worker": 20.3
+    },
+    "status_after_resume_and_hook": {
+      "chat": [
+        23.5,
+        "processing"
+      ],
+      "worker": [
+        23.5,
+        "processing"
+      ]
+    },
     "gone_command_lines": {
-      "1576 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=gpu-process --gpu-recent-crash-count=0 --noerrdialogs --user-data-dir=\"<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView\" --webview",
-      "4260 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service --noerrdialogs --user-data-dir=\"C:\\Users\\",
-      "5364 brindle-desktop.exe": "\"<user>\\AppData\\Local\\brindle\\brindle-desktop.exe\" ",
-      "6952 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=renderer --noerrdialogs --user-data-dir=\"<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView\" --webview-exe-name=brindle-desktop.exe ",
-      "8636 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=crashpad-handler --user-data-dir=<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView /prefetch:4 /pfhostedapp:1ff8cb574fe103a2d53e302",
-      "8872 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --noerrdialogs --user-data-dir=\"C:\\Users\\<user>",
-      "12912 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --embedded-browser-webview=1 --webview-exe-name=brindle-desktop.exe --webview-exe-version=0.6.17 --user-data-dir=\"<user>\\AppData\\Local\\com.p"
+      "1792 brindle-desktop.exe": "\"<user>\\AppData\\Local\\brindle\\brindle-desktop.exe\" ",
+      "2752 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=crashpad-handler --user-data-dir=<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView /prefetch:4 /pfhostedapp:1ff8cb574fe103a2d53e302",
+      "9996 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --noerrdialogs --user-data-dir=\"C:\\Users\\<user>",
+      "12588 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --embedded-browser-webview=1 --webview-exe-name=brindle-desktop.exe --webview-exe-version=0.6.17 --user-data-dir=\"<user>\\AppData\\Local\\com.p",
+      "13332 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=gpu-process --gpu-recent-crash-count=0 --noerrdialogs --user-data-dir=\"<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView\" --webview",
+      "13448 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=renderer --noerrdialogs --user-data-dir=\"<user>\\AppData\\Local\\com.pawdelta.brindle\\EBWebView\" --webview-exe-name=brindle-desktop.exe ",
+      "13600 msedgewebview2.exe": "\"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\158.0.4370.61\\msedgewebview2.exe\" --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=service --noerrdialogs --user-data-dir=\"C:\\Users\\"
     },
     "worker_lines_at_install": 5,
     "work_continued_during_install": true,
     "worker_continued_after_handover": true,
-    "queued_message_delivered_after_handover": false,
+    "queued_message_delivered_after_handover": true,
     "chat_count_continued_during_install": true
   },
   "old_engine_gone": {
-    "ok": false,
-    "observed": "OLD's psmux spares before the install: ['10156 psmux.exe']; still running after the hand-over: none; after the hand-over (waited up to 120 s): running from engine\\60e160073b3d6859: ['2832 python.exe', '2920 python.exe', '4400 python.exe', '5036 python.exe', '5604 python.exe', '6156 python.exe', '6424 python.exe', '8656 psmux.exe', '10656 python.exe', '11652 python.exe', '12600 psmux.exe', '12700 psmux.exe', '13056 python.exe', '13244 python.exe'], of which not a live session's server: ['2832 python.exe', '2920 python.exe', '4400 python.exe', '5036 python.exe', '5604 python.exe', '6156 python.exe', '6424 python.exe', '10656 python.exe', '11652 python.exe', '12700 psmux.exe', '13056 python.exe', '13244 python.exe']; the folder is still there after the launch that updated; race (a spare a client claims as NEW's daemon ends it): this run's psmux files before the install {'__warm__': {'pid': 10156, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': True}, 'brindle_repo1_proof-worker-update': {'pid': 8656, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}, 'brindle_repo1_root': {'pid': 12600, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}}, right after NEW's daemon answered {'brindle_repo1_proof-worker-update': {'pid': 8656, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}, 'brindle_repo1_root': {'pid': 12600, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}}; sessions running in a claimed spare before: none; a claim at the very moment NEW's daemon ends the spare could not be brought about or seen; live sessions' servers still run from it, so no launch at which nothing ran from it was seen: its removal is not shown; engine folder now holds ['60e160073b3d6859', '84bfb21baeeb70ec', 'BUILD']",
-    "started": "2026-12-08T06:10:31+00:00",
-    "finished": "2026-12-08T06:12:32+00:00",
+    "ok": true,
+    "observed": "OLD's psmux spares before the install: ['13580 psmux.exe']; still running after the hand-over: none; while the sessions OLD started live (information): running from engine\\60e160073b3d6859: nothing, of which live sessions' psmux servers: none, spares: none; race (a spare a client claims as NEW's daemon ends it): this run's psmux files before the install {'__warm__': {'pid': 13580, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': True}, 'brindle_repo1_proof-worker-update': {'pid': 10728, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}, 'brindle_repo1_root': {'pid': 7368, 'runs': True, 'name': 'psmux.exe', 'image': 'C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\brindle\\\\engine\\\\60e160073b3d6859\\\\bin\\\\psmux.exe', 'started_as_spare': False}}, right after NEW's daemon answered {}; sessions running in a claimed spare before: none; a claim at the very moment NEW's daemon ends the spare could not be brought about or seen; session 20c3fd24 closed: {'closed': ['20c3fd24', 'b055cc13'], 'stopped': ['20c3fd24', 'b055cc13']}; sessions ended at 2026-12-08T08:40:31+00:00; within 180 s after: running from engine\\60e160073b3d6859: nothing; next launch: daemon 12344 (the same daemon, still running), engine\\60e160073b3d6859 gone; engine folder now holds ['.sweep-60e160073b3d6859-13804', '2e050f74db179424', 'BUILD']",
+    "started": "2026-12-08T08:40:27+00:00",
+    "finished": "2026-12-08T08:40:46+00:00",
     "spares_before": [
-      "10156 psmux.exe"
+      "13580 psmux.exe"
     ],
     "spares_left": [],
     "psmux_files_before": {
       "__warm__": {
-        "pid": 10156,
+        "pid": 13580,
         "runs": true,
         "name": "psmux.exe",
         "image": "<user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe",
         "started_as_spare": true
       },
       "brindle_repo1_proof-worker-update": {
-        "pid": 8656,
+        "pid": 10728,
         "runs": true,
         "name": "psmux.exe",
         "image": "<user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe",
         "started_as_spare": false
       },
       "brindle_repo1_root": {
-        "pid": 12600,
+        "pid": 7368,
         "runs": true,
         "name": "psmux.exe",
         "image": "<user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe",
         "started_as_spare": false
       }
     },
-    "psmux_files_after": {
-      "brindle_repo1_proof-worker-update": {
-        "pid": 8656,
-        "runs": true,
-        "name": "psmux.exe",
-        "image": "<user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe",
-        "started_as_spare": false
-      },
-      "brindle_repo1_root": {
-        "pid": 12600,
-        "runs": true,
-        "name": "psmux.exe",
-        "image": "<user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe",
-        "started_as_spare": false
-      }
-    }
+    "psmux_files_after": {},
+    "running_while_sessions_lived": [],
+    "sessions_ended": [
+      "20c3fd24"
+    ],
+    "running_after_end": []
   },
   "daemon_stop_pauses": {
     "ok": false,
-    "observed": "asked the supervisor to assign a worker writing worker-stop.txt and to write count.txt lines 231 to 380 ({'status': 'delivered', 'message_id': None}); worker-stop.txt has none, count.txt grew; while the supervisor was at work, sent it a message: queued; worker-stop.txt had 0 of 150 lines as the stop began (the worker was not mid-task); app closed first (['1516 brindle-desktop.exe']); `brindle daemon stop` (engine\\84bfb21baeeb70ec) exited 0 after 6.8 s (stopped (pid 12984)); the daemon exited; of 45 session processes, outlived it: none (psmux's spare server and its shells: 4380 conhost.exe, 5928 conhost.exe, 7728 psmux.exe from <user>\\AppData\\Local\\brindle\\engine\\60e160073b3d6859\\bin\\psmux.exe, 9392 bash.exe, 9496 bash.exe, 9836 conhost.exe, 10616 bash.exe, 12820 bash.exe); session status paused. App opened again: daemon 3540 answering after 6.5 s, the session's agents ['13208 claude.exe'], status starting; worker-stop.txt 0 -> 5 lines (its work went on within 300 s); the message queued for the chat was delivered (queued.txt has QUEUED-stop, the chat queue empty); the chat's own count.txt 376 -> 380 (observed only: a chat whose turn the pause cut short waits at its prompt by design, agents.resume and _needs_a_turn)",
-    "started": "2026-12-08T06:12:34+00:00",
-    "finished": "2026-12-08T06:18:58+00:00",
-    "worker_lines_at_stop": 0,
+    "observed": "update's session was ended (old_engine_gone): session 0f99b110 started under NEW, Claude Code session 9cd052c8-7ef8-456b-86e3-fe0ade6c49c8; no earlier worker of the session running; asked the supervisor to assign a worker writing worker-stop.txt and to write count.txt lines 120 to 269 ({'status': 'delivered', 'message_id': None}); worker-stop.txt has lines, count.txt grew; while the supervisor was at work, sent it a message: queued; worker-stop.txt had 5 of 150 lines as the stop began (the worker had not finished); app closed first (['13804 brindle-desktop.exe']); `brindle daemon stop` (engine\\2e050f74db179424) exited 0 after 4.0 s (stopped (pid 12344)); the daemon exited; of 36 session processes, outlived it: ['9552 psmux.exe', '12792 conhost.exe', '12824 powershell.exe']; session status paused. App opened again: daemon 13184 answering after 2.8 s, the session's agents ['14020 claude.exe'], status idle; worker-stop.txt 7 -> 8 lines (its work went on within 300 s); the message queued for the chat was delivered (queued.txt has QUEUED-stop, the chat queue empty); the chat's own count.txt 128 -> 130 (observed only: a chat whose turn the pause cut short waits at its prompt by design, agents.resume and _needs_a_turn)",
+    "started": "2026-12-08T08:40:47+00:00",
+    "finished": "2026-12-08T08:41:52+00:00",
+    "worker_lines_at_stop": 5,
     "worker_continued_after_resume": true,
     "queued_message_delivered_after_resume": true,
     "queued_at_stop": true,
-    "psmux_spare_outlived": [
-      "4380 conhost.exe",
-      "5928 conhost.exe",
-      "7728 psmux.exe",
-      "9392 bash.exe",
-      "9496 bash.exe",
-      "9836 conhost.exe",
-      "10616 bash.exe",
-      "12820 bash.exe"
-    ]
+    "psmux_spare_outlived": []
   },
   "uninstall_keeps_data": {
     "ok": true,
-    "observed": "Attempts: 2026-12-08T06:19:30+00:00 uninstall.exe /S over ssh, the app open on the desktop: finished. The uninstall (delete-data box unticked) took 16.4 s: <user>\\AppData\\Local\\brindle is gone, the uninstall entry is gone; ~/.brindle: 432935 files before, 432935 after, missing 0 [], added 0 [], size or time changed 0 []; of the 39 processes the app had started (the app, the daemon, psmux servers incl. its spare, panes, agents), left: none; still running from the install folder: none",
-    "started": "2026-12-08T06:19:00+00:00",
-    "finished": "2026-12-08T06:19:39+00:00",
+    "observed": "Attempts: 2026-12-08T08:42:24+00:00 uninstall.exe /S over ssh, the app open on the desktop: finished. The uninstall (delete-data box unticked) took 15.7 s: <user>\\AppData\\Local\\brindle is gone, the uninstall entry is gone; ~/.brindle: 432935 files before, 432935 after, missing 0 [], added 0 [], size or time changed 0 []; of the 42 processes the app had started (the app, the daemon, psmux servers incl. its spare, panes, agents), left: none; still running from the install folder: none",
+    "started": "2026-12-08T08:41:53+00:00",
+    "finished": "2026-12-08T08:42:33+00:00",
     "attempts": [
       {
         "how": "uninstall.exe /S over ssh, the app open on the desktop",
-        "at": "2026-12-08T06:19:30+00:00",
+        "at": "2026-12-08T08:42:24+00:00",
         "result": "finished"
       }
     ],
@@ -142,22 +233,22 @@
   },
   "arm64_in_use": {
     "ok": true,
-    "observed": "NEW installed again in 15.3 s (engine\\84bfb21baeeb70ec); app process after 2.3 s, its daemon answering after 4.2 s; supervisor flow in C:\\bw\\3c927442\\repo2 (its config's min_free_disk_gb 1: the VM had 6.4 GB free): session at 0 s: session 4ba2ed80, Claude Code session 7b1e324f-745f-4aea-8263-6ba01e2eb2f7, psmux window %157000002 | assigned at 4 s: worker 07f3a28f (dev.claude-haiku), branch demo/add-line from main | reported at 60 s: worker 07f3a28f reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line between) and committed it on demo/add-line as b607cc0. The finish line `git grep -q native NOTES.md` passes. Nothing left undone. I did not run the full suite, per the brief. | reviewed at 79 s: reviewer 4901481b (review.claude-sonnet.low) approved b607cc049285: No blockers. NOTES.md gains the exact line \"hello from native Windows\" and no other file changed. Minor, NOTES.md:2: a blank line is added too, which is fine as Markdown spacing; no fix needed. Docs change, so no tests needed. I ran no commands: judged from the supplied diff and recorded checks. The | merged at 453 s: brindle merged demo/add-line at b607cc049285 | on the session branch at 455 s: b607cc049285 is on main (be750ae), NOTES.md has 'hello from native Windows'; whole flow 455.3 s; fixed command engine\\84bfb21baeeb70ec\\python\\python.exe -I -B -m brindle --version (brindle 0.6.17): [0.52, 0.48, 0.39] s",
-    "started": "2026-12-08T06:19:40+00:00",
-    "finished": "2026-12-08T06:27:37+00:00",
+    "observed": "NEW installed again in 14.1 s (engine\\2e050f74db179424); app process after 2.3 s, its daemon answering after 4.1 s; supervisor flow in C:\\bw\\46a30d01\\repo2 (its config's min_free_disk_gb 1: the VM had 6.2 GB free): session at 0 s: session dd5fb792, Claude Code session 480b3bfe-70ee-4bf5-b76e-df64f3463dd2, psmux window %162200002 | assigned at 3 s: worker 5c8be567 (dev.claude-haiku), branch demo/add-line from main | reported at 61 s: worker 5c8be567 reported: Appended \"hello from native Windows\" to NOTES.md (after the existing \"# Notes\" heading, with a blank line between). Committed on demo/add-line as 8936cb7. Finish line `git grep -q native NOTES.md` passes. Nothing left undone; not pushed or merged. | reviewed at 80 s: reviewer 48549e60 (review.claude-sonnet.low) approved 8936cb7b7b08: No findings. `git diff main...HEAD` shows the only change is to NOTES.md: a blank line plus the line \"hello from native Windows\", exactly as the task asked. The change is committed (8936cb7). It is a docs change, so it needs no tests.\n\nThe finish line (`git grep -q native NOTES.md`) is satisfied: th | merged at 96 s: brindle merged demo/add-line at 8936cb7b7b08 | on the session branch at 100 s: 8936cb7b7b08 is on main (e141222), NOTES.md has 'hello from native Windows'; whole flow 100.6 s; fixed command engine\\2e050f74db179424\\python\\python.exe -I -B -m brindle --version (brindle 0.6.17): [1.12, 1.03, 0.78] s",
+    "started": "2026-12-08T08:42:34+00:00",
+    "finished": "2026-12-08T08:44:37+00:00",
     "seconds": {
-      "install": 15.3,
+      "install": 14.1,
       "app_process": 2.3,
-      "app_startup_to_daemon": 4.2,
-      "assign_to_merge_flow": 455.3,
+      "app_startup_to_daemon": 4.1,
+      "assign_to_merge_flow": 100.6,
       "fixed_command": [
-        0.52,
-        0.48,
-        0.39
+        1.12,
+        1.03,
+        0.78
       ],
       "fixed_command_x64": null
     },
-    "fixed_command": "engine\\84bfb21baeeb70ec\\python\\python.exe -I -B -m brindle --version (brindle 0.6.17)",
+    "fixed_command": "engine\\2e050f74db179424\\python\\python.exe -I -B -m brindle --version (brindle 0.6.17)",
     "earlier_runs": []
   },
   "signed_x64": {
@@ -172,18 +263,6 @@
     "ok": null,
     "observed": "not run: needs a release candidate tag / staff signing secrets"
   },
-  "notes_by_hand": [
-    "This record is run 2: one uninterrupted run of every phase (probe, prep, update, daemon_stop, uninstall, arm64, restore), 2026-12-08 05:59:20 to 06:28:04 UTC, of scripts/windows/real_machine_proof.py as committed at 129bdb25 (the two-listings watched-process check, the silent update recorded on its own, the scrub of cut names), unchanged during and after the run. OLD: workflow run 47970624888, main 2fe9acf9. NEW: workflow run 47995830968, fix/win-update-carry-on 295dcac2, which is 08612de0 (run 1's NEW) plus only the fix of close-app-in-other-sessions.ps1 under x86 PowerShell (f76751c6).",
-    "Run 1 (2026-12-08 05:17 to 05:46 UTC, same script before the review fixes and the two-listings check, NEW = run 47990154090, 08612de0; its full record, with its notes, is release-proof.json at commit 129bdb25): update_while_running false (a one-shot psmux list-panes client was in the before-listing and counted as a process that disappeared); silent_update_over_ssh false (the installer's hook runs under WOW64 x86 PowerShell, where the ARM64 app's Get-Process Path is empty, so the app was not closed and the install aborted, exit 2); silent_uninstall_over_ssh false (uninstall.exe /S exited 0, handing over to its copy in %TEMP%, but after 300 s the install and the app were still there; the likely cause was the same skipped close, and the copy's own exit code was not read); daemon_stop_pauses false (the stop-phase worker's task stayed queued, waiting for disk: 6.4 GB free, under the default 10 GB floor, which repo1's config did not lower then); old_engine_gone true; uninstall_keeps_data true; arm64_in_use true.",
-    "silent_update_over_ssh and silent_uninstall_over_ssh are true in run 2: NEW's /S /UPDATE and uninstall.exe /S, both from ssh (session 0) with the app open on the desktop (session 1), ended the app and finished. This is the WOW64 fix working; nothing was closed by hand first.",
-    "update_while_running false, cause: two of its conditions failed: 'the session resumed under NEW's daemon' (the root agent's status was still 'paused') and 'the queued chat message delivered within 300 s'. The others held (all 13 watched processes the same after the install, the worker went on 41 -> 150 lines after the hand-over). The status was read once NEW's daemon answered and OLD's had exited, about 06:05:30, before the 300 s waits; 06:10:31 is when the check finished. The generated text's '(queued.txt has QUEUED-update, the chat queue empty)' names the condition checked, not what was seen: the script prints it either way; queued.txt had no QUEUED-update then. After the hand-over the root agent stayed 'paused' while its Claude Code kept running its turn. That turn ended at 06:09:36, inside the window, but the Stop hook's chat release (agents._chat_turn_ended, the same in OLD and NEW; OLD's hooks ran it) acts only when the status before the turn was processing or waiting, so the message stayed queued. NEW's daemon did not resume the session, which never restarted (resume releases the queue in daemon.lifecycle._after_prompt). The message was typed at 06:18:45, at the first turn end after the stop phase's resume (supervisor transcript). A product finding, not fixed here.",
-    "old_engine_gone false, two causes. (1) The check: its 'settled' test counts every process from OLD's folder that is not a live session's psmux server, so the live sessions' own pane processes (brindle.tmux runners, the agents' MCP servers and hooks, all run from OLD's python) make it unable to settle while sessions survive the update, which update_while_running requires. Found after this run; the check is unchanged here. (2) The product, which keeps the result false on its own: NEW ended OLD's spare (10156, gone after the hand-over), but OLD's live session servers, started by OLD without PSMUX_NO_WARM, start a new spare from OLD's psmux.exe: seen read-only at about 06:13 as 4348 `psmux.exe server -s __warm__ -L rmp3c927442 ... --spawner 8656:...` with OLD's image (8656 is the live worker session's server), 12700 psmux.exe in the check's list (its command line was not recorded), and 7728 from OLD's psmux in daemon_stop. So OLD's folder stays held after the hand-over, and its removal at the first launch at which nothing runs from it is not shown in this run.",
-    "daemon_stop_pauses false, cause: the worker was not mid-task as the stop began (0 of 150 lines). The stop phase asked for its worker at 06:12:37 while the update phase's worker (182b0eb2) still ran, finished but waiting on its review and merge (merged about 06:16). repo1's config, written by mvp_demo, sets max_agents 1, so brindle cancelled the queued task at once ('1 workers are already running, the most allowed at once'). The supervisor assigned it again at 06:18:30, after the resume. So the record's worker_continued_after_resume true and 'worker-stop.txt 0 -> 5 lines (its work went on within 300 s)' are not evidence of a resume: those lines are a worker newly assigned after it, and no worker existed to resume. Neither run 1 nor run 2 tested a worker carrying on across `brindle daemon stop`. What this phase did show: the daemon stopped in 6.8 s, no session process outlived it except psmux's spare and its shells, the session came back, and the queued message was delivered after the resume. A flaw in the run's set-up (the phase should wait for the earlier worker, or the config allow two), not the product.",
-    "Disk floor, said plainly: brindle's default min_free_disk_gb is 10 and the VM had 6.2 to 6.4 GB free, so this run lowered it to 1 GB in repo1's config (prep) and repo2's config (arm64_in_use). uninstall_keeps_data does not depend on it; arm64_in_use's flow ran under the lowered floor.",
-    "arm64_in_use's flow took 455 s against 98 s in run 1, almost all between the reviewer's approval (79 s) and the merge (453 s; run 1: 81 s and 96 s). Its cause was not looked into.",
-    "gone_command_lines names all 7 processes that disappeared in the update (the app and its 6 msedgewebview2 processes). Command lines are kept to their first 240 characters; the account name is redacted to <user>, and one line cut right after 'Users\\\\' keeps no part of it.",
-    "VM end state (restore): NEW installed (engine holds only 84bfb21baeeb70ec), nothing of this run running, the scheduled task removed, the VM owner's Claude Code (10464) untouched, C:\\bw\\92dc8188\\app-backup kept. Run 1's files on the VM were moved to C:\\bw\\3c927442\\run1 before run 2."
-  ],
   "run": {
     "vm": {
       "windows": "Windows-11-10.0.26300-SP0",
@@ -204,53 +283,53 @@
       "new": {
         "version": "0.6.17",
         "installer": "brindle_0.6.17_arm64-setup.exe, unsigned NSIS, ARM64",
-        "workflow_run": 47995830968,
-        "commit": "295dcac28731a97107f95292fd5306e469eec480",
+        "workflow_run": 48018662952,
+        "commit": "7bfa96064d38db9f1b736cbc7f745874092c2856",
         "branch": "fix/win-update-carry-on",
-        "sha256": "4a00e07a0380f871bc06822271ffcba5bf9428c0cf7b81b45d9bc19ff1b0d08c"
+        "sha256": "7004cb4a2d646e3a270fee3a13001c2cc3c4adf12c34dbca83701df9a10f66b7"
       }
     },
     "prep": {
       "ok": true,
-      "observed": "<user>\\AppData\\Local\\brindle not copied again: the app as it was before any run is kept, read only, in C:\\bw\\92dc8188\\app-backup (5 files); installed when this run began: version 0.6.17, engine\\84bfb21baeeb70ec; no leftover psmux server of the VM owner's runs, and nothing runs from the install; OLD installed in 13.0 s: version 0.6.17, engine\\60e160073b3d6859; C:\\bw\\3c927442\\repo1's config sets min_free_disk_gb 1 (the VM had 6.2 GB free; brindle's default floor is 10 GB); app opened, daemon pid 5564 from engine\\60e160073b3d6859 answered after 4.0 s; session 7a1938d0 (processing), Claude Code session edab2e4d-11cf-42ee-b979-f4dfe3f38a0e, psmux window %155300002; claude.exe ['12740 claude.exe']; count.txt has lines",
-      "started": "2026-12-08T05:59:26+00:00",
-      "finished": "2026-12-08T05:59:55+00:00"
+      "observed": "<user>\\AppData\\Local\\brindle not copied again: the app as it was before any run is kept, read only, in C:\\bw\\92dc8188\\app-backup (5 files); installed when this run began: version 0.6.17, engine\\82b83b0b423cf655; no leftover psmux server of the VM owner's runs, and nothing runs from the install; OLD installed in 11.1 s: version 0.6.17, engine\\60e160073b3d6859; C:\\bw\\46a30d01\\repo1's config sets min_free_disk_gb 1 (the VM had 6.1 GB free; brindle's default floor is 10 GB); app opened, daemon pid 11824 from engine\\60e160073b3d6859 answered after 3.2 s; session 20c3fd24 (processing), Claude Code session 14f6d2db-d1b4-4265-ab1c-8f4d9603de6f, psmux window %161400002; claude.exe ['8696 claude.exe']; count.txt has lines",
+      "started": "2026-12-08T08:35:44+00:00",
+      "finished": "2026-12-08T08:36:07+00:00"
     },
     "phases": [
       {
         "phase": "probe",
-        "started": "2026-12-08T05:59:20+00:00",
-        "finished": "2026-12-08T05:59:25+00:00"
+        "started": "2026-12-08T08:35:38+00:00",
+        "finished": "2026-12-08T08:35:43+00:00"
       },
       {
         "phase": "prep",
-        "started": "2026-12-08T05:59:26+00:00",
-        "finished": "2026-12-08T05:59:55+00:00"
+        "started": "2026-12-08T08:35:43+00:00",
+        "finished": "2026-12-08T08:36:07+00:00"
       },
       {
         "phase": "update",
-        "started": "2026-12-08T05:59:56+00:00",
-        "finished": "2026-12-08T06:12:32+00:00"
+        "started": "2026-12-08T08:36:07+00:00",
+        "finished": "2026-12-08T08:40:46+00:00"
       },
       {
         "phase": "daemon_stop",
-        "started": "2026-12-08T06:12:33+00:00",
-        "finished": "2026-12-08T06:18:58+00:00"
+        "started": "2026-12-08T08:40:47+00:00",
+        "finished": "2026-12-08T08:41:52+00:00"
       },
       {
         "phase": "uninstall",
-        "started": "2026-12-08T06:18:59+00:00",
-        "finished": "2026-12-08T06:19:39+00:00"
+        "started": "2026-12-08T08:41:53+00:00",
+        "finished": "2026-12-08T08:42:33+00:00"
       },
       {
         "phase": "arm64",
-        "started": "2026-12-08T06:19:40+00:00",
-        "finished": "2026-12-08T06:27:37+00:00"
+        "started": "2026-12-08T08:42:34+00:00",
+        "finished": "2026-12-08T08:44:37+00:00"
       },
       {
         "phase": "restore",
-        "started": "2026-12-08T06:27:38+00:00",
-        "finished": "2026-12-08T06:28:04+00:00"
+        "started": "2026-12-08T08:44:39+00:00",
+        "finished": "2026-12-08T08:45:12+00:00"
       }
     ],
     "stopped": [],
@@ -260,112 +339,112 @@
   },
   "probe_psmux_listing": {
     "ok": true,
-    "started": "2026-12-08T05:59:20+00:00",
-    "finished": "2026-12-08T05:59:25+00:00",
+    "started": "2026-12-08T08:35:38+00:00",
+    "finished": "2026-12-08T08:35:43+00:00",
     "results": {
       "version": "tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-13)",
       "new_calm": {
-        "argv": "psmux -L probe3c927442 new-session -d -s probe3c927442-calm",
+        "argv": "psmux -L probe46a30d01 new-session -d -s probe46a30d01-calm",
         "exit": 0,
         "seconds": 0.094,
         "stdout": "",
         "stderr": ""
       },
       "new_busy": {
-        "argv": "psmux -L probe3c927442 new-session -d -s probe3c927442-busy",
+        "argv": "psmux -L probe46a30d01 new-session -d -s probe46a30d01-busy",
         "exit": 0,
-        "seconds": 0.109,
+        "seconds": 0.078,
         "stdout": "",
         "stderr": ""
       },
       "listed_both": {
-        "argv": "psmux -L probe3c927442 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
+        "argv": "psmux -L probe46a30d01 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
         "exit": 0,
-        "seconds": 0.016,
-        "stdout": "probe3c927442-busy %1 12368\nprobe3c927442-calm %1 8540",
+        "seconds": 0.031,
+        "stdout": "probe46a30d01-busy %1 5548\nprobe46a30d01-calm %1 8060",
         "stderr": ""
       },
       "busy_server": [
-        "6712 \"<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE\" server -s probe3c927442-busy -L probe3c927442"
+        "2832 \"<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE\" server -s probe46a30d01-busy -L probe46a30d01"
       ],
       "suspend_status": 0,
       "listed_suspended": {
-        "argv": "psmux -L probe3c927442 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
+        "argv": "psmux -L probe46a30d01 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
         "exit": 0,
-        "seconds": 1.078,
-        "stdout": "probe3c927442-calm %1 8540",
+        "seconds": 1.031,
+        "stdout": "probe46a30d01-calm %1 8060",
         "stderr": ""
       },
       "sessions_suspended": {
-        "argv": "psmux -L probe3c927442 list-sessions",
+        "argv": "psmux -L probe46a30d01 list-sessions",
         "exit": 0,
         "seconds": 0.532,
-        "stdout": "probe3c927442-busy\nprobe3c927442-calm: 1 windows (created Mon Dec  7 21:59:20 2026)",
+        "stdout": "probe46a30d01-busy\nprobe46a30d01-calm: 1 windows (created Tue Dec  8 00:35:38 2026)",
         "stderr": ""
       },
       "listed_suspended_again": {
-        "argv": "psmux -L probe3c927442 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
+        "argv": "psmux -L probe46a30d01 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
         "exit": 0,
-        "seconds": 1.062,
-        "stdout": "probe3c927442-calm %1 8540",
+        "seconds": 1.047,
+        "stdout": "probe46a30d01-calm %1 8060",
         "stderr": ""
       },
       "resume_status": 0,
       "listed_resumed": {
-        "argv": "psmux -L probe3c927442 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
+        "argv": "psmux -L probe46a30d01 list-panes -a -F #{session_name} #{pane_id} #{pane_pid}",
         "exit": 0,
-        "seconds": 0.031,
-        "stdout": "probe3c927442-busy %1 12368\nprobe3c927442-calm %1 8540",
+        "seconds": 0.046,
+        "stdout": "probe46a30d01-busy %1 5548\nprobe46a30d01-calm %1 8060",
         "stderr": ""
       },
-      "kill_probe3c927442-busy": {
-        "argv": "psmux -L probe3c927442 kill-session -t probe3c927442-busy",
-        "exit": 0,
-        "seconds": 0.25,
-        "stdout": "",
-        "stderr": ""
-      },
-      "kill_probe3c927442-calm": {
-        "argv": "psmux -L probe3c927442 kill-session -t probe3c927442-calm",
+      "kill_probe46a30d01-busy": {
+        "argv": "psmux -L probe46a30d01 kill-session -t probe46a30d01-busy",
         "exit": 0,
         "seconds": 0.266,
         "stdout": "",
         "stderr": ""
       },
+      "kill_probe46a30d01-calm": {
+        "argv": "psmux -L probe46a30d01 kill-session -t probe46a30d01-calm",
+        "exit": 0,
+        "seconds": 0.25,
+        "stdout": "",
+        "stderr": ""
+      },
       "ended_by_pid_after_kill_session": [
-        "5780 \"<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE\" server -s __warm__ -L probe3c927442 -x 120 -y 30 --spawner 8696:134411831608279171"
+        "3012 \"<user>\\AppData\\Local\\Microsoft\\WinGet\\Links\\psmux.EXE\" server -s __warm__ -L probe46a30d01 -x 120 -y 30 --spawner 13256:134411925388252727"
       ]
     }
   },
   "end_state": {
     "ok": true,
-    "observed": "installed: brindle 0.6.17 (engine\\84bfb21baeeb70ec; engine folder holds ['84bfb21baeeb70ec', 'BUILD']) in <user>\\AppData\\Local\\brindle; the app as it was before the checks is kept in C:\\bw\\92dc8188\\app-backup; processes of this run's left: none; the VM owner's Claude Code started from PowerShell: ['10464 claude.exe']; this run's sessions used their own home C:\\bw\\3c927442\\home, and ~/.brindle's listing was compared only across the uninstall (uninstall_keeps_data)",
+    "observed": "installed: brindle 0.6.17 (engine\\2e050f74db179424; engine folder holds ['2e050f74db179424', 'BUILD']) in <user>\\AppData\\Local\\brindle; the app as it was before the checks is kept in C:\\bw\\92dc8188\\app-backup; processes of this run's left: none; the VM owner's Claude Code started from PowerShell: ['10464 claude.exe']; this run's sessions used their own home C:\\bw\\46a30d01\\home, and ~/.brindle's listing was compared only across the uninstall (uninstall_keeps_data)",
     "steps": [
-      "session 7a1938d0 closed",
-      "session 4ba2ed80 closed",
+      "session 0f99b110 closed",
+      "session dd5fb792 closed",
       "queued tasks: none",
-      "app ended: ['12580 brindle-desktop.exe']",
+      "app ended: ['9504 brindle-desktop.exe']",
       "daemon stop: exit 0",
-      "psmux -L rmp3c927442 kill-server: exit 0",
-      "scheduled task brindle-real-machine-proof-3c927442 removed",
-      "installed: brindle 0.6.17 (engine\\84bfb21baeeb70ec; engine folder holds ['84bfb21baeeb70ec', 'BUILD']) in <user>\\AppData\\Local\\brindle; the app as it was before the checks is kept in C:\\bw\\92dc8188\\app-backup; processes of this run's left: none; the VM owner's Claude Code started from PowerShell: ['10464 claude.exe']; this run's sessions used their own home C:\\bw\\3c927442\\home, and ~/.brindle's listing was compared only across the uninstall (uninstall_keeps_data)"
+      "psmux -L rmp46a30d01 kill-server: exit 0",
+      "scheduled task brindle-real-machine-proof-46a30d01 removed",
+      "installed: brindle 0.6.17 (engine\\2e050f74db179424; engine folder holds ['2e050f74db179424', 'BUILD']) in <user>\\AppData\\Local\\brindle; the app as it was before the checks is kept in C:\\bw\\92dc8188\\app-backup; processes of this run's left: none; the VM owner's Claude Code started from PowerShell: ['10464 claude.exe']; this run's sessions used their own home C:\\bw\\46a30d01\\home, and ~/.brindle's listing was compared only across the uninstall (uninstall_keeps_data)"
     ],
-    "started": "2026-12-08T06:27:39+00:00",
-    "finished": "2026-12-08T06:28:04+00:00"
+    "started": "2026-12-08T08:44:40+00:00",
+    "finished": "2026-12-08T08:45:12+00:00"
   },
   "silent_update_over_ssh": {
     "ok": true,
-    "observed": "from ssh (Windows session 0) with the app ['5364 brindle-desktop.exe'] open in session(s) [1]: NEW's /S /UPDATE exited 0 after 30.8 s; engine\\BUILD 60e160073b3d6859 -> 84bfb21baeeb70ec; the app was ended",
-    "started": "2026-12-08T06:03:26+00:00",
-    "finished": "2026-12-08T06:03:57+00:00",
+    "observed": "from ssh (Windows session 0) with the app ['1792 brindle-desktop.exe'] open in session(s) [1]: NEW's /S /UPDATE exited 0 after 23.5 s; engine\\BUILD 60e160073b3d6859 -> 2e050f74db179424; the app was ended",
+    "started": "2026-12-08T08:39:04+00:00",
+    "finished": "2026-12-08T08:39:28+00:00",
     "exit_code": 0,
     "installer_output": ""
   },
   "silent_uninstall_over_ssh": {
     "ok": true,
-    "observed": "from ssh (Windows session 0) with the app ['12948 brindle-desktop.exe'] open in session(s) [1]: uninstall.exe /S exited 0; the uninstall finished",
-    "started": "2026-12-08T06:19:14+00:00",
-    "finished": "2026-12-08T06:19:30+00:00",
+    "observed": "from ssh (Windows session 0) with the app ['4920 brindle-desktop.exe'] open in session(s) [1]: uninstall.exe /S exited 0; the uninstall finished",
+    "started": "2026-12-08T08:42:09+00:00",
+    "finished": "2026-12-08T08:42:24+00:00",
     "exit_code": 0,
     "uninstaller_output": ""
   }

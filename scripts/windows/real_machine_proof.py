@@ -29,10 +29,20 @@ different engine\\<BUILD> folders):
   apart: a one-shot command is not watched) must be the same running processes after it (the command line
   of every process of the app's and the engine's that is gone is recorded), no file
   of that folder changed, and both files grow meanwhile. Then the app is opened again (as the updater's
-  restart does) and hands the session over to NEW's daemon: once its recovery has reconciled the session,
-  the session must have a true status (starting, idle, processing or waiting: not paused, nor 'unknown'),
-  the worker's work must go on and the queued message be delivered. The supervisor's own turn, cut short,
-  waits at its prompt by design (agents.resume, _needs_a_turn): its count.txt is recorded, not required.
+  restart does) and hands the session over to NEW's daemon. The promise is that the work goes on without
+  loss, by one of two paths, and the check records which ran and requires what that path promises:
+  relaunched, when OLD's pause finished (session.paused recorded since the install): session.resumed
+  recorded, the chat and the worker back in the same Claude Code conversations (session_ref unchanged
+  after each has run a turn under NEW: every hook writes Claude Code's session id there, so a fresh
+  conversation would show a new one), and for each agent a true status read after session.resumed and after
+  its relaunched conversation's first hook (a launch records a status itself before Claude Code starts);
+  kept, when the pause was cut short (no session.paused): the same
+  claude.exe processes. Either way the chat and the worker must have a true status that NEW's daemon wrote
+  (idle, processing or waiting, in an agent.status event since that daemon began: not starting, paused or
+  'unknown', nor a status OLD left), no 'unknown' may be left, the worker's file must go on in order from
+  where it was (1, 2, 3 ... with nothing lost, no restart, at most one call made again) and the queued
+  message must be delivered. The supervisor's own turn, cut short, waits at its prompt by design
+  (agents.resume, _needs_a_turn): its count.txt is recorded, not required.
   For old_engine_gone, OLD's psmux spare seen before the install must have been ended by NEW's daemon, and
   what runs from OLD's folder while the sessions OLD started live is recorded (information: their psmux
   servers, the runners, MCP servers and hooks in their panes run from it, and those servers start a spare
@@ -79,9 +89,47 @@ is required less than before:
   phase now waits for the earlier workers, and a worker not mid-task stops the phase as a set-up failure
   instead of being recorded as a result.
 
+Changed after the review of those changes, before run 3 (nothing is required less):
+- earlier_workers counted, by its own SQL, a failed or dead worker with no result, which
+  autopilot.active_workers (what max_agents is checked against) leaves out since it asks whether the
+  worker's pane is alive. It now runs autopilot.active_workers itself (reviewers left out, as
+  check_capacity calls it) on the installed engine and this run's home.
+- reset after a full update found no live session to update under: old_engine_gone closes update's
+  session. reset now starts one under OLD, as prep does, when update's was closed.
+- update_while_running also records the session's status, each change with its time, from the moment the
+  app opens again (the reconcile's 'unknown', the true status after it), and now requires the Claude Code
+  processes once the status is true to be the same running processes as before the install (kept by the
+  reconcile, not relaunched), which the hand-over promises.
+- Run 3 works in its own folder, C:\\bw\\46a30d01; runs 1 and 2's, C:\\bw\\3c927442, is left as it is.
+
+Changed after run 3:
+- Run 3 required the same claude.exe processes whatever happened, but OLD's pause finished there and NEW
+  relaunched the agents, a path the design allows. update_while_running now tells the two paths apart
+  (session.paused) and requires for each what it promises (above); the worker's file must also be in
+  order (nothing lost, no restart), which no run checked before.
+- Run 3's status watcher, a thread, could settle on 'starting' or on a status OLD had left, and an error in
+  it would have ended it unseen. The status is now read in the main thread from brindle's agent.status
+  events, and only a true one written since NEW's daemon began counts, for the worker as well as the chat.
+- The scrub left the Claude account's ids, which hooks' command lines carry hex-encoded
+  (`_with-env hex:BRINDLE_CLAUDE_USAGE_IDENTITY:<hex>`), in run 3's record. It now replaces every
+  hex-encoded value and every IDENTITY_ENV value, also when cut off, and the machine's name.
+- A first attempt at run 4 read session.resumed once, as the chat and the worker first had a true status,
+  1.0 s before agents.resume wrote it (it is published last, after the workers' launches): on the
+  relaunched path it is now waited for (300 s, as the status is) and still required. Every phase was run
+  again after that.
+
+Changed after run 4:
+- In run 4 the worker's 'processing' that met 'a true status written by NEW' was its relaunch's own write,
+  made before Claude Code starts (agents._launch), 1.7 s before its conversation was resumed. On the
+  relaunched path each agent's status now counts only once read after session.resumed and after that
+  agent's relaunched conversation's first hook: the first hook_* record (Claude Code writes every hook it
+  runs into the transcript, with its time) since NEW's daemon began. Both times are recorded.
+
 Kept out of the repo: every log (each phase's output is kept under ~/.brindle-vm/real-machine-proof/),
-the VM account's name and profile folder (<user>, as mvp_demo.redacted writes them, and again here
-from the name the VM gives), and any email address. The VM side runs on the VM's own Python
+the VM account's name and profile folder and the machine's name (<user>, as mvp_demo.redacted writes them,
+and again here from the names the VM gives), any email address, and every environment value a command
+line carries hex-encoded or that names the Claude account (IDENTITY_ENV: its account and organization ids),
+also where the text is cut off inside it. `--scrub-report` applies the rules again to release-proof.json. The VM side runs on the VM's own Python
 (`uv python find`, run isolated and writing no bytecode) and only the standard library.
 """
 from __future__ import annotations      # the Mac's own python3 may be 3.9
@@ -100,7 +148,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 REPORT = HERE / "release-proof.json"
-ID = "3c927442"                          # this run's folder in the VM: C:\bw\<ID>
+ID = "46a30d01"                          # this run's folder in the VM: C:\bw\<ID> (runs 1 and 2: 3c927442)
 WORK = f"C:\\bw\\{ID}"
 # The first runs' folder: its app-backup (the app as the VM owner had it before any run) is kept, read only.
 EARLIER = "C:\\bw\\92dc8188"
@@ -144,7 +192,10 @@ READY_TASK = ("This is a test of brindle pausing and resuming you. Do this yours
               "Say ready and stop.")
 
 
-LIVE = ("starting", "idle", "processing", "waiting")     # a session's true status once it runs under a daemon
+TRUE = ("idle", "processing", "waiting")    # a status read from the agent itself: not starting, paused or 'unknown'
+# Environment values that name the Claude account (subscription_usage.STATUS_IDENTITY: its account and
+# organization ids): never written to the record, whatever form a command line gives them in.
+IDENTITY_ENV = ("BRINDLE_CLAUDE_USAGE_IDENTITY",)
 
 
 def stamp() -> str:
@@ -447,17 +498,112 @@ class Vm:
         return said, carried, came
 
     def earlier_workers(self, root: str) -> list[str]:
-        """The workers of session ``root`` that still count against max_agents as autopilot.active_workers
-        counts them (reviewers left out): not yet reported, or reported but at work again or with their
-        branch still in brindle's hands (reviewing, fixing), and neither paused nor done."""
-        found = self.rows("WITH RECURSIVE t(id) AS (SELECT id FROM agents WHERE id = ? UNION "
-                          "SELECT a.id FROM agents a JOIN t ON a.parent_id = t.id) "
-                          "SELECT a.id, a.status, a.pipeline FROM agents a JOIN t ON a.id = t.id "
-                          "WHERE a.id != ? AND a.mode IN ('handoff', 'handoff_detached', 'assign') "
-                          "AND a.status NOT IN ('paused', 'done') "
-                          "AND (a.result IS NULL OR a.pipeline IS NOT NULL "
-                          "OR a.status IN ('starting', 'processing', 'waiting'))", root, root)
-        return [f"{w['id']} ({w['status']}{', ' + w['pipeline'] if w['pipeline'] else ''})" for w in found]
+        """The workers of session ``root`` that count against max_agents: autopilot.active_workers itself, as
+        check_capacity calls it (reviewers left out), run by the installed engine on this run's home, so a
+        failed or dead worker (its pane gone) is left out as the product leaves it out."""
+        found = self.engine_json("from brindle import autopilot\nfrom brindle.db import DB\n"
+                                 "print(json.dumps([[a.id, a.status, a.pipeline or ''] for a in "
+                                 "autopilot.active_workers(DB(), sys.argv[1], reviewers=False)]))\n", root)
+        return [f"{i} ({status}{', ' + pipeline if pipeline else ''})" for i, status, pipeline in found]
+
+    def engine_json(self, code: str, *args: str):
+        """What ``code`` prints last, as JSON, run by the installed engine's Python on this run's home (json and
+        sys imported); a failure stops the phase as a set-up failure."""
+        engine = self.engine()
+        done = subprocess.run([str(engine / "python" / "python.exe"), "-I", "-B", "-c", "import json, sys\n" + code,
+                               *args], env=self.engine_env(engine), cwd=str(self.p["work"]), capture_output=True,
+                              encoding="utf-8", errors="replace")
+        lines = done.stdout.strip().splitlines()
+        if done.returncode or not lines:
+            raise Stop(f"setup: the engine's brindle could not be asked: exit {done.returncode}, "
+                       f"{(done.stdout + done.stderr).strip()[-600:]}")
+        return json.loads(lines[-1])
+
+    def conversations(self, ids: list[str]) -> dict[str, dict]:
+        """Each agent's Claude Code conversation: its session id (session_ref) and its transcript file's size
+        (agents.transcript_file, the file Claude Code writes that conversation to, and resumes with --resume)."""
+        found = self.engine_json("from brindle import agents\nfrom brindle.db import DB\ndb = DB()\nout = {}\n"
+                                 "for i in sys.argv[1:]:\n    a = db.get_agent(i)\n"
+                                 "    out[i] = [a and a.session_ref, a and agents.transcript_file(a)]\n"
+                                 "print(json.dumps(out))\n", *ids)
+        out = {}
+        for i, (ref, path) in found.items():
+            try:
+                size = os.path.getsize(path) if path else None
+            except OSError:
+                size = None
+            out[i] = {"session_ref": ref, "transcript_bytes": size}
+        return out
+
+    def first_hooks(self, ids: list[str], since: float) -> dict[str, float | None]:
+        """When each agent's conversation first ran a hook after ``since``: Claude Code writes every hook it runs
+        into the conversation's transcript, an attachment record of type hook_* (hook_success, ...) with its
+        time. None when it has run none since then, or the transcript can't be read."""
+        paths = self.engine_json("from brindle import agents\nfrom brindle.db import DB\ndb = DB()\n"
+                                 "print(json.dumps({i: (lambda a: a and str(agents.transcript_file(a) or ''))"
+                                 "(db.get_agent(i)) for i in sys.argv[1:]}))\n", *ids)
+        out: dict[str, float | None] = {}
+        for i in ids:
+            out[i] = None
+            try:
+                lines = Path(paths.get(i) or "").read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                kind = str((record.get("attachment") or {}).get("type", "")) if isinstance(record, dict) else ""
+                if record.get("type") != "attachment" or not kind.startswith("hook_"):
+                    continue
+                try:
+                    at = datetime.fromisoformat(str(record.get("timestamp", "")).replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    continue
+                if at > since:
+                    out[i] = at
+                    break
+        return out
+
+    def worker_of(self, tag: str) -> str | None:
+        """The worker start_worker(tag) had assigned: the newest agent of its workspace that is not a reviewer."""
+        found = self.rows("SELECT id FROM agents WHERE workspace_id LIKE ? AND mode != 'review' "
+                          "ORDER BY created_at DESC", f"%/proof-worker-{tag}")
+        return found[0]["id"] if found else None
+
+    def status_events(self, agent_id: str, since: float) -> list[tuple[float, str]]:
+        """The agent's status changes brindle recorded (events, agent.status) since ``since`` (Unix time)."""
+        out = []
+        for e in self.rows("SELECT ts, payload FROM events WHERE kind = 'agent.status' AND agent_id = ? AND ts >= ? "
+                           "ORDER BY ts", agent_id, since):
+            try:
+                out.append((e["ts"], json.loads(e["payload"] or "{}").get("status")))
+            except ValueError:
+                out.append((e["ts"], None))
+        return out
+
+    def session_events(self, root: str, kind: str, since: float) -> list[float]:
+        return [e["ts"] for e in self.rows("SELECT ts FROM events WHERE kind = ? AND root_id = ? AND ts >= ? "
+                                           "ORDER BY ts", kind, root, since)]
+
+    def in_order(self, name: str) -> tuple[bool, str]:
+        """Whether file ``name`` (the largest copy) holds 1, 2, 3 ... in order with nothing lost and no restart:
+        each line the one before it or the next (a call the pause cut short may be made again), at most one
+        repeat. Returns that, and what was seen."""
+        files = list(Path(self.state["repo1"]).rglob(name))
+        if not files:
+            return False, f"no {name}"
+        text = max((f.read_text(encoding="utf-8", errors="replace") for f in files), key=len)
+        try:
+            nums = [int(x) for x in text.split()]
+        except ValueError:
+            return False, f"{name} holds something not a number"
+        repeats = [b for a, b in zip(nums, nums[1:]) if b == a]
+        broken = [(a, b) for a, b in zip(nums, nums[1:]) if b not in (a, a + 1)]
+        ok = bool(nums) and nums[0] == 1 and not broken and len(repeats) <= 1
+        return ok, (f"{name}: {len(nums)} lines, 1 to {nums[-1] if nums else '-'}, repeated {repeats or 'none'}, "
+                    f"out of order {broken[:5] or 'nowhere'}")
 
     def delivered(self, tag: str) -> bool:
         """Whether the queued message reached the supervisor: none is left in its chat queue, and it did what
@@ -700,13 +846,19 @@ class Vm:
                  f"{files_before}")
         earlier = [s for s in self.proof.get("stopped", []) if s["phase"] == "update"]
 
-        def landing() -> tuple[bool, int]:
-            """Read right before the install that lands: whether the message still waits in the chat's queue,
-            and the worker's lines (it must still be at its task): else nothing of them is tested."""
-            return (bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'", root)),
-                    self.counted(worker_file))
+        worker_id = self.worker_of("update")
+        if not worker_id:
+            raise Stop(f"setup: no worker of proof/worker-update found, though {worker_file} has lines")
+        ids = [root, worker_id]
 
-        still_queued, worker_at = landing()
+        def landing() -> tuple[bool, int, dict, float]:
+            """Read right before the install that lands: whether the message still waits in the chat's queue,
+            and the worker's lines (it must still be at its task): else nothing of them is tested. With the
+            chat's and the worker's conversations then, and the time."""
+            return (bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'", root)),
+                    self.counted(worker_file), self.conversations(ids), time.time())
+
+        still_queued, worker_at, conv_before, install_epoch = landing()
         # NEW's installer, silently, from this ssh session, with the app open on the desktop (another Windows
         # session): its hook ends the app there, or the run stops naming the app's session.
         mine = int(powershell("(Get-Process -Id $PID).SessionId"))
@@ -737,7 +889,7 @@ class Vm:
         if done.returncode:
             closed = self.close_app()
             # The install that lands is this one: what it must find is read again right before it.
-            still_queued, worker_at = landing()
+            still_queued, worker_at, conv_before, install_epoch = landing()
             installed_at = stamp()
             try:
                 seconds = self.install(self.p["new"], "/UPDATE")
@@ -776,6 +928,7 @@ class Vm:
                   f"{'still waited in the queue as the update began' if still_queued else 'was no longer queued as the update began'}")
         self.say(part_a)
         # The updater restarts the app: it hands the session over to NEW's daemon.
+        opened_at = time.time()
         opened = self.open_app()
         new_daemon = self.wait_daemon(self.engine(new))
         answered = round(time.monotonic() - opened, 1)
@@ -787,26 +940,124 @@ class Vm:
         # Once OLD's daemon has gone, whichever Claude Code runs the session: the same (adopted) or a resumed one.
         new_agent = wait_for("agent under NEW's daemon", 300,
                              lambda: self.agents() if daemon["pid"] not in {pid for pid, _ in procs()} else None)
-        # The status as OLD's daemon left it can still be read before NEW's recovery has reconciled the session
-        # (run 2 read 'paused' 1.8 s before it did): the session is judged once that reconcile has had its say,
-        # and only a true status counts: 'unknown' (a live pane kept, its screen not yet read) does not.
-        first_status = self.root(root).get("status")
-        wait_for("the session's true status under NEW", 300, lambda: self.root(root).get("status") in LIVE)
-        row = self.root(root)
+        # A status read before NEW's recovery has reconciled the session is OLD's (run 2 read 'paused' 1.8 s
+        # before the reconcile; run 3's first reads were OLD's 'processing'): only a status NEW's daemon wrote
+        # (an agent.status event since that daemon began, Windows' own start time) counts, and only a true one
+        # (idle, processing, waiting): not starting, paused or 'unknown' (a live pane kept, its screen unread).
+        # It is read from brindle's events in the main thread: nothing runs aside that could end unseen.
+        new_began = next((b for (pid, b) in procs() if new_daemon and pid == new_daemon["pid"]), 0)
+        new_since = new_began / 1e7 - 11644473600 if new_began else opened_at
+
+        def true_status() -> bool:
+            for i in ids:
+                written = self.status_events(i, new_since)
+                if not written or written[-1][1] not in TRUE or self.root(i).get("status") not in TRUE:
+                    return False
+            return True
+
+        settled = bool(wait_for("a true status written by NEW for the chat and the worker", 300, true_status))
+        rows = {i: self.root(i) for i in ids}
+        agents_live = self.agents()
+        kept = bool(agent) and set(agent) <= set(new_agent or {}) and set(agent) <= set(agents_live)
+        # Which hand-over ran: OLD's pause finished (session.paused recorded since the install) and NEW
+        # relaunched the agents into their conversations, or the pause was cut short and NEW kept their panes.
+        paused_at = self.session_events(root, "session.paused", install_epoch)
+        # agents.resume publishes session.resumed last, after the workers' launches and the queued tasks' restart:
+        # run 4 read it 1.0 s before it was written. On that path it is waited for, as long as the status was.
+        resumed_at = (wait_for("session.resumed", 300, lambda: self.session_events(root, "session.resumed",
+                                                                                   install_epoch)) or []
+                      if paused_at else self.session_events(root, "session.resumed", install_epoch))
+        path = "relaunched" if paused_at else "kept"
+        # A relaunch records the agent's status itself before Claude Code starts (agents._launch: 'Recorded before
+        # launching'), so a status read then is the launch's (run 4's worker: 'processing' 1.7 s before its
+        # conversation was resumed). On that path each agent's status counts only once read after session.resumed
+        # and after its relaunched conversation's first hook (its transcript's first hook_* record since NEW's
+        # daemon began), when what the status says comes from the agent's own hooks.
+        hooks: dict[str, float | None] = {i: None for i in ids}
+        after_hook: dict[str, tuple[float, str]] = {}
+
+        def read_after_hook() -> bool:
+            hooks.update(self.first_hooks(ids, new_since))
+            if not resumed_at or not all(hooks.values()):
+                return False
+            for i in ids:
+                status = self.root(i).get("status")
+                if i not in after_hook and status in TRUE:
+                    after_hook[i] = (round(time.time() - opened_at, 1), status)
+            return len(after_hook) == len(ids)
+
+        if path == "relaunched":
+            wait_for("a true status read after session.resumed and each agent's first hook under NEW", 300,
+                     read_after_hook)
+        agent_status_ok = len(after_hook) == len(ids)
         on, carried, came = self.after_resume(worker_file, "QUEUED-update")
-        resumed = bool(new_agent) and row.get("status") in LIVE
+        conv_after = self.conversations(ids)
+        statuses = {i: [(round(t - opened_at, 1), s) for t, s in self.status_events(i, opened_at)] for i in ids}
+        no_unknown = all(self.root(i).get("status") != "unknown" for i in ids)
+        order_ok, order_said = self.in_order(worker_file)
+        # The same conversation, not a fresh one: every hook writes Claude Code's session id into session_ref
+        # (agents.handle_hook), so a relaunch that began a new conversation would show a new one once it has run
+        # a turn (a 'processing' NEW's daemon recorded); unchanged, the relaunch resumed it (--resume).
+        turned = {i: any(s == "processing" for _, s in self.status_events(i, new_since)) for i in ids}
+        same_conv = all(conv_before[i]["session_ref"] and conv_after[i]["session_ref"] == conv_before[i]["session_ref"]
+                        for i in ids)
+        resume_flags = {f"{pid} {p['Name']}": any(conv_before[i]["session_ref"] and conv_before[i]["session_ref"]
+                                                  in (p["CommandLine"] or "") for i in ids)
+                        for (pid, _), p in sorted(agents_live.items())}
+        if path == "relaunched":
+            handover_ok = (bool(resumed_at) and same_conv and all(turned.values()) and settled and agent_status_ok
+                           and no_unknown)
+            required = ("session.resumed recorded, the same Claude Code conversations (session_ref unchanged after "
+                        "a turn under NEW), a true status written by NEW and, for each agent, one read after "
+                        "session.resumed and its relaunched conversation's first hook, no 'unknown' left")
+        else:
+            handover_ok = kept and settled and no_unknown
+            required = ("the same claude.exe processes, a true status written by NEW, no 'unknown' left")
+        names = {root: "chat", worker_id: "worker"}
+        timeline = "; ".join(names[i] + " " + (", ".join(f"{s} at {t} s" for t, s in statuses[i]) or "none")
+                             for i in ids)
+        now_status = ", ".join(f"{names[i]} {rows[i].get('status')}" for i in ids)
+        hooked_said = ("first hook of each relaunched conversation: "
+                       + ", ".join(f"{names[i]} " + (f"at {round(hooks[i] - opened_at, 1)} s" if hooks[i] else "none")
+                                   for i in ids)
+                       + "; status read after it and session.resumed: "
+                       + (", ".join(f"{names[i]} " + (f"{after_hook[i][1]} at {after_hook[i][0]} s" if i in after_hook
+                                                      else "none within 300 s") for i in ids)
+                          if path == "relaunched" else "not asked (no relaunch)"))
+        convs = "; ".join(f"{names[i]} {conv_before[i]['session_ref']} ({conv_before[i]['transcript_bytes']} bytes) "
+                          f"-> {conv_after[i]['session_ref']} ({conv_after[i]['transcript_bytes']} bytes), "
+                          + ("a turn under NEW" if turned[i] else "no turn under NEW") for i in ids)
         part_b = (f"app opened again (NEW): daemon {handed['new_daemon']}; OLD's daemon pid {daemon['pid']} "
-                  f"{'exited' if old_gone else 'still runs'}; the session's agents {shown(agent)} -> "
-                  f"{shown(new_agent or {})} (status {first_status} once OLD's daemon had gone, then "
-                  f"{row.get('status')}; Claude Code session {row.get('session_ref')}); {on}")
+                  f"{'exited' if old_gone else 'still runs'}. Hand-over path: {path} ("
+                  + (f"OLD's pause finished: session.paused at {[round(t - opened_at, 1) for t in paused_at]} s "
+                     f"after the app opened, session.resumed at {[round(t - opened_at, 1) for t in resumed_at] or 'none'}"
+                     if paused_at else "no session.paused recorded since the install: OLD's pause was cut short")
+                  + f"; required: {required}). The session's claude.exe {shown(agent)} -> {shown(new_agent or {})} "
+                  f"once OLD's daemon had gone, {shown(agents_live)} once the status was true "
+                  f"({'the same processes' if kept else 'not the same processes'}; command line naming its "
+                  f"conversation: {resume_flags}); statuses after the app opened (NEW's daemon answering at "
+                  f"{answered} s): {timeline}; "
+                  + ("a true status written by NEW for both" if settled else
+                     "no true status written by NEW for both within 300 s")
+                  + f" ({now_status}), {'no' if no_unknown else 'an'} 'unknown' left at the end; conversations {convs}"
+                  f" ({'the same conversations' if same_conv else 'not the same conversations'}); {hooked_said}; "
+                  f"{order_said} ({'in order: nothing lost, no restart' if order_ok else 'not in order'}); {on}")
         self.say(part_b)
-        # The session carries on: its worker's work, through the install and after the hand-over, and the message
-        # queued for its chat is delivered. The chat's own cut-short turn waits at its prompt by design (observed).
+        # The session carries on without loss: its worker's work, through the install and after the hand-over (in
+        # order, from where it was), and the message queued for its chat is delivered; with what the path that
+        # ran requires. The chat's own cut-short turn waits at its prompt by design (observed).
         ok = (not lost and not changed and lines_after > lines_before and worker_during and bool(new) and new != old
-              and resumed and carried and unfinished
+              and bool(new_agent) and handover_ok and carried and order_ok and unfinished
               and queued.get("status") == "queued" and still_queued and came)
         self.record("update_while_running", ok, part_a + ". Then: " + part_b, started,
-                    old_build=old, new_build=new, count_samples=grew,
+                    old_build=old, new_build=new, count_samples=grew, handover_path=path,
+                    status_after_open={names[i]: statuses[i] for i in ids},
+                    new_daemon_answered_after_open=answered, agents_kept_across_handover=kept,
+                    conversations_before={names[i]: conv_before[i] for i in ids},
+                    conversations_after={names[i]: conv_after[i] for i in ids},
+                    same_conversations=same_conv, worker_output_in_order=order_ok,
+                    first_hook_after_relaunch={names[i]: hooks[i] and round(hooks[i] - opened_at, 1) for i in ids},
+                    status_after_resume_and_hook={names[i]: after_hook.get(i) for i in ids},
                     gone_command_lines=gone_lines, worker_lines_at_install=worker_at,
                     work_continued_during_install=worker_during, worker_continued_after_handover=carried,
                     queued_message_delivered_after_handover=came,
@@ -846,6 +1097,12 @@ class Vm:
         opened = self.open_app()
         daemon = self.wait_daemon(self.engine(old))
         answered = round(time.monotonic() - opened, 1)
+        if daemon and self.state.get("root1") in self.state.get("ended_sessions", []):
+            # old_engine_gone closed update's session: update needs a live one under OLD, as prep starts it.
+            ended = self.state["root1"]
+            row = self.start_count_session()
+            said.append(f"update's session {ended} was closed (old_engine_gone): session {row.get('id')} started "
+                        f"under OLD as prep starts it, Claude Code session {row.get('session_ref')}")
         agent = self.wait_agent(300)
         said.append(f"app opened: daemon {daemon and daemon['pid']} answering after {answered} s; the "
                     f"session's agent {shown(agent) or 'not back'} (status {self.root(self.state['root1']).get('status')}); "
@@ -1319,13 +1576,20 @@ def scp(local: Path, remote: str) -> None:
 
 
 def scrub(value, names: list[str]):
-    """A second pass over what the VM sent: the account's name as <user>, an email as <email>."""
+    """A second pass over what the VM sent: the account's and the machine's names as <user>, an email as
+    <email>, and every environment value a command line carries hex-encoded (a hook's `_with-env
+    hex:NAME:<hex>`, which may hold anything: the Claude account's ids, an email) or that names the Claude
+    account (IDENTITY_ENV, in any form) as <redacted>, also when the text was cut off in the middle of it."""
     if isinstance(value, dict):
         return {k: scrub(v, names) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v, names) for v in value]
     if not isinstance(value, str):
         return value
+    value = re.sub(r"(hex:[A-Za-z_][A-Za-z0-9_]*:)[0-9A-Fa-f]+", r"\1<redacted>", value)
+    for env in IDENTITY_ENV:
+        value = re.sub(rf"({env}\\*[\"']?\s*[=:]\s*)(?!<redacted>)(?:\\*[\"']?\[[^\]]*\]?|[^\s,'\"\\]+)",
+                       r"\1<redacted>", value)
     for name in names:
         value = re.sub(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", "<user>", value, flags=re.I)
         # A text cut short (a command line kept to its first characters) can end in part of the name, at the
@@ -1333,6 +1597,12 @@ def scrub(value, names: list[str]):
         for k in range(len(name) - 1, 0, -1):
             value = re.sub(rf"(?<=[\\/]){re.escape(name[:k])}(?=$|['\"])", "<user>", value, flags=re.I)
     return re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", value)
+
+
+def scrub_report() -> None:
+    """The scrub's rules applied again to release-proof.json as it stands (after a rule is added)."""
+    report = json.loads(REPORT.read_text(encoding="utf-8"))
+    REPORT.write_text(json.dumps(scrub(report, []), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def write_report(vm_proof: dict, names: list[str], builds: dict) -> None:
@@ -1360,6 +1630,9 @@ def write_report(vm_proof: dict, names: list[str], builds: dict) -> None:
 def main() -> int:
     if sys.argv[1:2] == ["--in-vm"]:
         return in_vm(sys.argv[2])
+    if sys.argv[1:2] == ["--scrub-report"]:
+        scrub_report()
+        return 0
     args = sys.argv[1:]
     setups = {}
     for flag in ("--old", "--new", "--builds"):
@@ -1379,7 +1652,8 @@ def main() -> int:
     for which, setup in setups.items():
         scp(setup, f"{WORK}\\{which}-setup.exe")
     python = ssh_out(f"uv python find {VM_PYTHON}").splitlines()[-1].strip()
-    names = [n for n in ssh_out("$env:USERNAME; Split-Path -Leaf $env:USERPROFILE").splitlines() if n.strip()]
+    names = [n for n in ssh_out("$env:USERNAME; Split-Path -Leaf $env:USERPROFILE; $env:COMPUTERNAME").splitlines()
+             if n.strip()]
     builds = json.loads(builds_file.read_text(encoding="utf-8") if builds_file
                         else os.environ.get("REAL_MACHINE_PROOF_BUILDS") or "{}")
     for phase in phases:
