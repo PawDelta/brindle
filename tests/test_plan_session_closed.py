@@ -1,6 +1,7 @@
 """Plans stop asking for approval when their session is closed."""
 
 import asyncio
+import os
 import time
 
 import pytest
@@ -127,7 +128,9 @@ def worktree_session(db, repo, monkeypatch):
     monkeypatch.setattr(agents, "_launch", lambda db_, a, ws, **kw: db_.set_status(a.id, "idle"))
     sh("git branch brindle/session", repo)
     now = time.time()
-    ws = Workspace("ws", str(repo), "session", "worktree", "brindle/session", "main", str(repo), None,
+    folder = repo.parent / "session-worktree"
+    folder.mkdir()
+    ws = Workspace("ws", str(repo), "session", "worktree", "brindle/session", "main", str(folder), None,
                    "brindle-ws", now)
     db.add_workspace(ws)
     root = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%1", None, now)
@@ -136,14 +139,20 @@ def worktree_session(db, repo, monkeypatch):
     return root, plans.propose(db, root, "# Test plan\n\n## Goal\n\nKeep the draft.")["id"]
 
 
-@pytest.mark.variant("regression: a session that ended without being closed lost its draft plan")
-def test_a_draft_plan_survives_its_session_ending_and_can_be_revised(db, worktree_session, library):  # noqa: F811
+@pytest.mark.parametrize("worktree", [
+    pytest.param("merged", marks=pytest.mark.variant("regression: a session that ended unclosed lost its draft plan")),
+    pytest.param("missing", marks=pytest.mark.variant("review: prune still closed it when its worktree was gone")),
+])
+def test_a_draft_plan_survives_its_session_ending_and_can_be_revised(db, worktree_session, library,  # noqa: F811
+                                                                      worktree):
     root, pid = worktree_session
+    if worktree == "missing":
+        os.rmdir(db.get_workspace(root.workspace_id).path)     # its worktree folder was removed
     later = time.time() + 2 * 3600
     # The machine shut down: tmux went with the chat, and the sweep records the session paused.
     assert view._stopped_root(db, db.get_agent(root.id), set(), later)
     assert db.get_agent(root.id).status == "paused"
-    cull.prune_stale_agents(db, now=later)          # `brindle prune`: the session's branch has nothing unmerged
+    cull.prune_stale_agents(db, now=later)          # `brindle prune`: nothing unmerged on its branch, or no worktree
     assert plans.get(db, pid)["state"] == "open" and plans.phase(db, pid) == plans.P_DRAFT
     assert pid in {i.visual_id for i in inbox.items(db, None)}
     assert shared_docs.save_owed(db) == 1           # its Library document holds the draft
