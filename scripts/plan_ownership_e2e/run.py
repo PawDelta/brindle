@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Run the plan-ownership end-to-end use cases on this machine and write a report.
+
+    uv run python scripts/plan_ownership_e2e/run.py --only baseline-build --report /path/report.md
+    uv run python scripts/plan_ownership_e2e/run.py --all --report /path/report.md
+
+Starts DynamoDB Local (or, with --store memory, pawdelta-web's file-snapshot
+MemoryStore, which is NOT valid for the final verification), the local Library
+on it, five brindle installations (author, two teammates with edit access, one
+with comment access, an org admin), each with its own account, home, tmux
+server and checkout of a throwaway test repo, then runs the selected use cases
+through the daemon routes the app calls. Everything it made is removed at the
+end (--keep leaves the run dir for inspection; processes are stopped anyway).
+
+Needs PLAN_E2E_EMAIL: the base address the test people's plus-addresses are
+built from (name+pe2e-author@host, ...). See README.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from cases import CASES, Context, mail_lines  # noqa: E402
+from common import BRINDLE_ROOT, Blocked, Failed, clean_env  # noqa: E402
+from harness import Person, Run, claude_home  # noqa: E402
+
+PEOPLE = [
+    Person("author", role="owner", access="author"),
+    Person("mate1", role="member", access="edit"),
+    Person("mate2", role="member", access="edit2"),
+    Person("commenter", role="member", access="comment"),
+    Person("admin", role="admin", access="admin"),
+]
+
+
+def plus(base: str, name: str) -> str:
+    local, sep, host = base.partition("@")
+    if not sep or not local or not host:
+        raise Blocked("PLAN_E2E_EMAIL must be an address like you@example.com")
+    return f"{local.split('+', 1)[0]}+pe2e-{name}@{host}"
+
+
+def default_web() -> Path:
+    if os.environ.get("PLAN_E2E_WEB"):
+        return Path(os.environ["PLAN_E2E_WEB"])
+    got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(BRINDLE_ROOT),
+                         env=clean_env(), capture_output=True, text=True)
+    main = Path(got.stdout.strip()).parent if got.returncode == 0 else BRINDLE_ROOT
+    for up in (main.parent, main.parent.parent):
+        if (up / "pawdelta-web" / "backend").is_dir():
+            return up / "pawdelta-web"
+    return main.parent / "pawdelta-web"
+
+
+def commit(path: Path) -> str:
+    got = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(path), env=clean_env(),
+                         capture_output=True, text=True)
+    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=str(path), env=clean_env(),
+                           capture_output=True, text=True).stdout.strip()
+    return (got.stdout.strip() or "?") + ("+dirty" if dirty else "")
+
+
+def cell(text: str) -> str:
+    return " ".join(str(text).replace("|", "/").split())
+
+
+def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path, leftovers: list[str],
+           started: float, mail: list[str]) -> None:
+    commits = f"brindle {commit(BRINDLE_ROOT)}, pawdelta-web {commit(web)}"
+    valid = store == "dynamodb-local"
+    lines = [
+        "# Plan ownership: end-to-end report",
+        "",
+        f"- When: {time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(started))}, "
+        f"{(time.time() - started) / 60:.1f} min",
+        f"- Store: {store}" + ("" if valid else " — **NOT VALID for the final verification** (in-memory store, "
+                                                 "not the real database)"),
+        f"- Code: {commits}",
+        f"- Run dir: {run.dir if run else '-'} ({'kept' if run and run.keep else 'removed'})",
+        f"- Claude config home used by workers: {claude_home()}",
+        "",
+        "| id | title | result | observed | commit |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [f"| {cid} | {cell(title)} | {verdict} | {cell(seen)} | {commits} |" for cid, title, verdict, seen in rows]
+    lines += ["", "## Email the server sent", ""]
+    lines += [f"- {m}" for m in mail] or ["- none"]
+    lines += ["", "## Clean-up", ""]
+    lines += [f"- LEFT BEHIND: {x}" for x in leftovers] or ["- nothing left behind (run dir, processes, tmux servers, "
+                                                            "Claude transcripts and .claude.json entries checked)"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    pick = ap.add_mutually_exclusive_group(required=True)
+    pick.add_argument("--all", action="store_true", help="every use case")
+    pick.add_argument("--only", help="comma-separated use case ids")
+    pick.add_argument("--list", action="store_true", help="list the use cases and exit")
+    ap.add_argument("--report", type=Path, help="where to write the markdown report")
+    ap.add_argument("--store", choices=("dynamodb-local", "memory"), default="dynamodb-local")
+    ap.add_argument("--web", type=Path, default=default_web(),
+                    help="the pawdelta-web checkout (PLAN_E2E_WEB; default: a pawdelta-web folder beside or "
+                         "above brindle's main checkout)")
+    ap.add_argument("--run-dir", type=Path, help="parent of the run dir (default ~/.cache/plan-ownership-e2e/runs)")
+    ap.add_argument("--keep", action="store_true", help="keep the run dir afterwards")
+    args = ap.parse_args()
+
+    if args.list:
+        for c in CASES:
+            print(f"{c.id:28} {c.title}{'  (expected to fail today)' if c.expected_fail else ''}")
+        return 0
+    if not args.report:
+        ap.error("--report is required")
+    wanted = [c.id for c in CASES] if args.all else [x.strip() for x in args.only.split(",") if x.strip()]
+    unknown = sorted(set(wanted) - {c.id for c in CASES})
+    if unknown:
+        ap.error(f"unknown use cases {unknown}; --list shows them")
+    selected = [c for c in CASES if c.id in wanted]
+    web = args.web.expanduser().resolve()
+
+    def interrupted(signum, _frame):
+        raise KeyboardInterrupt(f"signal {signum}")       # unwinds through the finally below, which cleans up
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGHUP, interrupted)
+
+    started = time.time()
+    rows: list[tuple] = []
+    run: Run | None = None
+    leftovers: list[str] = []
+    mail: list[str] = []
+    try:
+        base = os.environ.get("PLAN_E2E_EMAIL", "").strip()
+        if not base:
+            raise Blocked("set PLAN_E2E_EMAIL to the base address for the test people's plus-addresses")
+        if not (web / "backend" / "pro_api").is_dir():
+            raise Blocked(f"no pawdelta-web checkout at {web} (pass --web or set PLAN_E2E_WEB)")
+        people = [Person(p.name, p.role, p.access, plus(base, p.name)) for p in PEOPLE]
+        run = Run(args.run_dir, web, people, args.store, keep=args.keep)
+        print(f"run dir {run.dir}", flush=True)
+        run.open()
+        ctx = Context(run)
+        done: set[str] = set()
+        for case in selected:
+            print(f"--- {case.id}: {case.title}", flush=True)
+            if any(n not in done for n in case.needs):
+                rows.append((case.id, case.title, "BLOCKED", f"needs {', '.join(case.needs)} in the same run"))
+                continue
+            try:
+                seen = case.run(ctx)
+                verdict = "XPASS (remove the expected-fail mark)" if case.expected_fail else "PASS"
+                done.add(case.id)
+            except Failed as e:
+                verdict, seen = ("XFAIL (expected today)" if case.expected_fail else "FAIL"), str(e)
+            except Blocked as e:
+                verdict, seen = "BLOCKED", str(e)
+            except Exception as e:  # noqa: BLE001 - one broken case must not hide the rest
+                traceback.print_exc()
+                verdict, seen = "FAIL", f"{type(e).__name__}: {e}"
+            rows.append((case.id, case.title, verdict, seen))
+            print(f"[{verdict}] {case.id}: {seen}", flush=True)
+        mail = mail_lines(run.server.mail(), run.server.seed.get("accounts", {}))
+    except Blocked as e:
+        rows += [(c.id, c.title, "BLOCKED", f"set-up: {e}") for c in selected if c.id not in {r[0] for r in rows}]
+    except Exception as e:  # noqa: BLE001 - every unrun case fails with the set-up's reason
+        traceback.print_exc()
+        rows += [(c.id, c.title, "FAIL", f"set-up: {type(e).__name__}: {e}") for c in selected
+                 if c.id not in {r[0] for r in rows}]
+    except KeyboardInterrupt as e:
+        rows += [(c.id, c.title, "FAIL", f"interrupted ({e or 'Ctrl-C'})") for c in selected
+                 if c.id not in {r[0] for r in rows}]
+    finally:
+        if run is not None:
+            try:
+                if not mail and run.server and run.server.seed:
+                    mail = mail_lines(run.server.mail(), run.server.seed.get("accounts", {}))
+            except Exception:  # noqa: BLE001 - the report still gets written
+                pass
+            leftovers = run.close()
+    report(args.report, rows, run, args.store, web, leftovers, started, mail)
+    print(f"\nreport: {args.report}")
+    for cid, _, verdict, seen in rows:
+        print(f"  {verdict:10} {cid}: {seen[:160]}")
+    ok = all(v == "PASS" or v.startswith("XFAIL") for _, _, v, _ in rows) and not leftovers
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

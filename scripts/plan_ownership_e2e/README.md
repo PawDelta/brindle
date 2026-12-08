@@ -1,0 +1,226 @@
+# Plan ownership: end-to-end harness
+
+A harness you run by hand, never in CI or pytest. It starts a real local
+Library server (pawdelta-web) on a real local database, five real brindle
+installations side by side, and real Claude workers. Then it drives the plan
+flow through the same daemon routes the app calls. It checks the plan-ownership
+work in `docs/design/plan-ownership.md` ("Complete and verified", and
+safeguards 5-7).
+
+| file | what it is |
+|---|---|
+| `run.py` | runs the use cases and writes the report |
+| `cases.py` | the use cases |
+| `driver.py` | each person's view: board column (a port of the app's `stageOf`), Inbox, local plans, org audit log |
+| `harness.py` | the processes of one run, and its clean-up |
+| `web_server.py` | the local Library, run inside pawdelta-web's environment; seeds the accounts |
+| `setup_dynamodb_local.py` | fetches AWS's DynamoDB Local into the cache |
+| `cleanup.py` | removes what a killed run left behind |
+| `check_no_stubs.py`, `stubs.txt` | fails on leftover stubs in both repos |
+
+## Prerequisites
+
+- **uv** on PATH. Run everything with `uv run python ...` from the brindle
+  checkout, which gives the harness brindle's own environment.
+- **Java**, installed system-wide (for example Eclipse Temurin). The harness
+  looks for it with `/usr/libexec/java_home`, then `java` on PATH;
+  `PLAN_E2E_JAVA` overrides both. It has been checked on Temurin 27.0.1.1.
+- **DynamoDB Local**: run `uv run python scripts/plan_ownership_e2e/setup_dynamodb_local.py`
+  once. It downloads `dynamodb_local_latest.tar.gz` from AWS's download host into
+  `~/.cache/plan-ownership-e2e/` (`PLAN_E2E_CACHE` overrides the folder) and
+  checks it against the SHA-256 AWS publishes beside it. Nothing is installed
+  and nothing is committed.
+- **A pawdelta-web checkout**, beside brindle's main checkout or one folder
+  above it (or set `PLAN_E2E_WEB`, or pass `--web`). The server runs in a
+  throwaway uv environment built from its `requirements.txt` with Python 3.13.
+  That environment leaves out `python3-saml`, which needs the xmlsec C
+  libraries and is imported only for SAML SSO. The repo's own `.venv` is not
+  used.
+- **`PLAN_E2E_EMAIL`**: the base address for the test people. Each person
+  gets a plus-address, `local+pe2e-<person>@host`. The harness never writes an
+  address into a file in the repo.
+- **A signed-in Claude Code** in brindle's Claude config home
+  (`~/Library/Application Support/brindle/config/claude`, or set
+  `PLAN_E2E_CLAUDE_CONFIG_HOME` to another signed-in one). The supervisor and
+  the workers run as Claude. Codex isn't used: the test repo's config names
+  `dev.claude-haiku` workers and a `review.claude-sonnet.low` reviewer.
+- **A global git identity** (`git config --global user.name/user.email`).
+  brindle's session preflight needs one, and the test repo's commits use it.
+- **Optional, for real email**: `BRINDLE_SMTP_PASSWORD` (and
+  `BRINDLE_SMTP_USER` / `BRINDLE_SMTP_LOGIN` if they differ from the server's
+  defaults). This is the Google Workspace app password the deployed Library
+  reads from SSM. If these are set, they are passed through to the local server.
+
+## Running
+
+```
+export PLAN_E2E_EMAIL=you@example.com
+uv run python scripts/plan_ownership_e2e/run.py --list
+uv run python scripts/plan_ownership_e2e/run.py --only baseline-build --report ~/pe2e-report.md
+uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
+```
+
+- `--store dynamodb-local` (default) runs on the real database engine. With
+  `--store memory`, the server runs on pawdelta-web's file-snapshot
+  `MemoryStore`, and the report marks the run **NOT VALID for the final
+  verification**.
+- `--keep` keeps the run dir for inspection. Processes are stopped either way.
+  Afterwards, `cleanup.py <run dir>` removes the kept dir.
+- `--run-dir PARENT` puts the run dir somewhere other than
+  `~/.cache/plan-ownership-e2e/runs/`.
+
+The report has one row per use case: id, title, result, what was observed, and
+the brindle and pawdelta-web commits. The results:
+
+- **PASS**: the case passed.
+- **FAIL**: the case failed.
+- **BLOCKED**: something the case needs is missing, and the row says what.
+- **XFAIL**: a check of behaviour that plan ownership adds failed, as it
+  should until that work lands.
+- **XPASS**: that check now passes; remove its expected-fail mark.
+
+The report also lists every email the server tried to send, with the Gmail
+search that finds it. It ends with the clean-up check. `run.py` exits 0 only
+if every case is PASS or XFAIL and nothing was left behind.
+
+The throwaway test repo's `.brindle/config.json` (`harness.TEST_FILES`)
+names Claude workers and reviewers only, one trivial check (`git diff
+--check HEAD`) and `auto_merge_default_branch: true`. The session builds on
+`main`, the repo's default branch. Without that flag the pipeline approves
+each branch and then hands the merge to the supervisor, and the build never
+ships.
+
+### Use cases
+
+| id | checks |
+|---|---|
+| `plus-address` | account creation and team invites take a `+` address, unchanged |
+| `side-by-side` | the five installations share no state, and each is signed in as its own account |
+| `baseline-build` | the author's supervisor proposes a plan with two trivial tasks. The author shares it to the org with a teammate as required reviewer and asks for approval. The teammate signs off from their own Inbox and board. The author builds it. Real workers edit, the pipeline reviews and merges both tasks, and the author's board goes Building, then Shipped. |
+| `uc23-teammate-shipped` | expected to fail today: the teammate's board follows the build to Shipped. Without plan ownership, the server has no build progress, so their board stays at Approved. |
+
+## What it costs
+
+- **Time**: `plus-address` and `side-by-side` take about 15 s, start-up
+  included. `baseline-build` took about 30 minutes on 2026-12-07 (29.6 min
+  for the whole run). Rough split, all of it waiting on Claude and the
+  pipeline:
+  - about 3 minutes for the supervisor to propose the plan and queue its two
+    assigns
+  - about 1 minute for share, sign-off and build
+  - about 8 minutes for each Haiku worker's one-line edit, the two running
+    in parallel
+  - about 5 minutes after each report before the pipeline's reviewer starts
+  - a few minutes for each Sonnet review and merge
+  
+  `--all` adds a few seconds on top, since `uc23-teammate-shipped` reads the
+  state that `baseline-build` leaves.
+- **Tokens**: these come from your Claude subscription, through the shared
+  Claude config home. One supervisor session (your default supervisor model)
+  writes the plan and two assigns. Each worker is a small Haiku session. Each
+  branch gets a Sonnet review at low effort. A baseline run is in the low
+  hundreds of thousands of tokens, mostly cached prompt context.
+- **No cloud resources**: no AWS account, Cognito pool or deployed Library is
+  used.
+
+## Clean-up
+
+Every run lives in its own run dir and is removed at the end. That covers
+DynamoDB Local's data, the server's seed and mail log, each installation's
+`BRINDLE_HOME` and checkout, the bare origin and the logs. Before removing the
+run dir, the harness:
+
+- stops each daemon by its process group;
+- kills each installation's private tmux server (`tmux -L pe2e-<run>-<person>`);
+- stops the server and DynamoDB Local;
+- removes Claude Code's transcripts for the run's folders
+  (`<claude home>/projects/<escaped run path>*`);
+- removes their entries in `<claude home>/.claude.json`, through brindle's own
+  locked writer, with a lock file inside the run dir.
+
+It then checks that none of it is left: no run dir, no process naming it, no
+tmux session, no transcripts and no `.claude.json` entries. The report lists
+anything it finds. The harness also cleans up on Ctrl-C or SIGTERM. If a run is
+killed outright (`kill -9`, a crash), run `uv run python
+scripts/plan_ownership_e2e/cleanup.py` to sweep every run dir under the cache,
+or give it one run dir.
+
+## Answers to the set-up questions
+
+### Can two brindle daemons run side by side without sharing state?
+
+Yes. Each installation needs these overrides; `harness.Installation.env`
+sets all of them:
+
+| shared by default | override |
+|---|---|
+| `~/.brindle` (database, Pro credentials, entitlement keys, audit, locks, `daemon.json`) | `BRINDLE_HOME=<run>/people/<name>/home` |
+| the daemon's Unix socket and port | the socket is `$BRINDLE_HOME/daemon.sock`, so each installation has its own. `--tcp` adds a random port and token in `$BRINDLE_HOME/daemon.json`, which the driver uses as the app does. Keep the socket: on macOS and Linux every Python client (hooks, the MCP server, the CLI) reaches the daemon only through it (`daemon/holds.daemon_connection`). With `--no-socket`, as `scripts/live_two_daemons.py` runs, each MCP call and hook waits out its timeout first, minutes per call. The socket path must fit 103 bytes, which is why run dirs are named `run-<tag>`. |
+| the default tmux server, which holds the person's own sessions and is the one brindle's reaper and cull look at | `BRINDLE_TMUX_SOCKET=pe2e-<run>-<name>`: a private `tmux -L` server per installation |
+| the macOS Keychain for Pro credentials and keys (one service name, `brindle-pro` / `brindle-keys`, per machine) | `BRINDLE_PRO_CREDENTIAL_STORE=file`: files in `BRINDLE_HOME` |
+| brindle's cache folder | `BRINDLE_CACHE_DIR=<run>/people/<name>/cache` |
+| the deployed Library | `BRINDLE_PRO_BASE_URL=<local server>` |
+| the pinned entitlement keys | each daemon pins the local server's key in its own process memory (`PINNED_DAEMON`), as `scripts/live_two_daemons.py` does |
+| the installed brindle on PATH (`/Applications/brindle.app/.../engine/bin/brindle`, `~/.local/bin/brindle`) | `PATH` without those folders (`harness.checkout_path`). A daemon running from a worktree's venv otherwise writes the installed brindle into its agents' hooks and MCP server (`providers.engine_invocation`), and the test would exercise the installed app instead of this checkout. `baseline-build` checks that every agent CLI names the checkout's interpreter. |
+
+Inherited `BRINDLE_*`, `TMUX*`, `CLAUDE*`, `CODEX_*`, `AWS_*`, `UV_*`,
+`VIRTUAL_ENV` and `PYTHONPATH` variables are dropped first, so nothing from the
+shell running the harness leaks in. brindle's process sweeps already tell
+installations apart by `BRINDLE_HOME`.
+
+One thing stays shared on purpose: **Claude Code's config home**. A worker
+needs a signed-in Claude, and Claude Code ties its Keychain sign-in to the
+config folder, so a fresh folder per installation would not be signed in. The
+harness points every installation at brindle's Claude config home
+(`BRINDLE_CLAUDE_CONFIG_HOME`). The side effects are Claude Code's transcripts
+and its `.claude.json` entries for the run's folders, and clean-up removes
+both. The person's `~/.brindle`, its database, their daemon and their tmux
+sessions are never read or written. git's global identity is also shared,
+read-only.
+
+### Does the harness run on the real database?
+
+Yes: on **DynamoDB Local**, AWS's local build of the real engine, with the real
+`DynamoStore`. pawdelta-web's `DynamoStore` takes a boto3 resource, so the
+server gets one pointed at DynamoDB Local's endpoint. The tables, keys,
+secondary indexes and TTL attributes are created from the same `TABLES` lines
+in `infra/setup.sh` that create the deployed ones. The only thing the harness
+installs is the DynamoDB Local jar, into the cache. It uses the system Java.
+`--store memory` remains as a fallback, on pawdelta-web's `MemoryStore` with
+file snapshots (as `scripts/live_local.sh` does). That fallback needs no Java,
+but it does not exercise the real store, and its reports say so.
+
+What is not real: Cognito, KMS and S3. Accounts are created as the Library
+creates them after a sign-in (`service.ensure_user`), and tokens and
+entitlements are issued by the server's own signer with a key made for the run.
+Data keys are local and blobs go in a folder in the run dir. pawdelta-web's
+`scripts/live_local.sh` makes the same substitutions. The org, the invites and
+their acceptance go through the real HTTP routes.
+
+### Does account creation accept a "+" address?
+
+Yes, all the way through. The `plus-address` case checks it on every run:
+
+- the sign-up form's validator (`own_sign_in.clean_email`) accepts each
+  plus-address;
+- the team invite takes it (`InviteRequest.email` allows `+`);
+- `invite_domains.address_key` keeps the `+tag`, so the five addresses stay
+  five people;
+- accepting the invite works, which needs the account's stored address to
+  equal the invited one exactly;
+- the stored address comes back unchanged.
+
+Cognito, which holds the deployed accounts, is not part of the local run. It
+accepts `+` in email attributes, but the harness doesn't verify that.
+
+## Email
+
+The local server sends mail the way the deployed one does: Google Workspace
+SMTP, which is off unless `BRINDLE_SMTP_PASSWORD` is set. The harness records
+every send attempt in `mail.jsonl` in the run dir. Each entry has the
+recipient, the subject, whether it was sent, and whether SMTP was configured.
+The report lists each attempt with the Gmail search that finds it, for example
+`to:you+pe2e-mate1@example.com subject:"You're invited to join ..." after:2026/12/07`.
+Without the app password, the report says "not sent: BRINDLE_SMTP_PASSWORD
+unset". The deployed Library reads that password from SSM, so supply it to
+send real mail.
