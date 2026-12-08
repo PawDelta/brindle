@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import Module from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { browsersBlocked } from "./noBrowserGuard.mjs";
@@ -11,6 +11,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const app = resolve(here, "..");
 // The preload ships with brindle (src/brindle/data/no_browser), not with any one repo.
 const preload = resolve(app, "..", "src", "brindle", "data", "no_browser", "preload.cjs");
+// Node reads a backslash in NODE_OPTIONS' quotes as an escape, so a Windows path's are doubled (as providers.py does).
+const quotedPreload = preload.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
 /* A fake Playwright whose launch only writes a marker file, so a guard that regresses
    shows up as a marker instead of a Chrome crash dialog. */
@@ -45,7 +47,7 @@ afterEach(() => rmSync(marker(), { force: true }));
  * @param {string[]} args @param {{ flag?: boolean, legacy?: boolean, preserve?: boolean }} [opts] */
 function asWorker(args, { flag = true, legacy = false, preserve = false } = {}) {
   const env = {
-    ...process.env, BRINDLE_NO_BROWSER_LEGACY_HOOKS: "", NODE_OPTIONS: `--require="${preload}"${preserve ? " --preserve-symlinks" : ""}`,
+    ...process.env, BRINDLE_NO_BROWSER_LEGACY_HOOKS: "", NODE_OPTIONS: `--require="${quotedPreload}"${preserve ? " --preserve-symlinks" : ""}`,
     ...(flag ? { BRINDLE_NO_BROWSER: "1" } : { BRINDLE_NO_BROWSER: "" }),
     ...(legacy ? { BRINDLE_NO_BROWSER_LEGACY_HOOKS: "1" } : {}),
   };
@@ -70,7 +72,7 @@ describe("browser block for sandboxed workers", () => {
 
   it("the shots runner with --channel chrome exits at once, before setup or launch", () => {
     const res = spawnSync(process.execPath, ["shots/shots.mjs", "--channel", "chrome"], {
-      cwd: app, env: { ...process.env, BRINDLE_NO_BROWSER: "1", PATH: `${join(fixture, "bin")}:${process.env.PATH}` }, encoding: "utf8", timeout: 20000,
+      cwd: app, env: { ...process.env, BRINDLE_NO_BROWSER: "1", PATH: `${join(fixture, "bin")}${delimiter}${process.env.PATH}` }, encoding: "utf8", timeout: 20000,
     });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("browsers are disabled");

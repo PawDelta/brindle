@@ -67,7 +67,8 @@ def alive(pid):
 
 
 @pytest.fixture
-def proc_cleanup():
+def proc_cleanup(real_process_table):
+    """For the processes ``launch_as`` starts, which the sweep finds in the real table."""
     started = []
     yield started
     for p in started:
@@ -77,15 +78,6 @@ def proc_cleanup():
             # Already gone, or (macOS) a group whose exited leader isn't reaped yet.
             p.kill()
         p.wait(timeout=5)
-
-
-@pytest.fixture(autouse=True)
-def no_process_table(request, monkeypatch):
-    """Each sweep lists every process on the machine with ``ps`` (seconds on a
-    loaded one). No agent process runs here unless the test starts one with
-    launch_as (and proc_cleanup), so the others sweep an empty table."""
-    if "proc_cleanup" not in request.fixturenames:
-        monkeypatch.setattr(procs, "table", lambda: {})
 
 
 @pytest.fixture

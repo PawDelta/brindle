@@ -24,7 +24,7 @@ from test_routing import config
     pytest.param("late", True, marks=pytest.mark.variant(
         "enabling the guard after the continue-fixing notice still sends a separate stall notice")),
 ])
-def test_review_stall_stops_only_repeated_findings_past_cap(db, repo, monkeypatch, stop, new_commit):
+def test_review_stall_stops_only_repeated_findings_past_cap(db, repo, monkeypatch, distinct_clock, stop, new_commit):
     config(repo, review_stall_stop=stop is True, review_rounds=2)
     root = workspaces.adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
@@ -76,7 +76,7 @@ def test_review_stall_stops_only_repeated_findings_past_cap(db, repo, monkeypatc
     pytest.param(None, False, marks=pytest.mark.variant(
         "two slots reviewing the same commit again must compare complete rounds")),
 ])
-def test_review_stall_waits_for_both_slots(db, repo, monkeypatch, changed_slot, new_commit):
+def test_review_stall_waits_for_both_slots(db, repo, monkeypatch, distinct_clock, changed_slot, new_commit):
     cfg = RepoConfig(review_stall_stop=True, review_rounds=2,
                      second_review={"": "reviewer-codex"}, review_profile="reviewer", learning="off")
     monkeypatch.setattr(pipeline, "load_repo_config", lambda *a, **kw: cfg)

@@ -741,6 +741,28 @@ def _app_python(app):
     return app / "Scripts" / "python.exe" if os.name == "nt" else app / "bin" / "python"
 
 
+def _move_install(app, moved):
+    """The app's folder renamed to ``moved``, as the updater does. Windows
+    moves a running program's file, but not always the folder it runs from:
+    under x64 emulation on ARM64 it refuses that folder for as long as the
+    program runs. So there every file moves, then the emptied folders go: the
+    same old install at ``moved``, its running program among it."""
+    if os.name != "nt":
+        os.rename(app, moved)
+        return
+    inside = sorted(app.rglob("*"))     # each folder before what is in it
+    moved.mkdir()
+    for path in inside:
+        if path.is_dir():
+            (moved / path.relative_to(app)).mkdir()
+        else:
+            os.rename(path, moved / path.relative_to(app))
+    for path in reversed(inside):
+        if path.is_dir():
+            path.rmdir()
+    app.rmdir()
+
+
 class _Client:
     """Claude Code 2.1.318's end of a stdio MCP server: one connection, never reopened."""
 
@@ -813,7 +835,7 @@ def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_p
             client.send(3, "tools/call", name="which_build", arguments={"hold": hold.getsockname()[1]})
             held, _ = hold.accept()     # the held call started (it raises if it never does)
         moved.parent.mkdir()
-        os.rename(app, moved)       # what the updater does
+        _move_install(app, moved)       # what the updater does
         os.rename(staged, app)
         if old_deleted:
             # Windows refuses to delete a running program (the old engine's launcher): the rest goes, its brindle too.

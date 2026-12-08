@@ -129,6 +129,16 @@ def test_app_checks_skip_only_when_the_base_leaves_their_paths_unchanged(tmp_pat
     assert not repo_check.unchanged(["app"], base, cwd=tmp_path)
 
 
+def test_app_e2e_installs_playwrights_chromium_only_where_it_is_missing(tmp_path, monkeypatch):
+    shell, chromium = tmp_path / "chromium_headless_shell-1", tmp_path / "chromium-1"
+    shell.mkdir()
+    out = "".join(f"Browser\n  Install location:    {p}\n  Download url:        https://x/y.zip\n\n" for p in (chromium, shell))
+    monkeypatch.setattr(repo_check.subprocess, "run", lambda *a, **k: repo_check.subprocess.CompletedProcess(a, 0, out, ""))
+    assert repo_check._browser_missing()        # one of the two is not there: install
+    chromium.mkdir()
+    assert not repo_check._browser_missing()    # both there: no download
+
+
 def test_windows_pytest_leaves_out_what_the_known_failures_list_names(tmp_path, monkeypatch, capsys):
     tests = tmp_path / "tests"
     tests.mkdir()

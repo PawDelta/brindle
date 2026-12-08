@@ -56,7 +56,7 @@ def _event(**fields) -> None:
     path = os.environ.get(EVENTS)
     if path:
         with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(fields) + "\n")
+            f.write(json.dumps(fields, default=str) + "\n")
 
 
 def _first_error(report) -> str:
@@ -125,6 +125,8 @@ def pytest_runtest_logreport(report):
         elif report.skipped:
             skip = report.longrepr
             fields = {"reason": str(skip[2] if isinstance(skip, tuple) else skip)[:200]}
+        if report.user_properties:      # what the test recorded (record_property), passed or not
+            fields["properties"] = dict(report.user_properties)
         _event(event="result", test=report.nodeid, outcome=outcome, seconds=round(report.duration, 2), **fields)
 
 

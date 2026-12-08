@@ -666,10 +666,21 @@ def inspect(db, agent_id: str, *, wait: bool = True, token: str | None = None) -
 
 
 def mcp_log_dir(worktree: str) -> Path:
-    """Where Claude Code writes the brindle MCP server's per-start logs."""
-    cache = (Path.home() / "Library" / "Caches" if sys.platform == "darwin"
-             else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"))
-    return cache / "claude-cli-nodejs" / re.sub(r"[^A-Za-z0-9]", "-", worktree) / "mcp-logs-brindle"
+    """Where Claude Code writes the brindle MCP server's per-start logs: its
+    cache folder (env-paths' ``claude-cli-nodejs``) and in it the worktree's
+    name as Claude Code gives it (``claude_scratch.dashed_name``). On Windows
+    that is in ``%LOCALAPPDATA%``, and given as an extended-length path
+    (``paths.extended``): a long worktree path puts these logs past the
+    260-character limit, where Claude Code (Node) still writes them."""
+    from brindle import claude_scratch, paths
+
+    if sys.platform == "darwin":
+        cache = Path.home() / "Library" / "Caches" / "claude-cli-nodejs"
+    elif sys.platform == "win32":
+        cache = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "claude-cli-nodejs" / "Cache"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-cli-nodejs"
+    return Path(paths.extended(cache / claude_scratch.dashed_name(worktree) / "mcp-logs-brindle"))
 
 
 def _log_started(name: str) -> float | None:

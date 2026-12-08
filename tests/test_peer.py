@@ -36,6 +36,7 @@ def test_caller_native_mac_probe_reads_one_pid_and_only_its_environment(monkeypa
         return 0
 
     monkeypatch.setattr(probe, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(probe.pidctl, "WINDOWS", False)
     monkeypatch.setattr(probe.os, "getuid", lambda: 501, raising=False)     # Windows has none
     monkeypatch.setattr(probe, "_libproc", lambda: SimpleNamespace(proc_pidinfo=pidinfo, sysctl=sysctl))
     caller = probe.process(30, environment=True)
@@ -56,6 +57,7 @@ def test_caller_linux_probe_checks_owner_and_reads_one_process(monkeypatch, tmp_
     (tmp_path / "30/stat").write_text("30 (name with ) spaces) S 20 0")
     (tmp_path / "30/environ").write_bytes(b"HOME=/u\0BRINDLE_AGENT_ID=w1\0")
     monkeypatch.setattr(probe, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(probe.pidctl, "WINDOWS", False)
     monkeypatch.setattr(probe, "Path", lambda _: tmp_path)
     monkeypatch.setattr(probe.os, "getuid", lambda: tmp_path.stat().st_uid, raising=False)    # the owner: this user
     assert probe.process(30).ppid == 20

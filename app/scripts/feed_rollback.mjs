@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 /* feed_rollback.mjs — the stable feed's rollback manifest (app-feed-rollback.yml).
 
-   `node feed_rollback.mjs VERSION SITE DIR` reads release VERSION's two
-   published updater bundles and their signatures from DIR
-   (brindle_<VERSION>_<arch>.app.tar.gz and .sig, as app-release.yml publishes
-   them under SITE/<VERSION>/), checks each bundle's minisign signature against
-   the production updater key (tauri.conf.json `plugins.updater.pubkey`, the
-   one installed apps check with), and writes DIR/latest.json: Tauri's manifest
-   naming those same bundles, marked `"rollback": true` with the notes
-   "Rolled back to VERSION". Nothing is rebuilt or re-signed. The app offers
-   an older release only from a manifest so marked (src-tauri/src/updates.rs
-   `update_wanted`). It refuses a VERSION that isn't a plain X.Y.Z release, a
-   missing file, or a signature that doesn't verify. */
+   `node feed_rollback.mjs VERSION SITE DIR` reads release VERSION's published
+   updater bundles and their signatures from DIR (both Macs'
+   brindle_<VERSION>_<arch>.app.tar.gz and each Windows build's
+   brindle_<VERSION>_<x64|arm64>-setup.exe, with their .sig, as app-release.yml
+   publishes them under SITE/<VERSION>/), checks each one's minisign signature
+   against the production updater key (tauri.conf.json
+   `plugins.updater.pubkey`, the one installed apps check with), and writes
+   DIR/latest.json: Tauri's manifest naming those same bundles, marked
+   `"rollback": true` with the notes "Rolled back to VERSION". Nothing is
+   rebuilt or re-signed. The app offers an older release only from a manifest
+   so marked (src-tauri/src/updates.rs `update_wanted`). It refuses a VERSION
+   that isn't a plain X.Y.Z release, a missing Mac file, or a signature that
+   doesn't verify. A Windows build the release doesn't have (no installer or no
+   .sig, or one signed with another key, which the release's own feed left out
+   too: scripts/desktop_manifest.py) is left out with a warning. */
 
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,7 +23,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ARCHES = ["aarch64", "x86_64"];
+// The Tauri updater's {arch} of each Windows build -> the arch in its NSIS installer's name.
+const WINDOWS_ARCHES = { x86_64: "x64", aarch64: "arm64" };
 const STABLE = /^\d+\.\d+\.\d+$/;
+
+class OtherKey extends Error {}
 
 /**
  * A minisign file's base64 line (the first not a comment) decoded.
@@ -50,7 +58,7 @@ export function checkSignature(pubkey, signature, bytes) {
   const sig = payload(file);
   if (key.length !== 42 || key.subarray(0, 2).toString() !== "Ed") throw new Error("not a minisign Ed25519 public key");
   if (sig.length !== 74) throw new Error("not a minisign signature");
-  if (!sig.subarray(2, 10).equals(key.subarray(2, 10))) throw new Error("signed with another key");
+  if (!sig.subarray(2, 10).equals(key.subarray(2, 10))) throw new OtherKey("signed with another key");
   const algorithm = sig.subarray(0, 2).toString();
   // "ED" signs the file's BLAKE2b-512 hash, "Ed" (legacy) the file itself.
   const signed = algorithm === "ED" ? createHash("blake2b512").update(bytes).digest() : algorithm === "Ed" ? bytes : null;
@@ -68,25 +76,45 @@ export function checkSignature(pubkey, signature, bytes) {
 
 /**
  * The rollback manifest for release `version`, from its bundles in `dir`,
- * each checked against `pubkey`.
- * @param {{ version: string, site: string, dir: string, pubkey: string, date?: Date }} rollback
+ * each checked against `pubkey`; `warn` hears why a Windows build is left out.
+ * @param {{ version: string, site: string, dir: string, pubkey: string, date?: Date, warn?: (why: string) => void }} rollback
  */
-export function rollbackManifest({ version, site, dir, pubkey, date = new Date() }) {
+export function rollbackManifest({ version, site, dir, pubkey, date = new Date(), warn = () => {} }) {
   if (!STABLE.test(version)) throw new Error(`${JSON.stringify(version)} is not a stable release version (X.Y.Z)`);
   /** @type {Record<string, { signature: string, url: string }>} */
   const platforms = {};
-  for (const arch of ARCHES) {
-    const bundle = `brindle_${version}_${arch}.app.tar.gz`;
-    for (const file of [bundle, `${bundle}.sig`]) {
-      if (!existsSync(join(dir, file))) throw new Error(`no ${file}: is ${version} published?`);
-    }
+  /** @param {string} bundle */
+  const missing = (bundle) => [bundle, `${bundle}.sig`].find((file) => !existsSync(join(dir, file)));
+  /** @param {string} bundle */
+  const entry = (bundle) => {
     const signature = readFileSync(join(dir, `${bundle}.sig`), "utf8").trim();
     try {
       checkSignature(pubkey, signature, readFileSync(join(dir, bundle)));
     } catch (e) {
-      throw new Error(`${bundle}: ${e instanceof Error ? e.message : e}`);
+      const why = `${bundle}: ${e instanceof Error ? e.message : e}`;
+      throw e instanceof OtherKey ? new OtherKey(why) : new Error(why);
     }
-    platforms[`darwin-${arch}`] = { signature, url: `${site}/${version}/${bundle}` };
+    return { signature, url: `${site}/${version}/${bundle}` };
+  };
+  for (const arch of ARCHES) {
+    const bundle = `brindle_${version}_${arch}.app.tar.gz`;
+    const file = missing(bundle);
+    if (file) throw new Error(`no ${file}: is ${version} published?`);
+    platforms[`darwin-${arch}`] = entry(bundle);
+  }
+  for (const [arch, setupArch] of Object.entries(WINDOWS_ARCHES)) {
+    const installer = `brindle_${version}_${setupArch}-setup.exe`;
+    const file = missing(installer);
+    if (file) {
+      warn(`latest.json leaves out windows-${arch}: ${version} has no ${file}`);
+      continue;
+    }
+    try {
+      platforms[`windows-${arch}`] = entry(installer);
+    } catch (e) {
+      if (!(e instanceof OtherKey)) throw e;
+      warn(`latest.json leaves out windows-${arch}: ${e.message}`);
+    }
   }
   return {
     version,
@@ -100,7 +128,8 @@ export function rollbackManifest({ version, site, dir, pubkey, date = new Date()
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [version = "", site = "", dir = ""] = process.argv.slice(2);
   const conf = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  const manifest = rollbackManifest({ version, site, dir, pubkey: conf.plugins.updater.pubkey });
+  const warn = (/** @type {string} */ why) => console.log(`::warning::${why}`);
+  const manifest = rollbackManifest({ version, site, dir, pubkey: conf.plugins.updater.pubkey, warn });
   const text = `${JSON.stringify(manifest, null, 2)}\n`;
   writeFileSync(join(dir, "latest.json"), text);
   process.stdout.write(text);

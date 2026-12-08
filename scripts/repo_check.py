@@ -6,7 +6,9 @@ so cmd.exe on native Windows runs them as /bin/sh does elsewhere:
 * ``app-unit``: the app's dependencies, then ``npx vitest run`` and ``npx tsc -b``;
 * ``api-schema``: regenerates the daemon's API schema and the app's types from it
   and fails when either differs from what is committed;
-* ``app-e2e``: the app's dependencies, then the chromium Playwright flows (CI=1).
+* ``app-e2e``: the app's dependencies and Playwright's chromium (installed where
+  PLAYWRIGHT_BROWSERS_PATH, or else Playwright's default, has none), then the
+  chromium Playwright flows (CI=1).
 
 Setup stays ``cd app && npm ci --no-audit --no-fund``: both shells read it the
 same way, and brindle recognises that form to clone a base checkout's
@@ -94,11 +96,30 @@ def api_schema() -> int:
                                 "src/brindle/daemon/api-schema.json", "app/src/api/schema.ts"], ROOT))
 
 
+def _browser_missing() -> bool:
+    """Whether Playwright's chromium is missing from where Playwright looks for it
+    (PLAYWRIGHT_BROWSERS_PATH, else its default). A dry run that names no install
+    location counts as missing: the install itself skips what is already there."""
+    dry = subprocess.run([shutil.which("npx") or "npx", "playwright", "install", "--dry-run", "chromium"],
+                         cwd=APP, capture_output=True, text=True, errors="replace")
+    places = [line.split(":", 1)[1].strip() for line in dry.stdout.splitlines()
+              if line.strip().startswith("Install location:")]
+    return dry.returncode != 0 or not places or not all(Path(p).is_dir() for p in places)
+
+
+def _app_browser() -> int:
+    """Playwright's chromium, installed when missing. Not for a worker whose browsers
+    brindle disabled (BRINDLE_NO_BROWSER): app/playwright.config.ts stops that run itself."""
+    if os.environ.get("BRINDLE_NO_BROWSER") or not _browser_missing():
+        return 0
+    return _run(["npx", "playwright", "install", "chromium"], APP)
+
+
 def app_e2e() -> int:
     if _skipped(["app"]):
         return 0
     env = {**os.environ, "CI": "1"}
-    return _steps(_app_deps,
+    return _steps(_app_deps, _app_browser,
                   lambda: _run(["npx", "playwright", "test", "--project=chromium", "e2e/flows.e2e.ts"], APP, env=env))
 
 

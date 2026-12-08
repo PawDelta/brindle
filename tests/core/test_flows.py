@@ -36,7 +36,7 @@ def processes(monkeypatch):
     monkeypatch.setattr(agents, "close_later", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "_pane_state", lambda agent: None)
     monkeypatch.setattr(agents, "screen_status", lambda *a, **kw: None)
-    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: CompletedProcess(a, 1, "", ""))
+    monkeypatch.setattr(tmux, "_tmux", lambda *a, **kw: CompletedProcess(a, 1, "", "no server running on fake"))
     monkeypatch.setattr(tmux, "agent_panes", lambda: list(live.values()))
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id in live)
     return live

@@ -558,10 +558,13 @@ it takes a few minutes, most of them the approval.
    without another approval.
 
 The job downloads `<X.Y.Z>/brindle_<X.Y.Z>_<arch>.app.tar.gz` and its `.sig`
-for both Macs from the site, and `scripts/feed_rollback.mjs` checks each
-bundle against its signature and the production updater key in
-`tauri.conf.json` (refusing a version that isn't published, isn't `X.Y.Z`, or
-doesn't verify). It then writes `latest.json` with the same role and
+for both Macs from the site, and the release's Windows installers
+(`brindle_<X.Y.Z>_<x64|arm64>-setup.exe` and `.sig`) where it has them.
+`scripts/feed_rollback.mjs` checks each against its signature and the
+production updater key in `tauri.conf.json` (refusing a version that isn't
+published, isn't `X.Y.Z`, or doesn't verify). A Windows architecture the
+release has no signed installer for is left out with a warning, and the Macs
+still roll back. It then writes `latest.json` with the same role and
 credentials as the stable publish (`AWS_DESKTOP_RELEASE_ROLE_ARN`,
 `DESKTOP_DOWNLOADS_BUCKET`): those bundles, `"rollback": true` and the notes
 "Rolled back to X.Y.Z". The run's summary names the version the feed named
@@ -578,8 +581,10 @@ older see nothing new (older ones get X.Y.Z as an ordinary update).
 Only `latest.json` changes. The per-version directories are immutable, and
 the stable download names (`brindle.dmg`, `brindle_<arch>.dmg`, the AppImage,
 `.deb` and Windows installer) still point at the bad release: new installs
-get it until the fix ships, and Linux and Windows have no updater feed to roll
-back. Ship the fix as the next stable release (a higher version, tagged as
+get it until the fix ships, and Linux has no updater feed to roll back. A
+Windows app on the bad release is offered no rollback if X.Y.Z has no Windows
+installer for its architecture. The staff feed (`release/latest.json`) has no
+rollback: it only moves forward (see "Staff builds"). Ship the fix as the next stable release (a higher version, tagged as
 usual); its publish overwrites `latest.json` without the mark, which ends the
 rollback, and every app, the rolled-back ones included, updates to it.
 
@@ -603,15 +608,28 @@ the app runs `app-release.yml`:
    `<package.json version>+release.<run number>.<12-hex commit>` (e.g.
    `0.1.0-rc.9+release.42.0123456789ab`): Info.plist's
    `CFBundleShortVersionString` and `CFBundleVersion`, and the version the
-   updater compares, all carry it. No Linux or Windows build.
-3. `release-publish` (`release_publish.mjs verify`) refuses unless both
-   builds are signed, notarized, have their updater bundle, and their signed
+   updater compares, all carry it. Beside it the `windows` job builds the
+   NSIS installer with that version (in the Windows config overlay), the
+   same Windows steps as a tag's: Authenticode-signed and verified, its
+   updater signature by the staff key (the build fails if
+   `staff-updater.pub` is the production key), smoke-tested. It publishes
+   nothing itself; once its signature verified it hands the installer, its
+   `.sig` and its status to `release-publish`. No Linux build.
+3. `release-publish` (`release_publish.mjs verify`) refuses unless the
+   Mac build is signed, notarized, has its updater bundle, and its signed
    Info.plist and binary (`--version`) both say that version. It writes
    `release/<run>.<attempt>-<12-hex>/` with
    `brindle_<package version>-release.<run>.<12-hex>_<arch>.dmg`, `.app.tar.gz`
    and `.sig` (no `+` in published names), `latest.json` (Tauri's format,
    signed with the staff updater key, notes naming the full commit) and `build.json` (commit,
-   run, attempt, versions). Then `release_publish.mjs promote` decides whether
+   run, attempt, versions). `scripts/desktop_manifest.py --stage-windows`
+   then adds `windows-x86_64` and copies
+   `brindle_<package version>-release.<run>.<12-hex>_x64-setup.exe` and its
+   `.sig` into that directory, only when the windows job handed them over
+   and the signature is by the staff key; otherwise the feed names the Mac
+   alone (a failed or unsigned Windows build never stops the Mac). The
+   directory's files are uploaded first, then its `latest.json`, then the
+   feed. Then `release_publish.mjs promote` decides whether
    `release/latest.json`, the channel's feed, moves to it: only to a strictly
    later run, of a version no lower (semver precedence), at a descendant of
    the commit the feed names. It is written with an S3 conditional put
@@ -664,8 +682,13 @@ to admit release tags (`v*` / `app-v*`) with no required reviewers: downstream
 jobs retain its secrets and OIDC subject after the single approval.
 Configure `desktop-staff-release` to admit
 `main` pushes. Provision the same Apple signing and notarization credentials
-there as in `desktop-release`, plus the separate staff updater key matching
-`src-tauri/staff-updater.pub`. Set
+there as in `desktop-release`, the same Azure Artifact Signing secrets
+(`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`;
+the app registration needs a federated credential for this environment's
+subject too), plus the separate staff updater key matching
+`src-tauri/staff-updater.pub`. Without the Azure secrets the staff Windows
+build is unsigned and the feed stays Mac-only. Set
 `AWS_DESKTOP_STAFF_RELEASE_ROLE_ARN` in that environment to `StaffRoleArn`
 from `deploy/aws/desktop-release.json`.
 
@@ -700,13 +723,21 @@ What a Linux machine needs to run the app:
 
 ### Windows
 
-The same tag runs the workflow's `windows` job, which builds the NSIS installer
-(`brindle_<version>_x64-setup.exe`). With the Azure Artifact Signing secrets
+The same tag runs the workflow's `windows` job, which builds an NSIS installer
+per architecture: `brindle_<version>_x64-setup.exe` on `windows-latest` and
+`brindle_<version>_arm64-setup.exe` natively on `windows-11-arm` (staff
+builds: x64 only). The ARM64 installer's app and psmux are native ARM64; its
+engine's Python is x86_64, run under Windows' emulation, because loro has no
+`win_arm64` wheel (`scripts/build_engine_windows.py`, `ARCHES`). Each
+architecture is published, and named in `latest.json` (`windows-x86_64`,
+`windows-aarch64`), on its own: one that fails leaves the other and the Macs.
+With the Azure Artifact Signing secrets
 set (table below; `azure/login` through GitHub's OIDC, no client secret)
 Tauri's `signCommand` (signtool with the Azure dlib) signs the app exe and the installer, and `signtool verify
 /pa` must accept both or the job fails. Under the same gate as the other
 platforms (a pushed tag, the bucket set) the signed installer is published as
-`<version>/brindle_<version>_x64-setup.exe` and `brindle_x64-setup.exe`
+`<version>/brindle_<version>_<x64|arm64>-setup.exe` and
+`brindle_x64-setup.exe` / `brindle_arm64-setup.exe`
 (a release candidate only under `rc/<version>/`). Without the secrets the
 installer is unsigned and kept as a workflow artifact only, nothing is
 published, and it shows a SmartScreen warning.

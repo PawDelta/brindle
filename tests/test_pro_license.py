@@ -1,11 +1,13 @@
 """Offline entitlement verification, the pinned keys, the credential stores,
 and the current entitlement (refresh, offline grace, failing closed)."""
 import base64
+import gc
 import hashlib
 import json
 import os
 import sys
 import time
+import weakref
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -212,6 +214,30 @@ def test_features_fail_closed_without_credentials():
     assert not license.has("learning")
     with pytest.raises(LicenseError, match="not logged in"):
         license.require("learning")
+
+
+@pytest.mark.variant("regression: the memo kept the raised error itself, on the same lines a copy runs, so "
+                     "coverage can't tell; only a caller's local outliving the call with the collector off can")
+def test_a_requests_cached_license_error_holds_no_callers_frame():
+    """license.reading() reuses a failed entitlement read for the rest of the request. What it
+    keeps must not hold the frames the error went through: they hold each caller's locals (in the
+    daemon, the routing read's ThreadPoolExecutor and its locks, a kernel Semaphore each on
+    Windows) until the cyclic collector next runs."""
+    class Local:
+        pass
+
+    def caller():
+        held = Local()
+        assert not license.has("learning")
+        return weakref.ref(held)
+
+    gc.disable()
+    try:
+        with license.reading():
+            refs = [caller(), caller()]     # the read that fails, then the one that reuses it
+        assert [ref() for ref in refs] == [None, None]
+    finally:
+        gc.enable()
 
 
 def test_license_cached(backend, token, monkeypatch):

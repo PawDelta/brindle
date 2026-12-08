@@ -4,12 +4,18 @@
     python scripts/tmux_conformance.py [--tmux BINARY] [--json REPORT]
                                        [--start-dir-mode {flag,wrapper}]
 
+Without ``--tmux`` it checks the multiplexer brindle itself runs here (tmux;
+psmux on Windows; BRINDLE_TMUX_BIN names another). On Windows a failing case
+that scripts/windows/conformance.json resolves (worked around, or the feature is
+off there) is reported as KNOWN and doesn't fail the run. ``--tmux`` checks the
+binary it names, every failure counting.
+
 Each case runs the commands brindle runs (src/brindle/tmux.py, daemon/pty_view.py,
 doctor.py, sidebar_logo.py), with the same flags, and checks what they printed or
 did. Everything happens on private servers (``-L``), killed at the end. As
 brindle does, it passes no ``-f``: those servers read your tmux config, so a
 surprising failure is worth a second run without one. Standard library only, and
-no import of brindle: it must run where brindle doesn't yet.
+with ``--tmux`` no import of brindle: it must run where brindle doesn't yet.
 
 ``--start-dir-mode wrapper`` is for a binary whose ``-c <start-directory>`` is
 broken: instead of ``-c DIR``, cases start the pane's program through a small
@@ -17,8 +23,8 @@ Python wrapper that changes to DIR first (where a case starts the default shell,
 it runs the tmux command from DIR; a command-less respawn-pane gets DIR through
 ``-e``, which the wrapper reads). The case that tests ``-c`` itself passes the
 flag in both modes. Each case belongs to a group, summarised at the end.
-Exits 0 only if every case passes, 1 if any fails, 2 if the binary can't be run
-(or ``-L`` doesn't give it a private server).
+Exits 0 only if every case passes (or is KNOWN), 1 if any fails, 2 if the binary
+isn't found or can't be run (or ``-L`` doesn't give it a private server).
 """
 
 from __future__ import annotations
@@ -1566,9 +1572,29 @@ def isolation_problem(binary: str, workdir: str) -> str:
     return ""
 
 
+RESOLUTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows", "conformance.json")
+
+
+def resolved_cases() -> frozenset[str]:
+    """The cases whose failure on psmux brindle already answers for."""
+    with open(RESOLUTIONS, encoding="utf-8") as f:
+        cases = json.load(f)["cases"]
+    return frozenset(c["name"] for c in cases if c.get("resolution") in ("workaround", "off-on-windows"))
+
+
+def multiplexer(system: str = sys.platform, which=shutil.which) -> tuple[str, str | None, frozenset[str]]:
+    """The multiplexer brindle runs on ``system``: the name it looks up, where
+    that is (None: not found), and the cases that may fail there."""
+    from brindle import tmux        # only here: --tmux runs where brindle doesn't yet
+
+    dialect = tmux.dialect_for(system)
+    name = tmux._bin(dialect)
+    return name, which(name), resolved_cases() if isinstance(dialect, tmux.Psmux) else frozenset()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="check a tmux-compatible binary against brindle's tmux usage")
-    parser.add_argument("--tmux", default="tmux", help="the binary to check (default: tmux)")
+    parser.add_argument("--tmux", help="the binary to check (default: the one brindle runs here)")
     parser.add_argument("--json", help="write a report here")
     parser.add_argument("--start-dir-mode", choices=("flag", "wrapper"), default="flag",
                         help="how cases start a pane in a directory: tmux's -c (default), or a Python wrapper "
@@ -1579,9 +1605,13 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
 
-    binary = shutil.which(args.tmux)
+    known: frozenset[str] = frozenset()
+    if args.tmux is None:
+        args.tmux, binary, known = multiplexer()
+    else:
+        binary = shutil.which(args.tmux)
     if not binary:
-        print(f"error: tmux binary not found: {args.tmux!r} (not an executable file, and not on PATH)",
+        print(f"error: tmux binary not found: looked for {args.tmux!r} (not an executable file, and not on PATH)",
               file=sys.stderr)
         return 2
     binary = os.path.abspath(binary)
@@ -1610,13 +1640,17 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             result = run_case(binary, workdir, args.start_dir_mode, name, group_name, fn)
             results.append(result)
-            print(f"{'PASS' if result['ok'] else 'FAIL'}  {name}", flush=True)
+            print(f"{'PASS' if result['ok'] else 'KNOWN' if name in known else 'FAIL'}  {name}", flush=True)
 
     failed = [r for r in results if not r["ok"]]
-    for r in failed:
+    untriaged = [r for r in failed if r["name"] not in known]
+    for r in untriaged:
         print(f"\n--- FAIL: {r['name']}\n    command: {r['command']}")
         print("\n".join(f"    {line}" for line in r["output"].splitlines()[:30]))
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed (--start-dir-mode {args.start_dir_mode})")
+    if known:
+        print(f"{len(failed) - len(untriaged)} of the failures are resolved in {RESOLUTIONS}, "
+              f"{len(untriaged)} are not")
     for group_name in dict.fromkeys(r["group"] for r in results):
         outcomes = [r["ok"] for r in results if r["group"] == group_name]
         print(f"  {group_name:<12} {sum(outcomes)} passed, {len(outcomes) - sum(outcomes)} failed")
@@ -1625,7 +1659,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dump({"tmux": args.tmux, "version": version, "platform": platform.platform(),
                        "start_dir_mode": args.start_dir_mode,
                        "passed": len(results) - len(failed), "failed": len(failed), "cases": results}, f, indent=2)
-    return 1 if failed or not results else 0
+    return 1 if untriaged or not results else 0
 
 
 if __name__ == "__main__":

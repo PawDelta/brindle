@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from brindle import agents, cull, procs, sidebar_follow, tmux
+from brindle import agents, cull, procs, sidebar_follow, spawn, tmux
 from brindle.db import Agent, Workspace
 
 
@@ -17,6 +17,16 @@ def posix_process_model(monkeypatch):
     SIGTERM then SIGKILL, a birth is a string). Windows takes its own path through
     procs (pidctl.windows_end, by pid and numeric birth), which test_pidctl.py covers."""
     monkeypatch.setattr(procs.pidctl, "WINDOWS", False)
+
+
+@pytest.mark.variant("the suite's own default, in conftest.py: coverage doesn't see it")
+def test_a_test_that_does_not_opt_out_never_reads_the_machines_processes(monkeypatch, tmp_path):
+    """On a loaded Windows runner the real read ran past its limit: a worktree
+    was kept, and a test that never meant to list processes failed."""
+    monkeypatch.setattr(procs, "PROC", tmp_path)     # no /proc: every real read starts ps or PowerShell
+    monkeypatch.setattr(spawn, "read", lambda argv, **kw: pytest.fail(f"listed the machine's processes: {argv[0]}"))
+    procs.agent_pids(["a1"])     # how the product's stops and removals come to the table
+    assert procs.table() == procs.lineage() == procs.windows_table() == {}
 
 
 class _World:

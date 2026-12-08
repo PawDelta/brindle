@@ -41,3 +41,29 @@ def test_every_check_runs_and_one_failing_fails_the_gate(gate, tmp_path):
 
     assert ok is False
     assert [(r["exit"], r["tail"]) for r in results] == [(3, []), (0, ["42"])]
+
+
+@pytest.mark.parametrize("fixed", [True, pytest.param(False, marks=pytest.mark.variant(
+    "a check still failing in its rerun must leave the gate failed: the same lines as the passing row"))])
+def test_a_rerun_runs_only_what_failed_and_keeps_the_first_results(gate, tmp_path, monkeypatch, fixed):
+    import argparse
+    import json
+
+    python = f'"{sys.executable}"'
+    failing = f'{python} -c "import os, sys; sys.exit(0 if os.path.exists(\'fixed\') else 3)"'
+    never = f'{python} -c "raise SystemExit(9)"'     # it passed in the full run: a rerun must not run it
+    report = tmp_path / "gate-run.json"
+    report.write_text(json.dumps({"ok": False, "measured": "2026-12-06", "checks": [
+        {"command": never, "exit": 0}, {"command": failing, "exit": 3}]}), encoding="utf-8")
+    tests = tmp_path / "tests.txt"
+    tests.write_text("# none\n", encoding="utf-8")
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    if fixed:
+        (tmp_path / "fixed").touch()
+
+    status = gate.rerun(argparse.Namespace(out=report, rerun=tests), None, "commit abc")
+
+    after = json.loads(report.read_text(encoding="utf-8"))
+    assert (status, after["ok"]) == ((0, True) if fixed else (1, False))
+    assert [c["exit"] for c in after["checks"]] == [0, 3] and "rerun" not in after["checks"][0]
+    assert after["checks"][1]["rerun"]["exit"] == (0 if fixed else 3)

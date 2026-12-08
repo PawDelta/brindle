@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync as spawnProgram, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { gunzipSync } from "node:zlib";
@@ -15,6 +15,65 @@ const buildEngine = fileURLToPath(new URL("./build_engine.sh", import.meta.url))
 const workflow = fileURLToPath(new URL("../../.github/workflows/app-release.yml", import.meta.url));
 const engineWorkflow = (name: string) => fileURLToPath(new URL(`../../.github/workflows/${name}`, import.meta.url));
 const prePush = fileURLToPath(new URL("../../.githooks/pre-push", import.meta.url));
+
+/**
+ * The bash these scripts run under, and on Windows the folder of the tools it needs. There it is
+ * Git for Windows' own, the one git runs hooks with, found beside git (<Git>/<mingw64|clangarm64>/
+ * libexec/git-core → <Git>/usr/bin/bash.exe): a person's PATH need not have it, and System32's
+ * bash.exe is WSL's. Not <Git>/bin/bash.exe: that puts Git's tools ahead of the test's fakes.
+ */
+const [bash, gitTools] = (() => {
+  if (process.platform !== "win32") return ["bash", ""];
+  let dir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  while (!existsSync(join(dir, "usr", "bin", "bash.exe")) && dirname(dir) !== dir) dir = dirname(dir);
+  return [join(dir, "usr", "bin", "bash.exe"), join(dir, "usr", "bin")];
+})();
+
+/** node's spawnSync, where "bash" is the bash above, with Git's tools after the PATH it is given. */
+function spawnSync(program: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) {
+  if (program !== "bash" || !gitTools) return spawnProgram(program === "bash" ? bash : program, args, options);
+  const env: Record<string, string | undefined> = { ...(options.env ?? process.env) };
+  const names = Object.keys(env).filter((name) => name.toUpperCase() === "PATH");
+  const path = env.PATH ?? env[names[0]] ?? "";   // a PATH the test set, over the Path Windows gave
+  for (const name of names) delete env[name];
+  return spawnProgram(bash, args, { ...options, env: { ...env, PATH: `${path}${delimiter}${gitTools}` } });
+}
+
+/**
+ * A folder with a stand-in `jq`, for PATH: jq need not be installed (Git for Windows ships none).
+ * It takes the forms the release scripts use: `jq -r '.a.b' [file]`, which node answers, and
+ * notarize_dmg.sh's `jq -r '.key // empty'` on the fake xcrun's flat answers, which bash answers
+ * itself: that one runs at every try, and each process started costs on Windows.
+ */
+const fakeJq = (() => {
+  let bin = "";
+  return () => {
+    if (bin) return bin;
+    bin = mkdtempSync(join(tmpdir(), "jq-"));
+    writeFileSync(join(bin, "jq.cjs"), `const filter = process.argv[2];
+const form = /^((?:\\.[A-Za-z_]\\w*)+)( \\/\\/ empty)?$/.exec(filter);
+if (!form) { console.error("fake jq: no form for " + filter); process.exit(2); }
+let value;
+try { value = JSON.parse(process.env.JQ_INPUT); } catch { console.error("fake jq: not JSON"); process.exit(5); }
+for (const key of form[1].slice(1).split(".")) value = value == null ? null : value[key];
+if (value != null) console.log(typeof value === "string" ? value : JSON.stringify(value));
+else if (!form[2]) console.log("null");
+`);
+    writeFileSync(join(bin, "jq"), `#!/usr/bin/env bash
+[ "$1" = -r ] && [ $# -ge 2 ] && [ $# -le 3 ] || { echo "fake jq: only jq -r FILTER [FILE]" >&2; exit 2; }
+if [ $# = 3 ]; then IFS= read -r -d '' JQ_INPUT < "$3"; else IFS= read -r -d '' JQ_INPUT; fi
+if [[ $2 =~ ^\\.([A-Za-z_][A-Za-z0-9_]*)\\ //\\ empty$ ]]; then
+  value="\\"\${BASH_REMATCH[1]}\\"[[:space:]]*:[[:space:]]*\\"([^\\"]*)\\""
+  if [[ $JQ_INPUT =~ $value ]]; then printf '%s\\n' "\${BASH_REMATCH[1]}"; fi
+  exit 0
+fi
+export JQ_INPUT
+exec node "\${0%/*}/jq.cjs" "$2"
+`);
+    chmodSync(join(bin, "jq"), 0o755);
+    return bin;
+  };
+})();
 
 const ready = { SIGNED: "true", NOTARIZED: "true", ROLE: "arn:aws:iam::1:role/r", BUCKET: "b" };
 const branch = { EVENT: "push", REF_TYPE: "branch", REF: "refs/heads/main" };
@@ -123,9 +182,9 @@ describe("app-release publish gate", () => {
     expect(text).toContain("TARGET: ${{ matrix.arch }}-apple-darwin");
     expect(text).toMatch(/name: macos \(\$\{\{ matrix\.arch \}\}\)\n[\s\S]*?runs-on: macos-latest\n/);
     const publish = text.slice(text.indexOf("\n  macos-publish:\n"), text.indexOf("\n  linux:\n"));
-    expect(publish).toContain("    needs: [release-gate, staff-gate, macos]\n");
-    expect(publish).toContain('"darwin-aarch64": {signature: $arm_sig, url: $arm_url}');
-    expect(publish).toContain('"darwin-x86_64": {signature: $x64_sig, url: $x64_url}');
+    // The one writer of latest.json waits for windows too (scripts/desktop_manifest.py builds it).
+    expect(publish).toContain("    needs: [release-gate, staff-gate, macos, windows]\n");
+    expect(publish).toContain("python3 scripts/desktop_manifest.py");
     const build = text.slice(text.indexOf("\n  macos:\n"), text.indexOf("\n  macos-publish:\n"));
     expect(build).not.toContain("publish_gate.sh");
     expect(build).toContain('run: bash app/scripts/notarize_dmg.sh "$DMG"');
@@ -141,8 +200,10 @@ describe("app-release publish gate", () => {
       const start = text.indexOf(`\n  ${name}:\n`);
       return text.slice(start + 1, text.indexOf("\n  ", text.indexOf("steps:", start)));
     };
-    for (const name of ["macos-publish", "linux", "windows"]) expect(job(name), name).toContain(env);
-    expect(job("macos")).toContain("(github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release')");
+    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(env);
+    for (const name of ["macos", "windows"]) {
+      expect(job(name), name).toContain("(github.ref_type == 'tag' && 'desktop-release' || 'desktop-staff-release')");
+    }
     const staff = jobOf(text, "release-publish");
     expect(staff).toContain("environment: desktop-staff-release\n");
     expect(staff).not.toContain("secrets.AWS_DESKTOP_RELEASE_ROLE_ARN");
@@ -158,7 +219,7 @@ describe("app-release publish gate", () => {
       mkdirSync(join(dir, "app/src-tauri"), { recursive: true });
       writeFileSync(join(dir, "app/src-tauri/tauri.conf.json"), conf);
       writeFileSync(join(dir, "app/src-tauri/staff-updater.pub"), staffFile);
-      const run = spawnSync("bash", ["-c", `${keyCheck}\necho "$pubkey"`], { cwd: dir, env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8" });
+      const run = spawnSync("bash", ["-c", `${keyCheck}\necho "$pubkey"`], { cwd: dir, env: { PATH: `${fakeJq()}${delimiter}${process.env.PATH ?? ""}`, ...env }, encoding: "utf8" });
       return run.status === 0 ? run.stdout.trim() : null;
     };
     const branchBuild = { RELEASE_VERSION: "0.2.0+release.5.abc" };
@@ -171,7 +232,7 @@ describe("app-release publish gate", () => {
     ];
     for (const [env, staffFile, key] of keys) expect(updaterKey(env, staffFile), JSON.stringify(env)).toBe(key);
     // A scheduled run builds no release (and so signs and publishes nothing): only the nightly smoke runs.
-    // A release-branch push builds the Macs only, beside staff-gate's wait, and publishes them only from release-publish, past staff-gate's go.
+    // A release-branch push builds the Apple Silicon Mac and Windows, beside staff-gate's wait, and publishes them only from release-publish, past staff-gate's go.
     // A pushed tag builds only past release-gate: its commit on main, approved in the secret-free release-gate environment.
     const release = "(github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly)";
     for (const name of ["macos", "macos-publish", "linux", "windows"]) {
@@ -181,9 +242,11 @@ describe("app-release publish gate", () => {
     expect(job("release-gate")).toContain("if: github.event_name == 'push' && github.ref_type == 'tag'\n");
     expect(job("release-gate")).toContain("environment: release-gate\n");
     expect(jobOf(text, "release-gate")).toContain('git merge-base --is-ancestor "$GITHUB_SHA" origin/main');
-    for (const name of ["macos-publish", "linux", "windows"]) expect(job(name), name).toContain(release);
-    expect(job("macos")).toContain("|| needs.staff-identity.result == 'success')");
-    expect(job("macos")).toContain("    needs: [staff-identity, release-gate]\n");
+    for (const name of ["macos-publish", "linux"]) expect(job(name), name).toContain(release);
+    for (const name of ["macos", "windows"]) {
+      expect(job(name), name).toContain("|| needs.staff-identity.result == 'success')");
+      expect(job(name), name).toContain("    needs: [staff-identity, release-gate]\n");
+    }
     expect(job("release-publish")).toContain("needs.staff-gate.outputs.go == 'true'");
     for (const name of ["staff-identity", "staff-gate"]) {
       expect(job(name), name).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
@@ -285,21 +348,22 @@ fi`);
     script(
       "xcrun",
       `echo "$*" >> "$FAKE/calls"
-count() { local n; n=$(( $(cat "$FAKE/$1" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE/$1"; echo $n; }
+# Counted with bash builtins alone: each process started costs on Windows.
+count() { counted=0; [ ! -f "$FAKE/$1" ] || read -r counted < "$FAKE/$1"; counted=$((counted + 1)); echo $counted > "$FAKE/$1"; }
 case "$1 $2" in
-  "notarytool submit") [ "$(count submit)" -gt "$SUBMIT_FAILS" ] || { echo "The network connection was lost." >&2; exit 1; }
+  "notarytool submit") count submit; [ "$counted" -gt "$SUBMIT_FAILS" ] || { echo "The network connection was lost." >&2; exit 1; }
     echo '{"id": "sub-1", "message": "Successfully uploaded file"}' ;;
-  "notarytool wait") s="$(echo "$WAITS" | cut -d, -f"$(count wait)")"
+  "notarytool wait") count wait; IFS=, read -r -a waits <<< "$WAITS"; s="\${waits[counted - 1]}"
     [ "$s" != none ] || { echo "The network connection was lost." >&2; exit 1; }
     echo "{\\"id\\": \\"$3\\", \\"status\\": \\"$s\\"}" ;;
   "notarytool log") echo "the log of $3" ;;
-  "stapler staple") [ "$(count staple)" -gt "$STAPLE_FAILS" ] || { echo "The staple and validate action failed! Error 68." >&2; exit 68; }
+  "stapler staple") count staple; [ "$counted" -gt "$STAPLE_FAILS" ] || { echo "The staple and validate action failed! Error 68." >&2; exit 68; }
     if [ -d "$3" ]; then echo stapled > "$3/ticket"; fi ;;
 esac`,
     );
     const env = {
       ...process.env,
-      PATH: `${fake}:${process.env.PATH}`,
+      PATH: [fake, fakeJq(), process.env.PATH].join(delimiter),
       FAKE: fake,
       SUBMIT_FAILS: String(opts.submitFails ?? 0),
       WAITS: (opts.waits ?? ["Accepted"]).join(","),
@@ -346,6 +410,10 @@ esac`,
     expect(run.of("stapler staple /out/brindle_0.1.0_x86_64.dmg")).toHaveLength(4);
     expect(run.of("stapler validate /out/brindle_0.1.0_x86_64.dmg")).toHaveLength(1);
     expect(run.of("notarytool submit")[0]).toContain("--key /k/AuthKey_K.p8 --key-id K --issuer I");
+  });
+
+  // Each test runs the scripts once: on Windows every process they start is slow.
+  it("staples an accepted app through dropped connections, then packages and signs it", () => {
     const recovered = notarize({ stapleOnly: true, stapleFails: 2, packageAfter: true,
       env: { APPLE_API_KEY_PATH: "", APPLE_API_KEY: "", APPLE_API_ISSUER: "" } });
     expect(recovered.status, recovered.out).toBe(0);
@@ -368,25 +436,36 @@ esac`,
     expect(run.of("stapler")).toHaveLength(0);
   });
 
-  it("gives up after its tries when Apple never answers, and staples nothing", () => {
+  it("gives up after its tries when Apple never takes the upload", () => {
     const submit = notarize({ submitFails: 99, env: { NOTARY_TRIES: "4" } });
     expect(submit.status).toBe(1);
     expect(submit.of("notarytool submit")).toHaveLength(4);
     expect(submit.of("notarytool wait")).toHaveLength(0);
+  });
+
+  it("gives up after its tries when Apple never answers, and staples nothing", () => {
     const wait = notarize({ waits: ["none", "none", "none", "none", "none"] });
     expect(wait.status).toBe(1);
     expect(wait.of("notarytool wait")).toHaveLength(5);
     expect(wait.of("stapler")).toHaveLength(0);
+  });
+
+  it("gives up after its tries when the DMG's ticket never staples", () => {
     const staple = notarize({ stapleFails: 99 });
     expect(staple.status).toBe(1);
     expect(staple.of("stapler staple")).toHaveLength(5);
+  });
+
+  it("packages nothing when the app's ticket never staples", () => {
     const app = notarize({ stapleOnly: true, stapleFails: 99, packageAfter: true,
       env: { APPLE_API_KEY_PATH: "", APPLE_API_KEY: "", APPLE_API_ISSUER: "" } });
     expect(app.status).toBe(1);
     expect(app.of("stapler staple")).toHaveLength(5);
     expect(app.of("notarytool")).toHaveLength(0);
     expect(app.of("hdiutil create")).toHaveLength(0);
-    // An Apple ID instead of an API key.
+  });
+
+  it("notarizes with an Apple ID instead of an API key", () => {
     const id = notarize({ env: { APPLE_API_KEY_PATH: "", APPLE_ID: "a@b", APPLE_PASSWORD: "p", APPLE_TEAM_ID: "T" } });
     expect(id.status).toBe(0);
     expect(id.of("notarytool submit")[0]).toContain("--apple-id a@b --password p --team-id T");
