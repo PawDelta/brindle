@@ -175,10 +175,12 @@ def test_a_release_stopped_between_steps_is_finished_by_releasing_again(db, sess
         raise Crash
     monkeypatch.setattr(po, "apply_ownership", crash_once)
     with pytest.raises(Crash):
-        po.release(db, "doc", "Half done.")
-    po.release(db, "doc", "Half done.")
+        po.release(db, "doc", "Half done.", expected_owner="me")
+    po.release(db, "doc", "Half done.", expected_owner="me")
     assert plans.get(db, pid)["state"] == po.TAKEN and taken_events(db, pid) == 1
-    assert library == [("POST", "release", {"note": "Half done.", "done": [], "branches": []})] * 2
+    # The owner the card showed goes with the work done, so a plan that changed hands is refused, not given up.
+    assert library == [("POST", "release", {"note": "Half done.", "expected_owner": "me", "done": [],
+                                            "branches": []})] * 2
 
 
 GIT = "git -c user.name=t -c user.email=t@example.com"
@@ -275,8 +277,8 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     merge_and_clean_up(db, a, "a")
     sh(f"git push -q origin main && git push -q origin {b.branch}", checkout)
     workspaces.remove(db, db.get_workspace(b.id))
-    po.assign(db, "doc", "u_jon")
-    assert library[-1] == ("POST", "assign", {"to": "u_jon", "done": ["a"],
+    po.assign(db, "doc", "u_jon", expected_owner="me")
+    assert library[-1] == ("POST", "assign", {"to": "u_jon", "expected_owner": "me", "done": ["a"],
                                               "branches": [{"worker": "b", "name": b.branch, "pushed": True}]})
     assert plans.get(db, pid)["state"] == po.TAKEN
 
