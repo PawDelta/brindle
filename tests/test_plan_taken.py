@@ -134,7 +134,8 @@ def library(monkeypatch):
     """The Library's ownership routes, replayed from the contract fixtures; each call recorded.
     ``build`` and ``sync`` answer with this machine's account as the owner. As the server does, a
     release or assign of a build is refused 409 ``task_running`` while the last progress it took
-    shows a worker working or in review."""
+    shows a worker working or in review, and 409 ``shipped`` once it shows every worker merged or
+    cancelled and one merged."""
     calls, progress = [], {}
     assigned = ownership("assign")      # dated after the claim it follows here (the fixture's comes before it)
     assigned = {**assigned, "owner": {**assigned["owner"], "since": 1796000500},
@@ -156,8 +157,13 @@ def library(monkeypatch):
             return reply["status"], reply["body"]
         if tail == "progress":
             progress.update(body)
-        if tail in ("release", "assign") and any(w["state"] in po.RUNNING for w in progress.get("workers") or ()):
+        states = [w["state"] for w in progress.get("workers") or ()]
+        if tail in ("release", "assign") and any(s in po.RUNNING for s in states):
             reply = json.loads((FIXTURES / f"{tail}.task_running.json").read_text())
+            return reply["status"], reply["body"]
+        if (tail in ("release", "assign") and states and "merged" in states
+                and all(s in ("merged", "cancelled") for s in states)):     # the progress shipped the build
+            reply = json.loads((FIXTURES / f"{tail}.shipped.json").read_text())
             return reply["status"], reply["body"]
         return 200, {"ownership": replies[tail]}
 
@@ -330,7 +336,24 @@ def test_a_release_that_stops_workers_reports_them_stopped_before_releasing(db, 
         assert plans.get(db, pid)["state"] != po.TAKEN
     po.release(db, "doc", stop_workers=True)
     assert [c[1] for c in library][-2:] == ["progress", "release"]
-    assert library[-2][2]["workers"] == [{"id": "schema", "state": "cancelled"}]
+    assert library[-2][2]["workers"] == [{"id": "schema", "state": "queued"}]   # unfinished, handed on
+    assert plans.get(db, pid)["state"] == po.TAKEN
+
+
+@pytest.mark.variant("one worker merged and the other stopped: reported cancelled, the Library ships the build and "
+                     "refuses its release 409 shipped; with no worker merged a cancelled report ships nothing")
+def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout):
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    a, b = launch(db, pid, "a", checkout), launch(db, pid, "b", checkout)
+    merge_and_clean_up(db, a, "a")
+    sh("git push -q origin main", checkout)
+    assert plan_progress.publish_progress(db, pid) is True      # a merged, b working
+    # Stopped to hand the build on, b is unfinished: a report saying it was cancelled would ship the build.
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert library[-2][2]["workers"] == [{"id": "a", "state": "merged"}, {"id": "b", "state": "queued"}]
+    assert library[-1][2]["done"] == ["a"]
+    assert library[-1][2]["branches"] == [{"worker": "b", "name": b.branch, "pushed": False}]
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 

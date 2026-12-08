@@ -152,7 +152,7 @@ class Origin(TypedDict):
     built_at: int       # when this machine's Build claimed it: the server's build.at, whole seconds
     from_owner: str | None   # account id that owned it before the Build; None when unassigned
     done: list[str]     # workers the previous builder merged (its release's ``done``): merged here too
-                        # (``with_inherited``), and carried on by this builder's release; absent: none
+                        # (``with_handover``), and carried on by this builder's release; absent: none
 
 
 # -- the board's actions --------------------------------------------------------------------
@@ -731,12 +731,25 @@ def inherited_done(db, plan_id: str) -> set[str]:
     return {w for w in done or [] if isinstance(w, str)} if isinstance(done, list) else set()
 
 
-def with_inherited(db, p: dict, board: list[dict]) -> list[dict]:
-    """``plans._board``'s cards with each worker the previous builder merged (``inherited_done``)
-    shown merged while no task of this build is linked to it: the card, the reader and the progress
-    the Library reads Shipped from (``plan_progress.body``) all count it done."""
+def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
+    """``plans._board``'s cards as a build handed from one builder to the next has them, for the
+    card, the reader and the progress the Library reads Building and Shipped from
+    (``plan_progress.body``): each worker the previous builder merged (``inherited_done``) is
+    merged while no task of this build is linked to it; a worker whose task a release stopped to
+    hand the build on (``plan_task_work.handed_on``) is queued, unfinished, not cancelled: the
+    Library ships a build once every worker is merged or cancelled, and this one's work goes on
+    with the next builder."""
     done = inherited_done(db, p["id"])
-    return [dict(w, state="merged") if w["id"] in done and not w.get("task_id") else w for w in board]
+    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
+        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
+    out = []
+    for w in board:
+        if w["id"] in done and not w.get("task_id"):
+            w = dict(w, state="merged")
+        elif w.get("state") == "cancelled" and w.get("task_id") and handed.get(w["id"]) == w["task_id"]:
+            w = dict(w, state="queued")
+        out.append(w)
+    return out
 
 
 def _work(db, p: dict) -> list[dict]:
@@ -869,14 +882,17 @@ def _kept(db, plan_id: str) -> dict[str, dict]:
         "SELECT worker_id, branch, landed FROM plan_task_work WHERE plan_id=?", (plan_id,))}
 
 
-def _keep(db, plan_id: str, worker_id: str, *, branch: str | None = None, landed: str | None = None) -> None:
-    """Keep a plan worker's branch, or the commit its merge landed at, past its workspace."""
-    if branch is None and landed is None:
+def _keep(db, plan_id: str, worker_id: str, *, branch: str | None = None, landed: str | None = None,
+          handed_on: str | None = None) -> None:
+    """Keep a plan worker's branch, or the commit its merge landed at, past its workspace; and
+    ``handed_on``, the id of its task a release is stopping to hand the build on."""
+    if branch is None and landed is None and handed_on is None:
         return
     with db.tx() as c:
-        c.execute("INSERT INTO plan_task_work (plan_id, worker_id, branch, landed) VALUES (?,?,?,?)"
+        c.execute("INSERT INTO plan_task_work (plan_id, worker_id, branch, landed, handed_on) VALUES (?,?,?,?,?)"
                   " ON CONFLICT(plan_id, worker_id) DO UPDATE SET branch=COALESCE(excluded.branch, branch),"
-                  " landed=COALESCE(excluded.landed, landed)", (plan_id, worker_id, branch, landed))
+                  " landed=COALESCE(excluded.landed, landed), handed_on=COALESCE(excluded.handed_on, handed_on)",
+                  (plan_id, worker_id, branch, landed, handed_on))
 
 
 def keep_work(db, ws, landed: str | None = None) -> None:
@@ -1030,7 +1046,8 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
                            workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     for w in running:
-        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]))   # before its workspace goes
+        # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
+        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
         outcome = _stop(db, w["task"])
         if outcome:
             edits[outcome].append(w["id"])
