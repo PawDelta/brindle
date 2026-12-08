@@ -41,8 +41,9 @@ def passed_on(server: dict[str, dict], local: dict[str, dict]) -> None:
 def round_trip(action: str) -> None:
     server, local = messages(FIXTURES, action), messages(FIXTURES / "local", action)
     request, reply = server.pop("request"), server.pop("reply")
-    # brindle builds exactly the request the server is tested with.
-    assert po.request(action, DOC, request["body"]) == request
+    # brindle builds exactly the request the server is tested with, and with the owner the app showed.
+    for sent in (request, server.pop("request.expected_owner", request)):
+        assert po.request(action, DOC, sent["body"]) == sent
     # The server's ownership block reads into brindle's DTO and back unchanged.
     block = reply["body"]["ownership"]
     assert PlanOwnershipDTO.model_validate(block).to_json() == block

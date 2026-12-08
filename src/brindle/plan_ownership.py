@@ -56,7 +56,10 @@ NOT_FOUND = "not_found"                       # 404: the plan cannot be read (or
 INVALID_REQUEST = "invalid_request"           # 422: the body failed the server's model; extra fields
 OWNERSHIP_OFF = "ownership_off"               # 403: the server's setting has the actions off
 FORBIDDEN = "forbidden"                       # 403: the caller may not do this to this plan
-CONFLICT = "conflict"                         # 409: the plan kept changing under the write; read it again
+CONFLICT = "conflict"                         # 409: the plan kept changing under the write; read it again.
+                                              # assign, release, admin-release: also when the request's
+                                              # expected_owner is not the plan's owner; extra ownership
+                                              # (the block as it is now)
 CLAIMED = "claimed"                           # 409: someone else holds the build; extra holder, since
 STALE = "stale"                               # 409: build of a revision that is not the current one; extra rev
 NOT_A_VERSION = "not_a_version"               # 409: build while the design has a live draft; extra rev
@@ -81,10 +84,13 @@ COMMON_REFUSALS: tuple[str, ...] = (INVALID_TOKEN, NOT_FOUND, INVALID_REQUEST, C
 # The ones ``refusal`` passes on to the app: a 401 is answered by the sign-in layer, as
 # 401 ``signed_out``, before it reaches this module, as on every Library call.
 LOCAL_COMMON_REFUSALS: tuple[str, ...] = tuple(c for c in COMMON_REFUSALS if c != INVALID_TOKEN)
-# Each route's own refusals (fixtures <route>.<code>.json).
+# Each route's own refusals (fixtures <route>.<code>.json). Assign's ``conflict`` is the one an
+# ``expected_owner`` that differs gives, with the block; release and admin-release give it too,
+# and the server holds its fixture for assign alone.
 REFUSALS: dict[str, tuple[str, ...]] = {
     TAKE: (FORBIDDEN, TAKEN, CLAIMED, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC),
-    ASSIGN: (FORBIDDEN, NOT_FOUND, TASK_RUNNING, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER),
+    ASSIGN: (FORBIDDEN, NOT_FOUND, TASK_RUNNING, SHIPPED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER,
+             CONFLICT),
     BUILD: (FORBIDDEN, CLAIMED, SHIPPED, STALE, NOT_A_VERSION, NOT_APPROVED, AWAITING_OWNER_SYNC),
     RELEASE: (FORBIDDEN, TASK_RUNNING, SHIPPED, NOT_SHARED, NOT_APPROVED, AWAITING_OWNER_SYNC, INVALID_WORKER),
     ADMIN_RELEASE: (FORBIDDEN, SHIPPED, NOT_APPROVED, INVALID_REQUEST),
@@ -95,16 +101,21 @@ REFUSALS: dict[str, tuple[str, ...]] = {
 LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,), ASSIGN: (UNPUSHED,), RELEASE: (UNPUSHED,)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
-                 STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",)}
+                 STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",), CONFLICT: ("ownership",)}
+# ``expected_owner`` of an assign, release or admin release: the owner the app showed when the
+# person pressed the button, a person id or this marker for none. The server answers 409
+# ``conflict`` with the current block when the plan's owner is someone else; it is never retried.
+UNOWNED = "~unowned"
 
 
 def request(action: str, doc_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     """The server request for ``action`` on Library document ``doc_id``: ``{method, path, body}``.
     Bodies (absent fields are left out, never sent as null; times are the server's whole
     seconds, echoed unchanged):
-    take ``{}``; assign ``{to, note?, done?, branches?}`` (the last three when a started build
-    is given up, as release); build ``{rev}``; release ``{note?, done?, branches?}``;
-    admin-release ``{reason}``; progress ``{claim: build.at, workers: [{id, state}], session?:
+    take ``{}``; assign ``{to, note?, done?, branches?, expected_owner?}`` (note, done and
+    branches when a started build is given up, as release); build ``{rev}``; release ``{note?,
+    done?, branches?, expected_owner?}``; admin-release ``{reason, expected_owner?}``
+    (``expected_owner``: the owner the app showed, ``UNOWNED`` for none); progress ``{claim: build.at, workers: [{id, state}], session?:
     the supervisor's agent id}``; sync ``{repo_key?}`` (the plan's repository key, sent until
     the server holds one)."""
     return {"method": SERVER_METHOD[action], "path": SERVER_PATH.format(doc_id=doc_id, action=action),
@@ -148,51 +159,58 @@ def take(db, doc_id: str, *, client=None, store=None) -> dict:
     return _reply(block)
 
 
-def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool | None = None, client=None,
-           store=None) -> dict:
-    """The person's Assign on the board: POST assign ``{to}``, and the block applied to a local
-    copy of the plan, if one links the document. The server checks ``to`` (422 without it).
-    Of a build this machine holds, assigned to someone else, the work done is gathered and sent
-    with ``to`` as ``release_build`` gathers it (``stop_workers``, ``push`` as there). A plan
+def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool | None = None,
+           expected_owner: str | None = None, client=None, store=None) -> dict:
+    """The person's Assign on the board: POST assign ``{to, expected_owner?}``, and the block
+    applied to a local copy of the plan, if one links the document. The server checks ``to``
+    (422 without it) and ``expected_owner``, the owner the app showed (409 ``conflict`` with
+    the block as it is now when someone else owns it: passed on, never sent again). Of a build
+    this machine holds, assigned to someone else, the work done is gathered and sent with
+    ``to`` as ``release_build`` gathers it (``stop_workers``, ``push`` as there). A plan
     still ``awaiting_owner_sync`` that this account owns is synced first (``sync_owner``). A
     ``to`` that names nobody is refused here (422 ``invalid_request``), before anything is
     synced, stopped or pushed."""
     if not isinstance(to, str) or not to.strip():
         raise ServiceError(INVALID_REQUEST, "Say who to assign this plan to.", 422, fields=["to"])
+    body = {"to": to, "expected_owner": expected_owner}
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
-        return _give_up(db, pid, ASSIGN, {"to": to}, stop_workers=stop_workers, push=push, client=client,
-                        store=store)
-    block = _server(ASSIGN, doc_id, {"to": to}, client=client, store=store)
+        return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, client=client, store=store)
+    block = _server(ASSIGN, doc_id, body, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
 def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = False, push: bool | None = None,
-            client=None, store=None) -> dict:
+            expected_owner: str | None = None, client=None, store=None) -> dict:
     """The person's Release: of a build this machine holds, ``release_build``; of any other
-    plan, POST release ``{note?}`` and the block applied to a local copy, if one links the
-    document. A plan still ``awaiting_owner_sync`` that this account owns is synced first
-    (``sync_owner``), so a build this machine runs without a claim is claimed, and then given up
-    as a build, before the plan changes hands. A note holding a secret is refused first."""
+    plan, POST release ``{note?, expected_owner?}`` (as assign's) and the block applied to a
+    local copy, if one links the document. A plan still ``awaiting_owner_sync`` that this
+    account owns is synced first (``sync_owner``), so a build this machine runs without a claim
+    is claimed, and then given up as a build, before the plan changes hands. A note holding a
+    secret is refused first."""
     _refuse_secret_note(note)
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid):
-        return release_build(db, pid, note, stop_workers=stop_workers, push=push, client=client, store=store)
-    block = _server(RELEASE, doc_id, {"note": note}, client=client, store=store)
+        return release_build(db, pid, note, stop_workers=stop_workers, push=push, expected_owner=expected_owner,
+                             client=client, store=store)
+    block = _server(RELEASE, doc_id, {"note": note, "expected_owner": expected_owner}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
-def admin_release(db, doc_id: str, reason: str, *, client=None, store=None) -> dict:
+def admin_release(db, doc_id: str, reason: str, *, expected_owner: str | None = None, client=None,
+                  store=None) -> dict:
     """An org admin's release, with the reason the owner is told: POST admin-release
-    ``{reason}`` (the server refuses one without a reason), and the block applied to a local
-    copy of the plan, if one links the document."""
+    ``{reason, expected_owner?}`` (the server refuses one without a reason; ``expected_owner``
+    as assign's), and the block applied to a local copy of the plan, if one links the document.
+    The author recovering a plan whose owner left every org it is in sends the same request."""
     from brindle import visuals
 
     if isinstance(reason, str):
         visuals._refuse_secrets([("your reason", reason)])
-    block = _server(ADMIN_RELEASE, doc_id, {"reason": reason}, client=client, store=store)
+    block = _server(ADMIN_RELEASE, doc_id, {"reason": reason, "expected_owner": expected_owner}, client=client,
+                    store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
@@ -898,16 +916,18 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
 
 
 def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,
-                  push: bool | None = None, client=None, store=None) -> dict:
+                  push: bool | None = None, expected_owner: str | None = None, client=None, store=None) -> dict:
     """Release the build this machine holds of plan ``plan_id``: refused while a worker runs
     (409 ``task_running``) unless ``stop_workers``; records each worker done only once its merge
     has reached the remote and each unfinished branch with ``pushed`` (F4), offering to push the
-    session branch first (``push``); POST release ``{note?, done, branches}``; the local plan
-    becomes ``taken`` (``apply_ownership``), its queued tasks held for the supervisor. Stopped
-    after the server's release, the next sync, or this again, marks it (spec 5.3)."""
+    session branch first (``push``); POST release ``{note?, done, branches, expected_owner?}``;
+    the local plan becomes ``taken`` (``apply_ownership``), its queued tasks held for the
+    supervisor. Stopped after the server's release, the next sync, or this again, marks it
+    (spec 5.3). The server refuses it 409 ``not_approved`` when the revision built is no longer
+    the approved one: the holder gets it approved first, or an admin moves it."""
     _refuse_secret_note(note)
-    return _give_up(db, plan_id, RELEASE, {"note": note}, stop_workers=stop_workers, push=push, client=client,
-                    store=store)
+    return _give_up(db, plan_id, RELEASE, {"note": note, "expected_owner": expected_owner},
+                    stop_workers=stop_workers, push=push, client=client, store=store)
 
 
 def _stamp(block: Any) -> float:
@@ -1047,14 +1067,17 @@ def _approved_version(db, plan_id: str) -> tuple[dict | None, int | None]:
     return v, (v["library_rev"] if v and type(v["library_rev"]) is int else None)
 
 
-def _sign_off_owed(review: dict, me: str, rev: int | None) -> bool:
+def _sign_off_owed(db, plan_id: str, review: dict, me: str, rev: int | None) -> bool:
     """Whether the approval of Library revision ``rev`` owes the Library this account's
-    sign-off: none is stored and no review gate stands (a gated plan is signed by its
-    reviewers' sign-offs)."""
-    from brindle import plans
-
-    return rev is not None and not plans.demands_review(review) and not any(
-        isinstance(s, dict) and s.get("sub") == me and s.get("rev") == rev for s in review.get("sign_offs") or [])
+    sign-off: that revision was approved here, not the one a Build from the board imported
+    (``origin.rev``, approved on the Library already), and none is stored. Gated or not: the
+    Library counts a plan approved only with its acting owner's own sign-off on the judged
+    revision, its reviewers' sign-offs and rules besides (server spec 3.3)."""
+    if rev is None or any(isinstance(s, dict) and s.get("sub") == me and s.get("rev") == rev
+                          for s in review.get("sign_offs") or []):
+        return False
+    row = db.conn.execute("SELECT origin FROM plans WHERE id=?", (plan_id,)).fetchone()
+    return row is not None and _loads(row["origin"]).get("rev") != rev
 
 
 def _building_unclaimed(db, p: dict, v: dict | None, review: dict) -> bool:
@@ -1075,7 +1098,7 @@ def _owed(db, plan_id: str) -> bool:
     if row is None or rev is None:
         return False
     review = _loads(row["review"])
-    return _building_unclaimed(db, plans._row(db, plan_id), v, review) or _sign_off_owed(review, row["owner"], rev)
+    return _building_unclaimed(db, plans._row(db, plan_id), v, review) or _sign_off_owed(db, plan_id, review, row["owner"], rev)
 
 
 def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None = None, client=None,
@@ -1088,7 +1111,7 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
     next sync claims it (``_owed``). Nothing is asked for a plan not shared, a version not
     approved or already building, or a claim already stored for that revision, nor for a Build
     ``plans.build`` would refuse here (a newer version, a shut gate, a held approval that
-    changed: ``expected_hold``). A gateless approval this account hasn't signed on the Library
+    changed: ``expected_hold``). An approval (gated or not) this account hasn't signed on the Library
     is signed first, its votes before it (``_sign_approval``): the Library counts such a plan
     approved only then. Only a refusal of the build route itself refuses the Build; any other
     (an org's switch, a rate limit) leaves it to the next sync too, and so does the route's
@@ -1115,7 +1138,7 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
     if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev:
         return
     unsigned = False
-    if _sign_off_owed(review, row["owner"], rev):
+    if _sign_off_owed(db, plan_id, review, row["owner"], rev):
         try:
             _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
         except Exception:  # noqa: BLE001 - the build route answers for itself; the next sync signs it
@@ -1134,7 +1157,7 @@ def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None 
 
 
 def _sign_approval(db, p: dict, doc_id: str, rev: int, *, client=None, store=None) -> None:
-    """This account's sign-off of Library revision ``rev`` of an approved gateless plan, the
+    """This account's sign-off of Library revision ``rev`` of a plan approved here, the
     author's votes sent first (F1: the picks cast at approval, ``cast_picks``), each answer
     kept (``_remember``)."""
     from brindle.pro import analysis_docs as ad
@@ -1224,7 +1247,7 @@ def cast_picks(c, p: dict, picks: dict, rev: int, at: float) -> None:
 
 def sync_owner(db, plan_id: str, *, client=None, store=None) -> dict:
     """The owner's first sync of a shared plan on an upgraded app: the approval sign-off if the
-    plan has no gate, was approved here, and the Library has no sign-off of its account on that
+    plan was approved here (gated or not) and the Library has no sign-off of its account on that
     version; the build claim if this machine builds it and the Library holds none, and its
     progress; then POST sync ``{repo_key?}`` (the key of the plan's primary repository: the
     server stores it only while it holds none). Each block is applied. Returns the last."""
@@ -1236,7 +1259,7 @@ def sync_owner(db, plan_id: str, *, client=None, store=None) -> dict:
         raise ServiceError(NOT_SHARED, "This plan isn't shared.", 409)
     doc_id, me, review = row["doc_id"], row["owner"], _loads(row["review"])
     v, rev = _approved_version(db, plan_id)
-    if _sign_off_owed(review, me, rev):
+    if _sign_off_owed(db, plan_id, review, me, rev):
         _sign_approval(db, plans._row(db, plan_id), doc_id, rev, client=client, store=store)
     building = rev is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
     if _building_unclaimed(db, p, v, review):

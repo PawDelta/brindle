@@ -4,7 +4,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AnalysisDoc, DaemonClient } from "../../api/client";
+import { UNOWNED, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
@@ -23,15 +23,17 @@ import assignTaskRunning from "../../../../tests/fixtures/plan_ownership/local/a
 import assignUnpushed from "../../../../tests/fixtures/plan_ownership/local/assign.unpushed.json";
 import releaseReply from "../../../../tests/fixtures/plan_ownership/local/release.reply.json";
 import adminReleaseReply from "../../../../tests/fixtures/plan_ownership/local/admin-release.reply.json";
+import assignConflict from "../../../../tests/fixtures/plan_ownership/local/assign.conflict.json";
 
 type Reply = { status: number; body: PlanOwnershipReplyDTO };
-type Refusal = { status: number; body: { error: { code: string; message: string; holder?: { id: string; name: string }; workers?: string[] } } };
+type Refusal = { status: number; body: { error: { code: string; message: string; holder?: { id: string; name: string }; workers?: string[]; ownership?: PlanOwnershipDTO } } };
 const reply = (f: unknown) => (f as Reply).body;
 const refusal = (f: unknown) => {
   const { status, body } = f as Refusal;
   const e = new DaemonError(body.error.code, body.error.message, status);
   if (body.error.holder) e.holder = body.error.holder;
   if (body.error.workers) e.workers = body.error.workers;
+  if (body.error.ownership) e.ownership = body.error.ownership;
   return e;
 };
 
@@ -40,6 +42,8 @@ const ME = { subject: "u_priya", org_id: "org_1" };
 const block = (o: Partial<PlanOwnershipDTO>): PlanOwnershipDTO => ({ ...reply(takeReply).ownership, ...o });
 /* An approved plan nobody owns yet, that Priya may take, build or assign. */
 const UNASSIGNED = block({ owner: null, can: { take: true, build: true, assign: true, release: false, admin_release: false } });
+/* What a release or an assign of Priya's plan (take.reply's block) names as the owner the card showed. */
+const SHOWN = { expectedOwner: "u_priya" };
 const docs: AnalysisDoc[] = [{ id: DOC, title: "Offline mode for the reader", updated_at: 900, can_edit: true }];
 
 beforeEach(() => localStorage.setItem("brindle.library.view", "board"));
@@ -140,17 +144,29 @@ it.each([
 });
 
 it.each([
-  ["take", "take", takeTaken, "taken"],
-  ["build", "build", buildNotCloned, "not_cloned"],
-] as const)("shows a refused %s in place on the card", async (action, method, fixture, code) => {
+  ["take", takeTaken, "taken", null],
+  ["build", buildNotCloned, "not_cloned", null],
+  // Jon was assigned the plan after the card was read: the assign named nobody as its owner, so the Library
+  // refused it with the plan as it is now, which the card shows at once; nothing is sent again.
+  ["assign", assignConflict, "conflict", "u_jon"],
+] as const)("shows a refused %s in place on the card", async (action, fixture, code, ownerAfter) => {
   const d = daemon(UNASSIGNED);
-  const call = method === "take" ? d.client.takePlan : d.client.buildFromBoard;
+  const call = { take: d.client.takePlan, build: d.client.buildFromBoard, assign: d.client.assignPlan }[action];
   call.mockImplementationOnce(async () => { throw refusal(fixture); });
   await board(d);
-  press(action);
+  const reads = d.client.doc.mock.calls.length;
+  if (action === "assign") await handOver("assign");
+  else press(action);
   const status = await within(card()).findByRole("status");
   expect(status.getAttribute("data-code")).toBe(code);
   expect(column()).toBe("approved");
+  await waitFor(() => expect(owner().getAttribute("data-owner")).toBe(ownerAfter));
+  expect(call).toHaveBeenCalledTimes(1);
+  if (action === "assign") {
+    expect(call).toHaveBeenCalledWith(DOC, "u_jon", { expectedOwner: UNOWNED });
+    await waitFor(() => expect(d.client.doc.mock.calls.length).toBeGreaterThan(reads));    // and the card is read again
+  }
+  expect(within(card()).getByRole("status").getAttribute("data-code")).toBe(code);
 });
 
 it("keeps a refusal on the card when its re-read moves the card, on a board re-listed under a scope", async () => {
@@ -241,7 +257,7 @@ it("assigns through the teammate picker, and an admin releases with a reason", a
   fireEvent.change(picker, { target: { value: "u_jon" } });
   press("assign-confirm");
   await waitFor(() => expect(owner().getAttribute("data-owner")).toBe("u_jon"));
-  expect(d.client.assignPlan).toHaveBeenCalledWith(DOC, "u_jon", {});
+  expect(d.client.assignPlan).toHaveBeenCalledWith(DOC, "u_jon", { expectedOwner: "u_priya" });
 
   cleanup();
   const admin = daemon(block({ owner: { id: "u_sam", name: "Sam", member: false, since: 1796000050 }, can: { admin_release: true } }));
@@ -252,7 +268,7 @@ it("assigns through the teammate picker, and an admin releases with a reason", a
   fireEvent.change(within(card()).getByRole("textbox"), { target: { value: "Sam has left the team." } });
   press("admin-release-confirm");
   await waitFor(() => expect(owner().getAttribute("data-state")).toBe("unassigned"));
-  expect(admin.client.adminReleasePlan).toHaveBeenCalledWith(DOC, "Sam has left the team.");
+  expect(admin.client.adminReleasePlan).toHaveBeenCalledWith(DOC, "Sam has left the team.", "u_sam");
   expect(card().querySelector('[data-state="admin-reason"]')).not.toBeNull();
 });
 
@@ -269,8 +285,8 @@ async function handOver(action: "release" | "assign") {
 const handedOver = (action: "release" | "assign") => (action === "release" ? null : "u_jon");
 
 it.each([
-  ["release", releaseTaskRunning, [DOC, { stopWorkers: true }]],
-  ["assign", assignTaskRunning, [DOC, "u_jon", { stopWorkers: true }]],
+  ["release", releaseTaskRunning, [DOC, { ...SHOWN, stopWorkers: true }]],
+  ["assign", assignTaskRunning, [DOC, "u_jon", { ...SHOWN, stopWorkers: true }]],
 ] as const)("a %s refused while a task runs offers to stop the workers and send it again", async (action, fixture, sent) => {
   const d = daemon(block({}));
   const call = action === "release" ? d.client.releasePlan : d.client.assignPlan;
@@ -284,10 +300,10 @@ it.each([
 });
 
 it.each([
-  ["release", "push", releaseUnpushed, [DOC, { push: true }]],
-  ["release", "without", releaseUnpushed, [DOC, { push: false }]],
-  ["assign", "push", assignUnpushed, [DOC, "u_jon", { push: true }]],
-  ["assign", "without", assignUnpushed, [DOC, "u_jon", { push: false }]],
+  ["release", "push", releaseUnpushed, [DOC, { ...SHOWN, push: true }]],
+  ["release", "without", releaseUnpushed, [DOC, { ...SHOWN, push: false }]],
+  ["assign", "push", assignUnpushed, [DOC, "u_jon", { ...SHOWN, push: true }]],
+  ["assign", "without", assignUnpushed, [DOC, "u_jon", { ...SHOWN, push: false }]],
 ] as const)("a %s refused for unpushed work names the workers and sends it again on %s", async (action, choice, fixture, sent) => {
   const d = daemon(block({}));
   const call = action === "release" ? d.client.releasePlan : d.client.assignPlan;
@@ -319,7 +335,7 @@ it("a push that fails says so, and still offers to give the build up without the
   expect(within(card()).getByRole("status").getAttribute("data-code")).toBe("unpushed");
   press("release-without");
   await waitFor(() => expect(owner().getAttribute("data-owner")).toBe(null));
-  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, { push: false });
+  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, { ...SHOWN, push: false });
 });
 
 it("a choice after stopping the workers keeps what the first answer sent", async () => {
@@ -333,7 +349,7 @@ it("a choice after stopping the workers keeps what the first answer sent", async
   await waitFor(() => expect(within(card()).getByRole("status").getAttribute("data-code")).toBe("unpushed"));
   press("release-without");
   await waitFor(() => expect(owner().getAttribute("data-state")).toBe("unassigned"));
-  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, { stopWorkers: true, push: false });
+  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, { ...SHOWN, stopWorkers: true, push: false });
 });
 
 it("the plan reader names who wrote and who owns the plan, with the same actions", async () => {

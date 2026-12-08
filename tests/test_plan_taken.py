@@ -150,7 +150,7 @@ def library(monkeypatch):
         if tail == "sign-offs":
             return 200, {**view, "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
         if tail == "build" and ("POST", "sign-offs") not in [c[:2] for c in calls]:
-            reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # a gateless plan, unsigned
+            reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # its owner hasn't signed
             return reply["status"], reply["body"]
         return 200, {"ownership": replies[tail]}
 
@@ -175,10 +175,12 @@ def test_a_release_stopped_between_steps_is_finished_by_releasing_again(db, sess
         raise Crash
     monkeypatch.setattr(po, "apply_ownership", crash_once)
     with pytest.raises(Crash):
-        po.release(db, "doc", "Half done.")
-    po.release(db, "doc", "Half done.")
+        po.release(db, "doc", "Half done.", expected_owner="me")
+    po.release(db, "doc", "Half done.", expected_owner="me")
     assert plans.get(db, pid)["state"] == po.TAKEN and taken_events(db, pid) == 1
-    assert library == [("POST", "release", {"note": "Half done.", "done": [], "branches": []})] * 2
+    # The owner the card showed goes with the work done, so a plan that changed hands is refused, not given up.
+    assert library == [("POST", "release", {"note": "Half done.", "expected_owner": "me", "done": [],
+                                            "branches": []})] * 2
 
 
 GIT = "git -c user.name=t -c user.email=t@example.com"
@@ -275,20 +277,26 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     merge_and_clean_up(db, a, "a")
     sh(f"git push -q origin main && git push -q origin {b.branch}", checkout)
     workspaces.remove(db, db.get_workspace(b.id))
-    po.assign(db, "doc", "u_jon")
-    assert library[-1] == ("POST", "assign", {"to": "u_jon", "done": ["a"],
+    po.assign(db, "doc", "u_jon", expected_owner="me")
+    assert library[-1] == ("POST", "assign", {"to": "u_jon", "expected_owner": "me", "done": ["a"],
                                               "branches": [{"worker": "b", "name": b.branch, "pushed": True}]})
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
 @pytest.mark.parametrize("answer", ["claims", "claimed", pytest.param("offline", marks=pytest.mark.variant(
-    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned"])
+    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned",
+    pytest.param("gated", marks=pytest.mark.variant(
+        "a plan with required reviewers still needs its owner's sign-off: the Library no longer approves on the gate alone"))])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
     boss, started = session
     monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
     pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA)["id"]
-    _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})      # no review gate
+    # No review gate; or "gated": its required reviewer signed, and the Library still counts the plan
+    # approved only once its owner signs too (server spec 3.3), so the owner's sign-off goes before the claim.
+    reviewers = [{"sub": "a", "required": True}] if answer == "gated" else []
+    signed = [{"sub": "a", "rev": 1, "at": 5.0}] if answer == "gated" else []
+    _shared(db, pid, {"rev": 1, "reviewers": reviewers, "sign_offs": signed})
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
     replay, offline, limited = ad._call, [answer == "offline"], [answer == "unsigned"]
 

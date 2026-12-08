@@ -10,7 +10,7 @@
    or a board re-listed under a scope, keeps them. */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AnalysisDocDetail, DaemonClient, Plan, PlanHandOver } from "../../api/client";
+import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
 import type { PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
@@ -30,8 +30,10 @@ export type Viewer = { id: string | null; org: string | null };
 export type Action = "take" | "assign" | "build" | "release" | "admin_release";
 /* What a release or an assign sent, so a refusal's choice (stop the workers, push or not) sends it again with that one change. */
 export type Sent = PlanHandOver & { to?: string };
-/* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed). */
-export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent };
+/* `workers`: the ids a 409 "unpushed" named. `message`: the daemon's own text (why a push failed).
+   `changedHands`: a 409 "conflict" that came with the plan's block (the owner the card showed had lost it
+   by then); `holder` then names who has it now, null for nobody. */
+export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean };
 /* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
 const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* A card's request: the action out (its buttons disabled) and the last refusal, said on the card. */
@@ -128,7 +130,12 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       }
       const daemonError = error instanceof DaemonError ? error : null;
       const code = daemonError?.code ?? "failed";
-      setRequest(docId, { busy: null, refused: { action, code, holder: daemonError?.holder?.name ?? null, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent } });
+      // The plan changed hands since the card was read: the Library sent its block as it is now. The card
+      // shows it at once (and its re-read confirms it); the request is not sent again.
+      const latest = code === "conflict" ? daemonError?.ownership : undefined;
+      if (latest) setApplied((had) => new Map(had).set(docId, { base: ownershipKey(recordedNow.current(docId)), ownership: latest }));
+      const holder = latest ? (latest.owner ? latest.owner.name || latest.owner.id : null) : daemonError?.holder?.name ?? null;
+      setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}) } });
       // Show the plan as it now is. A missing checkout or unpushed work is refused on this machine before
       // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
@@ -237,6 +244,13 @@ function refusalText(r: Refusal): string {
     case "awaiting_owner_sync": return `Waiting for ${who}'s app to update before this plan can change hands.`;
     case "not_cloned": return "Clone this plan's repository on this machine, then press Build again.";
     case "task_running": return "Refused while a task is running. Stop the workers first.";
+    case "conflict":
+      if (!r.changedHands) break;
+      return r.holder ? `${r.holder} has this plan now, so nothing was changed. Check the card before trying again.`
+        : "Nobody owns this plan now, so nothing was changed. Check the card before trying again.";
+    case "not_approved":
+      if (r.action !== "release") break;
+      return "This plan's current revision isn't approved, so it can't be released. Get it approved first, or ask an org admin.";
     case "unpushed": {
       const named = r.workers.length ? r.workers.join(", ") : "Some workers";
       const them = r.workers.length === 1 ? "it" : "them";
@@ -244,8 +258,8 @@ function refusalText(r: Refusal): string {
       if (pushFailed(r)) return `${r.message || "The session branch couldn't be pushed."} ${named} still merged only on this machine. Try the push again, or ${verb} without ${them} (recorded unfinished).`;
       return `${named}: merged only on this machine's session branch, so the next builder can't see ${them}. Push the branch first, or ${verb} without ${them} (recorded unfinished).`;
     }
-    default: return "That didn't go through: the plan has changed or this isn't allowed now.";
   }
+  return "That didn't go through: the plan has changed or this isn't allowed now.";
 }
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
@@ -285,9 +299,13 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
 
   const take = () => run("take", () => client.takePlan(docId));
   const build = () => { if (buildRev != null) run("build", () => client.buildFromBoard(docId, buildRev)); };
+  // The owner this card shows as the button is pressed: a release, an assign or an admin release names it, and
+  // the Library refuses one whose plan someone else has by then (409 "conflict"). A refusal's choice sends the
+  // owner its first request named, so a plan that changed hands meanwhile is refused again, never acted on.
+  const shown = ownership.owner?.id ?? UNOWNED;
   // A release or an assign sends only the options it has: a refusal's choice adds one to what was sent.
-  const release = (options: PlanHandOver = {}) => run("release", () => client.releasePlan(docId, options), options);
-  const assignTo = (who: string, options: PlanHandOver = {}) =>
+  const release = (options: PlanHandOver = { expectedOwner: shown }) => run("release", () => client.releasePlan(docId, options), options);
+  const assignTo = (who: string, options: PlanHandOver = { expectedOwner: shown }) =>
     run("assign", () => client.assignPlan(docId, who, options), { ...options, to: who });
   const assign = () => { if (to) assignTo(to); };
   /* Send the refused release or assign again, with `change` over what it sent. */
@@ -303,7 +321,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
     : (Array.isArray(people) && people.find((p) => p.id === refusedTo)?.display_name) || "a teammate");
   const verb = refusedTo ? `assign to ${refusedName}` : "release";
   const without = `${refusedTo ? `Assign to ${refusedName}` : "Release"} without ${refused?.workers.length === 1 ? "it" : "them"}`;
-  const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim())); };
+  const adminRelease = () => { if (reason.trim()) run("admin_release", () => client.adminReleasePlan(docId, reason.trim(), shown)); };
   const loadPeople = () => {
     setPeople("loading");
     client.designPeople(docId, {}, repo).then((got) => live.current && setPeople(got.people ?? []), () => live.current && setPeople("failed"));
