@@ -40,7 +40,11 @@ safeguards 5-7).
   gets a plus-address, `local+pe2e-<person>@host`. No address is written into
   the repo. The report, which may be committed, shows every address built from
   it as `<PLAN_E2E_EMAIL>+pe2e-<person>` and your home folder as `~`. The run
-  dir (outside the repo, removed at the end) holds the real addresses.
+  dir (outside the repo, removed at the end) holds the real addresses. When
+  it is unset, the run uses `pe2e@example.com` (RFC 2606's reserved domain):
+  accounts, invites and the server's recorded mail work the same, and the
+  cases' email checks read that record, but no message reaches an inbox for
+  you to confirm.
 - **A signed-in Claude Code** in brindle's Claude config home
   (`~/Library/Application Support/brindle/config/claude`, or set
   `PLAN_E2E_CLAUDE_CONFIG_HOME` to another signed-in one). The supervisor and
@@ -62,6 +66,16 @@ uv run python scripts/plan_ownership_e2e/run.py --only baseline-build --report ~
 uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
 ```
 
+- `--list` prints every case with its steps and its cost: `cheap` cases use
+  only the daemon routes and the Library (a plan is proposed by a session
+  whose supervisor runs no process), `workers` cases start real supervisors
+  and workers. The `uc01`..`uc41` cases are the 41 use cases of
+  `docs/design/plan-ownership-spec.md` section 6. Each checks what every
+  participant sees: board column, owner and builder, the card's actions,
+  the Inbox (the server's feed and the app's), the email the server
+  recorded, the org audit log and the machine's local copy. A step the
+  harness can't drive deterministically reports the case `FAIL (blocked)`
+  and names the in-process test that drives it instead.
 - `--store dynamodb-local` (default) runs on the real database engine. With
   `--store memory`, the server runs on pawdelta-web's file-snapshot
   `MemoryStore`, and the report marks the run **NOT VALID for the final

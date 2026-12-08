@@ -125,6 +125,7 @@ def main() -> None:
         "BRINDLE_STRIPE_WEBHOOK_SECRET": "whsec_local",
         "BRINDLE_STRIPE_SECRET_KEY": "sk_local",
         "BRINDLE_TRUSTED_PROXY_HOPS": "0",
+        "BRINDLE_PLAN_OWNERSHIP": "on",     # the ownership actions (config.plan_ownership_enabled), off unless set
     })
 
     from cryptography.hazmat.primitives import serialization

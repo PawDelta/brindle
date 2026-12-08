@@ -46,6 +46,12 @@ def _approved(record: dict | None) -> bool:
 def stage_of(doc_id: str, queue: dict[str, str], record: dict | None) -> str:
     """libraryStages.ts ``stageOf`` (drafting, in-review, approved, building, shipped)."""
     record = record or {}
+    # A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
+    build = ((record.get("design") or {}).get("ownership") or {}).get("build")
+    if isinstance(build, dict) and build.get("state") == "shipped":
+        return "shipped"
+    if build:
+        return "building"
     tasks = _live(record.get("tasks"))
     if tasks and all(t.get("state") == "merged" for t in tasks):
         return "shipped"
