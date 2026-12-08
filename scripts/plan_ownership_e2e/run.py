@@ -22,6 +22,7 @@ used, so nothing reaches an inbox. See README.md.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import signal
@@ -78,6 +79,15 @@ def email_base() -> str:
     return os.environ.get("PLAN_E2E_EMAIL", "").strip() or STAND_IN
 
 
+def email_from_git() -> None:
+    """Set PLAN_E2E_EMAIL in this run's environment from ``git config --global user.email``, so the
+    address never passes through a command line, a file or a message (the report masks it)."""
+    got = subprocess.run(["git", "config", "--global", "user.email"], env=clean_env(), capture_output=True, text=True)
+    if got.returncode != 0 or "@" not in got.stdout:
+        raise SystemExit("--email-from-git: git config --global user.email holds no address")
+    os.environ["PLAN_E2E_EMAIL"] = got.stdout.strip()
+
+
 def plus(base: str, name: str) -> str:
     local, sep, host = base.partition("@")
     if not sep or not local or not host:
@@ -125,10 +135,11 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path
         f"- Run dir: {run.dir if run else '-'} ({'kept' if run and run.keep else 'removed'})",
         f"- Claude config home used by workers: {claude_home()}",
         "",
-        "| id | title | result | observed | commit |",
-        "|---|---|---|---|---|",
+        "| id | title | result | observed | duration | commit |",
+        "|---|---|---|---|---|---|",
     ]
-    lines += [f"| {cid} | {cell(title)} | {verdict} | {cell(seen)} | {commits} |" for cid, title, verdict, seen in rows]
+    lines += [f"| {cid} | {cell(title)} | {verdict} | {cell(seen)} | {secs / 60:.1f} min | {commits} |"
+              for cid, title, verdict, seen, secs in rows]
     lines += ["", "## Email the server sent", ""]
     lines += [f"- {m}" for m in mail] or ["- none"]
     lines += ["", "## Clean-up", ""]
@@ -136,6 +147,13 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, web: Path
                                                             "Claude transcripts and .claude.json entries checked)"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(redact("\n".join(lines) + "\n", base))
+    # The same, as data, for merging several runs into one report (merge_reports.py).
+    data = {"run": run.dir.name if run else None, "store": store, "brindle": commit(BRINDLE_ROOT),
+            "web": commit(web), "started": started, "minutes": (time.time() - started) / 60,
+            "rows": [{"id": cid, "title": title, "result": verdict, "observed": seen, "seconds": secs}
+                     for cid, title, verdict, seen, secs in rows],
+            "mail": mail, "leftovers": leftovers}
+    path.with_suffix(".json").write_text(redact(json.dumps(data, indent=1), base))
 
 
 def main() -> int:
@@ -151,7 +169,11 @@ def main() -> int:
                          "above brindle's main checkout)")
     ap.add_argument("--run-dir", type=Path, help="parent of the run dir (default ~/.cache/plan-ownership-e2e/runs)")
     ap.add_argument("--keep", action="store_true", help="keep the run dir afterwards")
+    ap.add_argument("--email-from-git", action="store_true",
+                    help="set PLAN_E2E_EMAIL from git config --global user.email")
     args = ap.parse_args()
+    if args.email_from_git:
+        email_from_git()
 
     if args.list:
         for c in CASES:
@@ -193,8 +215,9 @@ def main() -> int:
         for case in selected:
             print(f"--- {case.id}: {case.title}", flush=True)
             if any(n not in done for n in case.needs):
-                rows.append((case.id, case.title, BLOCKED, f"needs {', '.join(case.needs)} in the same run"))
+                rows.append((case.id, case.title, BLOCKED, f"needs {', '.join(case.needs)} in the same run", 0.0))
                 continue
+            began = time.time()
             try:
                 seen = case.execute(ctx)
                 done.add(case.id)
@@ -213,17 +236,18 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001 - one broken case must not hide the rest
                 traceback.print_exc()
                 verdict, seen = FAIL, f"{type(e).__name__}: {e}"
-            rows.append((case.id, case.title, verdict, seen))
-            print(f"[{verdict}] {case.id}: {seen}", flush=True)
+            rows.append((case.id, case.title, verdict, seen, time.time() - began))
+            print(redact(f"[{verdict}] {case.id} ({(time.time() - began) / 60:.1f} min): {seen}", email_base()),
+                  flush=True)
         mail = mail_lines(run.server.mail(), run.server.seed.get("accounts", {}))
     except Blocked as e:
-        rows += [(c.id, c.title, BLOCKED, f"set-up: {e}") for c in selected if c.id not in {r[0] for r in rows}]
+        rows += [(c.id, c.title, BLOCKED, f"set-up: {e}", 0.0) for c in selected if c.id not in {r[0] for r in rows}]
     except Exception as e:  # noqa: BLE001 - every unrun case fails with the set-up's reason
         traceback.print_exc()
-        rows += [(c.id, c.title, FAIL, f"set-up: {type(e).__name__}: {e}") for c in selected
+        rows += [(c.id, c.title, FAIL, f"set-up: {type(e).__name__}: {e}", 0.0) for c in selected
                  if c.id not in {r[0] for r in rows}]
     except KeyboardInterrupt as e:
-        rows += [(c.id, c.title, FAIL, f"interrupted ({e or 'Ctrl-C'})") for c in selected
+        rows += [(c.id, c.title, FAIL, f"interrupted ({e or 'Ctrl-C'})", 0.0) for c in selected
                  if c.id not in {r[0] for r in rows}]
     finally:
         if run is not None:
@@ -235,10 +259,10 @@ def main() -> int:
             leftovers = run.close()
     report(args.report, rows, run, args.store, web, leftovers, started, mail, email_base())
     print(f"\nreport: {args.report}")
-    for cid, _, verdict, seen in rows:
-        print(f"  {verdict:10} {cid}: {seen[:160]}")
+    for cid, _, verdict, seen, _secs in rows:
+        print(redact(f"  {verdict:10} {cid}: {seen[:160]}", email_base()))
     # The exit status allows the expected gap; the report's rows still say FAIL for it (only PASS is a pass).
-    ok = all(v in (PASS, EXPECTED) for _, _, v, _ in rows) and not leftovers
+    ok = all(v in (PASS, EXPECTED) for _, _, v, _, _ in rows) and not leftovers
     return 0 if ok else 1
 
 
