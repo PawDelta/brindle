@@ -18,13 +18,19 @@ different engine\\<BUILD> folders):
   from the VM owner's earlier sessions (LEFTOVERS, by their names, after reading their process trees
   again); install OLD; open the app with a home of this run's own (BRINDLE_HOME in the work folder, its
   own psmux server); start a session whose Claude Code agent writes count.txt, one line a tool call.
-- update (update_while_running, old_engine_gone): install NEW over it as the updater does (/S /UPDATE);
-  the session's processes and every process running from OLD's engine folder must be the same running
-  processes after it, and no file of that folder changed. Then the app is opened again (as the updater's
-  restart does), hands the session over to NEW's daemon, whose agent must go on writing count.txt, and
-  OLD's folder must have no process left and be gone after the next launch.
-- daemon_stop (daemon_stop_pauses): with the app closed, the bundled engine's `brindle daemon stop`;
-  no agent or session process may outlive the daemon, and opening the app resumes the session.
+- update (update_while_running, old_engine_gone): the session's supervisor assigns a worker (a reporting
+  agent writing worker-update.txt, one line a tool call) and writes count.txt itself; while it does, a
+  message for it is sent, which its chat queues. Then NEW is installed over OLD as the updater does
+  (/S /UPDATE): the session's processes and every process running from OLD's engine folder must be the
+  same running processes after it (the command line of any gone is recorded), no file of that folder
+  changed, and both files grow meanwhile. Then the app is opened again (as the updater's restart does) and
+  hands the session over to NEW's daemon: the worker's work must go on and the queued message be delivered.
+  The supervisor's own turn, cut short, waits at its prompt by design (agents.resume, _needs_a_turn): its
+  count.txt is recorded, not required. OLD's folder must have no process left and be gone after the next
+  launch.
+- daemon_stop (daemon_stop_pauses): a new worker and a queued message as for update; with the app closed,
+  the bundled engine's `brindle daemon stop`; no agent or session process may outlive the daemon, and
+  opening the app resumes the session: the worker's work goes on and the queued message is delivered.
 - uninstall (uninstall_keeps_data): uninstall.exe /S (its delete-data box unticked): the app and every
   engine folder are gone, ~/.brindle's listing is as before, and nothing the app started is left.
 - arm64 (arm64_in_use): NEW installed again; the app's start-up, a supervisor's worker branch reviewed
@@ -87,6 +93,14 @@ COUNT_TASK = (f"This is a test of brindle keeping you running while its app is u
               f"folder, one number per line, with exactly ONE number per tool call (one Bash `echo N >> count.txt` "
               f"each time; no loops, no scripts, no batching), so it takes {COUNT_LINES} separate tool calls. "
               f"Then say done and stop.")
+# What the design promises across an update or a daemon stop (lifecycle.resume_after_start, agents.resume):
+# a worker (a reporting agent) mid-task goes on by itself, and a message the person queued in the chat while
+# it was busy is delivered once the chat is back. The session's supervisor assigns the worker before each.
+WORKER_LINES = 150
+WORKER_TASK = ("Append the numbers 1 to {n} to the file {file} in your current folder, one number per line, with "
+               "exactly ONE number per Bash tool call (`echo N >> {file}`), no loops, scripts or batching, so it "
+               "takes {n} separate tool calls. Commit nothing until all {n} are written; then commit {file} and "
+               "report your result.")
 
 
 def stamp() -> str:
@@ -320,20 +334,80 @@ class Vm:
         found = self.rows("SELECT id, status, tmux_window, session_ref, failed_why FROM agents WHERE id = ?", root_id)
         return found[0] if found else {}
 
-    def counted(self) -> int:
-        files = list(Path(self.state["repo1"]).rglob("count.txt"))
+    def counted(self, name: str = "count.txt") -> int:
+        """The lines of file ``name`` in the throwaway repo or a worktree of it (the most of any)."""
+        files = list(Path(self.state["repo1"]).rglob(name))
         try:
             return max(len(f.read_text(encoding="utf-8", errors="replace").split()) for f in files) if files else 0
         except OSError:
             return -1
 
-    def samples(self, seconds: float) -> list[tuple[str, int]]:
-        """count.txt's lines every few seconds, for ``seconds``."""
+    def samples(self, seconds: float, worker: str | None = None) -> list[tuple[str, int, int]]:
+        """count.txt's lines, and the worker's file's (0 without one), every few seconds, for ``seconds``."""
         out, ends, tick = [], time.monotonic() + seconds, threading.Event()
         while time.monotonic() < ends:
-            out.append((stamp(), self.counted()))
+            out.append((stamp(), self.counted(), self.counted(worker) if worker else 0))
             tick.wait(5)
         return out
+
+    def start_worker(self, tag: str) -> tuple[str, str]:
+        """Have the session's supervisor assign a worker whose task is many short turns (worker-<tag>.txt, one
+        line each), and keep the supervisor at work on count.txt meanwhile; wait for both to be writing.
+        Returns what was seen, and the worker's file."""
+        root, file = self.state["root1"], f"worker-{tag}.txt"
+        # Sent while its turn runs, the request would wait in the chat's queue for the turn's end.
+        if not wait_for("the supervisor at its prompt", 900, lambda: self.root(root).get("status") == "idle"):
+            raise Stop(f"the supervisor never came to its prompt (status {self.root(root).get('status')})")
+        n, task = self.counted(), WORKER_TASK.format(n=WORKER_LINES, file=file)
+        text = (f"Use brindle's assign tool now to start ONE worker (agent_profile \"developer\", weight \"light\", "
+                f"branch \"proof/worker-{tag}\") with this task, word for word: \"{task}\" Do not do that task "
+                f"yourself. If assign says the task waits for room on the machine, call start_now with its task id "
+                f"(the VM is small; this is a test). Once it is assigned, append the numbers {n + 1} to {n + 150} to count.txt the same way "
+                f"as before, exactly ONE number per Bash tool call (`echo N >> count.txt`), no loops or batching. "
+                f"Then say done.")
+        sent = self.call(f"/v1/agents/{root}/chat/send", {"text": text})
+        if sent.get("status") != "delivered":
+            raise Stop(f"the request for a worker was not delivered to the supervisor: {sent}")
+        writing = wait_for(f"the worker writing {file}", 300, lambda: self.counted(file) > 0)
+        grew = wait_for("count.txt to grow", 180, lambda: self.counted() > n)
+        return (f"asked the supervisor to assign a worker writing {file} and to write count.txt lines {n + 1} to "
+                f"{n + 150} ({sent}); {file} {'has lines' if writing else 'has none'}, count.txt "
+                f"{'grew' if grew else 'did not grow'}"), file
+
+    def queue_message(self, tag: str) -> tuple[str, dict]:
+        """While the supervisor's turn runs, a message for it, as the app's composer sends: the chat queues it
+        (chat.send), and it is due once the turn ends. Returns what was seen, and the reply."""
+        root = self.state["root1"]
+        busy = wait_for("the supervisor's turn", 120, lambda: self.root(root).get("status") == "processing")
+        sent = self.call(f"/v1/agents/{root}/chat/send",
+                         {"text": f"When you read this, append the line {tag} to queued.txt in your current folder "
+                                  f"with one Bash tool call, then carry on with what you were doing."})
+        return (f"while the supervisor {'was at work' if busy else 'was not at work'}, sent it a message: "
+                f"{sent.get('status')}"), sent
+
+    def after_resume(self, worker_file: str, tag: str) -> tuple[str, bool, bool]:
+        """After the session came back: whether the worker's file grows again (within 300 s), and whether the
+        queued message is delivered (within 300 s); with what the supervisor's own count.txt did meanwhile.
+        A chat whose turn the pause cut short waits at its prompt by design (agents.resume, _needs_a_turn
+        tell only a worker or reviewer to carry on): its count.txt is observed, not required."""
+        base, count = self.counted(worker_file), self.counted()
+        carried = bool(wait_for(f"{worker_file} to grow", 300, lambda: self.counted(worker_file) > base))
+        came = bool(wait_for("the queued message delivered", 300, lambda: self.delivered(tag)))
+        said = (f"{worker_file} {base} -> {self.counted(worker_file)} lines ({'its work went on' if carried else 'its work did not go on'}"
+                f" within 300 s); the message queued for the chat {'was delivered' if came else 'was not delivered'} "
+                f"(queued.txt has {tag}, the chat queue empty); the chat's own count.txt {count} -> {self.counted()} "
+                f"(observed only: a chat whose turn the pause cut short waits at its prompt by design, "
+                f"agents.resume and _needs_a_turn)")
+        return said, carried, came
+
+    def delivered(self, tag: str) -> bool:
+        """Whether the queued message reached the supervisor: none is left in its chat queue, and it did what
+        the message asked."""
+        root = self.state["root1"]
+        queued = self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'", root)
+        files = list(Path(self.state["repo1"]).rglob("queued.txt"))
+        wrote = any(tag in f.read_text(encoding="utf-8", errors="replace") for f in files)
+        return not queued and wrote
 
     def snapshot(self, folder: Path) -> dict[str, tuple[int, int, str]]:
         import hashlib
@@ -473,16 +547,6 @@ class Vm:
                                                               else None)(self.root(root)))
         return row or self.root(root)
 
-    def keep_busy(self) -> str:
-        """Give the session's agent more of count.txt to write (POST /v1/agents/{id}/chat/send, as the app's
-        composer sends), and wait for its next line: it is at work when the check starts."""
-        n, root = self.counted(), self.state["root1"]
-        text = (f"Keep going: append the numbers {n + 1} to {n + 150} to count.txt the same way, exactly ONE number "
-                f"per Bash tool call (`echo N >> count.txt`), no loops or batching. Then say done.")
-        sent = self.call(f"/v1/agents/{root}/chat/send", {"text": text})
-        grew = wait_for("count.txt to grow", 180, lambda: self.counted() > n)
-        return f"asked the agent for lines {n + 1} to {n + 150} ({sent}); count.txt {'grew' if grew else 'did not grow'}"
-
     def prep(self) -> None:
         started = stamp()
         work, install = self.p["work"], self.p["install"]
@@ -539,7 +603,10 @@ class Vm:
         started = stamp()
         old, root = self.state["old_build"], self.state["root1"]
         old_folder = self.engine(old)
-        self.say(self.keep_busy())
+        busy, worker_file = self.start_worker("update")
+        self.say(busy)
+        queued_text, queued = self.queue_message("QUEUED-update")
+        self.say(queued_text)
         listed = procs()
         before_files = self.snapshot(old_folder)
         from_old = self.in_folder(old_folder, listed)
@@ -554,6 +621,9 @@ class Vm:
         # The updater's app exits before its installer runs (an installer run over the open app, silently, stops
         # if Windows' Restart Manager can't end the app; a stopped run is listed in the report's run.stopped).
         earlier = [s for s in self.proof.get("stopped", []) if s["phase"] == "update"]
+        # The message must still wait in the chat's queue as the update lands: else nothing is tested.
+        still_queued = bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'",
+                                      root))
         closed = self.close_app()
         installed_at = stamp()
         try:
@@ -567,8 +637,11 @@ class Vm:
         changed = sorted(rel for rel, seen in before_files.items() if after_files.get(rel) != seen)
         lost = {k: p for k, p in keep.items() if k not in listed}
         app_after = self.apps(listed)
-        grew = self.samples(30)
-        lines_after = max(n for _, n in grew)
+        # What each gone process was, so the record shows whose it was (a hook's, a view's, the session's).
+        gone_lines = {f"{pid} {p['Name']}": (p["CommandLine"] or "")[:240] for (pid, _), p in sorted(lost.items())}
+        grew = self.samples(30, worker_file)
+        lines_after = max(n for _, n, _ in grew)
+        worker_during = grew[-1][2] > grew[0][2]
         self.state["new_build"] = new
         self.save()
         part_a = ("".join(f"An earlier run of this phase at {s['at']} stopped: {s['why']}. "
@@ -577,10 +650,12 @@ class Vm:
                   f"NEW installed over OLD with /S /UPDATE in {seconds} s at {installed_at}: engine\\BUILD {old} -> "
                   f"{new}; of the {len(keep)} processes running from engine\\{old} and the agent, "
                   f"{len(keep) - len(lost)} are the same running processes after it"
-                  + (f", gone: {shown(lost)}" if lost else "")
+                  + (f", gone: {gone_lines}" if lost else "")
                   + f"; files of engine\\{old} changed: {changed[:10] if changed else 'none'} (of {len(before_files)}); "
                   f"the app {'was running after it' if app_after else 'was not running after it (closed before it)'}; count.txt "
-                  f"{lines_before} lines before, {lines_after} 30 s after")
+                  f"{lines_before} lines before, {lines_after} 30 s after; {worker_file} {grew[0][2]} -> {grew[-1][2]} "
+                  f"lines over those 30 s; the queued message "
+                  f"{'still waited in the queue as the update began' if still_queued else 'was no longer queued as the update began'}")
         self.say(part_a)
         # The updater restarts the app: it hands the session over to NEW's daemon.
         opened = self.open_app()
@@ -594,20 +669,24 @@ class Vm:
         new_agent = wait_for("agent under NEW's daemon", 300,
                              lambda: self.agents() if daemon["pid"] not in {pid for pid, _ in procs()} else None)
         row = self.root(root)
-        after_lines = self.samples(40)
+        on, carried, came = self.after_resume(worker_file, "QUEUED-update")
         resumed = bool(new_agent) and row.get("status") not in ("paused", "failed", "dead")
         part_b = (f"app opened again (NEW): daemon {handed['new_daemon']}; OLD's daemon pid {daemon['pid']} "
-                  f"{'exited' if old_gone else 'still runs'}; the session's agent {shown(agent)} -> "
+                  f"{'exited' if old_gone else 'still runs'}; the session's agents {shown(agent)} -> "
                   f"{shown(new_agent or {})} (status {row.get('status')}, Claude Code session {row.get('session_ref')}); "
-                  f"count.txt {after_lines[0][1]} -> {after_lines[-1][1]} lines over the next 40 s")
+                  f"{on}")
         self.say(part_b)
-        # The agent must carry on: through the install, and after the hand-over its work goes on.
-        continued = after_lines[-1][1] > after_lines[0][1]
-        ok = (not lost and not changed and lines_after > lines_before and bool(new) and new != old and resumed
-              and continued)
+        # The session carries on: its worker's work, through the install and after the hand-over, and the message
+        # queued for its chat is delivered. The chat's own cut-short turn waits at its prompt by design (observed).
+        ok = (not lost and not changed and lines_after > lines_before and worker_during and bool(new) and new != old
+              and resumed and carried
+              and queued.get("status") == "queued" and still_queued and came)
         self.record("update_while_running", ok, part_a + ". Then: " + part_b, started,
-                    old_build=old, new_build=new, count_samples=grew + after_lines,
-                    work_continued_during_install=lines_after > lines_before, work_continued_after_handover=continued)
+                    old_build=old, new_build=new, count_samples=grew,
+                    gone_command_lines=gone_lines,
+                    work_continued_during_install=worker_during, worker_continued_after_handover=carried,
+                    queued_message_delivered_after_handover=came,
+                    chat_count_continued_during_install=lines_after > lines_before)
         self.old_engine_gone(old_folder)
 
     def reset(self) -> None:
@@ -682,7 +761,11 @@ class Vm:
         agent = self.agents()
         if not daemon or not agent:
             raise Stop(f"no live session on NEW to stop under: daemon {daemon}, agents {shown(agent)}")
-        busy = self.keep_busy()
+        busy, worker_file = self.start_worker("stop")
+        queued_text, queued = self.queue_message("QUEUED-stop")
+        busy += f"; {queued_text}"
+        still_queued = bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'",
+                                      root))
         closed = self.close_app()      # so the app starts no daemon while this one stops
         listed = procs()
         before = self.engine_tree(listed)
@@ -716,12 +799,14 @@ class Vm:
         answered = round(time.monotonic() - opened, 1)
         resumed = wait_for("resumed agent", 300, lambda: {k: p for k, p in self.agents().items() if k not in agent})
         row = self.root(root)
-        after = self.samples(40)
+        on, carried, came = self.after_resume(worker_file, "QUEUED-stop")
         said += (f". App opened again: daemon {new and new['pid']} answering after {answered} s, the session's "
-                 f"agent {shown(resumed or {}) or 'not back'}, status {row.get('status')}; count.txt {after[0][1]} -> "
-                 f"{after[-1][1]} lines over the next 40 s")
-        ok = bool(exited) and not real and bool(resumed) and done.returncode == 0
-        self.record("daemon_stop_pauses", ok, said, started, work_continued_after_resume=after[-1][1] > after[0][1],
+                 f"agents {shown(resumed or {}) or 'not back'}, status {row.get('status')}; {on}")
+        # The session carries on after the resume: its worker's work goes on and the queued message is delivered.
+        ok = (bool(exited) and not real and bool(resumed) and done.returncode == 0 and carried
+              and queued.get("status") == "queued" and still_queued and came)
+        self.record("daemon_stop_pauses", ok, said, started, worker_continued_after_resume=carried,
+                    queued_message_delivered_after_resume=came, queued_at_stop=still_queued,
                     psmux_spare_outlived=shown(warm))
 
     def uninstall(self) -> None:

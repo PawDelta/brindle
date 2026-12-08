@@ -911,9 +911,19 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     terminal shows Claude loading its conversation in place), and this waits
     for the prompt on a thread of its own, then delivers what was queued for
     the chat meanwhile (agents.flush), unless the daemon is stopping. Returns
-    the thread (``recovery.stopping`` ends it)."""
-    from brindle import agents
+    the thread (``recovery.stopping`` ends it).
+
+    The turn the pause cut short ran no Stop hook, so nothing else releases
+    what the person queued in the chat while it ran (chat.on_turn_end): its
+    head goes in now, as at a turn's end, under this start's own turn id. A
+    turn end or a second follow-up at the same moment respects the delivery
+    in flight and finds the item gone; a repeat of this start's id releases
+    nothing more. An inbox message delivered first makes the chat busy: the
+    item then waits for that turn's end."""
+    from brindle import agents, chat
     from brindle.db import DB
+
+    resumed_turn = f"resume:{os.getpid()}:{recovery.born:.6f}"
 
     def follow() -> None:
         try:
@@ -922,9 +932,10 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
             log.warning("brindle: couldn't follow session %s's prompt", root_id, exc_info=True)
             return
         try:
-            if (_await_resume_prompt(db, root_id, recovery) and not recovery.stopping.is_set()
-                    and db.pending_count(root_id)):
-                agents.flush(db, root_id)
+            if _await_resume_prompt(db, root_id, recovery) and not recovery.stopping.is_set():
+                if db.pending_count(root_id):
+                    agents.flush(db, root_id)
+                chat.on_turn_end(db, root_id, resumed_turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
                         exc_info=True)
@@ -1297,6 +1308,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= cull_due:
             cull_due = clock() + CULL_EVERY
             await asyncio.to_thread(_cull_sweep)
+            await asyncio.to_thread(_end_spares)
         if clock() >= jobs_due:
             observed = clock()
             jobs_due = observed + JOB_MONITOR_INTERVAL
@@ -1531,6 +1543,23 @@ def _reset_window_sizes() -> None:
         log.warning("brindle: couldn't reset the old daemon's window sizes", exc_info=True)
 
 
+def _end_spares() -> None:
+    """tmux.end_spares, before the daemon first answers and then with each cull
+    sweep (_watch): the app removes an old engine folder once nothing runs from
+    it, and checks at each launch (native_engine.rs sweep). A spare an older
+    build's psmux left runs from that folder, outlives every session and kept it
+    for good. An older build's session server still running starts its spare
+    again within seconds of it being ended, so the sweep ends the one it left
+    once that session ends too. A failure is only logged."""
+    from brindle import tmux
+
+    try:
+        if ended := tmux.end_spares():
+            log.info("brindle: ended %d processes of a spare psmux server an older build left", ended)
+    except Exception:
+        log.warning("brindle: couldn't end a spare psmux server an older build left", exc_info=True)
+
+
 def _retheme_sessions() -> None:
     """Re-apply the tmux theme to every live brindle session, off the daemon's
     way: panes started before an update keep the old window-style until
@@ -1723,6 +1752,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
 
     async def run() -> None:
         nonlocal live_docs_close_ms
+        await asyncio.to_thread(_end_spares)
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         reporter = asyncio.create_task(_report_sweeps())

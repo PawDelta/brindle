@@ -177,6 +177,33 @@ def windows_began(pid: int) -> int:
         k.CloseHandle(handle)
 
 
+def windows_program(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and the
+    full path of its program, both read through one handle, so they are one
+    process's. Windows only; fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            raise _windows_error(pid)
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        query = k.QueryFullProcessImageNameW
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        if not query(handle, 0, path, ctypes.byref(size)):
+            raise _windows_error(pid)
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime, path.value
+    finally:
+        k.CloseHandle(handle)
+
+
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:
     """Add to ``tree`` (pid: when it began) its descendants among ``parents``
     (pid: its parent's pid), and return those added, parents first. Windows

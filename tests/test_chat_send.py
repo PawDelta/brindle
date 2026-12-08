@@ -259,6 +259,33 @@ def test_queue_turn_end_releases_one_fifo_message_and_deduplicates_turn(db, live
     assert live.turns == ["First", "Second"]
 
 
+def test_queue_resumed_chat_releases_its_head_once_its_prompt_is_up(db, live, monkeypatch):
+    """A pause cut the chat's turn short: no Stop hook ran, so the message queued
+    during it waited for good. The resume's follow-up releases it once the prompt
+    is up; a turn end at the same moment and a repeat of the follow-up type
+    nothing more."""
+    from brindle.daemon import lifecycle
+
+    for text in ("Keep going", "Then this"):
+        routes_actions.chat_enqueue(db, {"id": "a"}, {"text": text})
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    concurrent = []
+
+    def paste(target, text, **kwargs):
+        # A turn end landing while the resume's release types: it respects the delivery in flight.
+        chat.on_turn_end(db, "a", "turn-1")
+        concurrent.append(list(live.turns))
+        live.paste(target, text, **kwargs)
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    recovery = lifecycle.Recovery()
+    lifecycle._after_prompt("a", recovery).join(5)
+    lifecycle._after_prompt("a", recovery).join(5)     # the same start's follow-up again
+    assert concurrent == [[]]
+    assert live.turns == ["Keep going"]
+    assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Then this"]
+
+
 @pytest.mark.variant("A permission prompt must not release a queued message into the prompt")
 def test_queue_permission_prompt_does_not_release_a_message(db, live):
     routes_actions.chat_enqueue(db, {"id": "a"}, {"text": "After the turn"})

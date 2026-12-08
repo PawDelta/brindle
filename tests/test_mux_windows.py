@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cull, doctor, spawn, tmux, view, workspaces
+from brindle import agents, cull, doctor, pidctl, spawn, tmux, view, workspaces
 from brindle.daemon import pty_view
 from brindle.db import Agent
 
@@ -131,6 +131,7 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
     monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
+    monkeypatch.setenv("PSMUX_NO_WARM", "1")    # as Psmux.run leaves it: restored after the test
     return fake
 
 
@@ -502,6 +503,56 @@ def test_servers_are_found_by_their_files(psmux, monkeypatch, tmp_path):
     assert tmux.abandoned("brindle-x")
     tmux.remove_socket("brindle-x")
     assert tmux.other_servers() == ["brindle-y"]
+
+
+def test_a_session_starts_no_spare_server(psmux, monkeypatch):
+    """A session's server started a spare (__warm__) from its own psmux.exe that
+    outlived the update and kept the old engine folder: none is started."""
+    monkeypatch.setenv("PSMUX_NO_WARM", "0")
+    told = []
+    start = psmux.start
+    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **kw: told.append(os.environ.get("PSMUX_NO_WARM"))
+                        or start(base, args, *a, **kw))
+    tmux._tmux("new-session", "-d", "-s", "brindle_c")
+    assert told == ["1"]
+
+
+@pytest.mark.parametrize(("spare", "ends"), [
+    ("own", True),
+    pytest.param("another servers", False, marks=pytest.mark.variant("only this daemon's server's spare")),
+    pytest.param("start unknown", False, marks=pytest.mark.variant("no proof which process the pid is")),
+    # The app runs on psmux's default server (no BRINDLE_TMUX_SOCKET): its files have no "<name>__".
+    pytest.param("default, engine's", True, marks=pytest.mark.variant("the app's own server, the default one")),
+    ("default, the person's", False),
+])
+def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spare, ends):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    files = tmp_path / ".psmux"
+    files.mkdir()
+    engine = tmp_path / "brindle" / "engine"
+    monkeypatch.setattr(sys, "executable", str(engine / "60e1" / "python" / "python.exe"))
+    began = "0" if spare == "start unknown" else "134411769521092679"
+    if spare.startswith("default"):
+        monkeypatch.delenv("BRINDLE_TMUX_SOCKET", raising=False)
+        prefix, session = "", "brindle_a.pid"
+        program = engine / "dadd" / "bin" / "psmux.exe" if "engine" in spare else tmp_path / "scoop" / "psmux.exe"
+    else:
+        prefix = f"{'brindle-other' if spare == 'another servers' else tmux.current_server()}__"
+        session = f"{tmux.current_server()}__brindle_a.pid"
+        program = tmp_path / "anywhere" / "psmux.exe"
+    for kind in ("pid", "port", "key"):
+        (files / f"{prefix}__warm__.{kind}").write_text(f"5140:{began}" if kind == "pid" else "1")
+    (files / session).write_text("5036:134411769507391822")
+    monkeypatch.setattr(pidctl, "windows_program", lambda pid: (int(began), str(program)))
+    ended = []
+    # What Windows' process list would name it by: its pid and start, in microseconds.
+    monkeypatch.setattr(pidctl, "windows_end", lambda owned, listed=None, without=frozenset(): ended.append(owned) or 3)
+    assert tmux.end_spares() == (3 if ends else 0)
+    assert ended == ([{5140: 13441176952109267}] if ends else [])
+    left = sorted(p.name for p in files.iterdir())
+    assert any("__warm__" in n for n in left) is not ends
+    assert session in left
 
 
 # ---- views ----
