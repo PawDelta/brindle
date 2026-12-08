@@ -771,8 +771,10 @@ def spawn(
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
-    github_identity = (workspaces.github_viewer_identity(ws.path)
-                       if parent_id is None and mode == "interactive" and agent.profile == SUPERVISOR else None)
+    github_identity = None
+    if parent_id is None and mode == "interactive" and agent.profile == SUPERVISOR:
+        with processes.deadline(workspaces.PR_STATE_SECONDS):
+            github_identity = workspaces.github_viewer_identity(ws.path)
     db.add_agent(agent)
     if github_identity:
         db.set_mark(agent.id, SESSION_GITHUB_IDENTITY_MARK, github_identity)

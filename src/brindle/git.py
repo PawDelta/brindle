@@ -1724,8 +1724,8 @@ def push(path: str | Path, branch: str, sha: str | None = None, track: bool = Tr
         run(["branch", "--set-upstream-to", f"origin/{branch}", branch], path, check=False)
 
 
-def remote_web_url(root: str | Path) -> str | None:
-    proc = run(["remote", "get-url", "origin"], root, check=False)
+def remote_web_url(root: str | Path, remote: str = "origin") -> str | None:
+    proc = run(["remote", "get-url", remote], root, check=False)
     url = proc.stdout.strip()
     m = re.match(r"(?:git@|ssh://git@|https://)([^/:]+)[/:](.+?)(?:\.git)?$", url)
     return f"https://{m.group(1)}/{m.group(2)}" if m else None
