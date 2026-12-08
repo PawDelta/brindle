@@ -1205,6 +1205,7 @@ def _record_pr(db: DB, key: tuple[str, str], url: str, pushed: str | None) -> No
                     " url = excluded.url, pushed_sha = excluded.pushed_sha,"
                     # a different PR on the branch starts afresh; the same one keeps its merge
                     " merged_at = CASE WHEN url = excluded.url THEN merged_at END,"
+                    " auto = CASE WHEN url = excluded.url THEN auto ELSE excluded.auto END,"
                     " opened_at = CASE WHEN url = excluded.url THEN opened_at ELSE excluded.opened_at END",
                     (*key, url, pushed, time.time()))
     db.conn.execute(f"DELETE FROM session_pr_heads WHERE {_SESSION_PR}", key)    # brindle's own PR is on the session branch

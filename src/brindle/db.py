@@ -812,7 +812,7 @@ CREATE TABLE IF NOT EXISTS session_prs (
     branch TEXT NOT NULL,
     url TEXT,
     pushed_sha TEXT,
-    auto INTEGER NOT NULL DEFAULT 0,
+    auto INTEGER NOT NULL DEFAULT 0, -- -1: tracking only. Older automatic-PR flags confer no merge permission.
     opened_at REAL NOT NULL,
     merged_at REAL,                 -- when gh first reported the PR merged (session_review.poll_merged)
     PRIMARY KEY (root_id, branch)

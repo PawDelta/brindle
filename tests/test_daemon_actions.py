@@ -1766,6 +1766,7 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
                     " VALUES ('lead', 'sess', ?, 'head', 1)", (url,))
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
+                                     "createdAt": "2024-01-01T00:00:00Z",
                                      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
     class Inline:
@@ -1782,8 +1783,19 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
         if forge.read_hook:
             hook, forge.read_hook = forge.read_hook, None
             hook()
-        value = forge.payload["state"] if argv[-1] == ".state" else json.dumps(forge.payload)
-        return done(argv, 0, value, "", text)
+        if argv[0] == "git":
+            return done(argv, 0, "", "", text)
+        if forge.payload is None:
+            return done(argv, 0, "null", "", text)
+        if argv[:3] == ["gh", "pr", "list"]:
+            found = {"number": 42, "url": forge.url, "headRefName": ws.branch, **forge.payload}
+        elif argv[-1] == ".state":
+            return done(argv, 0, forge.payload["state"], "", text)
+        else:
+            found = forge.payload
+        fields = argv[argv.index("--json") + 1].split(",")
+        selected = {k: found[k] for k in fields if k in found}
+        return done(argv, 0, json.dumps([selected] if argv[2] == "list" else selected), "", text)
 
     def action(argv, text=True, **kwargs):
         forge.merges.append(argv)
@@ -1860,6 +1872,37 @@ def test_auto_merge_session_pr_rechecks_forge_and_record(db, session_pr_forge):
     db.conn.execute("UPDATE session_prs SET url = ?", (forge.url,))
     session_review.refresh_pr_states(db)
     assert len(forge.merges) == 1
+
+
+@pytest.mark.parametrize(("created_at", "adopt", "merges"), [
+    pytest.param("2023-12-31T23:59:59Z", True, False, id="before-session"),
+    pytest.param("2024-01-01T00:00:01Z", True, True, id="during-session"),
+    pytest.param("2023-12-31T23:59:59Z", False, False, id="legacy-record"),
+    pytest.param(None, True, False, id="missing-creation-time",
+                 marks=pytest.mark.variant("An adopted PR without a creation time must fail closed")),
+])
+def test_auto_merge_adopted_pr_respects_session_start(db, session_pr_forge, monkeypatch, created_at, adopt, merges):
+    from brindle.daemon import session_review
+
+    forge = session_pr_forge
+    db.conn.execute("UPDATE agents SET created_at = 1704067200 WHERE id = 'lead'")  # 2024-01-01 UTC
+    forge.payload["createdAt"] = created_at
+    if adopt:
+        db.conn.execute("DELETE FROM session_prs WHERE root_id = 'lead'")
+        monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head")
+        monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
+        monkeypatch.setattr(session_review, "head_has_session_work", lambda *_: True)
+        monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda *_: None)
+        session_review._read_head_pr(("head", forge.ws.path))
+    else:
+        # The retired automatic-PR flag could still be set in an older database.
+        db.conn.execute("UPDATE session_prs SET auto = 1 WHERE root_id = 'lead'")
+
+    assert session_review.goal_phase(db, "lead") == ("pr_open", forge.url)
+    assert session_review.session_pr_state(db, "lead", forge.url)["state"] == "ready"
+    session_review.refresh_pr_states(db)
+
+    assert bool(forge.merges) == merges
 
 
 def test_session_pr_unknown_mergeability_keeps_last_conflict(db, session_pr_forge):
@@ -2364,6 +2407,7 @@ def phase_pr_forge(db, lead, monkeypatch, real_github_lookups):
 
     def payload() -> dict:
         return {"state": forge.state, "mergeable": "MERGEABLE", "headRefOid": forge.remote.get("sess"),
+                "createdAt": "2099-01-01T00:00:00Z",
                 "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]}
 
     def read(argv, **kwargs):

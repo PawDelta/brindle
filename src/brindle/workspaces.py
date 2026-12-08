@@ -1146,12 +1146,12 @@ def pull_request_merged(url: str, cwd: str) -> bool:
 
 
 def pull_request_checks(url: str, cwd: str) -> dict | None:
-    """``gh``'s view of the PR at ``url``: state, mergeable and its check rollup
+    """``gh``'s view of the PR at ``url``: state, mergeable, check rollup and creation time
     (None when ``gh`` is missing or can't say)."""
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid"],
+        out = spawn.read(["gh", "pr", "view", url, "--json", "state,mergeable,statusCheckRollup,headRefOid,createdAt"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         payload = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1272,7 +1272,8 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName"],
+        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
+                          "number,title,url,headRefName,createdAt"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
@@ -1289,7 +1290,7 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
         limit = 30
         while True:
             out = spawn.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
-                              "number,title,url,headRefName,headRefOid,baseRefOid"],
+                              "number,title,url,headRefName,headRefOid,baseRefOid,createdAt"],
                              cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
             candidates = json.loads(out.stdout) if out.returncode == 0 else None
             if not isinstance(candidates, list):
