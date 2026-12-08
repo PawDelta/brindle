@@ -18,7 +18,7 @@
    an unread team row has a dot and a bolder title, and opening it, or Done,
    marks it read on every machine. */
 
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { DaemonClient, InboxAction, LibraryPerson } from "../../api/client";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO, PersonDTO, PlanThreadDTO, SharedDesignDTO } from "../../api/schema";
@@ -30,7 +30,7 @@ import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
 import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
-  LONG_WAIT_MS, TABS, TABS_FROM, ageOf, clearRow, hiddenByTriage, laterTimes, onTriage, putBack, recordDone, rowSig, rowsOf, setAside, signoffSig,
+  LONG_WAIT_MS, TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
 } from "./queue";
 import { OpenPr, itemControls, itemDetail } from "./rowActions";
@@ -244,7 +244,7 @@ function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   }
 }
 
-export function InboxQueue({ items: receivedItems, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
+export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx, waitingExtra, waitingExtraCount = 0 }: InboxQueueProps) {
   const [members, setMembers] = useState<{ client: DaemonClient; people: LibraryPerson[] } | null>(null);
   useEffect(() => {
     let active = true;
@@ -257,8 +257,11 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
     const member = directory.find((p) => p.sub === person.sub);
     return { ...person, name: displayName(member && { ...member, email: null }) || (person.name !== "A teammate" && person.name) || member?.email || null };
   };
-  const items = receivedItems.map((item) => ({ ...item, from_person: namedPerson(item.from_person), to_person: namedPerson(item.to_person),
-    signoff: item.signoff && { ...item.signoff, waiting: item.signoff.waiting?.map((person) => namedPerson(person)!) } }));
+  const withNames = (row: Row): Row => ({
+    ...row,
+    items: row.items.map((item) => ({ ...item, from_person: namedPerson(item.from_person), to_person: namedPerson(item.to_person),
+      signoff: item.signoff && { ...item.signoff, waiting: item.signoff.waiting?.map((person) => namedPerson(person)!) } })),
+  });
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onTriage(redraw), []);
   const [tab, setTab] = useState("all");
@@ -280,17 +283,15 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
     observer.observe(node);
     return () => observer.disconnect();
   }, [synced]);
-  const now = Date.now();
-
   const total = items.length + waitingExtraCount;
   const tabs = total > TABS_FROM;
   const kinds = tabs && tab !== "all" ? TABS.find((t) => t.key === tab)?.kinds ?? null : null;
   /* A grey line stands in for its row only while the row reads as it did when acted on: a new question from the
      same agent, a thread with new comments, is a row again (a line set aside defers to Later's own clock). */
-  const settledAs = (row: Row) => lines.some((l) => l.key === row.key && l.sig === rowSig(row) && l.entry.what !== "Set aside");
-  const shown = (row: Row) => !settledAs(row) && !hiddenByTriage(row, now) && !row.items.every((i) => actions.hidden.has(itemKey(i))) && (!kinds || kinds.includes(row.kind));
-  const waitRows = rowsOf(items, "wait").filter(shown);
-  const teamRows = rowsOf(items, "team").filter(shown);
+  const settledRows = useMemo(() => new Map(lines.filter((l) => l.entry.what !== "Set aside").map((l) => [l.key, l.sig])), [lines]);
+  const shown = (row: Row) => !kinds || kinds.includes(row.kind);
+  const waitRows = activeRows(items, "wait", settledRows).filter(shown).map(withNames);
+  const teamRows = activeRows(items, "team", settledRows).filter(shown).map(withNames);
   const order = [...waitRows, ...teamRows];
   const extraHere = !kinds || kinds.includes("permission");
   // A row that is back drops its line.
@@ -300,14 +301,6 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
   useEffect(() => {
     if (synced && openKey === undefined) setOpenKey(waitRows[0]?.key ?? null);
   }, [synced, openKey, waitRows]);
-
-  /* What was set aside comes back when its time is up: drawn again at the next one due. */
-  const due = Math.min(...Object.values(triageState().later).filter((l) => l.sig === undefined && l.until > now).map((l) => l.until));
-  useEffect(() => {
-    if (!Number.isFinite(due)) return;
-    const timer = window.setTimeout(redraw, Math.min(due - Date.now() + 1, 2 ** 31 - 1));
-    return () => window.clearTimeout(timer);
-  }, [due]);
 
   /* Read for this person in the Library; false, with the reason on the row, when the Library didn't take it. */
   const markRowsRead = (rows: Row[]): Promise<boolean> => {
@@ -377,7 +370,7 @@ export function InboxQueue({ items: receivedItems, synced, fresh, actions, clien
 
   const later = (row: Row, until: number, sig?: string) => {
     supersede(row.key);
-    setAside(row.key, until, sig);
+    setAside(row, until, sig);
     settle(row, { what: "Set aside", text: titleOf(row), where: ctx.sessionTitle(row.items[0]) ?? ctx.repoName(row.items[0]) ?? "", back: true });
   };
 
@@ -948,7 +941,7 @@ function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps
 
 /* A design's comment threads, read from the Library when the row opens (the inbox row carries only the newest
    words), each with its reply box. A reply posts to that thread; the row then settles as replied, and is read. */
-function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { triage: ReactNode }) {
+function Threads({ row, ctx, client, actions, settle, markRead, triage }: RowProps & { triage: ReactNode }) {
   const item = row.items[0];
   const doc = String(item.doc ?? "");
   const repo = ctx.repo(item) ?? undefined;
@@ -987,6 +980,7 @@ function Threads({ row, ctx, client, settle, markRead, triage }: RowProps & { tr
     <>
       {threads.map((t, i) => <Thread key={t.id} thread={t} doc={doc} rev={design!.rev} repo={repo} client={client} after={i === threads.length - 1 ? rest : null}
         onSent={(text) => {
+          for (const item of row.items) actions.settle(item, "read");
           markRead();
           settle({ what: "Replied", text, where: titleOf(row), back: false });
         }} />)}

@@ -277,6 +277,12 @@ export const itemKey = (item: InboxItemDTO) => {
 export const prDecision = (item: InboxItemDTO) =>
   ["pr_opened", "pr_failed", "pr_ready"].includes(item.kind) ? item.request_id : undefined;
 
+/* The version acted on can change under the same item key. */
+export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.stringify([
+  item.detail, item.reason, item.request_id, item.permission?.request_id,
+  item.permission?.digest, item.plan_offer, item.excerpt,
+]);
+
 /* The groups the inbox can be filtered to, by kind. */
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [
   { key: "questions", label: "Questions", kinds: ["question", "waiting"] },
