@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "body": {
+    "ownership": {
+      "author": {"id": "u_maya", "name": "Maya"},
+      "owner": {"id": "u_priya", "name": "Priya", "member": true},
+      "assigned": null,
+      "build": null,
+      "last_release": null,
+      "awaiting_owner_sync": false,
+      "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
+    }
+  }
+}
