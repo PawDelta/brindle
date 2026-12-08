@@ -145,7 +145,7 @@ def test_update_hand_over_cut_short_gives_the_live_chat_its_true_status_and_rele
         assert db.get_agent("w1").status != "unknown"
         # A second reader of the same 'unknown' spell (the sweep beside the follow-up).
         agents.read_kept(db, replace(db.get_agent("w1"), status="unknown"))
-        carry_on = agents.HEADLESS_CONTINUE + agents._fix_round_note(db, db.get_agent("w1"))
+        carry_on = agents.KEPT_CONTINUE + agents._fix_round_note(db, db.get_agent("w1"))
         sent = told if worker == "inbox" else [("w1", text) for target, text in typed if target == panes["w1"]]
         assert sent == [("w1", carry_on)]
         typed[:] = [t for t in typed if t[0] != panes["w1"]]

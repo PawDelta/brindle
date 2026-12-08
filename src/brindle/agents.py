@@ -2422,6 +2422,14 @@ HEADLESS_CONTINUE = (
     + INTERRUPTED_CALLS
 )
 
+# The same, for an agent whose process was kept through the pause: it was not restarted.
+KEPT_CONTINUE = (
+    "brindle paused while you were working and is running again; you were not restarted. "
+    "Check `git status` and `git log` in your working directory to see what you already "
+    "did, then continue your task."
+    + INTERRUPTED_CALLS
+)
+
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, m=_UNREAD) -> None:
@@ -4005,7 +4013,7 @@ def _carry_on_kept(db: DB, agent_id: str) -> bool:
                                 any_result=a.pipeline in BACK_AT_WORK)
     if not won:
         return False
-    db.enqueue(a.id, HEADLESS_CONTINUE + _fix_round_note(db, a), None)
+    db.enqueue(a.id, KEPT_CONTINUE + _fix_round_note(db, a), None)
     try:
         flush(db, a.id)
     except (AgentError, tmux.TmuxError):
