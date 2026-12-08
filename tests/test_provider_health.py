@@ -222,16 +222,44 @@ def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profi
             health.limit("antigravity", "gemini-3-flash").state) == (pro, flash)
 
 
+def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkeypatch):
+    """A limit agy's own turn end records (a 429 the stop-failure hook doesn't
+    read as a limit) keeps the model that hit it, so another model's success
+    leaves that model held."""
+    from brindle import antigravity
+
+    monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: None)
+    monkeypatch.setattr(antigravity, "_tell_parent_stopped_on_error", lambda *a: None)
+    _agy_profiles(repo)
+    ws = workspaces.adopt_root(db, str(repo))
+    for agent_id, profile in (("pro", "gemini-pro"), ("flash", "gemini-flash")):
+        db.add_agent(Agent(agent_id, ws.id, profile, "antigravity", None,
+                           "interactive", "processing", f"@{agent_id}", None, NOW - DAY, status_since=NOW - DAY))
+    antigravity.end_turn(db, db.get_agent("pro"), {}, "429 Too Many Requests")
+    later = NOW + HOUR
+    monkeypatch.setattr(time, "time", lambda: later)
+    db.update_agent("flash", status_since=later - 60)
+
+    antigravity.end_turn(db, db.get_agent("flash"), {}, "")
+
+    assert (health.limit("antigravity", "gemini-3-pro", now=later).state,
+            health.limit("antigravity", "gemini-3-flash", now=later).state) == ("limited", "ok")
+
+
 @pytest.mark.parametrize("before,expected", [
     pytest.param(quota.Window(40, NOW + DAY, 10080), "limited", id="room before and after proves nothing",
                  marks=pytest.mark.variant("regression 2026-12-06: readings with room throughout must not "
                                            "lift a limit any reading with room would")),
     pytest.param(quota.Window(100, NOW + HOUR, 300), "ok", id="full then room lifts it"),
 ])
-def test_quota_cooldown_lifts_on_a_reading_only_after_a_full_one(health, before, expected):
-    quota.record("antigravity", [before])
-    quota.record_limit("antigravity", now=NOW - HOUR)
+def test_quota_cooldown_lifts_on_a_reading_only_after_a_full_one(health, monkeypatch, before, expected):
+    from brindle import subscription_usage
 
-    quota.record("antigravity", [quota.Window(10, NOW + 5 * HOUR, 300)], source="agy /usage", keep_limit=True)
+    monkeypatch.setattr(subscription_usage, "identity", lambda: "someone")
+    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
+    quota.record("claude", [before])
+    quota.record_limit("claude", now=NOW - HOUR)
 
-    assert health.limit("antigravity").state == expected
+    quota.record("claude", [quota.Window(10, NOW + 5 * HOUR, 300)], source="status line", keep_limit=True)
+
+    assert health.limit("claude").state == expected

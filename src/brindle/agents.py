@@ -7629,16 +7629,25 @@ def turn_succeeded(db: DB, agent: Agent) -> None:
     try:
         if not quota.recorded_limit(agent.provider):
             return
-        from brindle import limit_report
+        from brindle import connections, limit_report
+        from brindle.profiles import load_profile
 
         ws = db.get_workspace(agent.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        try:
+            # model_of and the route env read the profile and swallow a
+            # failure, which would read as the subscription route on the CLI's
+            # default model: an unreadable profile proves nothing.
+            connections.apply(load_profile(agent.profile, repo_root), repo_root)
+        except Exception:  # noqa: BLE001
+            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
+            return
         # status_since: when it last went into "processing", no earlier than
         # the turn began (a permission prompt in between moves it later, past
         # the model calls that resumed the turn).
         quota.note_success(agent.provider, began_at=agent.status_since,
                            model=limit_report.model_of(agent, ws) or None,
-                           repo_root=ws.repo_root if ws else None,
-                           env=limit_report._agent_route_env(agent, ws))
+                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
     except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
         log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 

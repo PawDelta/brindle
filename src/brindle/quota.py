@@ -1563,6 +1563,9 @@ def refresh_codex(home: Path | None = None) -> bool:
         return False
     has_live = any(w.resets_at is None or w.resets_at > now for w in windows)
     if limited_until is not None and limited_until > now:
+        # The provider's own reported limit, with its reset: stored without
+        # record_limit's evidence, so no success or reading lifts it early
+        # (every re-read of the rollout would put it back anyway).
         record("codex", windows, limited_until=limited_until, source="codex rollout",
                overage_unlimited=overage_unlimited, event_seen=observed)
         return True
