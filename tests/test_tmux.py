@@ -101,6 +101,7 @@ def server_folder():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="psmux runs a server per session, with no pid to ask")
+@pytest.mark.variant("regression: the tmux server started in its first caller's worktree; failed on base")
 def test_brindles_server_never_starts_in_the_folder_it_was_called_from(tmp_path, monkeypatch):
     """A server stays in the folder it started in: started from a worktree, it kept that
     worktree in use, and every unforced removal of it (a Release, a Stop) was refused."""

@@ -1172,6 +1172,8 @@ def test_a_long_worktrees_failed_mcp_start_is_read_where_claude_code_logs_it(tmp
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no named pipe to hear the helper on")
+@pytest.mark.variant("regression: a reviewer's launch-health helper sat in the worktree a release removes; "
+                     "failed on base")
 def test_a_helper_detached_from_a_worktree_does_not_sit_in_it(tmp_path, monkeypatch):
     """A launch-health helper waits before it looks. Started from inside a worktree (a
     reviewer launched by its worker's report), it kept that worktree in use, and a release

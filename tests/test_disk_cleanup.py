@@ -552,6 +552,7 @@ def test_automatic_cleanup_keeps_a_worktree_something_else_is_live_in(db, shippe
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="psmux runs a server per session, with no pid to ask")
+@pytest.mark.variant("regression: brindle's own tmux server, started in a worktree, kept it in use; failed on base")
 def test_brindles_own_tmux_server_never_holds_a_worktree_but_another_process_does(db, process_scan, tmp_path):
     """A server started from a worktree (before brindle started its server from the home
     folder) stays there; it is this installation's own, told by its socket, so it doesn't keep
