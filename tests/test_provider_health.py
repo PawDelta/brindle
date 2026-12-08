@@ -223,7 +223,9 @@ def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, profi
 
 
 @pytest.mark.parametrize("before,expected", [
-    pytest.param(quota.Window(40, NOW + DAY, 10080), "limited", id="room before and after proves nothing"),
+    pytest.param(quota.Window(40, NOW + DAY, 10080), "limited", id="room before and after proves nothing",
+                 marks=pytest.mark.variant("regression 2026-12-06: readings with room throughout must not "
+                                           "lift a limit any reading with room would")),
     pytest.param(quota.Window(100, NOW + HOUR, 300), "ok", id="full then room lifts it"),
 ])
 def test_quota_cooldown_lifts_on_a_reading_only_after_a_full_one(health, before, expected):
