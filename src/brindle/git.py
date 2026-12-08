@@ -210,6 +210,25 @@ def _gh_hosts_file() -> Path:
     return Path.home() / ".config" / "gh" / "hosts.yml"
 
 
+def gh_configured_users() -> dict[str, str]:
+    """The active usernames in gh's local config, without invoking gh or querying the keychain."""
+    try:
+        raw = _gh_hosts_file().read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    blocks = re.split(r"(?m)^([A-Za-z0-9.-]+):[ \t]*\n", raw)[1:]
+    users = {}
+    for host, block in zip(blocks[::2], blocks[1::2]):
+        lines = [line for line in block.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        indent = min((len(line) - len(line.lstrip()) for line in lines), default=0)
+        if not indent:
+            continue
+        for line in lines:
+            if match := re.fullmatch(r"user: +[\"']?([\w.-]+)[\"']? *", line[indent:]):
+                users[host.lower()] = match[1].casefold()
+    return users
+
+
 def gh_token_in_file() -> bool:
     """Whether `gh auth git-credential` can answer for github.com from gh's config
     file: a non-empty ``oauth_token`` directly under the host wins over the keyring,
@@ -1724,8 +1743,8 @@ def push(path: str | Path, branch: str, sha: str | None = None, track: bool = Tr
         run(["branch", "--set-upstream-to", f"origin/{branch}", branch], path, check=False)
 
 
-def remote_web_url(root: str | Path, remote: str = "origin") -> str | None:
-    proc = run(["remote", "get-url", remote], root, check=False)
+def remote_web_url(root: str | Path) -> str | None:
+    proc = run(["remote", "get-url", "origin"], root, check=False)
     url = proc.stdout.strip()
     m = re.match(r"(?:git@|ssh://git@|https://)([^/:]+)[/:](.+?)(?:\.git)?$", url)
     return f"https://{m.group(1)}/{m.group(2)}" if m else None

@@ -1763,13 +1763,25 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
                    str(tmp_path), None, "session", 0)
     db.add_workspace(ws)
     scenario = getattr(request, "param", None)
-    host = "github.example.com" if scenario == "upstream" else "github.com"
+    host = "github.example.com" if scenario in ("upstream", "mixed-hosts") else "github.com"
+    viewer = "supervisor" if host == "github.com" else "enterprise-supervisor"
+    gh_config = tmp_path / "gh"
+    gh_config.mkdir()
+    gh_hosts = gh_config / "hosts.yml"
+    gh_hosts.write_text(
+        "github.com:\n    users:\n        collaborator:\n    user: supervisor\n"
+        "github.example.com:\n    user: enterprise-supervisor\n", encoding="utf-8",
+    )
+    monkeypatch.setenv("GH_CONFIG_DIR", str(gh_config))
+    if scenario == "implicit-host":
+        monkeypatch.setenv("GH_REPO", "o/r")
     url = f"https://{host}/o/r/pull/42"
+    launch_unavailable = {"offline-at-launch", "local-git-busy", "local-config-busy"}
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
-                            viewer="supervisor", identity_available=scenario != "offline-at-launch",
+                            viewer=viewer, gh_hosts=gh_hosts, identity_available=scenario not in launch_unavailable,
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
                                      "createdAt": "2024-01-01T00:00:00Z",
-                                     "author": {"login": "supervisor", "id": "U_supervisor"},
+                                     "author": {"login": viewer, "id": f"U_{viewer}"},
                                      "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "SUCCESS"}]})
 
     class Inline:
@@ -1789,6 +1801,8 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
         if argv[0] == "git":
             return done(argv, 0, "", "", text)
         if argv[:3] == ["gh", "config", "get"]:
+            if scenario == "local-config-busy" and not forge.identity_available:
+                raise spawn.Busy("local gh reads are busy")
             return done(argv, 0, forge.viewer + "\n", "", text)
         if argv[:2] == ["gh", "api"]:
             if not forge.identity_available or not forge.viewer:
@@ -1834,14 +1848,21 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
     monkeypatch.setattr(session_review, "_head_roots", {})
     def git_out(args, *a, **kwargs):
         if args[0] == "config":
+            if scenario == "local-git-busy" and not forge.identity_available:
+                raise spawn.Busy("local git reads are busy")
+            if scenario == "implicit-host":
+                return "remote.origin.url https://github.example.com/o/r\n"
             origin = "remote.origin.url https://github.com/o/r\n"
             if scenario == "upstream":
                 return origin + f"remote.upstream.url https://{host}/o/r\nremote.upstream.gh-resolved base\n"
+            if scenario == "mixed-hosts":
+                return origin + f"remote.upstream.url https://{host}/o/r\n"
             return origin
         return "0" if args[0] == "rev-list" else forge.local_head
 
     monkeypatch.setattr(git, "out", git_out)
     monkeypatch.setattr(git, "remote_web_url", lambda cwd, remote="origin": (
+        "https://github.example.com/o/r" if scenario == "implicit-host" else
         f"https://{host if remote == 'upstream' else 'github.com'}/o/r"))
     with monkeypatch.context() as launch:
         launch.setattr(agents, "new_id", lambda: "lead")
@@ -1961,7 +1982,11 @@ def test_auto_merge_rechecks_an_unavailable_pr_author(db, session_pr_forge):
     assert len(forge.merges) == 1
 
 
-@pytest.mark.parametrize("session_pr_forge", ["offline-at-launch"], indirect=True)
+@pytest.mark.parametrize("session_pr_forge", [
+    "offline-at-launch",
+    pytest.param("local-git-busy", marks=pytest.mark.variant("Git subprocess admission can fail before host selection")),
+    pytest.param("local-config-busy", marks=pytest.mark.variant("gh config can be busy before the viewer lookup")),
+], indirect=True)
 def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, session_pr_forge):
     from brindle.daemon import session_review
 
@@ -1971,6 +1996,7 @@ def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, sessio
 
     forge.identity_available = True
     forge.viewer = "collaborator"
+    forge.gh_hosts.write_text("github.com:\n    user: collaborator\n", encoding="utf-8")
     forge.payload["author"] = {"login": "collaborator", "id": "U_collaborator"}
     session_review.refresh_pr_states(db)
     assert not forge.merges
@@ -1978,12 +2004,17 @@ def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, sessio
     forge.url = "https://github.com/o/r/pull/43"
     db.conn.execute("UPDATE session_prs SET url = ? WHERE root_id = 'lead'", (forge.url,))
     forge.viewer = "supervisor"
+    forge.gh_hosts.write_text("github.com:\n    user: supervisor\n", encoding="utf-8")
     forge.payload["author"] = {"login": "supervisor", "id": "U_supervisor"}
     session_review.refresh_pr_states(db)
     assert len(forge.merges) == 1
 
 
-@pytest.mark.parametrize("session_pr_forge", ["upstream"], indirect=True)
+@pytest.mark.parametrize("session_pr_forge", [
+    "upstream",
+    pytest.param("implicit-host", marks=pytest.mark.variant("A bare GH_REPO can resolve on a different host from origin")),
+    pytest.param("mixed-hosts", marks=pytest.mark.variant("gh can select a host from mixed remotes without an override")),
+], indirect=True)
 def test_auto_merge_adopts_the_gh_target_on_a_different_host(db, session_pr_forge, monkeypatch):
     from brindle.daemon import session_review
 

@@ -1162,55 +1162,6 @@ def pull_request_checks(url: str, cwd: str) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _github_pr_target(cwd: str) -> tuple[str | None, str | None]:
-    """Host and explicit repository override shared by discovery and launch."""
-    override = os.environ.get("GH_REPO")
-    default_host = os.environ.get("GH_HOST")
-    if override:
-        if "://" in override:
-            parsed = urlsplit(override)
-            return parsed.hostname, None  # Let gh use the original environment value.
-        parts = override.split("/")
-        if len(parts) == 3:
-            return parts[0].lower(), None
-        if default_host:
-            return default_host.lower(), None
-
-    try:
-        config = git.out(["config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], cwd)
-    except (git.GitError, OSError, subprocess.SubprocessError, spawn.Busy):
-        return None, None
-    remotes = set()
-    selected = {}
-    for line in config.splitlines():
-        key, _, value = line.partition(" ")
-        if key.endswith(".url"):
-            remotes.add(key[7:-4])
-        elif key.endswith(".gh-resolved"):
-            selected[key[7:-12]] = value
-    if len(selected) == 1:
-        remote, selection = next(iter(selected.items()))
-        url = git.remote_web_url(cwd, remote)
-        if url:
-            parsed = urlsplit(url)
-            if parsed.hostname and (not default_host or parsed.hostname == default_host.lower()):
-                path = parsed.path.strip("/") if selection == "base" else selection
-                if not override and re.fullmatch(r"[\w.-]+/[\w.-]+", path):
-                    return parsed.hostname, f"{parsed.hostname}/{path}"
-                if override:
-                    return parsed.hostname, None
-    # Leave implicit selection to gh. A host is sufficient for binding when
-    # all possible remotes are on that host.
-    hosts = set()
-    for remote in remotes:
-        url = git.remote_web_url(cwd, remote)
-        if url and (host := urlsplit(url).hostname):
-            hosts.add(host)
-    if default_host:
-        return (default_host.lower() if default_host.lower() in hosts else None), None
-    return (next(iter(hosts)) if len(hosts) == 1 else None), None
-
-
 def _github_viewer(cwd: str, host: str, env: dict[str, str]) -> tuple[str, str] | None:
     try:
         out = spawn.read(["gh", "api", "graphql", "--hostname", host,
@@ -1227,40 +1178,21 @@ def _github_viewer(cwd: str, host: str, env: dict[str, str]) -> tuple[str, str] 
     return None
 
 
-def _github_env_account(host: str, env: dict[str, str]) -> str | None:
-    public = host in ("github.com", "github.localhost") or host.endswith(".ghe.com")
-    names = ("GH_TOKEN", "GITHUB_TOKEN") if public else ("GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-    token = env.get(names[0]) or env.get(names[1])
-    return hashlib.sha256(token.encode()).hexdigest() if token else None
+def _github_env_accounts(env: dict[str, str]) -> dict[str, str]:
+    tokens = {"public": env.get("GH_TOKEN") or env.get("GITHUB_TOKEN"),
+              "enterprise": env.get("GH_ENTERPRISE_TOKEN") or env.get("GITHUB_ENTERPRISE_TOKEN")}
+    return {scope: hashlib.sha256(token.encode()).hexdigest() for scope, token in tokens.items() if token}
 
 
-def github_viewer_identity(cwd: str) -> str | None:
-    """Bind the viewer ID, or preserve start-time account evidence for later verification."""
+def github_launch_accounts() -> str | None:
+    """Snapshot local account evidence for any host gh can select for a PR."""
     from brindle import airgap
 
     if not shutil.which("gh") or airgap.enabled():
         return None
-    try:
-        host, _ = _github_pr_target(cwd)
-    except (OSError, subprocess.SubprocessError, spawn.Busy, git.GitError, ValueError):
-        return None
-    if not host:
-        return None
-    env = dict(os.environ)
-    fingerprint = _github_env_account(host, env)
-    login = None
-    if not fingerprint:
-        # The configured username is available offline without reading a token.
-        try:
-            out = spawn.read(["gh", "config", "get", "user", "--host", host],
-                             cwd=cwd, env=env, text=True, timeout=PR_STATE_SECONDS)
-            login = out.stdout.strip().casefold() if out.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError, spawn.Busy):
-            pass
-    viewer = _github_viewer(cwd, host, env)
-    if viewer and (not login or viewer[1] == login):
-        return f"{host}/{viewer[0]}"
-    return json.dumps({"host": host, "login": login, "fingerprint": fingerprint}) if login or fingerprint else None
+    users = git.gh_configured_users()
+    fingerprints = _github_env_accounts(dict(os.environ))
+    return json.dumps({"users": users, "fingerprints": fingerprints}) if users or fingerprints else None
 
 
 def resolve_github_viewer_identity(cwd: str, evidence: str, pr_host: str) -> str | None:
@@ -1269,13 +1201,13 @@ def resolve_github_viewer_identity(cwd: str, evidence: str, pr_host: str) -> str
 
     if airgap.enabled():
         return None
-    try:
-        recorded = json.loads(evidence)
-        host, login, fingerprint = recorded["host"], recorded["login"], recorded["fingerprint"]
-    except (ValueError, KeyError, TypeError):
-        return None
+    recorded = json.loads(evidence)
+    public = pr_host in ("github.com", "github.localhost") or pr_host.endswith(".ghe.com")
+    scope = "public" if public else "enterprise"
+    fingerprint = recorded["fingerprints"].get(scope)
+    login = None if fingerprint else recorded["users"].get(pr_host)
     env = dict(os.environ)
-    if host != pr_host or not (login or fingerprint) or fingerprint != _github_env_account(pr_host, env):
+    if not (login or fingerprint) or fingerprint != _github_env_accounts(env).get(scope):
         return None
     viewer = _github_viewer(cwd, pr_host, env)
     if not viewer or login and viewer[1] != login:
@@ -1407,9 +1339,7 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        _, repo = _github_pr_target(cwd)
-        listing = ["gh", "pr", "list"] + (["--repo", repo] if repo else [])
-        out = spawn.read([*listing, "--state", "open", "--search", sha, "--json",
+        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
                           "number,title,url,headRefName,createdAt"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
@@ -1426,7 +1356,7 @@ def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     try:
         limit = 30
         while True:
-            out = spawn.read([*listing, "--state", "open", "--limit", str(limit), "--json",
+            out = spawn.read(["gh", "pr", "list", "--state", "open", "--limit", str(limit), "--json",
                               "number,title,url,headRefName,headRefOid,baseRefOid,createdAt"],
                              cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
             candidates = json.loads(out.stdout) if out.returncode == 0 else None
