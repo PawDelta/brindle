@@ -83,7 +83,8 @@ def briefs(db, root: str) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("stops_in", ["_start_session", "import_plan", "_brief"])
+@pytest.mark.parametrize("stops_in", ["_start_session", "import_plan", pytest.param("_brief", marks=pytest.mark.variant(
+    "imported but never briefed: a resume that skips the brief once the plan exists leaves the session idle"))])
 def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session(db, board, monkeypatch, stops_in):
     real = getattr(po, stops_in)
 
