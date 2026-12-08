@@ -12,8 +12,11 @@ server and checkout of a throwaway test repo, then runs the selected use cases
 through the daemon routes the app calls. Everything it made is removed at the
 end (--keep leaves the run dir for inspection; processes are stopped anyway).
 
-Needs PLAN_E2E_EMAIL: the base address the test people's plus-addresses are
-built from (name+pe2e-author@host, ...). See README.md.
+PLAN_E2E_EMAIL is the base address the test people's plus-addresses are built
+from (name+pe2e-author@host, ...); unset, a stand-in on a reserved domain is
+used, so nothing reaches an inbox. See README.md.
+
+    uv run python scripts/plan_ownership_e2e/run.py --list     # every case and its steps
 """
 
 from __future__ import annotations
@@ -66,6 +69,15 @@ def redact(text: str, base: str) -> str:
     return text.replace(os.path.realpath(home), "~").replace(home, "~")
 
 
+STAND_IN = "pe2e@example.com"   # RFC 2606's reserved domain: nothing sent to it reaches anyone
+
+
+def email_base() -> str:
+    """PLAN_E2E_EMAIL, or a stand-in on a reserved domain when it is unset: the people's accounts,
+    invites and the server's recorded mail work the same, but no message reaches an inbox to confirm."""
+    return os.environ.get("PLAN_E2E_EMAIL", "").strip() or STAND_IN
+
+
 def plus(base: str, name: str) -> str:
     local, sep, host = base.partition("@")
     if not sep or not local or not host:
@@ -74,8 +86,9 @@ def plus(base: str, name: str) -> str:
 
 
 def default_web() -> Path:
-    if os.environ.get("PLAN_E2E_WEB"):
-        return Path(os.environ["PLAN_E2E_WEB"])
+    for var in ("PAWDELTA_WEB", "PLAN_E2E_WEB"):      # as check_no_stubs.py and the pytest reads them
+        if os.environ.get(var):
+            return Path(os.environ[var])
     got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(BRINDLE_ROOT),
                          env=clean_env(), capture_output=True, text=True)
     main = Path(got.stdout.strip()).parent if got.returncode == 0 else BRINDLE_ROOT
@@ -142,7 +155,11 @@ def main() -> int:
 
     if args.list:
         for c in CASES:
-            print(f"{c.id:28} {c.title}{'  (expected to fail today)' if c.expected_fail else ''}")
+            marks = [c.cost] + (["expected to fail today"] if c.expected_fail else []) + (
+                [f"needs {', '.join(c.needs)}"] if c.needs else [])
+            print(f"{c.id:28} {c.title}  ({'; '.join(marks)})")
+            for n, line in enumerate(c.lines(), 1):
+                print(f"    {n:2}. {line}")
         return 0
     if not args.report:
         ap.error("--report is required")
@@ -164,9 +181,7 @@ def main() -> int:
     leftovers: list[str] = []
     mail: list[str] = []
     try:
-        base = os.environ.get("PLAN_E2E_EMAIL", "").strip()
-        if not base:
-            raise Blocked("set PLAN_E2E_EMAIL to the base address for the test people's plus-addresses")
+        base = email_base()
         if not (web / "backend" / "pro_api").is_dir():
             raise Blocked(f"no pawdelta-web checkout at {web} (pass --web or set PLAN_E2E_WEB)")
         people = [Person(p.name, p.role, p.access, plus(base, p.name)) for p in PEOPLE]
@@ -181,7 +196,7 @@ def main() -> int:
                 rows.append((case.id, case.title, BLOCKED, f"needs {', '.join(case.needs)} in the same run"))
                 continue
             try:
-                seen = case.run(ctx)
+                seen = case.execute(ctx)
                 done.add(case.id)
                 if args.store != "dynamodb-local":
                     verdict = NOT_VALID
@@ -218,8 +233,7 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - the report still gets written
                 pass
             leftovers = run.close()
-    report(args.report, rows, run, args.store, web, leftovers, started, mail,
-           os.environ.get("PLAN_E2E_EMAIL", "").strip())
+    report(args.report, rows, run, args.store, web, leftovers, started, mail, email_base())
     print(f"\nreport: {args.report}")
     for cid, _, verdict, seen in rows:
         print(f"  {verdict:10} {cid}: {seen[:160]}")

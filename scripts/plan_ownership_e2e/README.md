@@ -16,7 +16,7 @@ safeguards 5-7).
 | `web_server.py` | the local Library, run inside pawdelta-web's environment; seeds the accounts |
 | `setup_dynamodb_local.py` | fetches AWS's DynamoDB Local into the cache |
 | `cleanup.py` | removes what a killed run left behind |
-| `check_no_stubs.py`, `stubs.txt` | fails on leftover stubs in both repos |
+| `check_no_stubs.py`, `stubs.txt` | fails on leftover stubs in both repos; set `PAWDELTA_WEB` to the pawdelta-web checkout to scan |
 
 ## Prerequisites
 
@@ -40,7 +40,11 @@ safeguards 5-7).
   gets a plus-address, `local+pe2e-<person>@host`. No address is written into
   the repo. The report, which may be committed, shows every address built from
   it as `<PLAN_E2E_EMAIL>+pe2e-<person>` and your home folder as `~`. The run
-  dir (outside the repo, removed at the end) holds the real addresses.
+  dir (outside the repo, removed at the end) holds the real addresses. When
+  it is unset, the run uses `pe2e@example.com` (RFC 2606's reserved domain):
+  accounts, invites and the server's recorded mail work the same, and the
+  cases' email checks read that record, but no message reaches an inbox for
+  you to confirm.
 - **A signed-in Claude Code** in brindle's Claude config home
   (`~/Library/Application Support/brindle/config/claude`, or set
   `PLAN_E2E_CLAUDE_CONFIG_HOME` to another signed-in one). The supervisor and
@@ -62,6 +66,34 @@ uv run python scripts/plan_ownership_e2e/run.py --only baseline-build --report ~
 uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
 ```
 
+- `--list` prints every case with its steps and its cost: `cheap` cases use
+  only the daemon routes and the Library (a plan is proposed by a session
+  whose supervisor runs no process), `workers` cases start real supervisors
+  and workers. The `uc01`..`uc41` cases are the 41 use cases of
+  `docs/design/plan-ownership-spec.md` section 6. Each checks what every
+  participant sees: board column, owner and builder, the card's actions,
+  the Inbox (the server's feed and the app's), the email the server
+  recorded, the org audit log and the machine's local copy. Whatever a step
+  changes outside its plan (a daemon stopped, a checkout moved aside, a
+  membership deactivated, a fault armed) is put back when the case ends,
+  passed or failed.
+  Interruptions (uc21, uc35) are driven from outside brindle only: every
+  caller reaches the local Library through a pass-through proxy in the
+  harness (`harness.FaultProxy`) on the Library's public (issuer) port, and
+  for one installation's requests (told apart by its sign-in's token family)
+  it can lose an answer on the way back or refuse a request; daemons are
+  stopped and started. No product code has
+  a fault hook. A step that runs inside one daemon request with nothing on the
+  wire between (an import failing right after its claim, a Build stopped
+  between its supervisor row and its brief, a release stopped while it stops
+  workers) is listed in the case as not reachable end to end, with the unit
+  tests that stop brindle at exactly that step; the case checks they exist.
+  uc37 starts a second Library with plan ownership off (`web_server.py
+  --ownership off`) and an installation running brindle from before plan
+  ownership (`cases.PRE_OWNERSHIP`, a pinned commit)
+  (unpacked from git into the run dir). uc38 runs pawdelta-web's own
+  `scripts/check_plan_ownership.py` over the run's database
+  (`web_server.py --check-consistency`).
 - `--store dynamodb-local` (default) runs on the real database engine. With
   `--store memory`, the server runs on pawdelta-web's file-snapshot
   `MemoryStore`, and the report marks the run **NOT VALID for the final
