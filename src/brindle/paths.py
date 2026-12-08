@@ -98,6 +98,26 @@ def unprefixed(path: str) -> str:
     return _PREFIX.sub(lambda m: "\\\\" if m.group(1) else "", path)
 
 
+def extended(path: str | os.PathLike[str]) -> str:
+    """``path`` as brindle opens a file that may lie past Windows' 260-character
+    limit (MAX_PATH): an absolute path as an extended-length one
+    (``\\\\?\\C:\\...``, ``\\\\?\\UNC\\host\\share\\...``), which Windows opens
+    at any length even with long paths off, as most people's are. Node, and so
+    Claude Code, always opens files that way, so it writes files there that
+    Python reaches only like this. Normalized first: the prefix turns Windows'
+    own normalizing off. A relative path, one already prefixed, and any path
+    elsewhere stay as they are."""
+    text = os.fspath(path)
+    if not text or not windows() or re.match(r"^(?:[\\/]{2}[?.]|[\\/]\?\?)[\\/]", text):
+        return text
+    text = ntpath.normpath(text)
+    if re.match(r"^[A-Za-z]:\\", text):
+        return "\\\\?\\" + text
+    if re.match(r"^\\\\[^\\]", text):
+        return "\\\\?\\UNC\\" + text[2:]
+    return text
+
+
 def match_key(path: str, pattern: bool = False) -> str:
     """``path``, or a pattern of paths (``pattern``: a glob), as path rules
     compare it. On Windows one file has many spellings, and each must meet

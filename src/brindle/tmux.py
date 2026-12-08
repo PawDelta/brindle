@@ -38,6 +38,19 @@ class TmuxTimeout(TmuxError):
     raises this rather than returning an empty snapshot."""
 
 
+class PanesUnknown(TmuxTimeout):
+    """A pane listing that failed without saying "no server running": the
+    server, or on psmux a session's server, didn't give its panes. Like a
+    timeout it says nothing about any pane, so a caller judging agents by the
+    listing gives up the same way, never reading it as "every pane is dead".
+    ``outcome`` is the listing's raw answer (PaneSnapshot.outcome's fields),
+    so the next one explains itself."""
+
+    def __init__(self, message: str, outcome: dict) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+
+
 class TmuxBusy(TmuxTimeout, spawn.Busy):
     """A tmux read the machine had no room for, or that its request stopped
     (see brindle.spawn). Like a timeout, the answer says nothing about any
@@ -118,9 +131,9 @@ def cwd_gone(server: str | None) -> bool:
 
 
 
-def _bin() -> str:
+def _bin(dialect: Dialect | None = None) -> str:
     """BRINDLE_TMUX_BIN, else ``tmux`` (``psmux`` on Windows) on PATH."""
-    return os.environ.get("BRINDLE_TMUX_BIN") or DIALECT.binary
+    return os.environ.get("BRINDLE_TMUX_BIN") or (dialect or DIALECT).binary
 
 
 def _argv(server: str | None) -> list[str]:
@@ -595,7 +608,9 @@ def agent_panes() -> list[AgentPane]:
     fmt = "\t".join(["#{pane_id}", "#{pane_dead}", f"#{{{AGENT_TAG}}}", f"#{{{LAUNCHED_TAG}}}", "#{pane_start_command}"])
     proc = _tmux("list-panes", "-a", "-F", fmt, check=False)
     if proc.returncode != 0:
-        return []
+        if _NO_SERVER.search(getattr(proc, "stderr", None) or ""):
+            return []
+        raise TmuxError(f"tmux list-panes: {proc.stderr.strip()}")
     panes = []
     names = (Psmux.START_COMMAND if isinstance(DIALECT, Psmux)
              else rf'/bin/sh -c .*? {AGENT_TAG} "?([\w.-]+)"? "?([\w.-]+)')
@@ -918,7 +933,8 @@ class PaneSnapshot(dict):
     id -> its window's last output (#{window_activity}, epoch seconds), for
     a reader that skips a screen nothing has printed to since its last look;
     a pane missing from it is unknown. ``read_at`` is the monotonic time when
-    the read began."""
+    the read began. ``outcome``: the listing's raw answer (exit status,
+    stderr, how many lines, how long it took), None until list_panes reads one."""
 
     tags: dict[str, dict[str, str]]
     server: str | None
@@ -932,6 +948,7 @@ class PaneSnapshot(dict):
         self.exits = {}
         self.activity = {}
         self.read_at: float | None = None
+        self.outcome: dict | None = None
 
 
 class _PaneCache:
@@ -991,7 +1008,9 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     any of its panes are), with each pane's brindle tags (see PANE_TAGS). A
     snapshot with several agents can share this instead of one
     ``display-message`` per agent. Empty (not an error) when there is no
-    server running, or tmux isn't installed at all."""
+    server running, or tmux isn't installed at all. Any other failure raises
+    PanesUnknown, as a hung server raises TmuxTimeout: a listing that failed
+    is no verdict on any pane."""
     result = PaneSnapshot(current_server() if server is _THIS_SERVER else server)  # type: ignore[arg-type]
     fmt = "\t".join(["#{window_id}", "#{pane_id}", "#{pane_dead}", "#{pane_dead_status}",
                      "#{pane_dead_signal}", *(f"#{{{k}}}" for k in PANE_TAGS), "#{window_activity}"])
@@ -1001,9 +1020,16 @@ def list_panes(server: object = _THIS_SERVER) -> PaneSnapshot:
     except TmuxTimeout:
         raise  # a hung server says nothing about its panes: never "all dead"
     except TmuxError:
-        return result
+        return result   # tmux isn't installed: no panes
+    stderr = getattr(proc, "stderr", None) or ""
+    result.outcome = {"exit": proc.returncode, "stderr": stderr.strip()[:500],
+                      "lines": len(proc.stdout.splitlines()),
+                      "seconds": round(time.monotonic() - result.read_at, 3)}
     if proc.returncode != 0:
-        return result
+        if _NO_SERVER.search(stderr):
+            return result
+        raise PanesUnknown(f"tmux list-panes failed, so no pane is known dead or alive: {result.outcome}",
+                           result.outcome)
     for line in proc.stdout.splitlines():
         window_id, pane_id, dead, status, sig, *values = line.split("\t")
         alive = dead.strip() == "0"
@@ -1969,7 +1995,11 @@ class Psmux(Dialect):
         - kill-window of a pane's window is sent the window's id, and isn't sent for a pane
           that has gone: given a pane, psmux kills the session's active window instead;
         - list-panes -a answers as tmux does with no server: psmux prints nothing and
-          exits 0, so list-sessions is asked, which says "no server running"."""
+          exits 0, so list-sessions is asked, which says "no server running". psmux
+          also leaves out, at exit 0, a session that doesn't answer within half a
+          second (a busy one): a listing missing a running session fails, and
+          "no server running" is believed only once no session's server process
+          runs (``_all_panes``)."""
         name, *args = cmd
         if name in self.OFF or (name == "set-option" and self.STYLES.intersection(args)):
             return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -2000,13 +2030,47 @@ class Psmux(Dialect):
             return self._send(base, (name, *args), input, authorize)
         if name == "new-window":
             return self._sized(base, (name, *args), fmt + 1, input, authorize)
-        proc = self.ask(base, (name, *args), fmt + 1, input, authorize)
-        if name == "list-panes" and "-a" in args and proc.returncode == 0 and not proc.stdout:
+        if name == "list-panes" and "-a" in args:
+            return self._all_panes(base, (name, *args), fmt + 1, input, authorize)
+        return self.ask(base, (name, *args), fmt + 1, input, authorize)
+
+    def _all_panes(self, base: list[str], cmd: tuple[str, ...], at: int, input: str | None,
+                   authorize: Callable[[], None] | None) -> subprocess.CompletedProcess:
+        """list-panes -a, whose format is argument ``at``. psmux asks each session
+        and leaves out, still at exit 0, one that doesn't answer within half a
+        second, so each line is asked for its session's name too: a session whose
+        server process runs (its ``.pid`` file written before the listing began)
+        and that has no line makes the listing fail, as no answer is no verdict on
+        its panes. Such a failure keeps the lines that came: a pane listed there is
+        still proof of that pane (``_window_of``). With no line at all,
+        list-sessions says whether a server runs."""
+        server = base[base.index("-L") + 1] if "-L" in base else None
+        began = time.time()
+        proc = self.ask(base, (*cmd[:at], cmd[at] + "\t#{session_name}", *cmd[at + 1:]), at, input, authorize)
+        if proc.returncode != 0:
+            return proc
+        lines, listed = [], set()
+        for line in proc.stdout.split("\n"):
+            if "\t" not in line:        # a field's own line break, or the end: kept as it came
+                lines.append(line)
+                continue
+            out, _, session = line.rpartition("\t")
+            lines.append(out)
+            listed.add(session.removeprefix(f"{server}__") if server else session)
+        stdout = "\n".join(lines)
+        if not listed:
             sessions = self._send(base, ("list-sessions",), None, None)
+            if sessions.returncode != 0 and _NO_SERVER.search(sessions.stderr or "") and self.serving(server):
+                return subprocess.CompletedProcess(proc.args, 1, "", "psmux reached none of its sessions, "
+                                                   "though a session's server process runs")
             # Sessions without a pane between them is no answer either: every session has one.
             return subprocess.CompletedProcess(proc.args, sessions.returncode or 1, "",
                                                sessions.stderr or "psmux listed no panes")
-        return proc
+        missing = (self.live_sessions(server, before=began) or set()) - listed
+        if missing:
+            return subprocess.CompletedProcess(proc.args, 1, stdout, f"psmux left out session(s) "
+                                               f"{', '.join(sorted(missing))}, whose server process runs: no answer in time")
+        return subprocess.CompletedProcess(proc.args, 0, stdout, proc.stderr)
 
     # Not sent: the sidebar's hooks and key tables, and the styles psmux would put on
     # every window of a session.
@@ -2026,10 +2090,19 @@ class Psmux(Dialect):
         and a caller that lists again right after (agents.settle_panes) would find it still there."""
         from threading import Event
 
+        def session(packed: str) -> int | None:
+            return int(packed[1:]) // self.ID_SPAN if packed[1:].isdigit() else None
+
         proc = self._send(base, cmd, input, authorize)
         for _ in range(self.GONE_LOOKS if proc.returncode == 0 else 0):
             listing = self.send(base, ("list-panes", "-a", "-F", "#{window_id}"), None, None)
-            if listing.returncode != 0 or window not in listing.stdout.split():     # no server left: gone too
+            listed = listing.stdout.split()
+            # A listing that left out a busy session (``_all_panes``) still has the
+            # sessions that answered: if the window's own session is among them, its
+            # absence is proof. No server left: gone too.
+            if window not in listed and (listing.returncode == 0 or session(window) in map(session, listed)):
+                break
+            if listing.returncode != 0 and _NO_SERVER.search(listing.stderr or ""):
                 break
             Event().wait(self.GATE_POLL)
         return proc
@@ -2048,10 +2121,12 @@ class Psmux(Dialect):
 
     def _window_of(self, base: list[str], target: str) -> tuple[str | None, str]:
         """The id of the window pane ``target`` is in now (None: no such pane is
-        listed), and how many panes it has."""
+        listed), and how many panes it has. A listing that left out a busy
+        session still lists the rest (``_all_panes``): a pane there is there."""
         listing = self.send(base, ("list-panes", "-a", "-F", "#{pane_id}\t#{window_id}\t#{window_panes}"), None, None)
-        for line in listing.stdout.splitlines() if listing.returncode == 0 else []:
-            pane, window, count = line.split("\t")
+        for line in listing.stdout.splitlines():
+            pane, _, rest = line.partition("\t")
+            window, _, count = rest.partition("\t")
             if pane == target:
                 return window, count
         return None, ""
@@ -2436,24 +2511,70 @@ class Psmux(Dialect):
     def abandoned(self, name: str) -> bool:
         """Whether no process listed in ``name``'s ``.pid`` files (``pid:start time``)
         runs. A file that can't be read is no proof."""
-        from brindle import pidctl
-
         try:
             files = [path for server, _, path in self.server_files() if server == name and path.suffix == ".pid"]
         except FileNotFoundError:
             return True
         except OSError:
             return False
-        for path in files:
-            try:
-                pid = int(path.read_text().partition(":")[0])
-                if pid <= 0 or pidctl.exists(pid):
-                    return False
-            except FileNotFoundError:
-                continue        # its session ended just now
-            except (OSError, ValueError, OverflowError):
+        return not any(self._runs(path) for path in files)     # None: its session ended just now
+
+    @staticmethod
+    def _runs(path: Path) -> bool | None:
+        """Whether the process a ``.pid`` file names still runs, and is still that
+        process: the file is ``pid:creation time``, Windows' FILETIME (0 when psmux
+        couldn't read it), so a pid Windows has handed to another process since
+        doesn't count. None when the file has gone; one that can't be read, or a
+        process whose start can't be read, counts as running: no proof."""
+        from brindle import pidctl
+
+        try:
+            pid_text, _, began = path.read_text().strip().partition(":")
+            pid = int(pid_text)
+            if pid > 0 and not pidctl.exists(pid):
                 return False
-        return True
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, OverflowError):
+            return True
+        if pid <= 0 or sys.platform != "win32" or not began.isdigit() or int(began) == 0:
+            return True
+        try:
+            return pidctl.windows_began(pid) == int(began)
+        except OSError:
+            return True
+
+    def live_sessions(self, name: str | None, before: float | None = None) -> set[str] | None:
+        """The sessions of ``name``'s server (None: the default server's, whose
+        files have no ``<name>__``) whose server process runs, by their ``.pid``
+        files; psmux's spares (``__warm__``) aren't sessions. ``before``: only
+        sessions whose file was written before then (epoch seconds), so a
+        session made after a listing began isn't taken for one it left out.
+        None when the files can't be read."""
+        try:
+            paths = list((Path.home() / ".psmux").glob("*.pid"))
+        except FileNotFoundError:
+            return set()
+        except OSError:
+            return None
+        found = set()
+        for path in paths:
+            server, split, session = path.stem.partition("__")
+            if (server != name or session == "__warm__") if name else bool(split):
+                continue
+            try:
+                if before is not None and path.stat().st_mtime >= before:
+                    continue
+            except OSError:
+                continue        # its session ended just now
+            if self._runs(path):
+                found.add(session if name else path.stem)
+        return found
+
+    def serving(self, name: str | None) -> bool:
+        """Whether the server process of one of ``name``'s sessions runs (see
+        live_sessions). What can't be read counts as running: no proof of "no server"."""
+        return self.live_sessions(name) != set()
 
     def forget_server(self, name: str) -> None:
         """Delete an abandoned ``name``'s files. Never the default server's, which
@@ -2541,7 +2662,12 @@ class Psmux(Dialect):
         return clients.returncode == 0 and f"1\t{session}" in clients.stdout.splitlines()
 
 
-DIALECT: Dialect = Psmux() if sys.platform == "win32" else Dialect()
+def dialect_for(platform: str) -> Dialect:
+    """The multiplexer dialect brindle uses on ``platform`` (a ``sys.platform``)."""
+    return Psmux() if platform == "win32" else Dialect()
+
+
+DIALECT: Dialect = dialect_for(sys.platform)
 
 
 if __name__ == "__main__":      # what a pane on psmux runs (Psmux.pane_argv)

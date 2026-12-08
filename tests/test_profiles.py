@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 
 import pytest
@@ -250,8 +249,12 @@ def test_an_unknown_user_in_add_dirs_is_reported_not_raised(tmp_path):
     (repo / ".brindle" / "config.json").write_text('{"add_dirs": ["~no-such-user-brindle/cache"]}')
 
     p = load_profile("developer", str(repo))
-    # Windows' expanduser never fails on one: ``~name`` is a sibling of the home folder there, a folder that isn't.
-    kept = str(Path("~no-such-user-brindle/cache").expanduser()) if sys.platform == "win32" else "~no-such-user-brindle/cache"
+    # Windows' expanduser guesses ``~name`` is a sibling of the home folder, a folder that isn't; it
+    # fails there too when USERNAME isn't the home folder's name as written (another case of letters).
+    try:
+        kept = str(Path("~no-such-user-brindle/cache").expanduser())
+    except RuntimeError:
+        kept = "~no-such-user-brindle/cache"
     assert p.add_dirs == [kept]
     assert missing_add_dirs(p) == [kept]
 

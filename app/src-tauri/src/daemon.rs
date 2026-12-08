@@ -311,6 +311,14 @@ pub(crate) fn answers_meta(port: u16, token: &str) -> bool {
     check().is_ok_and(|status| status == 200)
 }
 
+/// The status of an authenticated `POST path` (with no body) to the daemon `info` names.
+#[cfg(windows)]
+pub(crate) fn post_status(info: &DaemonInfo, path: &str) -> io::Result<u16> {
+    let mut conn = Conn::open(info)?;
+    conn.set_timeout(Some(CHECK_TIMEOUT))?;
+    Ok(send_request(&mut conn, &info.token, "POST", path, None)?.status)
+}
+
 /// daemon.json in brindle's home `home` of the daemon that runs now, or None.
 #[cfg(not(windows))]
 fn running_in(home: &Path) -> Option<DaemonInfo> {

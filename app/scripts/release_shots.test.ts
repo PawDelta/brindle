@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { basename } from "node:path";
 import { describe, expect, it } from "vitest";
 import { runPass, unknownGroups } from "../shots/releaseShotsRun.mjs";
 
@@ -9,7 +10,7 @@ function fakes(events: string[]) {
     evaluate: async () => {},
     goto: async () => {},
     waitForSelector: async () => {},
-    screenshot: async ({ path }: { path: string }) => void events.push(`shot ${path.split("/").pop()}`),
+    screenshot: async ({ path }: { path: string }) => void events.push(`shot ${basename(path)}`),
   };
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }), close: async () => void events.push("browser closed") };
   const server = { close: async () => void events.push("server closed") };
