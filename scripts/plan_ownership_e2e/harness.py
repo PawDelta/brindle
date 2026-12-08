@@ -59,13 +59,27 @@ def owner_alive(run_dir: Path) -> bool:
 
 # A daemon trusts only entitlement keys pinned in brindle/pro/keys.py: each test
 # daemon pins this run's local Library key in its own process, in memory only
-# (as scripts/live_two_daemons.py does).
+# (as scripts/live_two_daemons.py does). Its agents' brindle processes (the MCP
+# server, hooks, the CLI) are processes of their own: PIN_SITE pins the key in them.
 PINNED_DAEMON = (
     "import sys\n"
     "from brindle.pro import keys\n"
     "keys.PINNED_KEYS[sys.argv[1]] = sys.argv[2]\n"
     "from brindle.cli import app\n"
     "app(sys.argv[3:], prog_name='brindle')\n")
+
+# sitecustomize.py in a folder first on an installation's PYTHONPATH, which its daemon passes on to every
+# agent: each Python process it starts trusts this run's local Library key too. Without it an agent's MCP
+# server verifies no entitlement: read_analysis_doc says it isn't signed in, and every tool that checks
+# the entitlement fetches another (which fails the same way) on each call, so assign takes minutes.
+PIN_SITE = (
+    "# The plan-ownership e2e harness's: this run's local Library key, trusted in every brindle process.\n"
+    "try:\n"
+    "    from brindle.pro import keys as _keys\n"
+    "except ImportError:\n"
+    "    pass\n"
+    "else:\n"
+    "    _keys.PINNED_KEYS[{kid!r}] = {key!r}\n")
 
 # Run in an installation's home (its env), for what has no daemon route.
 HELPER = (
@@ -283,12 +297,21 @@ def machine_address(family: str | None) -> str:
 Seen = list[tuple[str, str, "int | None"]]     # (method, path, the Library's status, or None if never sent)
 
 
+def split_headers(pairs) -> list[str]:
+    """The names of the headers in ``pairs`` ((name, value) each) whose name or value holds a CR or
+    LF: copied on, such a header would end the header block early and add lines of its own (HTTP
+    response or request splitting), so the door refuses the message instead."""
+    return [repr(k) for k, v in pairs if any(c in str(k) + str(v) for c in "\r\n")]
+
+
 class FaultProxy:
     """The local Library's front door: a pass-through HTTP proxy in the driver's process, on the
     Library's public port (the one its tokens and entitlements name as their issuer, so every caller
-    must use it), forwarding to the port the Library really listens on. Every caller goes through it
-    unchanged: the installations, the driver, a WebSocket upgrade (tunnelled byte for byte) and a reply
-    of unknown length (passed on as it comes).
+    must use it), forwarding to the port the Library really listens on. Every caller goes through it:
+    the installations, the driver, a WebSocket upgrade (tunnelled byte for byte) and a reply of unknown
+    length (passed on as it comes). A request goes on unchanged but for its ``X-Forwarded-For``, which
+    the proxy sets to the address of the machine it came from (:func:`machine_address`), as a front door
+    names its client: whatever the caller sent there is dropped.
 
     A case arms a rule for one installation's requests, told apart by the token family of the bearer
     token they carry (:class:`WireScope`), for the next request that matches it:
@@ -309,6 +332,7 @@ class FaultProxy:
         self.fired: dict[str, Seen] = {}       # family -> the requests a rule met
         self.seen: dict[str | None, Seen] = {} # family -> every request it sent, armed or not
         self.lock = threading.Lock()
+        self.log_lock = threading.Lock()       # the request log's lines, written from every handler thread
         proxy = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -322,6 +346,9 @@ class FaultProxy:
 
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else None
+                if bad := split_headers(self.headers.items()):
+                    self._refuse(None, f"the caller's headers {', '.join(bad)} hold a CR or LF")
+                    return
                 if (self.headers.get("Upgrade") or "").lower() == "websocket":
                     proxy._tunnel(self, body)
                     return
@@ -345,6 +372,11 @@ class FaultProxy:
                     return
                 proxy._note(family, (self.command, self.path, resp.status), fired=action == "drop_reply")
                 try:
+                    if action != "drop_reply" and (bad := split_headers(resp.getheaders())):
+                        resp.read()
+                        self._close_upstream()
+                        self._refuse(family, f"the Library's reply headers {', '.join(bad)} hold a CR or LF")
+                        return
                     if action == "drop_reply":
                         resp.read()
                         self._close_upstream()
@@ -378,6 +410,13 @@ class FaultProxy:
                 self.upstream = http.client.HTTPConnection(LOCAL, proxy.upstream)
                 self.upstream.request(self.command, self.path, body=body, headers=headers)
                 return self.upstream.getresponse()
+
+            def _refuse(self, family: str | None, why: str) -> None:
+                """A message the door won't copy on (``split_headers``): the caller gets 502 and the
+                request log says why."""
+                proxy._log(f"{family or '-'} {self.command} {self.path} -> 502 refused by the door: {why}")
+                self.send_error(502, "a header held a line break")
+                self.close_connection = True
 
             def _close_upstream(self) -> None:
                 if getattr(self, "upstream", None) is not None:
@@ -459,10 +498,15 @@ class FaultProxy:
             self.seen.setdefault(family, []).append(entry)
             if fired and family:
                 self.fired.setdefault(family, []).append(entry)
+            method, path, status = entry
+            self._log(f"{family or '-'} {method} {path} -> "
+                      f"{status if status is not None else 'not sent'}{' (fault)' if fired else ''}")
+
+    def _log(self, line: str) -> None:
+        """One line in the request log, if there is one, stamped with the time."""
+        with self.log_lock:
             if self.log:
-                method, path, status = entry
-                self.log.write(f"{time.strftime('%H:%M:%S')} {family or '-'} {method} {path} -> "
-                               f"{status if status is not None else 'not sent'}{' (fault)' if fired else ''}\n")
+                self.log.write(f"{time.strftime('%H:%M:%S')} {line}\n")
 
     def _take(self, family: str | None, method: str, path: str) -> str | None:
         with self.lock:
@@ -483,8 +527,10 @@ class FaultProxy:
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
-        if self.log:
-            self.log.close()
+        with self.log_lock:
+            if self.log:
+                self.log.close()
+                self.log = None
 
 
 class WireScope:
@@ -567,6 +613,26 @@ class TestRepo:
         into.parent.mkdir(parents=True, exist_ok=True)
         self._git("clone", "-q", str(self.origin), str(into), cwd=into.parent)
         return into
+
+    def mains(self, checkouts: list[Path]) -> dict[Path, str]:
+        """Where ``main`` points in origin and in each of ``checkouts`` that exists (``Context.begin``)."""
+        return {p: self._git("rev-parse", "main", cwd=p) for p in [self.origin, *checkouts] if p.exists()}
+
+    def put_back(self, mains: dict[Path, str]) -> None:
+        """``main`` back where :meth:`mains` found it, in origin and each checkout, so what one case
+        merged or pushed (a session works on its checkout's ``main``) is never a later case's start: a
+        worker whose note already reads done has nothing to commit. A checkout on ``main`` is reset to
+        it (its worktree too); one on another branch only has the ref moved. Its ``origin/main`` follows."""
+        for path, sha in mains.items():
+            if path == self.origin:
+                self._git("update-ref", "refs/heads/main", sha, cwd=path)
+                continue
+            if self._git("rev-parse", "--abbrev-ref", "HEAD", cwd=path) == "main":
+                self._git("reset", "-q", "--hard", sha, cwd=path)
+            else:
+                self._git("update-ref", "refs/heads/main", sha, cwd=path)
+            if self.origin in mains:
+                self._git("update-ref", "refs/remotes/origin/main", mains[self.origin], cwd=path)
 
     def origin_file(self, rel: str, ref: str = "main") -> str:
         got = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(self.origin), env=clean_env(),
@@ -656,6 +722,11 @@ class Installation:
         return self.root / "home"
 
     @property
+    def pin_dir(self) -> Path:
+        """Where its ``sitecustomize.py`` (PIN_SITE) is: first on its PYTHONPATH."""
+        return self.root / "pin"
+
+    @property
     def tmux_socket(self) -> str:
         return f"pe2e-{self.tag}-{self.root.name}"     # root: people/<name>, or extra/<key> for an extra one
 
@@ -670,7 +741,7 @@ class Installation:
             "BRINDLE_PRO_DEV": "1",
             "BRINDLE_VISUALS": "1",
             "BRINDLE_CLAUDE_CONFIG_HOME": str(claude_home()),
-            "PYTHONPATH": str(self.source or BRINDLE_ROOT / "src"),
+            "PYTHONPATH": os.pathsep.join([str(self.pin_dir), str(self.source or BRINDLE_ROOT / "src")]),
             "PATH": checkout_path(env.get("PATH", "")),
         })
         return env
@@ -678,6 +749,9 @@ class Installation:
     def prepare(self, repo: TestRepo) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
         (self.root / "cache").mkdir(parents=True, exist_ok=True)
+        self.pin_dir.mkdir(parents=True, exist_ok=True)
+        seed = self.server.seed
+        (self.pin_dir / "sitecustomize.py").write_text(PIN_SITE.format(kid=seed["kid"], key=seed["public_key_hex"]))
         acct = self.server.account(self.person.name)
         if self.source is not None:            # a second machine of this person's: its own sign-in
             acct = {**acct, **acct["spare"]}

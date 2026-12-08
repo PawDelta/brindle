@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, mcp_server, plan_docs, plans, visual_offers
+from brindle import agents, mcp_server, plan_docs, plan_progress, plans, visual_offers
 from brindle import plan_ownership as po
 from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
@@ -30,7 +30,9 @@ VIEW = {"rev": 3, "title": "Org presets", "markdown": PLAN, "ask": "Presets per 
 # A view with no title of its own (the Library names none for a plan saved without one) is named by
 # the text's heading.
 @pytest.mark.parametrize("view", [
-    pytest.param(VIEW, id="titled"),
+    pytest.param(VIEW, id="titled", marks=pytest.mark.variant(
+        "the import's own checks: the copy's origin (doc, rev, author), the author's picks (F1), its title and that "
+        "the app can open it; the inherited-done test imports a titled plan too but checks none of these")),
     pytest.param({k: v for k, v in VIEW.items() if k != "title"}, id="untitled", marks=pytest.mark.variant(
         "the Library's design view has no title: the plan is named by its heading instead of failing or 'Plan'")),
 ])
@@ -47,6 +49,32 @@ def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session,
     plans.to_dto(db, plans.get(db, pid))        # the app can open it
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert started == ["schema"]
+
+
+def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(db, session, monkeypatch):
+    boss, _ = session
+    view = {**VIEW, "split": [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]}
+    # The previous builder released it with worker schema merged and on the remote.
+    block = {**ownership("build"), "last_release": {"by": {"id": "u_jon", "name": "Jon"}, "at": 1796000200,
+                                                    "note": None, "done": ["schema"], "branches": [],
+                                                    "reason": None}}
+    pid = po.import_plan(db, DOC, view, block, root_id=boss.id)
+    assert [t["state"] for t in plans.doc_tasks(db, DOC)] == ["merged", "queued"]
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((path.rsplit("/", 1)[1], body))
+        return 200, {"ownership": ownership("release") if path.endswith("/release") else block}
+    monkeypatch.setattr(ad, "_call", call)
+    asyncio.run(mcp_server.assign("developer", "ui", plan_worker=f"{pid}:ui"))
+    (link,) = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=?", (pid,)).fetchall()
+    db.update_task(link["task_id"], state="merged")
+    # Every worker of the split merged: the progress the Library reads Shipped from.
+    assert plan_progress.publish_progress(db, pid) is True
+    assert sent[-1][1]["workers"] == [{"id": "schema", "state": "merged"}, {"id": "ui", "state": "merged"}]
+    # Released again by this builder (ui's merge only here): schema is still recorded done.
+    po.release_build(db, pid, push=False)
+    assert sent[-1][0] == "release" and sent[-1][1]["done"] == ["schema"]
 
 
 class Crash(BaseException):
@@ -97,8 +125,11 @@ def briefs(db, root: str) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("stops_in", ["_start_session", "import_plan", pytest.param("_brief", marks=pytest.mark.variant(
-    "imported but never briefed: a resume that skips the brief once the plan exists leaves the session idle"))])
+@pytest.mark.parametrize("stops_in", ["_start_session", pytest.param("import_plan", marks=pytest.mark.variant(
+    "claimed and its session started, never imported: the repeat must import into that session, not start a "
+    "second one or claim again; the sync's resume of the same stop goes through at_sync, not the Build")),
+    pytest.param("_brief", marks=pytest.mark.variant(
+        "imported but never briefed: a resume that skips the brief once the plan exists leaves the session idle"))])
 def test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_session(db, board, monkeypatch, stops_in):
     real = getattr(po, stops_in)
 

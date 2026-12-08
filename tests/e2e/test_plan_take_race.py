@@ -435,6 +435,44 @@ def test_a_teammate_takes_the_plan_assigns_it_on_and_the_assignee_builds_it(team
     assert {"design_taken", "design_assigned", "design_build_claimed"} <= set(kinds), kinds
 
 
+def test_a_builder_whose_progress_showed_a_worker_running_stops_it_and_releases(team, monkeypatch):
+    from backend.pro_api import analysis_ownership
+
+    from brindle import plan_progress
+    from brindle.db import Task
+
+    doc = approved_plan(team)
+    priya = team.priya
+    built = ok(press_build(team, priya, doc, board_rev(team, priya, doc)), "Priya's Build")
+    pid, root = built["plan_id"], built["session"]
+    # Her supervisor's worker on w1, in a worktree of its own, at work; its process is a row (as the
+    # supervisor's), so stopping it stops nothing.
+    monkeypatch.setattr(agents, "_stop", lambda db_, a: None)
+    with team.at(priya):
+        session_ws = priya.db.get_agent(root).workspace_id
+        ws = workspaces.create(priya.db, str(priya.repo), "plan-w1", "main", fetch=False, run_setup=False).workspace
+        (Path(ws.path) / "notes" / "one.txt").write_text("one: done\n")
+        _git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qam", "w1", cwd=ws.path)
+        priya.db.add_agent(Agent("a_w1", ws.id, "developer", "claude", root, "assign", "processing", "%3", None,
+                                 time.time()))
+        priya.db.add_task(Task("t_w1", str(priya.repo), "a_w1", root, session_ws, "developer", "w1", "assign", 1,
+                               None, None, None, None, "started", time.time()))
+        priya.db.conn.execute("INSERT INTO plan_tasks (plan_id, worker_id, task_id) VALUES (?,?,?)",
+                              (pid, "w1", "t_w1"))
+        priya.db.conn.commit()
+        assert plan_progress.publish_progress(priya.db, pid) is True
+    assert analysis_ownership._running(
+        {"progress": team.lib.store.get_analysis_doc_item(doc, analysis_ownership.PROGRESS)})
+    # The Library heard w1 is working; "Stop workers and release" stops it, reports that, and releases.
+    with team.at(priya):
+        released = ok(priya.app.post(f"/v1/library/designs/{doc}/ownership/release",
+                                     json={"expected_owner": priya.sub, "stop_workers": True}), "release")
+    block = released["ownership"]
+    assert block["owner"] is None and block["build"] is None
+    assert block["last_release"]["branches"] == [{"worker": "w1", "name": ws.branch, "pushed": False}]
+    assert [s for _, _, s in imported(priya, doc)] == ["taken"]
+
+
 def test_a_plan_shared_without_its_repository_key_is_buildable_once_its_owner_syncs_again(team):
     doc = approved_plan(team, no_org_key=True)
     priya = team.priya

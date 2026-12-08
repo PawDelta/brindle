@@ -75,6 +75,10 @@ UNPUSHED = "unpushed"                         # local only, 409: release or assi
                                               # merged work hasn't reached the remote; extra workers (their
                                               # ids). Sent again with push true (push the session branch
                                               # first) or false (record them unfinished)
+PROGRESS_UNSENT = "progress_unsent"           # local only, 503: release or assign of a build held here whose
+                                              # workers were stopped (or reported running) and whose progress
+                                              # report didn't reach the Library: nothing released; sent again,
+                                              # it reports and releases
 # TAKEN (409, extra holder and since) is also the server's code for a take that lost.
 
 # Refusals every server route may give (fixtures common.<code>.json); the server's
@@ -98,7 +102,8 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     SYNC: (FORBIDDEN,),
 }
 # Refusals the daemon gives before it calls the server, by local route.
-LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,), ASSIGN: (UNPUSHED,), RELEASE: (UNPUSHED,)}
+LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,), ASSIGN: (UNPUSHED, PROGRESS_UNSENT),
+                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
                  STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",), CONFLICT: ("ownership",)}
@@ -146,6 +151,8 @@ class Origin(TypedDict):
     author: str         # account id of the plan's author (created_by)
     built_at: int       # when this machine's Build claimed it: the server's build.at, whole seconds
     from_owner: str | None   # account id that owned it before the Build; None when unassigned
+    done: list[str]     # workers the previous builder merged (its release's ``done``): merged here too
+                        # (``with_handover``), and carried on by this builder's release; absent: none
 
 
 # -- the board's actions --------------------------------------------------------------------
@@ -285,8 +292,10 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     title = (named or plans._title(new["markdown"]) or "Plan")[:visuals.MAX_TITLE]
     picks = _author_picks(view, new["decisions"], author)
     before = ((view.get("ownership") or {}).get("owner") or {}).get("id")
+    last = ownership.get("last_release") if isinstance(ownership.get("last_release"), dict) else {}
     origin = Origin(doc_id=doc_id, rev=view["rev"], author=author, built_at=build.get("at"),
-                    from_owner=before if isinstance(before, str) else None)
+                    from_owner=before if isinstance(before, str) else None,
+                    done=[w for w in last.get("done") or [] if isinstance(w, str)])
     root = db.get_agent(root_id)
     ws = db.get_workspace(root.workspace_id) if root else None
     if ws is None:
@@ -714,6 +723,52 @@ def _refuse_secret_note(note: Any) -> None:
         visuals._refuse_secrets([("your note", note)])
 
 
+def inherited_done(db, plan_id: str) -> set[str]:
+    """The workers of imported plan ``plan_id`` that the builder before this one merged
+    (``Origin.done``); none for a plan written here."""
+    row = db.conn.execute("SELECT origin FROM plans WHERE id=?", (plan_id,)).fetchone()
+    done = _loads(row["origin"]).get("done") if row else None
+    return {w for w in done or [] if isinstance(w, str)} if isinstance(done, list) else set()
+
+
+def card_tasks(db, doc_id: str) -> list[dict] | None:
+    """The tasks the Library card of doc ``doc_id`` shows from this machine (``plans.doc_tasks``),
+    or None, so the card follows the Library's ownership block, for a copy that has changed hands
+    (``TAKEN``): a build released from here goes back to Approved for the person who released it,
+    as for everyone else. The copy keeps its own record of what merged (its board, its reader)."""
+    from brindle import plans
+    from brindle.service.dto import DesignTaskDTO
+
+    # The newest copy that is this doc: one released here before a later import of it is history.
+    row = db.conn.execute("SELECT p.id, p.state FROM plan_shares s JOIN plans p ON p.id=s.plan_id WHERE s.doc_id=?"
+                          " ORDER BY p.created_at DESC LIMIT 1", (doc_id,)).fetchone()
+    if row is None or row["state"] == TAKEN:
+        return None
+    return [DesignTaskDTO(id=w["id"], title=w.get("title") or w["id"], state=w["state"]).to_json()
+            for w in plans._board(db, plans._row(db, row["id"]))]
+
+
+def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
+    """``plans._board``'s cards as a build handed from one builder to the next has them, for the
+    card, the reader and the progress the Library reads Building and Shipped from
+    (``plan_progress.body``): each worker the previous builder merged (``inherited_done``) is
+    merged while no task of this build is linked to it; a worker whose task a release stopped to
+    hand the build on (``plan_task_work.handed_on``) is queued, unfinished, not cancelled: the
+    Library ships a build once every worker is merged or cancelled, and this one's work goes on
+    with the next builder."""
+    done = inherited_done(db, p["id"])
+    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
+        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
+    out = []
+    for w in board:
+        if w["id"] in done and not w.get("task_id"):
+            w = dict(w, state="merged")
+        elif w.get("state") == "cancelled" and w.get("task_id") and handed.get(w["id"]) == w["task_id"]:
+            w = dict(w, state="queued")
+        out.append(w)
+    return out
+
+
 def _work(db, p: dict) -> list[dict]:
     """Each worker of the built split: ``{id, task, state}`` (``plans._task_state``; queued
     while no task was assigned for it)."""
@@ -728,14 +783,72 @@ def _work(db, p: dict) -> list[dict]:
     return out
 
 
-def _stop(db, task) -> None:
-    """Stop one running worker, its branch kept (``plans._remove_started``): read again first,
-    so a worker that ended meanwhile is left alone."""
-    from brindle import plans
+# The work-in-progress commit a release makes of a stopped worker's uncommitted edits: its subject
+# starts with WIP_SUBJECT and its message ends with the WIP_TRAILER line, so it is told apart from
+# any commit the worker made itself.
+WIP_SUBJECT = "brindle: work in progress, saved when its build was released"
+WIP_TRAILER = "Brindle-Work-In-Progress: release"
+SAVED, TRASHED = "saved", "trashed"     # what became of a stopped worker's uncommitted edits
+
+
+def _worker_ws(db, task):
+    """The worktree ``task``'s worker works in, its own (not its supervisor's checkout), or None."""
+    agent = db.get_agent(task.agent_id) if task.state == "started" and task.agent_id else None
+    ws = db.get_workspace(agent.workspace_id) if agent else None
+    return ws if ws is not None and ws.id != task.caller_ws_id and ws.kind != "main" else None
+
+
+def _save_wip(ws) -> bool:
+    """Commit everything uncommitted in ``ws``'s worktree (untracked files too, ignored ones and
+    brindle's own bookkeeping not: the deletion of a claimed ``.brindle/goals.md``, while an edit to
+    it is the worker's) as one work-in-progress commit on its branch. False when it can't be made
+    (a commit hook refused it)."""
+    from brindle import git
+
+    try:
+        claimed = any(git._bookkeeping(line) for line in git.run(
+            ["status", "--porcelain", "--", git.CLAIMED_SEED], ws.path).stdout.splitlines())
+        git.run(["add", "-A", "--", ".", *([f":(exclude){git.CLAIMED_SEED}"] if claimed else [])], ws.path)
+        git.run([*git.identity_args(ws.path), "commit", "-q", "-m", WIP_SUBJECT, "-m", WIP_TRAILER], ws.path)
+        return True
+    except git.GitError:
+        log.warning("brindle: couldn't commit %s's work in progress; it goes to the trash", ws.branch, exc_info=True)
+        return False
+
+
+def _stop(db, task) -> str | None:
+    """Stop one running worker for a release, its branch kept: read again first, so a worker that
+    ended meanwhile is left alone. Its uncommitted edits are never a reason to refuse, nor lost: its
+    agents are stopped first (nothing writes there any more), then the worktree is read and what is
+    uncommitted is committed on its branch (``_save_wip``: ``SAVED``). If that commit can't be made,
+    or something is still uncommitted after it (a submodule's content, a file a hook wrote), the
+    rest is moved to the trash with the worktree as a forced removal does (``TRASHED``). Then the
+    workspace goes (``plans._remove_started``), its branch staying."""
+    from brindle import agents, git, plans, workspaces
 
     task = db.get_task(task.id)
-    if task is not None and plans._task_state(db, task) in RUNNING:
+    if task is None or plans._task_state(db, task) not in RUNNING:
+        return None
+    ws = _worker_ws(db, task)
+    if ws is None:
+        plans._remove_started(db, task)         # its own refusals for a worker with no worktree of its own
+        return None
+    for a in db.list_agents(ws.id):
+        if agents.is_alive(a):
+            agents._stop(db, a)
+    outcome = None
+    if _git_says(git.dirty_files, ws.path):     # read once its worker is stopped
+        outcome = SAVED if _save_wip(ws) else TRASHED
+        if outcome == SAVED and _git_says(git.dirty_files, ws.path):
+            outcome = TRASHED                   # what the commit left: unforced removal would refuse it
+    if outcome != TRASHED:
         plans._remove_started(db, task)
+        return outcome
+    try:
+        workspaces.remove(db, ws, force=True)
+    except workspaces.WorkspaceError as e:
+        raise ServiceError("kept", str(e), 409) from e
+    return outcome
 
 
 def _session_ws(db, p: dict):
@@ -792,14 +905,17 @@ def _kept(db, plan_id: str) -> dict[str, dict]:
         "SELECT worker_id, branch, landed FROM plan_task_work WHERE plan_id=?", (plan_id,))}
 
 
-def _keep(db, plan_id: str, worker_id: str, *, branch: str | None = None, landed: str | None = None) -> None:
-    """Keep a plan worker's branch, or the commit its merge landed at, past its workspace."""
-    if branch is None and landed is None:
+def _keep(db, plan_id: str, worker_id: str, *, branch: str | None = None, landed: str | None = None,
+          handed_on: str | None = None) -> None:
+    """Keep a plan worker's branch, or the commit its merge landed at, past its workspace; and
+    ``handed_on``, the id of its task a release is stopping to hand the build on."""
+    if branch is None and landed is None and handed_on is None:
         return
     with db.tx() as c:
-        c.execute("INSERT INTO plan_task_work (plan_id, worker_id, branch, landed) VALUES (?,?,?,?)"
+        c.execute("INSERT INTO plan_task_work (plan_id, worker_id, branch, landed, handed_on) VALUES (?,?,?,?,?)"
                   " ON CONFLICT(plan_id, worker_id) DO UPDATE SET branch=COALESCE(excluded.branch, branch),"
-                  " landed=COALESCE(excluded.landed, landed)", (plan_id, worker_id, branch, landed))
+                  " landed=COALESCE(excluded.landed, landed), handed_on=COALESCE(excluded.handed_on, handed_on)",
+                  (plan_id, worker_id, branch, landed, handed_on))
 
 
 def keep_work(db, ws, landed: str | None = None) -> None:
@@ -875,6 +991,45 @@ def _branches(db, p: dict, ws, work: list[dict], unfinished: set[str]) -> list[d
     return out
 
 
+def _library_may_show_running(db, plan_id: str) -> bool:
+    """Whether the Library may hold a progress report of this claim with a worker working or in
+    review: the last one it took (``plan_progress.sent``), or the last one tried whose answer never
+    came (``owed`` failed: it may have landed). One it never heard of can't make it refuse."""
+    from brindle import plan_progress
+
+    share = plan_progress._share(db, plan_id)
+    claim = plan_progress.claim_of(share[1]) if share else None
+    row = plan_progress._row(db, plan_id, claim) if claim is not None else None
+    if row is None or row["stopped"]:
+        return False
+    reports = [row["sent"], row["tried"] if row["owed"] == plan_progress.FAILED else None]
+    return any(isinstance(w, dict) and w.get("state") in RUNNING
+               for text in reports if text for w in _loads(text).get("workers") or ())
+
+
+def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -> None:
+    """Before a build is given up: the progress report the sync sends (``plan_progress.publish_progress``,
+    its body and route), with the states the workers are in now, when workers were just stopped or the
+    Library may still hold one running (``_library_may_show_running``), since it refuses the release
+    (409 ``task_running``) while its last report shows one. A report that doesn't land refuses the
+    release here (503 ``progress_unsent``), nothing sent; releasing again reports and releases. When the
+    Library refused this claim's progress for good (403: not the current build), the release goes on
+    and the server answers it for itself (a repeat of a release that landed is answered as one)."""
+    from brindle import plan_progress
+
+    if not stopped and not _library_may_show_running(db, plan_id):
+        return
+    if plan_progress.publish_progress(db, plan_id, client=client, store=store):
+        return
+    share = plan_progress._share(db, plan_id)
+    claim = plan_progress.claim_of(share[1]) if share else None
+    row = plan_progress._row(db, plan_id, claim) if claim is not None else None
+    if row is not None and row["stopped"]:
+        return
+    raise ServiceError(PROGRESS_UNSENT, "The workers are stopped, but brindle couldn't tell the Library, so the "
+                       "plan wasn't released. Try again in a moment.", 503)
+
+
 def _still_running() -> ServiceError:
     return ServiceError(TASK_RUNNING, "A worker of this build is still running: stop it first, or let it finish.",
                         409)
@@ -885,12 +1040,16 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     """Give up the build this machine holds (F4), its callers having checked what they send:
     refused while a worker runs (409 ``task_running``) unless ``stop_workers``; a merge not on
     the remote yet refused (409 ``unpushed``) while ``push`` is None, before anything is stopped
-    or pushed; each running worker's branch kept, then the worker stopped (its branch stays),
-    and refused again if one still runs; the session branch pushed when ``push``; ``done`` and
-    ``branches`` gathered (``_merges``, ``_branches``) and refused if a worker started meanwhile;
-    ``action`` (release, or assign with ``to``) sent with them; the block applied, so the local
-    copy becomes ``taken``. Each step can stop and be repeated (spec 5.3): what a step needs
-    later is kept before it acts, and the server answers a repeated release as a repeat."""
+    or pushed; each running worker's branch kept, then the worker stopped (its branch stays, its
+    uncommitted edits committed on it or, failing that, trashed: ``_stop``), and refused again if
+    one still runs; the session branch pushed when ``push``; ``done`` and ``branches`` gathered
+    (``_merges``, ``_branches``; ``done`` also what the builder before this one merged,
+    ``inherited_done``) and refused if a worker started meanwhile; the workers' new states
+    reported to the Library (``_report_first``); ``action`` (release, or assign with ``to``) sent
+    with them; the block applied, so the local copy becomes ``taken``. The reply names the workers
+    whose work in progress was saved on their branch (``work_saved``) or trashed
+    (``work_trashed``). Each step can stop and be repeated (spec 5.3): what a step needs later is
+    kept before it acts, and the server answers a repeated release as a repeat."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
@@ -908,9 +1067,20 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
         raise ServiceError(UNPUSHED, "Some merged work hasn't been pushed, so the next builder can't see it: push "
                            "the session branch first, or release it as unfinished.", 409,
                            workers=[w["id"] for w, _ in unpushed])
+    edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     for w in running:
-        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]))   # before its workspace goes
-        _stop(db, w["task"])
+        # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
+        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
+        try:
+            outcome = _stop(db, w["task"])
+        except Exception:
+            # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
+            with db.tx() as c:
+                c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
+                          "handed_on=?", (plan_id, w["id"], w["task"].id))
+            raise
+        if outcome:
+            edits[outcome].append(w["id"])
     if running:
         work = _work(db, p)
         if any(w["state"] in RUNNING for w in work):
@@ -925,15 +1095,17 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     review = _loads(row["review"])
     before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
     done |= {w for w in before or [] if isinstance(w, str)}
+    done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
     branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
     if any(w["state"] in RUNNING for w in _work(db, p)):
         raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
     order = [w["id"] for w in work]
     body = {**body, "done": [i for i in order if i in done],
             "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}
+    _report_first(db, plan_id, bool(running), client=client, store=store)
     block = _server(action, row["doc_id"], body, client=client, store=store)
     apply_ownership(db, plan_id, block)
-    return _reply(block)
+    return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED]}
 
 
 def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,

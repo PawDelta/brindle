@@ -53,6 +53,8 @@ def _fixture(name: str) -> tuple[int, dict]:
     return reply["status"], reply["body"]
 
 
+@pytest.mark.variant("the progress request itself: its method and path, the claim of the build held and the session; "
+                     "the other publish tests check only the workers, so a report under a stale claim passes them")
 def test_merging_a_plan_task_publishes_its_state_to_the_library(db, session, monkeypatch):
     boss, _ = session
     pid, block, task_id = _building(db, boss)
@@ -66,7 +68,9 @@ def test_merging_a_plan_task_publishes_its_state_to_the_library(db, session, mon
     assert body["session"] == boss.id
 
 
-@pytest.mark.parametrize("failure", ["offline", "invalid_worker"])
+@pytest.mark.parametrize("failure", [pytest.param("offline", marks=pytest.mark.variant(
+    "a report that didn't arrive is sent again at the next pass with the board unchanged (publish_due), unlike a "
+    "refused one; the release tests send one failed report once and never ask publish_due")), "invalid_worker"])
 def test_a_publish_that_fails_is_sent_again_at_the_next_event(db, session, monkeypatch, failure):
     boss, _ = session
     pid, _, task_id = _building(db, boss)

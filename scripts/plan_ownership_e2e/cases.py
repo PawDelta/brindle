@@ -14,6 +14,7 @@ import pathlib
 import sqlite3
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import quote
@@ -62,12 +63,11 @@ class Case:
         """The case's own function, or its steps in order (each one's observation, joined). Whatever a
         step changed outside its own plan (a checkout moved aside, a daemon stopped, a membership
         deactivated, a fault armed on the wire) it registers an undo for, and every undo runs once
-        the case ends, passed or not, so one failed case never breaks the ones after it."""
-        if self.run is not None:
-            return self.run(ctx)
+        the case ends, passed or not, so one failed case never breaks the ones after it; among them,
+        closing every session the case started (``Context.begin``)."""
         ctx.begin()
         try:
-            got = self._steps(ctx)
+            got = self.run(ctx) if self.run is not None else self._steps(ctx)
         except (Failed, Blocked) as e:
             left = ctx.unwind()
             if left:
@@ -118,6 +118,37 @@ class Context:
             self.state.pop(k, None)
         self.state["t0"] = time.time()
         self.undos = []
+        # Undos run last first: the case's sessions are closed, then main is put back under them.
+        mains = self.run.repo.mains([inst.checkout for inst in self.run.installs.values()])
+        self.undo("put main back in origin and every checkout", lambda: self.run.repo.put_back(mains))
+        before = {name: self._sessions(name) for name in self.run.installs}
+        self.undo("close the sessions the case started", lambda: self._close_sessions_since(before))
+
+    def _sessions(self, name: str) -> set[str]:
+        """The ids of one installation's open sessions (supervisors not closed), from its database."""
+        try:
+            return {r["id"] for r in self.rows(name, "SELECT id FROM agents WHERE parent_id IS NULL"
+                                                     " AND dismissed_at IS NULL")}
+        except sqlite3.Error:             # no database yet: no session
+            return set()
+
+    def _close_sessions_since(self, before: dict[str, set[str]]) -> None:
+        """Close every session an installation opened since ``before`` (its supervisor and every
+        agent under it, as the app's Close does), so a case never leaves one running for the next:
+        a session running in a checkout makes the next one started there ask where to run
+        (409 ``running``). Registered at the case's start, this undo runs last, after any that
+        starts a stopped installation again; one still stopped is skipped."""
+        failed = []
+        for name, inst in self.run.installs.items():
+            if not inst.running:
+                continue
+            for root in sorted(self._sessions(name) - before.get(name, set())):
+                try:
+                    inst.call("POST", f"/sessions/{quote(root, safe='')}/close", {})
+                except Exception as e:  # noqa: BLE001 - close the rest; report each that stayed open
+                    failed.append(f"{name}'s session {root}: {e}")
+        if failed:
+            raise Failed("sessions left open: " + "; ".join(failed))
 
     def undo(self, label: str, fn: Callable[[], None]) -> None:
         """Run ``fn`` when the case ends, however it ends (it must do nothing when already undone)."""
@@ -227,10 +258,12 @@ def side_by_side(ctx: Context) -> str:
 # -- the baseline flow that works today -----------------------------------------------------------
 
 
-def _prompt(chain: bool = False) -> str:
+def _prompt(chain: bool = False, tag: str = "") -> str:
     """The real supervisor's instructions. ``chain``: each worker after the first waits for the one
     before it to merge (``after`` in the split, ``depends_on`` in its assign), so it starts only once
-    that one has merged and is still at work for minutes after."""
+    that one has merged and is still at work for minutes after. ``tag``: a prefix for the workers'
+    branch names (``e2e/<tag><worker>``), one of each plan's own: a branch an earlier case left (kept
+    by a release, with its commits) is never one a later case's worker starts on."""
     sections = [
         {"id": "context", "title": "Context", "markdown": "Two notes in this test repo still say todo."},
         {"id": "goals", "title": "Goals", "markdown": "Both notes say done."},
@@ -246,8 +279,8 @@ def _prompt(chain: bool = False) -> str:
               **({"after": [prev[w["id"]]]} if w["id"] in prev else {})} for w in SPLIT]
     assigns = "\n".join(
         f"   - plan_worker \"<plan id>:{w['id']}\", agent_profile \"dev.claude-haiku\", weight \"light\", "
-        f"files [\"{w['file']}\"], branch \"e2e/{w['id']}\", "
-        + (f"depends_on [\"e2e/{prev[w['id']]}\"], " if w["id"] in prev else "")
+        f"files [\"{w['file']}\"], branch \"e2e/{tag}{w['id']}\", "
+        + (f"depends_on [\"e2e/{tag}{prev[w['id']]}\"], " if w["id"] in prev else "")
         + f"done_when \"grep -qx '{w['after']}' {w['file']} "
         f"and the change is committed\", task \"In {w['file']}, replace the line `{w['before']}` with "
         f"`{w['after']}`. Change nothing else. Commit it, then report.\""
@@ -864,7 +897,8 @@ def _share(ctx: Context, plan_id: str) -> None:
 def _real_plan(ctx: Context, chain: bool = False) -> str:
     """The author's real supervisor proposes the two-task plan and queues its split (baseline-build's steps 1-2)."""
     a = ctx.inst("author")
-    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(chain), "name": "e2e plan",
+    tag = f"{uuid.uuid4().hex[:6]}-"         # this plan's own branch names: none an earlier case left
+    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(chain, tag), "name": "e2e plan",
                                            "autopilot": False})
     root = (started.get("agent") or {}).get("id") or started.get("id") or (started.get("session") or {}).get("id")
     if not root:
@@ -1838,8 +1872,8 @@ def ownership_cases() -> list[Case]:
          picks_arrive("mate1", {"order": "two"}), cost=WORKERS)
     case(40, "unpushed", "A released build whose worker branch was never pushed is recorded `pushed: false`, and the "
                          "next supervisor starts that worker fresh (F4)",
-         # One worker at a time, released once it has committed: its worktree holds no edits a Stop must keep
-         # (stopping a worker mid-edit answers 409 kept, a product gap reported apart from this case).
+         # One worker at a time, released once it has committed (a worker stopped mid-edit has its edits saved
+         # in a work-in-progress commit: uc12 checks that).
          seed(real=True, chain=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
@@ -2070,9 +2104,14 @@ def mid_edit(who: str) -> Step:
 
 def edit_kept(who: str) -> Step:
     """The release stopped the worker ``mid_edit`` wrote into without losing its edit: the worker's
-    branch holds ``WIP_FILE`` as it was written, and the release recorded that branch."""
+    branch holds ``WIP_FILE`` as it was written, the commit that put it there is brindle's
+    work-in-progress commit (its subject starts ``plan_ownership.WIP_SUBJECT`` and its message
+    carries the ``WIP_TRAILER`` line), not one the live worker made itself, and the release recorded
+    that branch."""
     def do(ctx: Context) -> str:
         import subprocess
+
+        from brindle import plan_ownership
 
         wip = ctx.state.get("wip")
         if not wip:
@@ -2086,9 +2125,16 @@ def edit_kept(who: str) -> Step:
         if got.returncode != 0 or got.stdout != WIP_TEXT:
             raise Failed(f"branch {wip['branch']} does not hold the uncommitted edit {WIP_FILE}: "
                          f"{(got.stderr or got.stdout).strip()}")
-        return f"branch {wip['branch']} holds {WIP_FILE}, and the release recorded it"
-    return Step(f"the stopped worker's branch holds its uncommitted edit ({WIP_FILE}), and the release recorded "
-                "that branch", do)
+        by = subprocess.run(["git", "-C", str(ctx.inst(who).checkout), "log", "-1", "--format=%B", wip["branch"],
+                             "--", WIP_FILE], capture_output=True, text=True)
+        message = by.stdout.strip()
+        if (by.returncode != 0 or not message.startswith(plan_ownership.WIP_SUBJECT)
+                or plan_ownership.WIP_TRAILER not in message.splitlines()):
+            raise Failed(f"{WIP_FILE} on branch {wip['branch']} was not put there by brindle's work-in-progress "
+                         f"commit: {message[:200] or by.stderr.strip()}")
+        return f"branch {wip['branch']} holds {WIP_FILE} in brindle's work-in-progress commit, and the release recorded it"
+    return Step(f"the stopped worker's branch holds its uncommitted edit ({WIP_FILE}) in brindle's work-in-progress "
+                "commit, and the release recorded that branch", do)
 
 
 def done_on_copy(who: str) -> Step:

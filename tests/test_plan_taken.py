@@ -132,8 +132,11 @@ class Crash(BaseException):
 @pytest.fixture
 def library(monkeypatch):
     """The Library's ownership routes, replayed from the contract fixtures; each call recorded.
-    ``build`` and ``sync`` answer with this machine's account as the owner."""
-    calls = []
+    ``build`` and ``sync`` answer with this machine's account as the owner. As the server does, a
+    release or assign of a build is refused 409 ``task_running`` while the last progress it took
+    shows a worker working or in review, and 409 ``shipped`` once it shows every worker merged or
+    cancelled and one merged."""
+    calls, progress = [], {}
     assigned = ownership("assign")      # dated after the claim it follows here (the fixture's comes before it)
     assigned = {**assigned, "owner": {**assigned["owner"], "since": 1796000500},
                 "assigned": {**assigned["assigned"], "at": 1796000500}}
@@ -151,6 +154,16 @@ def library(monkeypatch):
             return 200, {**view, "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
         if tail == "build" and ("POST", "sign-offs") not in [c[:2] for c in calls]:
             reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # its owner hasn't signed
+            return reply["status"], reply["body"]
+        if tail == "progress":
+            progress.update(body)
+        states = [w["state"] for w in progress.get("workers") or ()]
+        if tail in ("release", "assign") and any(s in po.RUNNING for s in states):
+            reply = json.loads((FIXTURES / f"{tail}.task_running.json").read_text())
+            return reply["status"], reply["body"]
+        if (tail in ("release", "assign") and states and "merged" in states
+                and all(s in ("merged", "cancelled") for s in states)):     # the progress shipped the build
+            reply = json.loads((FIXTURES / f"{tail}.shipped.json").read_text())
             return reply["status"], reply["body"]
         return 200, {"ownership": replies[tail]}
 
@@ -258,12 +271,135 @@ def test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_when_repe
         monkeypatch.setattr(po, "_server", real)
         raise Crash
     monkeypatch.setattr(po, "_server", crash_once)
+    (Path(ws.path) / "wip.txt").write_text("half done\n")     # stopped mid-edit
     with pytest.raises(Crash):
         po.release(db, "doc", stop_workers=True)
     assert db.get_workspace(ws.id) is None and sh(f"git branch --list {ws.branch}", checkout)
     po.release(db, "doc")
     assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
+    assert sh(f"git show {ws.branch}:wip.txt", checkout) == "half done"
     assert plans.get(db, pid)["state"] == po.TAKEN
+
+
+@pytest.mark.parametrize("commit", [pytest.param("saved", marks=pytest.mark.variant(
+    "one release, no repeat: an edit to a tracked file is saved beside an untracked one, and the reply names the "
+    "worker in work_saved (the repeated release's test has only an untracked file and no reply)")),
+    pytest.param("refused", marks=pytest.mark.variant(
+    "a commit hook refuses the work-in-progress commit: the edits go to the trash and the release still goes")),
+    pytest.param("late", marks=pytest.mark.variant(
+        "the worktree is clean while the worker still runs and it writes as it is stopped: the release must stop "
+        "it before reading, not remove the workspace unforced and be refused 409 kept")),
+    pytest.param("goals", marks=pytest.mark.variant(
+        "an edit to a tracked .brindle/goals.md is the worker's: committed with the rest, not left uncommitted "
+        "for the workspace's removal to refuse 409 kept"))])
+def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_its_branch(db, session, library,
+                                                                                        checkout, monkeypatch,
+                                                                                        commit):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    if commit == "refused":         # in the hooks folder the worker's worktree uses
+        hook = Path(ws.path) / sh("git rev-parse --git-path hooks", Path(ws.path)) / "pre-commit"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+    if commit == "late":            # a live worker that writes its edit while it is being stopped
+        monkeypatch.setattr(agents, "is_alive", lambda a: a.id == "a_schema")
+        monkeypatch.setattr(agents, "_stop", lambda db_, a: (Path(ws.path) / "wip.txt").write_text("half done\n"))
+    elif commit == "goals":
+        sh(f"mkdir -p .brindle && echo goal > .brindle/goals.md && git add -f .brindle/goals.md && "
+           f"{GIT} commit -qm goals", Path(ws.path))
+        (Path(ws.path) / ".brindle" / "goals.md").write_text("goal, edited\n")
+    else:
+        (Path(ws.path) / "wip.txt").write_text("half done\n")   # untracked, as a worker stopped mid-edit leaves it
+        (Path(ws.path) / "schema.txt").write_text("schema, edited\n")
+    got = po.release(db, "doc", stop_workers=True)
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+    assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
+    assert db.get_workspace(ws.id) is None
+    if commit == "refused":
+        assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
+        return
+    assert (got["work_saved"], got["work_trashed"]) == (["schema"], [])
+    assert sh(f"git log -1 --format=%B {ws.branch}", checkout).startswith(po.WIP_SUBJECT)
+    if commit == "goals":
+        assert sh(f"git show {ws.branch}:.brindle/goals.md", checkout) == "goal, edited"
+        return
+    assert sh(f"git show {ws.branch}:wip.txt", checkout) == "half done"
+    if commit == "saved":
+        assert sh(f"git show {ws.branch}:schema.txt", checkout) == "schema, edited"
+
+
+@pytest.mark.parametrize("report", [pytest.param("sent", marks=pytest.mark.variant(
+    "the report the first press sends must carry the stopped state: a report sent before the stop says "
+    "working and is refused; the failing row's repeat reports after the stop either way")),
+    pytest.param("fails once", marks=pytest.mark.variant(
+    "the progress report before the release can't be sent: nothing is released, and releasing again finishes"))])
+def test_a_release_that_stops_workers_reports_them_stopped_before_releasing(db, session, library, checkout,
+                                                                           monkeypatch, report):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    assert plan_progress.publish_progress(db, pid) is True      # the Library heard the worker is working
+    if report == "fails once":
+        replay = ad._call
+
+        def offline_once(method, path, body=None, **kw):
+            if path.endswith("/progress"):
+                monkeypatch.setattr(ad, "_call", replay)
+                raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
+            return replay(method, path, body, **kw)
+        monkeypatch.setattr(ad, "_call", offline_once)
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", stop_workers=True)
+        assert e.value.code == po.PROGRESS_UNSENT and "release" not in [c[1] for c in library]
+        assert plans.get(db, pid)["state"] != po.TAKEN
+    po.release(db, "doc", stop_workers=True)
+    assert [c[1] for c in library][-2:] == ["progress", "release"]
+    assert library[-2][2]["workers"] == [{"id": "schema", "state": "queued"}]   # unfinished, handed on
+    assert plans.get(db, pid)["state"] == po.TAKEN
+
+
+@pytest.mark.variant("one worker merged and the other stopped: reported cancelled, the Library ships the build and "
+                     "refuses its release 409 shipped; with no worker merged a cancelled report ships nothing. "
+                     "Then built here again: the card reads the newest copy, not the released one")
+def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipped(db, session, library, checkout):
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    a, b = launch(db, pid, "a", checkout), launch(db, pid, "b", checkout)
+    merge_and_clean_up(db, a, "a")
+    sh("git push -q origin main", checkout)
+    assert plan_progress.publish_progress(db, pid) is True      # a merged, b working
+    # Stopped to hand the build on, b is unfinished: a report saying it was cancelled would ship the build.
+    po.release(db, "doc", stop_workers=True, push=False)
+    assert library[-2][2]["workers"] == [{"id": "a", "state": "merged"}, {"id": "b", "state": "queued"}]
+    assert library[-1][2]["done"] == ["a"]
+    assert library[-1][2]["branches"] == [{"worker": "b", "name": b.branch, "pushed": False}]
+    assert plans.get(db, pid)["state"] == po.TAKEN
+    # Released, the card follows the Library (Approved, nobody's), not the merged task on this copy,
+    # which keeps its own record of what merged.
+    assert po.card_tasks(db, "doc") is None
+    assert [t["state"] for t in plans.doc_tasks(db, "doc")] == ["merged", "queued"]
+    # Built here again later: the card shows the new copy's build, not the released one's absence.
+    view = {"rev": 3, "title": "Again", "markdown": PLAN, "ask": "Again.", "created_by": "u_maya",
+            "decisions": [{**DECISIONS[0], "votes": {"repo": ["u_maya"]}}], "split": [{"id": w, "title": w} for w in "ab"]}
+    po.import_plan(db, "doc", view, ownership("build"), root_id=boss.id)
+    assert [t["state"] for t in po.card_tasks(db, "doc")] == ["queued", "queued"]
+
+
+def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, session, library, checkout,
+                                                                         monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+
+    def kept(db_, task):
+        raise ServiceError("kept", "its worktree is in use", 409)
+    monkeypatch.setattr(po, "_stop", kept)
+    with pytest.raises(ServiceError):
+        po.release(db, "doc", stop_workers=True)
+    assert [c[1] for c in library] == []
+    db.update_task("t_schema", state="cancelled")      # the person cancels it instead: no hand-over
+    assert [w["state"] for w in plans._board(db, plans._row(db, pid))] == ["cancelled"]
 
 
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):
@@ -283,8 +419,14 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     assert plans.get(db, pid)["state"] == po.TAKEN
 
 
-@pytest.mark.parametrize("answer", ["claims", "claimed", pytest.param("offline", marks=pytest.mark.variant(
-    "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")), "unsigned",
+@pytest.mark.parametrize("answer", [pytest.param("claims", marks=pytest.mark.variant(
+    "no review gate: votes, sign-off and claim go out at the Build; a sign-off owed only to gated plans fails here, "
+    "one owed only to ungated ones fails the gated row")), "claimed",
+    pytest.param("offline", marks=pytest.mark.variant(
+        "the whole Library unreachable (a transport error, not a refusal): the Build must still go ahead")),
+    pytest.param("unsigned", marks=pytest.mark.variant(
+        "the sign-off refused once (429, an answer, not a lost request): the Build goes ahead and the sign-off stays "
+        "owed for the next sync instead of counting as sent")),
     pytest.param("gated", marks=pytest.mark.variant(
         "a plan with required reviewers still needs its owner's sign-off: the Library no longer approves on the gate alone"))])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
