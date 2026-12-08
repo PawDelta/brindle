@@ -93,7 +93,7 @@ Declared in `daemon/routes_visuals.py` beside the library design routes (`:1408`
 |---|---|---|---|
 | `POST …/take` | `{}` | `plan_ownership.take`: server take; `apply_ownership` on the block if a local plan links the document | none |
 | `POST …/assign` | `{to}` | `plan_ownership.assign`: of a build held here, gathers `done` and `branches` as `release_build` does and sends them with `to` | none |
-| `POST …/build` | `{rev}` | `plan_ownership.build_from_board` through `_PersonPlanAction`: local checks, server build, `import_plan`, session; work is released only once the reply is written | 409 `not_cloned` (no checkout whose `repo_key` matches the plan's) before any server call |
+| `POST …/build` | `{rev}` | `plan_ownership.build_from_board` through `_PersonPlanAction`: local checks, server build, `import_plan`, session; work is released only once the reply is written | Before any server write: 409 `not_cloned` (no checkout whose `repo_key` matches the plan's); 409 `conflict` (a live plan written on this machine links the document: its own Build builds it, use case 19); 422 `unreadable` (the approved revision can't be read); 503 `unavailable` (the org key can't be read, so no checkout can be matched) |
 | `POST …/release` | `{note?, stop_workers?: bool}` | `plan_ownership.release`: of an unbuilt plan, server release; of a build held here, `release_build` (stops workers first when `stop_workers`, gathers `done` and `branches`) | none |
 | `POST …/admin-release` | `{reason}` | `plan_ownership.admin_release` | none |
 
@@ -137,7 +137,7 @@ brindle reads only `owner: null` in the block, never the marker.
 | What | Type | Written by | Read by | On existing rows |
 |---|---|---|---|---|
 | Plan state `taken` (`plan_ownership.TAKEN`) | `plans.state` value; `PlanDTO.state` | `apply_ownership`, `release_build` | reader (no Build, Approve, revise), `plans.HOLDING` excludes it | none have it |
-| `plans.origin` | JSON `{doc_id, rev, author, built_at: build.at (int), from_owner}` (`plan_ownership.Origin`); NULL for a plan written here | `import_plan` | reader byline "written by X, built by you"; a second import finds the plan by `doc_id` | NULL |
+| `plans.origin` | JSON `{doc_id, rev, author, built_at: build.at (int), from_owner}` (`plan_ownership.Origin`); NULL for a plan written here | `import_plan` | reader byline "written by X, built by you"; a second import finds the plan by `doc_id`, `rev` and owner while it is live and its session open | NULL |
 | `plans.decision` of an imported plan | gains `by` (builder's account), `via: "board"` | `import_plan` | history, reader | unchanged |
 | `plan_revisions.source` | gains `import` (`plan_ownership.IMPORT`) | `import_plan` | history | unchanged |
 | `plan_shares.review` | gains `owner`, `assigned`, `build` (as in the block) | `_remember` via `apply_ownership` | `release`, `publish_progress`, reader | keys absent = unknown, treated as "owned by the share's owner" |
@@ -238,7 +238,7 @@ While the server's setting is off, every `can` is false. Open for the person: wh
 | progress with the same workers and session | 200 =, the item not rewritten | no notice |
 | sync once `ownership_v` is set, with no `repo_key` to store | 200 = | one audit entry |
 | app double press | one request (button disabled while out) | one call to the client |
-| local import of a document already imported | `import_plan` finds the plan by `origin.doc_id` and returns it | one plans row |
+| local import of a document already imported | `import_plan` finds the plan by `origin.doc_id` and `origin.rev`, owned by this account, live (approved, open, redirected or writing) and in a session not closed, and returns it; any other earlier import (another account's, another revision, `taken`, a closed session) is left as it is and the Build imports afresh | one plans row per live build |
 
 ### 5.3 Recovery at each step
 

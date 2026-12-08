@@ -121,7 +121,8 @@ def refusal(status: int, resp: dict[str, Any]) -> ServiceError:
 class Origin(TypedDict):
     """``plans.origin`` (JSON, NULL for a plan written on this machine): where an imported
     plan came from. Shown as "written by <author>, built by you"; a second import of the
-    same Library document finds the plan by ``doc_id``."""
+    same Library document finds the plan by ``doc_id`` and ``rev`` while it is live, this
+    account's and in a session not closed (``_imported``)."""
 
     doc_id: str
     rev: int            # the Library revision imported (the approved version's)
@@ -369,15 +370,16 @@ def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
 
 def _imported(conn, doc_id: str, owner: str | None, rev: int) -> str | None:
     """The plan account ``owner`` imported here from revision ``rev`` of Library document
-    ``doc_id`` that a Build may resume: still approved (not ``taken``) and held by a session not
-    closed. No account, no match: another account's import is never handed back."""
+    ``doc_id`` that a Build may resume: still live (approved, or being revised after its Build,
+    use case 25; never ``taken``, closed or cancelled) and held by a session not closed. No
+    account, no match: another account's import is never handed back."""
     if not owner:
         return None
     row = conn.execute(
         "SELECT p.id FROM plans p JOIN plan_shares s ON s.plan_id=p.id JOIN agents a ON a.id=p.root_id"
         " WHERE json_extract(p.origin, '$.doc_id')=? AND json_extract(p.origin, '$.rev')=? AND s.owner=?"
-        " AND p.state='approved' AND a.dismissed_at IS NULL ORDER BY p.created_at DESC LIMIT 1",
-        (doc_id, rev, owner)).fetchone()
+        " AND p.state IN ('approved','open','redirected','writing') AND a.dismissed_at IS NULL"
+        " ORDER BY p.created_at DESC LIMIT 1", (doc_id, rev, owner)).fetchone()
     return row["id"] if row else None
 
 

@@ -151,6 +151,15 @@ def test_a_later_build_imports_afresh_when_the_earlier_import_cant_be_resumed(db
     assert briefs(db, got["session"]) == 1
 
 
+def test_build_pressed_while_the_builder_revises_the_imported_plan_hands_back_that_plan(db, board):
+    first = po.build_from_board(db, DOC, 3)
+    plans.start_draft(db, first["plan_id"], author="person")         # revised after its Build (use case 25)
+    assert plans.get(db, first["plan_id"])["state"] != "approved"
+    got = po.build_from_board(db, DOC, 3)
+    assert (got["plan_id"], got["session"], board.sessions) == (first["plan_id"], first["session"],
+                                                                [first["session"]])
+
+
 def test_board_build_of_a_live_plan_written_here_claims_nothing(db, board, session):
     boss, _ = session
     visual_offers.person_spoke(db, boss, "Make a planning doc.")
