@@ -134,14 +134,27 @@ HANDOVER = (
 # person, sent back, or approved (its versions build, and a new draft can start on
 # it). Superseded, cancelled and closed plans are history and stay where they were.
 LIVE_PLAN_STATES = ("writing", "open", "redirected", "approved")
-_LIVE_PLAN = f"state IN ({','.join('?' * len(LIVE_PLAN_STATES))})"
+# Of those, the plan the person hasn't approved yet (plans.HOLDING): a session has at
+# most one, the one its queued work waits on. Approved plans pile up, one per approval.
+UNAPPROVED_PLAN_STATES = ("writing", "open", "redirected")
 
 
-def live_plans(db: DB, root_id: str) -> list[str]:
-    """Session ``root_id``'s live plans (LIVE_PLAN_STATES), oldest first."""
+def _states(states: tuple[str, ...]) -> str:
+    return f"state IN ({','.join('?' * len(states))})"
+
+
+def live_plans(db: DB, root_id: str, states: tuple[str, ...] = LIVE_PLAN_STATES) -> list[str]:
+    """Session ``root_id``'s plans in ``states`` (its live ones by default), oldest first."""
     return [r["id"] for r in db.conn.execute(
-        f"SELECT id FROM plans WHERE root_id=? AND {_LIVE_PLAN} ORDER BY created_at",
-        (root_id, *LIVE_PLAN_STATES))]
+        f"SELECT id FROM plans WHERE root_id=? AND {_states(states)} ORDER BY created_at", (root_id, *states))]
+
+
+def plans_clash(db: DB, old_root_id: str, new_root_id: str) -> list[str]:
+    """``new_root_id``'s unapproved plan if ``old_root_id`` has one too: taking
+    the old session's plans over would give it two. Empty otherwise."""
+    if not live_plans(db, old_root_id, UNAPPROVED_PLAN_STATES):
+        return []
+    return live_plans(db, new_root_id, UNAPPROVED_PLAN_STATES)
 
 
 def handover_prompt(db: DB, old_root: Agent, note: str | None) -> str:
@@ -168,34 +181,52 @@ def _move_plans(c, old_root_id: str, new_root_id: str) -> list[tuple[str, str]]:
     withdrawing check), the grant a draft or a Redirect left for its next
     revision, and brindle's undelivered notices about them. Everything else
     a plan has (revisions, versions, threads, shares, holds, history) is keyed
-    by the plan's id and goes with it. Moves nothing if ``new_root_id`` has a
-    live plan of its own: one session never holds two. Returns each moved
-    plan's (id, repo_root), whose pages the caller moves with :func:`_move_pages`."""
-    if c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {_LIVE_PLAN}",
-                 (new_root_id, *LIVE_PLAN_STATES)).fetchone():
+    by the plan's id and goes with it. If the goal was planned there, the
+    new session's offer to plan it first is settled too, as a proposal
+    settles it. Moves nothing if both sessions have an unapproved plan: one
+    session never holds two. Returns each moved plan's (id, repo_root),
+    whose pages the caller moves with :func:`_move_pages`."""
+    from brindle import plans
+
+    unapproved = (_states(UNAPPROVED_PLAN_STATES), UNAPPROVED_PLAN_STATES)
+    if c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}", (old_root_id, *unapproved[1])) \
+            .fetchone() and c.execute(f"SELECT 1 FROM plans WHERE root_id=? AND {unapproved[0]}",
+                                      (new_root_id, *unapproved[1])).fetchone():
         return []
     moved = [(r["id"], r["repo_root"]) for r in c.execute(
-        f"SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=? AND p.{_LIVE_PLAN}",
-        (old_root_id, *LIVE_PLAN_STATES))]
+        f"SELECT p.id, v.repo_root FROM plans p JOIN visuals v ON v.id=p.id WHERE p.root_id=? "
+        f"AND p.{_states(LIVE_PLAN_STATES)}", (old_root_id, *LIVE_PLAN_STATES))]
+    if not moved:
+        return []
+    # The carried goal's plan-first offer was answered by these plans: the new session's own
+    # offer (set_goal opened one before they arrived) would hold its work after the approval.
+    old_offer = c.execute("SELECT offer FROM goal_doc_requests WHERE root_id=?", (old_root_id,)).fetchone()
+    if old_offer and old_offer["offer"] == plans.OFFER_PLANNED:
+        c.execute("INSERT OR IGNORE INTO goal_doc_requests (root_id, requested) "
+                  "SELECT root_id, 0 FROM autopilot WHERE root_id=?", (new_root_id,))
+        c.execute("UPDATE goal_doc_requests SET offer=? WHERE root_id=? AND (offer IS NULL OR offer LIKE ? "
+                  "OR offer=?)", (plans.OFFER_PLANNED, new_root_id, plans.OFFER_OPEN + "%", plans.OFFER_ACCEPTED))
     for plan_id, _repo in moved:
         c.execute("UPDATE plans SET root_id=? WHERE id=?", (new_root_id, plan_id))
         c.execute("UPDATE visuals SET root_id=? WHERE id=?", (new_root_id, plan_id))
         # A plan's verdicts and notices queued for the old supervisor would reach nobody.
         c.execute("UPDATE inbox SET agent_id=? WHERE agent_id=? AND sender_id IS NULL AND delivered_at IS NULL "
                   "AND instr(body, ?) > 0", (new_root_id, old_root_id, plan_id))
-    if moved:
-        # The one revision a draft or a Redirect allows: the new supervisor writes it now.
-        if c.execute("UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
-                     (new_root_id, old_root_id)).rowcount:
-            c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
-                      (new_root_id, old_root_id))
+    # The one revision a draft or a Redirect allows: the new supervisor writes it now.
+    if c.execute("UPDATE OR IGNORE visual_scoped_grants SET root_id=? WHERE root_id=? AND scope='plan'",
+                 (new_root_id, old_root_id)).rowcount:
+        c.execute("UPDATE visual_person_words SET root_id=? WHERE root_id=? AND source='grant:plan'",
+                  (new_root_id, old_root_id))
     return moved
 
 
 def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]],
                 done: list[tuple[Path, Path]]) -> None:
     """Move the moved plans' revision pages to the new session's visuals,
-    noting each move in ``done`` so a failure can put them back."""
+    noting each move in ``done`` so a failed commit can put them back. A page
+    folder that can't be moved (a file held open on Windows, say) doesn't stop
+    the handover: the plan moves all the same, and only its earlier pages are
+    missing from the reader."""
     from brindle import visuals
 
     for plan_id, repo_root in moved:
@@ -203,9 +234,13 @@ def _move_pages(old_root_id: str, new_root_id: str, moved: list[tuple[str, str]]
         if not src.is_dir():
             continue
         dst = visuals.page_path(repo_root, new_root_id, plan_id, 1).parent
-        visuals._private_dir(visuals.store_root(repo_root))
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        src.rename(dst)
+        try:
+            visuals._private_dir(visuals.store_root(repo_root))
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src.rename(dst)
+        except OSError as e:
+            log.warning("brindle: plan %s's pages couldn't move from %s to %s: %s", plan_id, src, dst, e)
+            continue
         done.append((src, dst))
 
 
@@ -261,11 +296,11 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         why = (f"{new.id} is live in {dest.id} with an unfinished goal of its own "
                f"(\"{goal_line(db, new)}\"), so a new supervisor was started instead")
         new = None
-    # Likewise a plan of its own: the session's plan moves with it, and one
-    # supervisor never holds two (its open plan is the one its work waits on).
-    theirs = live_plans(db, new.id) if new and live_plans(db, old_root_id) else []
+    # Likewise an unapproved plan of its own when the session has one: the session's plans
+    # move with it, and one supervisor never holds two (that plan is the one its work waits on).
+    theirs = plans_clash(db, old_root_id, new.id) if new else []
     if theirs:
-        why = (f"{new.id} is live in {dest.id} with a plan of its own ({', '.join(theirs)}), "
+        why = (f"{new.id} is live in {dest.id} with an unapproved plan of its own ({', '.join(theirs)}), "
                "so a new supervisor was started instead, to take this session's plan with it")
         new = None
     took_over = new is not None
@@ -306,9 +341,9 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
         for src, dst in reversed(pages):   # the rows rolled back: their pages go back too
             dst.rename(src)
         raise
-    if live_plans(db, old_root_id):
+    if not moved and plans_clash(db, old_root_id, new.id):
         # A supervisor up there proposed a plan of its own since it was checked: neither is dropped.
-        stayed = (f"{new.id} now has a plan of its own, so this session's plan stays with {old_root_id}: "
+        stayed = (f"{new.id} now has an unapproved plan of its own, so this session's plans stay with {old_root_id}: "
                   "approve, cancel or carry it on from there")
         log.warning("brindle: handover %s -> %s: %s", old_root_id, new.id, stayed)
         why = f"{why}; {stayed}" if why else stayed
@@ -319,6 +354,8 @@ def handover_to(db: DB, old_root_id: str, dest: Workspace, note: str | None = No
     for plan_id, repo_root in moved:
         bus.publish(db, "visual.removed", repo_root=repo_root, root_id=old_root_id, visual=plan_id)
         bus.publish_agent(db, "visual.plan_changed", new.id, visual=plan_id)
+    if moved:
+        bus.publish_agent(db, "autopilot.goal", new.id)   # an offer the move settled leaves the Inbox
     if took_over:
         # Told once everything is its own, so get_progress shows the goal.
         try:

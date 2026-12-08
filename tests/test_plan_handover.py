@@ -4,7 +4,9 @@ plan of its own keeps that one rather than having two."""
 
 import time
 
-from brindle import agents, plans, sessions, visual_offers, visuals
+import pytest
+
+from brindle import agents, autopilot, plans, sessions, visual_offers, visuals
 from brindle.db import Agent, Workspace
 from test_plans import PLAN, session  # noqa: F401 - fixture
 
@@ -26,7 +28,12 @@ def _supervisor(db, ws, aid) -> Agent:
 def _hand_over(db, monkeypatch, dest, live=None):
     """Hand session ``boss`` to ``dest``: to ``live`` if it is the supervisor up
     there, else to a supervisor started for it (``new``)."""
-    monkeypatch.setattr(agents, "spawn", lambda db_, ws, profile, **kw: _supervisor(db_, ws, "new"))
+    def spawn(db_, ws, profile, **kw):
+        a = _supervisor(db_, ws, "new")
+        db_.add_autopilot(a.id)
+        return a
+
+    monkeypatch.setattr(agents, "spawn", spawn)
     monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: live is not None and a.id == live)
     monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
     monkeypatch.setattr(agents, "send_message", lambda *a, **kw: None)
@@ -40,12 +47,17 @@ def _asked(db, root) -> None:
 
 def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_path, monkeypatch):
     boss, _ = session
+    # A goal big enough to be offered a plan first: the plan below answers that offer.
+    db.add_autopilot("boss")
+    autopilot.set_goal(db, "boss", "Org presets", [(f"step {i}", "true", None) for i in range(5)])
     _asked(db, boss)
     pid = plans.propose(db, boss, PLAN)["id"]
     h = _hand_over(db, monkeypatch, _dest(db, tmp_path))
 
     new = h.agent
     assert plans.open_plan(db, new.id)["id"] == pid and plans.open_plan(db, "boss") is None
+    # The carried goal is planned already: no fresh offer waits to hold the new session's work.
+    assert db.get_autopilot(new.id).plan_offer == plans.OFFER_PLANNED
     revised = plans.propose(db, new, PLAN + "\n\nAnd a third worker.", plan_id=pid)
     assert revised["rev"] == 2 and revised["root_id"] == new.id
     # Its earlier revision's page still opens in the reader.
@@ -53,8 +65,13 @@ def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_
     assert plans.cancel(db, pid, None, person=False, caller=new)["state"] == "cancelled"
 
 
-def test_a_live_supervisor_with_its_own_plan_keeps_it_and_a_new_one_takes_the_session(db, session, tmp_path,
-                                                                                      monkeypatch):
+@pytest.mark.parametrize("their_plan", [
+    "open",
+    pytest.param("approved", marks=pytest.mark.variant(
+        "an approved plan is history, not a clash: the live supervisor still takes the session over")),
+])
+def test_a_live_supervisor_with_its_own_open_plan_keeps_it_and_a_new_one_takes_the_session(
+        db, session, tmp_path, monkeypatch, their_plan):
     boss, _ = session
     _asked(db, boss)
     pid = plans.propose(db, boss, PLAN)["id"]
@@ -62,9 +79,16 @@ def test_a_live_supervisor_with_its_own_plan_keeps_it_and_a_new_one_takes_the_se
     there = _supervisor(db, dest, "there")
     _asked(db, there)
     theirs = plans.propose(db, there, PLAN)["id"]
+    if their_plan == "approved":
+        with db.tx() as c:
+            c.execute("UPDATE plans SET state='approved' WHERE id=?", (theirs,))
 
     h = _hand_over(db, monkeypatch, dest, live="there")
 
-    # Taking the session over would give "there" two open plans: a new supervisor takes it instead.
-    assert h.agent.id == "new" and "plan" in h.why
-    assert plans.open_plan(db, "there")["id"] == theirs and plans.open_plan(db, "new")["id"] == pid
+    if their_plan == "open":
+        # Taking the session over would give "there" two open plans: a new supervisor takes it instead.
+        assert h.agent.id == "new" and h.why
+        assert plans.open_plan(db, "there")["id"] == theirs and plans.open_plan(db, "new")["id"] == pid
+    else:
+        assert h.agent.id == "there" and h.why is None
+        assert plans.open_plan(db, "there")["id"] == pid and set(sessions.live_plans(db, "there")) == {theirs, pid}
