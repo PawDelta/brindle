@@ -9,11 +9,12 @@ import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
-import { ReaderOwnership } from "./PlanOwnership";
+import { ownershipState, ReaderOwnership } from "./PlanOwnership";
 import { docQueue } from "./libraryStages";
 import takeReply from "../../../../tests/fixtures/plan_ownership/local/take.reply.json";
 import takeTaken from "../../../../tests/fixtures/plan_ownership/local/take.taken.json";
 import buildReply from "../../../../tests/fixtures/plan_ownership/local/build.reply.json";
+import buildClaimed from "../../../../tests/fixtures/plan_ownership/local/build.claimed.json";
 import buildNotCloned from "../../../../tests/fixtures/plan_ownership/local/build.not_cloned.json";
 import assignReply from "../../../../tests/fixtures/plan_ownership/local/assign.reply.json";
 import releaseTaskRunning from "../../../../tests/fixtures/plan_ownership/local/release.task_running.json";
@@ -44,13 +45,14 @@ afterEach(() => {
 });
 
 /* The daemon behind the board: the Library's design, whose ownership block a call's reply replaces. */
-function daemon(start: PlanOwnershipDTO, api = "1.1") {
+function daemon(start: PlanOwnershipDTO, api = "1.1", design: Record<string, unknown> = { ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }] }) {
   const state = { ownership: start, account: { ...ME } };
   const answer = (got: PlanOwnershipReplyDTO) => { state.ownership = got.ownership; return got; };
   const client = {
-    docs: async () => ({ docs }),
+    // A fresh listing each time, as the daemon sends it.
+    docs: vi.fn(async () => ({ docs: docs.map((d) => ({ ...d })) })),
     doc: async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
-      design: { rev: 3, ready: true, sign_offs: [{ sub: "u_maya", rev: 3 }], ownership: state.ownership } }),
+      design: { rev: 3, ...design, ownership: state.ownership } }),
     docScopes: async () => ({ scopes: [] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
     meta: async () => ({ api_version: api }),
@@ -104,7 +106,8 @@ it("offers exactly the actions the block's can allows, and none below the API wi
   expect(actions().sort()).toEqual(["assign", "build", "release"]);
   cleanup();
 
-  const old = daemon(block({}), "1.0");
+  // Below it a claimed build leaves the card where the plan itself puts it: columns ignore the block too.
+  const old = daemon(reply(buildReply).ownership, "1.0");
   render(<DocsView client={old.docsClient} queue={docQueue([])} />);
   await waitFor(() => expect(column()).toBe("approved"));
   expect(card().querySelector("[data-field=owner]")).toBeNull();
@@ -146,10 +149,61 @@ it.each([
   expect(column()).toBe("approved");
 });
 
+it("keeps a refusal on the card when its re-read moves the card, on a board re-listed under a scope", async () => {
+  const d = daemon(UNASSIGNED);
+  d.state.account = { subject: "u_jon", org_id: "org_1" };
+  // Priya claimed the build a moment before: the refusal names her, and the re-read shows her build.
+  d.client.buildFromBoard.mockImplementationOnce(async () => {
+    d.state.ownership = { ...reply(buildReply).ownership, can: { take: false, assign: false, build: false, release: false, admin_release: false } };
+    throw refusal(buildClaimed);
+  });
+  await board(d);
+  fireEvent.click(within(screen.getByRole("group", { name: "Scope" })).getByRole("button", { name: "Mine" }));
+  await waitFor(() => expect(d.client.docs).toHaveBeenLastCalledWith(expect.objectContaining({ scope: "user" })));
+  await waitFor(() => expect(column()).toBe("approved"));
+  const listed = d.client.docs.mock.calls.length;
+
+  press("build");
+  await waitFor(() => expect(column()).toBe("building"));
+  expect(d.client.docs.mock.calls.length).toBeGreaterThan(listed);
+  const status = within(card()).getByRole("status");
+  expect(status.getAttribute("data-code")).toBe("claimed");
+  expect(owner().getAttribute("data-owner")).toBe("u_priya");
+});
+
+it("an unapproved plan's card shows no owner, only the actions its block allows", async () => {
+  const d = daemon(block({ can: { take: false, assign: false, build: false, release: false, admin_release: true } }), "1.1", { ready: true, sign_offs: [] });
+  render(<DocsView client={d.docsClient} queue={docQueue([])} />);
+  await waitFor(() => expect(actions()).toEqual(["admin_release"]));
+  expect(column()).not.toBe("approved");
+  expect(card().querySelector("[data-field=owner]")).toBeNull();
+  expect(card().hasAttribute("data-mine")).toBe(false);
+  expect(card().querySelector("[data-field=ownership-actions] > span[data-state]")).toBeNull();
+});
+
+it("after the viewer switches org, the board's replies still apply", async () => {
+  const d = daemon(UNASSIGNED);
+  await board(d);
+  d.state.account = { ...ME, org_id: "org_2" };
+  act(() => libraryChanged());
+  press("take");
+  await waitFor(() => expect(owner().getAttribute("data-owner")).toBe("u_priya"));
+  expect(card().querySelector("[role=status]")).toBeNull();
+});
+
+it("names the server's build state, whatever its progress", () => {
+  const claimed = reply(buildReply).ownership;
+  expect(ownershipState({ ...claimed, build: { ...claimed.build!, merged: 0, total: 3 } })).toBe("claimed");
+});
+
 it("assigns through the teammate picker, and an admin releases with a reason", async () => {
   const d = daemon(block({}));
+  // The first read of the teammates fails: the picker says so and reads again when asked.
+  d.client.designPeople.mockImplementationOnce(async () => { throw new DaemonError("failed", "down", 500); });
   await board(d);
   press("assign");
+  expect((await within(card()).findByRole("status")).getAttribute("data-state")).toBe("people-failed");
+  press("people-retry");
   const picker = await within(card()).findByRole("combobox");
   await waitFor(() => expect(within(picker).getAllByRole("option").length).toBe(2));
   fireEvent.change(picker, { target: { value: "u_jon" } });

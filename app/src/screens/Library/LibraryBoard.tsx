@@ -5,12 +5,12 @@
    briefs it went into once shipped. A card that waits on you has an orange foot saying what for.
    Cards are not dragged: a stage is a fact about the design, not something set by hand. */
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { AnalysisDoc } from "../../api/client";
 import { CommentIcon, LockIcon } from "../../components/icons";
 import { BOARD_STAGES, changedAgo, isPlanDoc, latestRows, needsYou, newestFirst, openItems, signOffs, stageOf, taskProgress, versionLine, type DesignRecord, type DesignStage, type Queue } from "./libraryStages";
 import { Face, SignOffs, VersionTag, WorkItem } from "./parts";
-import { effectiveOwnership, isMine, OwnerLine, OwnershipActions, ownershipKey, ownershipState, type Applied, type Ownership } from "./PlanOwnership";
+import { isMine, needsFooter, OwnerLine, OwnershipActions, showsOwner, type Ownership } from "./PlanOwnership";
 
 const DOT: Record<DesignStage, string> = { drafting: "var(--ink-3)", "in-review": "var(--group-7)", approved: "var(--pass)", building: "var(--group-1)", shipped: "var(--ink-2)" };
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -122,35 +122,32 @@ export function Card({ doc, record, queue, folder, onOpen, footer, owner, mine =
 }
 
 /* A record with the board's own replies laid over its ownership block, until the record is read again. */
-function withApplied(records: Map<string, DesignRecord>, applied: Applied): Map<string, DesignRecord> {
-  if (applied.size === 0) return records;
+function withApplied(records: Map<string, DesignRecord>, means?: Ownership | null): Map<string, DesignRecord> {
+  if (!means) return records;
   const out = new Map(records);
   for (const [id, record] of records) {
-    const ownership = effectiveOwnership(applied, id, record.design?.ownership);
+    const ownership = means.effective(id, record.design?.ownership);
     if (record.design && ownership !== record.design.ownership) out.set(id, { ...record, design: { ...record.design, ownership } });
   }
   return out;
 }
 
 export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, ownership: means }: { docs: AnalysisDoc[]; queue: Queue; records: Map<string, DesignRecord>; folderOf(id: string): { label: string; private: boolean } | undefined; onOpen(id: string): void;
-  /* Plan ownership on approved shared plans: absent on a daemon without its routes. */
+  /* Plan ownership on approved shared plans (DocsView's useOwnership): absent on a daemon without its routes. */
   ownership?: Ownership | null }) {
-  const [applied, setApplied] = useState<Applied>(() => new Map());
-  const records = useMemo(() => withApplied(read, applied), [read, applied]);
-  const apply = (id: string) => (ownership: NonNullable<DesignRecord["design"]>["ownership"]) => {
-    if (!ownership) return;
-    const base = ownershipKey(read.get(id)?.design?.ownership);
-    setApplied((had) => new Map(had).set(id, { base, ownership }));
-  };
+  const records = useMemo(() => withApplied(read, means), [read, means]);
   const parts = (d: AnalysisDoc) => {
     const record = records.get(d.id);
     const ownership = record?.design?.ownership;
     if (!means || !ownership) return {};
+    // Only an approved, building or shipped plan has an owner to show; any other keeps the actions `can` allows.
+    const stage = stageOf(d.id, queue, record);
+    const approved = showsOwner(stage);
     return {
-      owner: <OwnerLine ownership={ownership} viewer={means.viewer} />,
-      mine: isMine(ownership, means.viewer),
-      footer: ownershipState(ownership) === "shipped" ? undefined
-        : <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} onApplied={apply(d.id)} />,
+      owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
+      mine: approved && isMine(ownership, means.viewer),
+      footer: needsFooter(ownership, stage, means.request(d.id))
+        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} /> : undefined,
     };
   };
   const sorted = newestFirst(latestRows(docs, records));

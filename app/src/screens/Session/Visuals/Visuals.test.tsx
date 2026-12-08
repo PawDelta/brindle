@@ -1475,6 +1475,33 @@ describe("visuals", () => {
     expect(openingB.at(-1)?.current).toBe(true);
   });
 
+  it("the author's approved plan offers one Build: the ownership strip's, on a daemon with the routes", async () => {
+    const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "open", markdown: "Owned", created_at: now, queued: 0,
+      lede: "", split: [], decisions: [], sections: [] }, "approved");
+    const ownership = { author: { id: "u_maya", name: "Maya" }, owner: { id: "u_maya", name: "Maya", member: true, since: 1 }, assigned: null, build: null,
+      last_release: null, awaiting_owner_sync: false, can: { take: false, assign: true, build: true, release: true, admin_release: false } };
+    const open = async (api: string) => {
+      const client = new FakeDaemon().client();
+      vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false });
+      vi.spyOn(client, "plan").mockResolvedValue(plan);
+      vi.spyOn(client, "designWorkItems").mockResolvedValue({ items: [], epic: null, connected: {}, done: 0, total: 0 });
+      vi.spyOn(client, "meta").mockResolvedValue({ api_version: api } as Awaited<ReturnType<DaemonClient["meta"]>>);
+      vi.spyOn(client, "account").mockResolvedValue({ signed_in: true, subject: "u_maya", org_id: "org_1" } as Awaited<ReturnType<DaemonClient["account"]>>);
+      vi.spyOn(client, "doc").mockResolvedValue({ id: "doc_own", title: "Owned", updated_at: 1, files: [], mentions: [], shared_with: [],
+        design: { rev: 3, ready: true, sign_offs: [{ sub: "u_sam", rev: 3 }], ownership } } as unknown as Awaited<ReturnType<DaemonClient["doc"]>>);
+      render(<LibraryDesign client={client} docId="doc_own" onBack={() => {}} />);
+      await waitFor(() => expect(screen.getByTestId("plan-doc")).toBeTruthy());
+    };
+    await open("1.1");
+    await waitFor(() => expect(screen.getByTestId("plan-ownership").querySelector('[data-action="build"]')).not.toBeNull());
+    expect(screen.queryByTestId("plan-build")).toBeNull();
+    cleanup();
+
+    await open("1.0");
+    await waitFor(() => expect(screen.getByTestId("plan-build")).toBeTruthy());
+    expect(screen.queryByTestId("plan-ownership")).toBeNull();
+  });
+
   it("a teammate's archived version never opens as the live latest with its sign-off: it says so, and opens the latest only when asked", async () => {
     const client = new FakeDaemon().client();
     vi.spyOn(client, "libraryDesignPlan").mockRejectedValue(new DaemonError("not_found", "Not this machine's plan", 404));
