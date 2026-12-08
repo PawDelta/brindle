@@ -1763,7 +1763,7 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
                    str(tmp_path), None, "session", 0)
     db.add_workspace(ws)
     scenario = getattr(request, "param", None)
-    ssh_alias = scenario in ("ssh-alias", "ssh-unresolved")
+    ssh_alias = scenario in ("ssh-alias", "ssh-unresolved", "ssh-relative-path")
     configured_upstream = ssh_alias or scenario in ("upstream", "upstream-diff", "repo-override", "ssh-cross-host")
     upstream_url = {"ssh-cross-host": "git@github.example.com:o/r.git"}.get(
         scenario, "git@work-github:o/ssh-upstream.git" if ssh_alias else "https://github.example.com/o/r.git",
@@ -1784,10 +1784,25 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
     repo_name = "o/ssh-upstream" if ssh_alias else {"repo-override": "o/override"}.get(scenario, "o/r")
     if scenario in ("implicit-host", "repo-override"):
         monkeypatch.setenv("GH_REPO", repo_name)
+    trusted_ssh = None
+    if ssh_alias or scenario == "ssh-cross-host":
+        ssh_name = "ssh.exe" if os.name == "nt" else "ssh"
+        workspace_bin = tmp_path / "bin"
+        workspace_bin.mkdir()
+        workspace_ssh = workspace_bin / ssh_name
+        workspace_ssh.touch(mode=0o755)
+        if scenario != "ssh-relative-path":
+            trusted_dir = tmp_path / "trusted-bin"
+            trusted_dir.mkdir()
+            trusted_ssh = trusted_dir / ssh_name
+            trusted_ssh.touch(mode=0o755)
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", os.pathsep.join(("bin", str(trusted_ssh.parent))) if trusted_ssh else "bin")
     url = f"https://{host}/{repo_name}/pull/42"
     launch_unavailable = {"offline-at-launch", "local-git-busy", "local-config-busy"}
     forge = SimpleNamespace(ws=ws, url=url, local_head="head", merges=[], read_hook=None, merge_hook=None, failure=False,
                             viewer=viewer, gh_hosts=gh_hosts, identity_available=scenario not in launch_unavailable,
+                            untrusted_ssh_ran=False,
                             payload={"state": "OPEN", "mergeable": "MERGEABLE", "headRefOid": "head",
                                      "createdAt": "2024-01-01T00:00:00Z",
                                      "author": {"login": viewer, "id": f"U_{viewer}"},
@@ -1815,7 +1830,10 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
                 remote_url = upstream_url if argv[-1] == "upstream" else "https://github.com/o/r.git"
                 return done(argv, 0, remote_url + "\n", "", text)
             return done(argv, 0, "", "", text)
-        if argv[:2] == ["ssh", "-G"]:
+        if len(argv) > 1 and argv[1] == "-G":
+            if Path(argv[0]) != trusted_ssh:
+                forge.untrusted_ssh_ran = True
+                return done(argv, 0, "hostname work-github\n", "", text)
             if scenario == "ssh-unresolved":
                 raise spawn.Busy("local SSH hostname lookup is busy")
             ssh_host = "github.com" if argv[-1] == "work-github" else argv[-1]
@@ -1863,7 +1881,14 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups, request):
         forge.payload["state"] = "MERGED"
         return done(argv, 0, "", "", text)
 
-    monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/fake/gh")
+    real_which = workspaces.shutil.which
+
+    def which(name, *args, **kwargs):
+        if Path(name).stem == "ssh":
+            return real_which(name, *args, **kwargs)
+        return "/fake/gh"
+
+    monkeypatch.setattr(workspaces.shutil, "which", which)
     monkeypatch.setattr(spawn, "read", read)
     monkeypatch.setattr(spawn, "action", action)
     monkeypatch.setattr(session_review, "_pr_pool", Inline())
@@ -2048,6 +2073,7 @@ def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, sessio
     pytest.param("ssh-alias", marks=pytest.mark.variant("gh resolves the SSH hostname alias before selecting the upstream")),
     pytest.param("ssh-cross-host", marks=pytest.mark.variant("A selected SSH upstream can be filtered without the explicit repo")),
     pytest.param("ssh-unresolved", marks=pytest.mark.variant("A failed local SSH hostname lookup leaves discovery to gh")),
+    pytest.param("ssh-relative-path", marks=pytest.mark.variant("A workspace-relative SSH executable cannot choose an API host")),
 ], indirect=True)
 def test_auto_merge_adopts_the_gh_target_on_a_different_host(db, session_pr_forge, monkeypatch):
     from brindle.daemon import session_review
@@ -2060,6 +2086,7 @@ def test_auto_merge_adopts_the_gh_target_on_a_different_host(db, session_pr_forg
     monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda *_: None)
     session_review._read_head_pr(("head", forge.ws.path))
 
+    assert not forge.untrusted_ssh_ran
     assert session_review.goal_phase(db, "lead") == ("pr_open", forge.url)
     session_review.refresh_pr_states(db)
     assert len(forge.merges) == 1

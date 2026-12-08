@@ -1339,8 +1339,19 @@ def _ssh_pr_host(cwd: str, hostname: str | None) -> str | None:
     """Get the API host from the same local SSH configuration gh uses."""
     if not hostname or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", hostname):
         return None
+    ssh_name = "ssh.exe" if os.name == "nt" else "ssh"
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        # Qualify the executable to keep even Windows lookup out of the checkout.
+        executable = shutil.which(str(directory / ssh_name))
+        if executable:
+            break
+    else:
+        return None
     try:
-        result = spawn.read(["ssh", "-G", hostname], cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
+        result = spawn.read([executable, "-G", hostname], cwd=cwd, text=True, timeout=PR_STATE_SECONDS)
     except (OSError, subprocess.SubprocessError, spawn.Busy):
         return None
     if result.returncode:
