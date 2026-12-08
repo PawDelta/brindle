@@ -8,8 +8,6 @@ server reply into its DTO, and passes each refusal on to the app."""
 import json
 from pathlib import Path
 
-import pytest
-
 from brindle import plan_ownership as po
 from brindle.service.dto import PlanOwnershipDTO, PlanOwnershipReplyDTO
 
@@ -49,11 +47,8 @@ def round_trip(action: str) -> None:
 
 
 def test_take_request_and_reply_round_trip_between_brindle_and_server_models():
-    round_trip(po.TAKE)
-
-
-@pytest.mark.variant("each route's fixtures hold what take's lack: an assignment, a build claim, a release, "
-                     "an unassigned owner, a stale rev, a local-only refusal, and progress with no local route")
-@pytest.mark.parametrize("action", [po.ASSIGN, po.BUILD, po.RELEASE, po.ADMIN_RELEASE, po.PROGRESS])
-def test_every_other_route_fixture_round_trips(action):
-    round_trip(action)
+    # Take first, then every other route: each holds what take's fixtures lack (an assignment,
+    # a build claim, a release, an unassigned owner, a stale rev, a local-only refusal, and
+    # progress, which has no local route).
+    for action in (po.TAKE, po.ASSIGN, po.BUILD, po.RELEASE, po.ADMIN_RELEASE, po.PROGRESS):
+        round_trip(action)
