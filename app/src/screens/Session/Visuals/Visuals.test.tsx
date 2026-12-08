@@ -1478,9 +1478,9 @@ describe("visuals", () => {
   it("the author's approved plan offers one Build: the ownership strip's, on a daemon with the routes", async () => {
     const plan: Plan = atPhase({ id: "v_own", session: "sup1", title: "Owned", rev: 3, state: "open", markdown: "Owned", created_at: now, queued: 0,
       lede: "", split: [], decisions: [], sections: [] }, "approved");
-    const ownership = { author: { id: "u_maya", name: "Maya" }, owner: { id: "u_maya", name: "Maya", member: true, since: 1 }, assigned: null, build: null,
-      last_release: null, awaiting_owner_sync: false, can: { take: false, assign: true, build: true, release: true, admin_release: false } };
-    const open = async (api: string) => {
+    const block = (build: boolean) => ({ author: { id: "u_maya", name: "Maya" }, owner: { id: "u_maya", name: "Maya", member: true, since: 1 }, assigned: null, build: null,
+      last_release: null, awaiting_owner_sync: false, can: { take: false, assign: true, build, release: true, admin_release: false } });
+    const open = async (api: string, ownership = block(true)) => {
       const client = new FakeDaemon().client();
       vi.spyOn(client, "libraryDesignPlan").mockResolvedValue({ ...visual, id: plan.id, kind: "plan", title: plan.title, unread: false });
       vi.spyOn(client, "plan").mockResolvedValue(plan);
@@ -1500,6 +1500,13 @@ describe("visuals", () => {
     await open("1.0");
     await waitFor(() => expect(screen.getByTestId("plan-build")).toBeTruthy());
     expect(screen.queryByTestId("plan-ownership")).toBeNull();
+    cleanup();
+
+    // A strip that offers no Build (the server's setting off: can all false) leaves the reader's own.
+    await open("1.1", block(false));
+    await waitFor(() => expect(screen.getByTestId("plan-ownership")).toBeTruthy());
+    expect(screen.getByTestId("plan-ownership").querySelector('[data-action="build"]')).toBeNull();
+    expect(screen.getByTestId("plan-build")).toBeTruthy();
   });
 
   it("a teammate's archived version never opens as the live latest with its sign-off: it says so, and opens the latest only when asked", async () => {

@@ -123,10 +123,29 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       }
       const code = error instanceof DaemonError ? error.code : "failed";
       setRequest(docId, { busy: null, refused: { action, code, holder: error instanceof DaemonError ? error.holder?.name ?? null : null } });
-      // Show the plan as it now is; a missing checkout changed nothing on the server.
+      // Show the plan as it now is; a missing checkout changed nothing on the server, so the block on screen is already its answer.
+      const block = recordedNow.current(docId);
+      refusedAt.current.set(docId, { read: block, seen: code === "not_cloned" ? ownershipKey(current(docId)) : null });
       if (code !== "not_cloned") libraryChanged();
     });
   };
+
+  /* A refusal stays through its own re-read (the plan as the refusal left it) and goes once the plan
+     changes again: what it offered, such as Stop workers and release, no longer applies. */
+  const refusedAt = useRef(new Map<string, { read: unknown; seen: string | null }>());
+  useEffect(() => {
+    for (const [docId, mark] of refusedAt.current) {
+      if (!requests.get(docId)?.refused) { refusedAt.current.delete(docId); continue; }
+      const block = recordedNow.current(docId);
+      const key = ownershipKey(current(docId));
+      if (mark.seen === null) {
+        if (block !== mark.read) mark.seen = key;
+      } else if (key !== mark.seen) {
+        refusedAt.current.delete(docId);
+        setRequest(docId, IDLE);
+      }
+    }
+  });
 
   return useMemo(() => !capable || !speaks || !viewer ? null : {
     client: full,
@@ -335,7 +354,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
 /* The plan reader's strip: "written by" and, when someone else has it, "owned by" (or "built by
    you" for a plan imported here), the banner on the author's copy once it changed hands, and the
    same actions as the board's card. Reads the design's detail for the block; nothing on a daemon
-   without the routes or a plan with no ownership block. `onActive` says whether it shows, so the
+   without the routes or a plan with no ownership block. `onActive` says whether it offers its Build, so the
    author's reader offers this Build and not its own. */
 export function ReaderOwnership({ client, docId, repo, onActive }: {
   client: Partial<OwnershipClient & ViewerClient> & Pick<DaemonClient, "doc">;
@@ -356,7 +375,8 @@ export function ReaderOwnership({ client, docId, repo, onActive }: {
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes]);
   const ownership = means?.effective(docId, recorded);
-  const active = !!means && !!ownership;
+  // Active only while this strip offers a Build itself (as OwnershipActions does): otherwise the reader keeps its own.
+  const active = !!means && !!ownership && !!read && !!ownership.can?.build && (ownership.build?.rev ?? read.rev) != null;
   // Before paint: the reader drops its own Build in the same commit that shows this one, never both at once.
   useLayoutEffect(() => { onActive?.(active); }, [active, onActive]);
   if (!means || !ownership || !read) return null;

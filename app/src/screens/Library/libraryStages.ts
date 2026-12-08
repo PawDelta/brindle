@@ -151,13 +151,19 @@ export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<stri
   return counts;
 }
 
+/* Whether each client's daemon last said it has the ownership routes. */
+const spoke = new WeakMap<object, boolean>();
+
 /* Each listed design's record (from its detail). A failed read is skipped: the design shows as Drafting.
    A shared plan's ownership block is kept only from a daemon whose API has the ownership routes
    (api/engine.ts speaksOwnership): below it the daemon still passes the server's block on, and the
    board, its columns and its counts behave as before. */
 export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
   const saved = docs.filter((d) => !d.draft);
-  const ownership = client.meta ? client.meta().then((m) => speaksOwnership(m?.api_version), () => false) : Promise.resolve(false);
+  // A failed read of the daemon's API keeps the last answer from this client, so cards don't jump column.
+  const ownership = client.meta
+    ? client.meta().then((m) => { const yes = speaksOwnership(m?.api_version); spoke.set(client, yes); return yes; }, () => spoke.get(client) ?? false)
+    : Promise.resolve(false);
   const design = async (x: AnalysisDocDetail) => {
     if (!x.design?.ownership || await ownership) return x.design;
     const { ownership: _dropped, ...rest } = x.design;

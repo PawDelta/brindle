@@ -51,11 +51,11 @@ function daemon(start: PlanOwnershipDTO, api = "1.1", design: Record<string, unk
   const client = {
     // A fresh listing each time, as the daemon sends it.
     docs: vi.fn(async () => ({ docs: docs.map((d) => ({ ...d })) })),
-    doc: async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
-      design: { rev: 3, ...design, ownership: state.ownership } }),
+    doc: vi.fn(async (id: string) => ({ ...docs.find((d) => d.id === id), files: [], mentions: [], shared_with: [],
+      design: { rev: 3, ...design, ownership: state.ownership } })),
     docScopes: async () => ({ scopes: [] }),
     docResults: async () => ({ days: 30, minimum: 5, enough: false, briefed: 0, large: 0, compared: 0, similar: 0, with_brief: null, without_brief: null }),
-    meta: async () => ({ api_version: api }),
+    meta: vi.fn(async () => ({ api_version: api })),
     account: async () => ({ signed_in: true, ...state.account }),
     takePlan: vi.fn(async () => answer(reply(takeReply))),
     buildFromBoard: vi.fn(async () => answer(reply(buildReply))),
@@ -169,6 +169,34 @@ it("keeps a refusal on the card when its re-read moves the card, on a board re-l
   const status = within(card()).getByRole("status");
   expect(status.getAttribute("data-code")).toBe("claimed");
   expect(owner().getAttribute("data-owner")).toBe("u_priya");
+
+  // Once the plan changes again (Priya released it), the refusal no longer applies.
+  d.state.ownership = { ...UNASSIGNED, last_release: { by: { id: "u_priya", name: "Priya" }, at: 1796000900, note: null, done: [], branches: [], reason: null } };
+  act(() => libraryChanged());
+  await waitFor(() => expect(column()).toBe("approved"));
+  await waitFor(() => expect(within(card()).queryByRole("status")).toBeNull());
+});
+
+it("a scope picked from All waits for its own records rather than showing the old board", async () => {
+  const d = daemon(UNASSIGNED);
+  await board(d);
+  d.client.doc.mockClear();
+  d.client.doc.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(within(screen.getByRole("group", { name: "Scope" })).getByRole("button", { name: "Mine" }));
+  await waitFor(() => expect(d.client.doc).toHaveBeenCalled());
+  expect(screen.queryByTestId("library-board")?.querySelector(`[data-doc="${DOC}"]`) ?? null).toBeNull();
+});
+
+it("a failed read of the daemon's API keeps a building card in Building", async () => {
+  const d = daemon(reply(buildReply).ownership);
+  await board(d);
+  expect(column()).toBe("building");
+  d.client.meta.mockRejectedValue(new DaemonError("failed", "down", 500));
+  const reads = d.client.doc.mock.calls.length;
+  act(() => libraryChanged());
+  await waitFor(() => expect(d.client.doc.mock.calls.length).toBeGreaterThan(reads));
+  await act(async () => {});
+  expect(column()).toBe("building");
 });
 
 it("an unapproved plan's card shows no owner, only the actions its block allows", async () => {

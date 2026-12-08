@@ -617,7 +617,9 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
     if (loadingBoardScope) return EMPTY_DOCS;
     return docs.filter((d) => inBoardScope(boardScope, d, records.get(d.id)));
   }, [boardScope, docs, keptScoped, loadingBoardScope, records]);
-  if (boardScope && !reloadingBoardScope && listing.state === "loaded") lastScoped.current = { scope: boardScope, docs: scopedDocs };
+  // Only a re-list of the same listing keeps it: a new scope, session or repo (or a failed read) goes through "loading" and drops it.
+  if (listing.state !== "loaded") lastScoped.current = null;
+  else if (boardScope && !reloadingBoardScope) lastScoped.current = { scope: boardScope, docs: scopedDocs };
   const [reviewer, setReviewer] = useState("");
   const reviewers = [...new Set(scopedDocs.flatMap((d) => (records.get(d.id)?.design?.reviewers ?? []).map((x) => x.sub)))];
   const q = query.trim().toLowerCase();
