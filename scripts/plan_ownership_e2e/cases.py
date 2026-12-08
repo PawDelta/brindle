@@ -1125,6 +1125,42 @@ def notices(who: str, kind: str, count: int) -> Step:
     return Step(f"{who}'s Inbox holds exactly {count} '{kind}' notice{'' if count == 1 else 's'} about the plan", do)
 
 
+# How long a repeated press is watched for a second notice: the Library writes notices just after it answers
+# (deferred.best_effort), in the same process, so a notice from the repeat lands well inside this.
+REPEAT_WATCH = 5.0
+
+
+def notified(who: str, kind: str) -> Step:
+    """``who`` gets a ``kind`` notice about this plan (their one ownership item for it is of ``kind`` and
+    unread), which is then marked read, so ``not_notified_again`` can see whether a repeat tells them again."""
+    def do(ctx: Context) -> str:
+        name = _who(ctx, who)
+        got = until(f"a '{kind}' notice for {name}",
+                    lambda: [i for i in _feed(ctx, name) if i["kind"] == kind and not i.get("read")], QUICK, 2.0)
+        status, reply = ctx.run.server.api("POST", "/me/inbox/read", name, {"item_keys": [got[0]["item_key"]]})
+        if status != 200:
+            raise Failed(f"marking {name}'s Inbox read: HTTP {status} {_short(reply)}")
+        return f"{name} told ({kind}); marked read"
+    return Step(f"{who} gets a '{kind}' notice about the plan (then marked read)", do)
+
+
+def not_notified_again(who: str) -> Step:
+    """The repeated press told ``who`` nothing more: their ownership item for this plan stays read for
+    ``REPEAT_WATCH`` seconds after it answered (the server keeps one item per person and plan, which any
+    new notice makes unread again)."""
+    def do(ctx: Context) -> str:
+        name = _who(ctx, who)
+        end = time.monotonic() + REPEAT_WATCH
+        while True:
+            fresh = [i for i in _feed(ctx, name) if not i.get("read")]
+            if fresh:
+                raise Failed(f"the repeat told {name} again: {_short(fresh)}")
+            if time.monotonic() > end:
+                return f"{name} told nothing more by the repeat"
+            pause(1.0)
+    return Step(f"the repeat tells {who} nothing more", do)
+
+
 def local_copies(who: str, count: int) -> Step:
     """``who``'s machine holds exactly ``count`` local plans linked to this document."""
     def do(ctx: Context) -> str:
@@ -1610,35 +1646,42 @@ def ownership_cases() -> list[Case]:
          act("mate2", "release", expected_owner="mate2"),
          audited("taken", 1),
          audited("assigned", 1),
-         audited("released", 1),
+         audited("released", 1, {"actor": "mate2"}),        # the seed's own release is the author's
          audited("ownership_refused", 1, {"code": "taken"}))
     case(34, "twice", "Each action sent twice: one audit entry, notice, email",
          seed(owner=None),
+         # Each person has one ownership item per plan, which a notice makes newest and unread: each first press's
+         # notice is seen and marked read, and the repeat must leave it read.
          act("mate1", "take"),
+         notified("author", "plan_taken"),
          act("mate1", "take"),                                    # owner takes again: 200, nothing written
+         not_notified_again("author"),
          sees(EVERYONE, column="approved", owner="mate1"),
          act("mate1", "assign", to="mate2", expected_owner="mate1"),
+         notified("mate2", "plan_assigned"),
          act("mate1", "assign", to="mate2", expected_owner="mate1"),   # to the acting owner again
+         not_notified_again("mate2"),
          sees(EVERYONE, owner="mate2", assigned_by="mate1"),
-         notices("mate2", "plan_assigned", 1),
          mailed("mate2", count=1),
          act("admin", "admin-release", expected_owner="mate2", reason="e2e: twice"),
+         notified("mate2", "plan_admin_released"),
          act("admin", "admin-release", expected_owner="mate2", reason="e2e: twice"),   # still unassigned
+         not_notified_again("mate2"),
          sees(EVERYONE, column="approved", owner=None),
-         notices("mate2", "plan_admin_released", 1),
          act("mate1", "build", rev=CARD),
          act("mate1", "build", rev=CARD),                          # build.by at build.rev: one claim, one import
          sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
          local_copies("mate1", 1),
          act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: twice"),
+         notified("author", "plan_released"),
          act("mate1", "release", expected_owner="mate1", stop_workers=True, push=False, note="e2e: twice"),
+         not_notified_again("author"),
          sees(EVERYONE, column="approved", owner=None, builder=None),
-         notices("author", "plan_taken", 1),
          audited("taken", 1),
          audited("assigned", 1),
          audited("admin_released", 1),
          audited("build_claimed", 1),
-         audited("released", 1),
+         audited("released", 1, {"actor": "mate1"}),        # the seed's own release is the author's
          mailed("mate2", count=1),
          local_copies("mate1", 1), cost=WORKERS)
     progress = r"/design/ownership/progress$"
