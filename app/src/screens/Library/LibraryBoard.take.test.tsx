@@ -8,6 +8,8 @@ import { UNOWNED, type AnalysisDoc, type DaemonClient } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import type { PlanOwnershipDTO, PlanOwnershipReplyDTO } from "../../api/schema";
 import { libraryChanged } from "../../store/libraryReader";
+import { createAppStore } from "../../store/store";
+import { StoreContext } from "../../store/useStore";
 import { DocsView, type DocsClient } from "../Knowledge/DocsView";
 import { ownershipState, ReaderOwnership } from "./PlanOwnership";
 import { docQueue } from "./libraryStages";
@@ -237,6 +239,20 @@ it("after the viewer switches org, the board still says what its requests met", 
   act(() => libraryChanged());
   press("take");
   expect((await within(card()).findByRole("status")).getAttribute("data-code")).toBe("taken");
+});
+
+it("a card action refused because nobody is signed in offers brindle's sign-in", async () => {
+  const d = daemon(UNASSIGNED);
+  const client = Object.assign(d.client, { accountLogin: vi.fn() });
+  // The entitlement check refuses before the Library hears it, as for every Library action signed out.
+  client.takePlan.mockImplementationOnce(async () => { throw new DaemonError("not_entitled", "Sign in", 402); });
+  render(<StoreContext.Provider value={createAppStore()}><DocsView client={d.docsClient} queue={docQueue([])} /></StoreContext.Provider>);
+  await waitFor(() => expect(card()?.querySelector("[data-field=owner]")).not.toBeNull());
+  d.state.account = { ...ME, signed_in: false } as typeof ME;
+  press("take");
+  const status = await within(card()).findByRole("status");
+  expect([status.getAttribute("data-code"), status.hasAttribute("data-signed-out")]).toEqual(["not_entitled", true]);
+  expect(status.querySelector('[data-action="sign-in"]')).not.toBeNull();
 });
 
 it("names the server's build state, whatever its progress", () => {

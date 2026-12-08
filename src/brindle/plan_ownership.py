@@ -381,6 +381,22 @@ def _signed_out() -> ServiceError:
     return ServiceError("signed_out", "You're signed out of brindle. Sign in to use the Library.", 401)
 
 
+def _call(method: str, path: str, body: dict | None = None, *, client=None, store=None,
+          keys: dict | None = None) -> tuple[int, dict]:
+    """``analysis_docs._call``, whose failures before an answer (no sign-in held or no Library on
+    the plan: ``NotEntitled``; the sign-in busy; the network) are refused as the rest of the
+    Library's actions refuse them (``routes_actions.upstream_error``), never a 500."""
+    from brindle import keystore
+    from brindle.daemon.routes_actions import upstream_error
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import auth
+
+    try:
+        return ad._call(method, path, body, client=client, store=store, keys=keys)
+    except (RuntimeError, auth.AuthError, keystore.KeychainReadBlocked) as e:
+        raise upstream_error(e) from e
+
+
 def _server(action: str, doc_id: str, body: dict[str, Any] | None = None, *, client=None, store=None) -> dict:
     """``action`` sent to the server: the ownership block it answers with, as brindle reads it,
     or its refusal passed on (``refusal``). A refused sign-in is the sign-in layer's 401."""
@@ -394,7 +410,7 @@ def _server(action: str, doc_id: str, body: dict[str, Any] | None = None, *, cli
     # The repository key is an HMAC, which masking takes for a secret: sent beside the masked body
     # (as a share's first save sends it), or the Library refuses the owner's sync.
     keys = {"repo_key": sent.pop("repo_key")} if sent and sent.get("repo_key") else None
-    status, resp = ad._call(req["method"], req["path"], sent, client=client, store=store, keys=keys)
+    status, resp = _call(req["method"], req["path"], sent, client=client, store=store, keys=keys)
     if status == 401:
         raise _signed_out()
     if status != 200:
@@ -408,7 +424,7 @@ def _server(action: str, doc_id: str, body: dict[str, Any] | None = None, *, cli
 def _read_design(doc_id: str, tail: str = "", *, client=None, store=None) -> dict:
     from brindle.pro import analysis_docs as ad
 
-    status, resp = ad._call("GET", ad._doc_path(doc_id, f"/design{tail}"), client=client, store=store)
+    status, resp = _call("GET", ad._doc_path(doc_id, f"/design{tail}"), client=client, store=store)
     if status == 401:
         raise _signed_out()
     if status != 200:
@@ -421,7 +437,7 @@ def _detail(doc_id: str, *, client=None, store=None) -> dict:
     doc's ``title`` and the plan's ``repo_key`` (F2)."""
     from brindle.pro import analysis_docs as ad
 
-    status, resp = ad._call("GET", ad._doc_path(doc_id), client=client, store=store)
+    status, resp = _call("GET", ad._doc_path(doc_id), client=client, store=store)
     if status == 401:
         raise _signed_out()
     if status != 200:

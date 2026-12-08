@@ -523,3 +523,20 @@ def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(
                                             ("POST", "sync"), ("POST", "release")]
     assert sent[1][2] == {"rev": 1} and sent[3][2] == {"repo_key": "a" * 64}
     assert plans.get(db, pid)["state"] == po.TAKEN
+
+
+@pytest.mark.parametrize("action,body", [("take", {}), ("release", {}), ("assign", {"to": "u_jon"}),
+                                         ("build", {"rev": 1})])
+def test_a_signed_out_persons_card_action_is_refused_as_the_library_refuses_it_never_a_500(db, session, action,
+                                                                                         body):
+    """No sign-in held: the Library's own entitlement check refuses before anything is sent, and
+    every ownership route answers what the rest of the Library answers then, which the app shows
+    as its sign-in prompt."""
+    from starlette.testclient import TestClient
+
+    from brindle.daemon.app import build_app
+    from test_plans import AUTH, TOKEN
+
+    with TestClient(build_app(TOKEN), headers=AUTH) as app:
+        got = app.post(f"/v1/library/designs/doc_1/ownership/{action}", json=body)
+    assert (got.status_code, got.json()["error"]["code"]) == (402, "not_entitled")
