@@ -23,7 +23,7 @@ def _open_readiness_prs(db, count):
 def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, outcome="none"):
     import time
     from types import SimpleNamespace
-    from brindle import git, spawn
+    from brindle import git, spawn, workspaces
     from brindle.daemon import routes_actions, session_review as review
     from brindle.db import Agent, Workspace
     private = tmp_path / ".git"
@@ -45,8 +45,8 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
         files = f"{mode} {'d' * 40} 0\t{name}\0" if "--stage" in args else f"{name}\0"
         return SimpleNamespace(stdout=files if args[0] == "ls-files" else "s", returncode=1 if args[0] == "merge-base" else 0)
     monkeypatch.setattr(spawn, "room", lambda: 1)
-    monkeypatch.setattr(review.session_sync, "refresh_drift_flags", lambda db: None)
-    monkeypatch.setattr(review.session_sync, "refresh_idle_sessions", lambda db, fetched_at: None)
+    monkeypatch.setattr(review.session_sync, "refresh_drift_flags", lambda *args: None)
+    monkeypatch.setattr(review.session_sync, "refresh_idle_sessions", lambda *args: None)
     monkeypatch.setattr(git, "run", git_read)
     monkeypatch.setattr(git, "dirty_files", lambda *a, **kw: reads.append("dirty") or (
         [] if tracked.read_text() == "original" else ["src/file.py"]))
@@ -73,10 +73,12 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
     watch.sweep(db)
     assert bus.tail(db, kinds=("session.pr_ready",)) == []
     if outcome == "open":
-        # The lookup finishes between the helper starting it and reading the answer: a supervisor's PR is there.
-        def finishes_meanwhile(db, sha, cwd, root_id):
-            review._head_cache[key] = (time.monotonic(), [{"url": "https://github.com/o/r/pull/8", "number": 8}])
-        monkeypatch.setattr(review, "open_pr_for_head", finishes_meanwhile)
+        # The previous lookup missed. Its refresh completes during the readiness check.
+        review._head_flights.remove(key)
+        review._head_cache[key] = (time.monotonic() - review.PR_NONE_TTL - 1, [])
+        monkeypatch.setattr(workspaces, "open_pull_requests_at_head",
+                            lambda *args: [{"url": "https://github.com/o/r/pull/8", "number": 8}])
+        monkeypatch.setattr(review._pr_pool, "submit", lambda fn, *args: fn(*args) or SimpleNamespace(done=lambda: True))
     else:
         if outcome == "none":
             db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('s', 's', 'https://github.com/o/r/pull/7', 0)")

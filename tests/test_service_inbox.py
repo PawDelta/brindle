@@ -661,6 +661,17 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('r1', ?, ?, 1)",
                     (ws.branch, "https://github.com/o/r/pull/7"))
     assert [(i.kind, i.detail) for i in cards()] == [("pr_opened", "#7")]
+
+    recorded = {"number": 7, "url": "https://github.com/o/r/pull/7"}
+    foreign = {"number": 8, "url": "https://github.com/o/r/pull/8"}
+    unclaimed = {"number": 9, "url": "https://github.com/o/r/pull/9"}
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('r2', 'other', ?, 1)",
+                    (foreign["url"],))
+    prs = [foreign, unclaimed, recorded]
+    session_review._head_cache.clear()
+    cards()  # Starts discovery for the current HEAD.
+    assert [(i.kind, i.url) for i in cards()] == [("pr_opened", recorded["url"])]
+
     # GitHub answering "none open" (closed unmerged) is not "no answer": the recorded PR stops standing.
     prs = []
     session_review._head_cache.clear()

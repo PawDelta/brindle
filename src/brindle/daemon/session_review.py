@@ -604,11 +604,11 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
         return False
     if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return False
-    found = open_pr_for_head(db, head, ws.path, root_id)
-    if found is None:
-        with _pr_lock:
-            cached = _head_cache.get((head, ws.path))
-        found = _available_head_pr(db, root_id, cached[1] if cached else None)
+    open_pr_for_head(db, head, ws.path, root_id)
+    # A refresh can finish while the lookup returns the previous answer.
+    with _pr_lock:
+        cached = _head_cache.get((head, ws.path))
+    found = _available_head_pr(db, root_id, cached[1] if cached else None)
     if found:
         return True
     head_missed = found == {}
