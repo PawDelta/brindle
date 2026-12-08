@@ -1,0 +1,10 @@
+# What check_no_stubs.py scans for the plan-ownership work (docs/design/plan-ownership.md,
+# "Complete and verified"). The specification task adds a `gone` line for every stub it
+# creates; the final task runs:
+#   python scripts/plan_ownership_e2e/check_no_stubs.py scripts/plan_ownership_e2e/stubs.txt
+# Until the feature's files exist, the scans below match nothing and the check fails on purpose.
+scan web backend/pro_api/analysis_ownership.py
+scan brindle src/brindle/plan_ownership.py
+scan brindle app/src/screens/Library/LibraryBoard.tsx
+scan brindle app/src/screens/Library/libraryStages.ts
+scan brindle app/src/screens/Session/Visuals/PlanReader.tsx

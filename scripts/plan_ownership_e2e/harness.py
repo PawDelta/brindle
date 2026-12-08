@@ -1,0 +1,645 @@
+"""The processes of one run: DynamoDB Local, the local Library, and N brindle installations.
+
+Everything a run makes lives under its run directory, which ``Run.close``
+removes. The person's own ~/.brindle, its database, its tmux server and its
+running sessions are never touched: each installation has its own
+BRINDLE_HOME, its own private tmux server (``tmux -L``), file-based
+credentials, a daemon on its own Unix socket ($BRINDLE_HOME/daemon.sock)
+and TCP port, and its own checkout.
+
+What is shared with the person's machine, and why (see README):
+
+* Claude Code's sign-in. Workers need a signed-in Claude, and its Keychain
+  entry belongs to a config folder, so the installations use brindle's own
+  Claude config home (``~/Library/Application Support/brindle/config/claude``)
+  unless PLAN_E2E_CLAUDE_CONFIG_HOME names another signed-in one. Claude Code
+  writes transcripts under its ``projects/`` folder and remembers each folder
+  it ran in in ``.claude.json``; ``Run.close`` removes both for the run's paths.
+* git's global identity (~/.gitconfig): commits in the test repo use it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from common import (BRINDLE_ROOT, HERE, LOCAL, Blocked, Failed, cache_dir, clean_env, free_port, http, listening,
+                    until)
+
+STARTUP = 120.0           # seconds a process gets to come up
+SOCKET_PATH_MAX = 103     # bytes in a Unix socket path on macOS (sun_path is 104, with its NUL)
+OWNER = "owner.pid"       # in the run dir: the pid of the run.py that made it
+
+
+def dashed(path: Path | str) -> str:
+    """Claude Code's folder name for ``path`` under its projects/ (every character but a letter or
+    digit a dash, as brindle.claude_scratch.dashed_name; a path past 200 characters gets a hash
+    after its first 200, so the run dir's own name is still a prefix of its folders')."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def owner_alive(run_dir: Path) -> bool:
+    """Whether the harness process that made ``run_dir`` is still running (its pid, still a Python
+    running this harness, so a reused pid doesn't count)."""
+    try:
+        pid = int((run_dir / OWNER).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    got = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+    return got.returncode == 0 and "plan_ownership_e2e" in got.stdout
+
+# A daemon trusts only entitlement keys pinned in brindle/pro/keys.py: each test
+# daemon pins this run's local Library key in its own process, in memory only
+# (as scripts/live_two_daemons.py does).
+PINNED_DAEMON = (
+    "import sys\n"
+    "from brindle.pro import keys\n"
+    "keys.PINNED_KEYS[sys.argv[1]] = sys.argv[2]\n"
+    "from brindle.cli import app\n"
+    "app(sys.argv[3:], prog_name='brindle')\n")
+
+# Run in an installation's home (its env), for what has no daemon route.
+HELPER = (
+    "import json, sys\n"
+    "from brindle.pro.credentials import FileStore\n"
+    "FileStore().save(json.loads(sys.stdin.read()))\n")
+
+
+def _stop_group(proc: subprocess.Popen | None, grace: float = 30.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(grace)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(grace)
+    except ProcessLookupError:
+        pass
+
+
+# -- DynamoDB Local -------------------------------------------------------------------------------
+
+
+class DynamoLocal:
+    """AWS's DynamoDB Local (setup_dynamodb_local.py fetched it), on a SQLite file in the run dir."""
+
+    def __init__(self, run: Path) -> None:
+        from setup_dynamodb_local import find_java
+
+        manifest = cache_dir() / "dynamodb-local.json"
+        if not manifest.exists():
+            raise Blocked(f"DynamoDB Local isn't set up: run `uv run python {HERE}/setup_dynamodb_local.py` "
+                          f"(it downloads AWS's DynamoDB Local into {cache_dir()})")
+        self.folder = Path(json.loads(manifest.read_text())["dynamodb_local"])
+        if not (self.folder / "DynamoDBLocal.jar").exists():
+            raise Blocked(f"{manifest} names a folder that is gone: run setup_dynamodb_local.py again")
+        self.java = find_java()          # the system's Java, found each run
+        self.data = run / "dynamodb"
+        self.log = run / "logs" / "dynamodb-local.log"
+        self.port = free_port()
+        self.proc: subprocess.Popen | None = None
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://{LOCAL}:{self.port}"
+
+    def start(self) -> None:
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.proc = subprocess.Popen(
+            [str(self.java), f"-Djava.library.path={self.folder / 'DynamoDBLocal_lib'}", "-jar",
+             str(self.folder / "DynamoDBLocal.jar"), "-sharedDb", "-disableTelemetry", "-dbPath", str(self.data), "-port", str(self.port)],
+            cwd=str(self.folder), stdout=open(self.log, "w"), stderr=subprocess.STDOUT, start_new_session=True)
+
+        def up():
+            if self.proc.poll() is not None:
+                raise Blocked(f"DynamoDB Local exited ({self.proc.returncode}); see {self.log}")
+            return listening(self.port)
+        until("DynamoDB Local to listen", up, STARTUP)
+
+    def stop(self) -> None:
+        _stop_group(self.proc)
+        self.proc = None
+
+
+# -- the local Library (pawdelta-web) -------------------------------------------------------------
+
+
+@dataclass
+class Person:
+    name: str
+    role: str                     # the team org role: owner, admin or member
+    access: str                   # on the test plan: author, edit, comment or admin
+    email: str = ""
+
+
+class WebServer:
+    def __init__(self, run: Path, web: Path, people: list[Person], dynamo: DynamoLocal | None) -> None:
+        self.run, self.web, self.people, self.dynamo = run, web, people, dynamo
+        self.out = run / "library"
+        self.log = run / "logs" / "library.log"
+        self.port = free_port()
+        self.proc: subprocess.Popen | None = None
+        self.seed: dict = {}
+
+    def _requirements(self) -> Path:
+        """pawdelta-web's runtime requirements less python3-saml (it needs the xmlsec C
+        libraries, and only SAML SSO imports it, lazily)."""
+        lines = [line for line in (self.web / "requirements.txt").read_text().splitlines()
+                 if not line.strip().startswith("python3-saml")]
+        path = self.run / "library-requirements.txt"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+    def start(self) -> None:
+        self.out.mkdir(parents=True, exist_ok=True)
+        people = json.dumps([{"name": p.name, "email": p.email, "role": p.role} for p in self.people])
+        cmd = ["uv", "run", "--no-project", "--python", "3.13", "--with-requirements", str(self._requirements()),
+               "python", str(HERE / "web_server.py"), "--web", str(self.web), "--out", str(self.out),
+               "--port", str(self.port), "--people", people]
+        cmd += ["--dynamo-endpoint", self.dynamo.endpoint] if self.dynamo else ["--snapshot"]
+        env = clean_env()
+        for k in ("BRINDLE_SMTP_PASSWORD", "BRINDLE_SMTP_USER", "BRINDLE_SMTP_LOGIN"):
+            if os.environ.get(k):
+                env[k] = os.environ[k]          # real email, when the person supplies Workspace SMTP credentials
+        self.proc = subprocess.Popen(cmd, cwd=str(self.run), env=env, stdout=open(self.log, "w"),
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        seed = self.out / "seed.json"
+
+        def up():
+            if self.proc.poll() is not None:
+                raise Blocked(f"the local Library exited ({self.proc.returncode}); see {self.log}")
+            return seed.exists() and listening(self.port)
+        until("the local Library to start and seed its accounts", up, STARTUP + 180)
+        self.seed = json.loads(seed.read_text())
+
+    def stop(self) -> None:
+        _stop_group(self.proc)
+        self.proc = None
+
+    @property
+    def base(self) -> str:
+        return self.seed["base_url"]
+
+    def account(self, name: str) -> dict:
+        return self.seed["accounts"][name]
+
+    def api(self, method: str, path: str, who: str, body: dict | None = None) -> tuple[int, dict | list]:
+        """``who``'s call to the server on the driver's own sign-in (the seed's ``web`` family), refreshed
+        once its 15-minute access token has expired, as the web app refreshes its session."""
+        from brindle.pro.auth import CLIENT_ID   # the client id the server accepts, as brindle sends it
+
+        web = self.account(who)["web"]
+        status, got = http(method, self.base + path, web["access_token"], body)
+        if status != 401:
+            return status, got
+        code, fresh = http("POST", self.base + "/token/refresh", None, {
+            "grant_type": "refresh_token", "refresh_token": web["refresh_token"], "client_id": CLIENT_ID})
+        if code != 200 or not isinstance(fresh, dict) or "access_token" not in fresh:
+            raise Failed(f"refreshing {who}'s sign-in to the server: {code} {fresh}")
+        web.update(access_token=fresh["access_token"], refresh_token=fresh["refresh_token"])
+        return http(method, self.base + path, web["access_token"], body)
+
+    def mail(self) -> list[dict]:
+        path = Path(self.seed.get("mail_log") or self.out / "mail.jsonl")
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+# -- the throwaway test repository ----------------------------------------------------------------
+
+
+TEST_FILES = {
+    "README.md": "# plan-ownership e2e test repo\n\nThrowaway: made and removed by scripts/plan_ownership_e2e.\n",
+    "notes/one.txt": "one: todo\n",
+    "notes/two.txt": "two: todo\n",
+    ".brindle/config.json": json.dumps({
+        # Claude only (no Codex here): the dev workers and the pipeline's reviewer.
+        "default_agent": "dev.claude-haiku",
+        "review_profile": "review.claude-sonnet.low",
+        "reviewer": "review.claude-sonnet.low",
+        # One cheap check: with none, the supervisor is told to propose some (add_checks), which asks the person.
+        "checks": ["git diff --check HEAD"],
+        "goal_audit": False,
+        # The session builds on main, the repo's default branch: without this the pipeline approves each
+        # branch and then hands the merge to the supervisor instead of merging it (pipeline.py).
+        "auto_merge_default_branch": True,
+    }, indent=2) + "\n",
+}
+
+
+class TestRepo:
+    """A bare 'origin' and one clone per person, all in the run dir."""
+
+    def __init__(self, run: Path) -> None:
+        self.origin = run / "origin.git"
+        self.seed = run / "seed-repo"
+
+    def _git(self, *args: str, cwd: Path) -> str:
+        got = subprocess.run(["git", *args], cwd=str(cwd), env=clean_env(), capture_output=True, text=True)
+        if got.returncode != 0:
+            raise Failed(f"git {' '.join(args)} in {cwd}: {got.stderr.strip()}")
+        return got.stdout.strip()
+
+    def create(self) -> None:
+        self.seed.mkdir(parents=True)
+        self._git("init", "-q", "-b", "main", cwd=self.seed)
+        for rel, text in TEST_FILES.items():
+            path = self.seed / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self._git("add", "-A", cwd=self.seed)
+        self._git("commit", "-q", "-m", "test repo", cwd=self.seed)
+        self._git("clone", "-q", "--bare", str(self.seed), str(self.origin), cwd=self.seed.parent)
+        shutil.rmtree(self.seed)
+
+    def clone(self, into: Path) -> Path:
+        into.parent.mkdir(parents=True, exist_ok=True)
+        self._git("clone", "-q", str(self.origin), str(into), cwd=into.parent)
+        return into
+
+    def origin_file(self, rel: str, ref: str = "main") -> str:
+        got = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(self.origin), env=clean_env(),
+                             capture_output=True, text=True)
+        return got.stdout if got.returncode == 0 else ""
+
+
+# -- one brindle installation ---------------------------------------------------------------------
+
+
+def brindle_python() -> str:
+    """An interpreter with this checkout's brindle and its dependencies."""
+    try:
+        import brindle  # noqa: F401
+        return sys.executable
+    except ImportError:
+        pass
+    got = subprocess.run(["uv", "run", "--project", str(BRINDLE_ROOT), "python", "-c",
+                          "import sys, brindle; print(sys.executable)"],
+                         cwd=str(BRINDLE_ROOT), env=clean_env(), capture_output=True, text=True)
+    if got.returncode != 0:
+        raise Blocked(f"no interpreter with brindle: {got.stderr.strip()[-500:]}")
+    return got.stdout.strip().splitlines()[-1]
+
+
+def checkout_path(path: str) -> str:
+    """PATH less every folder holding another ``brindle`` (the installed app's engine, ~/.local/bin).
+
+    A daemon whose interpreter lives in a worktree writes an installed brindle found on PATH
+    into its agents' hooks and MCP server (providers.engine_invocation), so the test's agents
+    would run the installed app's code instead of this checkout's. With none on PATH it names
+    its own interpreter, ``python -P -m brindle``: this checkout."""
+    keep = []
+    for folder in path.split(os.pathsep):
+        exe = Path(folder) / "brindle" if folder else None
+        if exe and exe.exists() and BRINDLE_ROOT.resolve() not in exe.resolve().parents:
+            continue
+        keep.append(folder)
+    return os.pathsep.join(keep)
+
+
+def claude_home() -> Path:
+    """The signed-in Claude config home the installations' workers use (see the module doc)."""
+    override = os.environ.get("PLAN_E2E_CLAUDE_CONFIG_HOME")
+    if override:
+        return Path(override).expanduser()
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "brindle" / "config" / "claude"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "brindle" / "config" / "claude"
+
+
+def require_claude_home() -> Path:
+    """claude_home(), once it is signed in. brindle runs Claude Code with a home of its own only after
+    a status check there said signed in (provider_homes.SIGNED_IN); without that the installations'
+    agents would run in ~/.claude, and the clean-up would look for their records in the wrong place."""
+    from brindle import provider_homes
+
+    home = claude_home()
+    if not (home / provider_homes.SIGNED_IN).exists():
+        raise Blocked(f"{home} isn't a signed-in Claude config home (no {provider_homes.SIGNED_IN} there): sign "
+                      "in to Claude inside the brindle app once, or set PLAN_E2E_CLAUDE_CONFIG_HOME to one that is")
+    return home
+
+
+@dataclass
+class Installation:
+    person: Person
+    root: Path                    # <run>/people/<name>
+    server: WebServer
+    python: str
+    tag: str                      # unique per run, for the tmux server name
+    proc: subprocess.Popen | None = None
+    port: int = 0
+    token: str = ""
+    checkout: Path | None = None
+    starts: int = 0
+    log_dir: Path = field(default_factory=Path)
+
+    @property
+    def home(self) -> Path:
+        return self.root / "home"
+
+    @property
+    def tmux_socket(self) -> str:
+        return f"pe2e-{self.tag}-{self.person.name}"
+
+    def env(self) -> dict:
+        env = clean_env()
+        env.update({
+            "BRINDLE_HOME": str(self.home),
+            "BRINDLE_TMUX_SOCKET": self.tmux_socket,
+            "BRINDLE_CACHE_DIR": str(self.root / "cache"),
+            "BRINDLE_PRO_BASE_URL": self.server.base,
+            "BRINDLE_PRO_CREDENTIAL_STORE": "file",
+            "BRINDLE_PRO_DEV": "1",
+            "BRINDLE_VISUALS": "1",
+            "BRINDLE_CLAUDE_CONFIG_HOME": str(claude_home()),
+            "PYTHONPATH": str(BRINDLE_ROOT / "src"),
+            "PATH": checkout_path(env.get("PATH", "")),
+        })
+        return env
+
+    def prepare(self, repo: TestRepo) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.root / "cache").mkdir(parents=True, exist_ok=True)
+        acct = self.server.account(self.person.name)
+        creds = {"access_token": acct["access_token"], "refresh_token": acct["refresh_token"],
+                 "entitlement": acct["entitlement"], "base_url": self.server.base, "org_id": self.server.seed["org_id"]}
+        got = subprocess.run([self.python, "-c", HELPER], input=json.dumps(creds), env=self.env(),
+                             cwd=str(self.home), capture_output=True, text=True)
+        if got.returncode != 0:
+            raise Failed(f"{self.person.name}: storing credentials failed: {got.stderr[-1000:]}")
+        self.checkout = repo.clone(self.root / "checkout")
+
+    def start(self) -> None:
+        info = self.home / "daemon.json"
+        if info.exists():
+            info.unlink()
+        self.starts += 1
+        log = open(self.log_dir / f"daemon-{self.person.name}-{self.starts}.log", "w")
+        seed = self.server.seed
+        # Its own Unix socket ($BRINDLE_HOME/daemon.sock, which every Python client on macOS and Linux
+        # uses: hooks, the MCP server, the CLI; without it each waits out its timeout and works without
+        # the daemon) and TCP (the port and token in daemon.json, as the app connects).
+        sock = self.home / "daemon.sock"
+        if len(str(sock).encode()) > SOCKET_PATH_MAX:
+            raise Blocked(f"{sock} is longer than a Unix socket path may be ({SOCKET_PATH_MAX} bytes): "
+                          "pass a shorter --run-dir")
+        self.proc = subprocess.Popen(
+            [self.python, "-c", PINNED_DAEMON, seed["kid"], seed["public_key_hex"], "daemon", "--tcp"],
+            env=self.env(), stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=str(self.home))
+
+        def up():
+            if self.proc.poll() is not None:
+                raise Blocked(f"{self.person.name}'s daemon exited ({self.proc.returncode}); see {log.name}")
+            if not info.exists():
+                return None
+            got = json.loads(info.read_text())
+            return got if got.get("port") and got.get("pid") == self.proc.pid and listening(got["port"]) else None
+
+        got = until(f"{self.person.name}'s daemon to start", up, STARTUP)
+        self.port, self.token = got["port"], got["token"]
+
+    def stop(self) -> None:
+        _stop_group(self.proc, grace=60.0)
+        self.proc = None
+        # The private tmux server holds every agent pane this installation started.
+        subprocess.run(["tmux", "-L", self.tmux_socket, "kill-server"], env=clean_env(), capture_output=True)
+
+    def call(self, method: str, path: str, body: dict | None = None, ok: tuple[int, ...] = (200,),
+             query: dict | None = None) -> dict | list:
+        """A daemon route, as the app calls it (its bearer token)."""
+        from urllib.parse import urlencode
+
+        url = f"http://{LOCAL}:{self.port}/v1{path}" + (f"?{urlencode(query)}" if query else "")
+        status, got = http(method, url, self.token, body)
+        if status not in ok:
+            raise Failed(f"{self.person.name} {method} {path}: HTTP {status} {json.dumps(got)[:800]}")
+        return got
+
+    def try_call(self, method: str, path: str, body: dict | None = None, query: dict | None = None):
+        from urllib.parse import urlencode
+
+        url = f"http://{LOCAL}:{self.port}/v1{path}" + (f"?{urlencode(query)}" if query else "")
+        return http(method, url, self.token, body)
+
+
+def _own_chain() -> set[int]:
+    """This process and its ancestors (a `uv run cleanup.py <run dir>` names the run dir too)."""
+    got = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True)
+    parent = {}
+    for line in got.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            parent[int(parts[0])] = int(parts[1])
+    chain, pid = set(), os.getpid()
+    while pid and pid not in chain:
+        chain.add(pid)
+        pid = parent.get(pid, 0)
+    return chain
+
+
+def _run_processes(run_dir: Path) -> list[int]:
+    """Processes whose command line names the run dir, other than this one and its parents."""
+    mine = _own_chain()
+    got = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True)   # untruncated
+    out = []
+    for line in got.stdout.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if str(run_dir) in command and pid.isdigit() and int(pid) not in mine:
+            out.append(int(pid))
+    return out
+
+
+def _drain(run_dir: Path) -> None:
+    """Stop every process still running in the run dir (agents' CLIs exiting after their tmux
+    server went, a worker's subprocess): SIGTERM, then SIGKILL what is left after a grace."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        left = _run_processes(run_dir)
+        for pid in left:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        if not left:
+            return
+        try:
+            until("the run's processes to exit", lambda: not _run_processes(run_dir), 30.0)
+            return
+        except Failed:
+            continue
+
+
+def tmux_sockets(tag: str) -> list[str]:
+    """The run's private tmux servers still listening (their sockets are named pe2e-<tag>-<person>)."""
+    folder = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
+    if not folder.is_dir():
+        return []
+    alive = []
+    for sock in sorted(folder.glob(f"pe2e-{tag}-*")):
+        got = subprocess.run(["tmux", "-L", sock.name, "list-sessions"], env=clean_env(), capture_output=True)
+        if got.returncode == 0:
+            alive.append(sock.name)
+        else:
+            sock.unlink(missing_ok=True)          # a dead server's socket file
+    return alive
+
+
+# -- a run ----------------------------------------------------------------------------------------
+
+
+class Run:
+    """The run directory and everything started in it; ``close`` stops and removes all of it."""
+
+    def __init__(self, base: Path | None, web: Path, people: list[Person], store: str, keep: bool = False) -> None:
+        self.tag = uuid.uuid4().hex[:8]
+        parent = base or cache_dir() / "runs"
+        # Short: each installation's Unix socket lives at <dir>/people/<name>/home/daemon.sock (SOCKET_PATH_MAX).
+        self.dir = (parent / f"run-{self.tag}").resolve()
+        self.web, self.people, self.store_kind, self.keep = web, people, store, keep
+        self.dynamo: DynamoLocal | None = None
+        self.server: WebServer | None = None
+        self.repo: TestRepo | None = None
+        self.installs: dict[str, Installation] = {}
+        self.leftovers: list[str] = []
+
+    def open(self, people: list[str] | None = None) -> None:
+        if self.dir.exists():
+            raise Blocked(f"run dir {self.dir} already exists")
+        require_claude_home()
+        (self.dir / "logs").mkdir(parents=True)
+        # Whose run this is, so cleanup.py with no arguments leaves a run in progress alone.
+        (self.dir / OWNER).write_text(f"{os.getpid()}\n")
+        if self.store_kind == "dynamodb-local":
+            self.dynamo = DynamoLocal(self.dir)
+            self.dynamo.start()
+        self.server = WebServer(self.dir, self.web, self.people, self.dynamo)
+        self.server.start()
+        self.repo = TestRepo(self.dir)
+        self.repo.create()
+        python = brindle_python()
+        for p in self.people:
+            if people is not None and p.name not in people:
+                continue
+            inst = Installation(p, self.dir / "people" / p.name, self.server, python, self.tag,
+                                log_dir=self.dir / "logs")
+            inst.prepare(self.repo)
+            self.installs[p.name] = inst
+        for inst in self.installs.values():
+            inst.start()
+
+    def close(self) -> list[str]:
+        """Stop everything and remove the run dir; returns what could not be cleaned (empty when nothing is left)."""
+        for inst in self.installs.values():
+            inst.stop()
+        if self.server:
+            self.server.stop()
+        if self.dynamo:
+            self.dynamo.stop()
+        _drain(self.dir)
+        self._forget_in_claude_home()
+        if not self.keep:
+            shutil.rmtree(self.dir, ignore_errors=True)
+            if self.dir.exists():
+                self.leftovers.append(f"run dir {self.dir} could not be removed")
+        self.leftovers += self.check_clean()
+        return self.leftovers
+
+    def _forget_in_claude_home(self) -> None:
+        """Claude Code's records of the run's folders in the shared Claude home: its
+        transcripts folder per working directory, and its per-folder entries in
+        .claude.json (through brindle's own locked writer for that file)."""
+        home = claude_home()
+        prefix = dashed(self.dir)
+        projects = home / "projects"
+        if projects.is_dir():
+            for d in projects.iterdir():
+                if d.name.startswith(prefix):
+                    shutil.rmtree(d, ignore_errors=True)
+        config = home / ".claude.json"
+        if not config.exists():
+            return
+        script = (
+            "import sys\n"
+            "from brindle import providers\n"
+            "run = sys.argv[1]; path = sys.argv[2]\n"
+            "def forget(data):\n"
+            "    for key in [k for k in (data.get('projects') or {}) if k == run or k.startswith(run + '/')]:\n"
+            "        del data['projects'][key]\n"
+            "with providers._config_lock():\n"
+            "    providers._update_config(path, forget, lock_path=path)\n")
+        python = brindle_python()
+        # brindle's lock file lives in BRINDLE_HOME: a run-local one, never the person's ~/.brindle.
+        # (_update_config re-reads the file and never drops a write Claude Code made meanwhile.)
+        env = {**clean_env(), "BRINDLE_HOME": str(self.dir / "cleanup-home"), "PYTHONPATH": str(BRINDLE_ROOT / "src")}
+        for run_path in {str(self.dir), os.path.realpath(self.dir)}:
+            got = subprocess.run([python, "-c", script, run_path, str(config)], env=env,
+                                 capture_output=True, text=True)
+            if got.returncode != 0:
+                self.leftovers.append(f"couldn't clear {config} entries under {run_path}: {got.stderr.strip()[-300:]}")
+
+    @classmethod
+    def sweep(cls, run_dir: Path) -> list[str]:
+        """Clean up a run that ended without its own clean-up (killed, or --keep): its
+        private tmux servers, every process started in its folder, the Claude records
+        of its folders, and the folder. Returns what is still left."""
+        run_dir = run_dir.resolve()
+        run = cls.__new__(cls)
+        run.dir, run.keep, run.installs, run.leftovers = run_dir, False, {}, []
+        run.tag = run_dir.name.rsplit("-", 1)[-1]
+        # A daemon's command line doesn't name the run dir: its daemon.json gives its pid, which is
+        # stopped only while that pid is still one of this harness's pinned daemons.
+        for info in run_dir.glob("people/*/home/daemon.json"):
+            try:
+                pid = int(json.loads(info.read_text()).get("pid") or 0)
+            except (ValueError, OSError):
+                continue
+            got = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True)
+            if pid and "keys.PINNED_KEYS" in got.stdout:
+                try:
+                    os.killpg(pid, signal.SIGTERM)
+                except (ProcessLookupError, PermissionError):
+                    pass
+        for sock in tmux_sockets(run.tag):
+            subprocess.run(["tmux", "-L", sock, "kill-server"], env=clean_env(), capture_output=True)
+        _drain(run_dir)
+        run._forget_in_claude_home()          # after Claude Code has exited, so it can't write them again
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return run.leftovers + run.check_clean()
+
+    def check_clean(self) -> list[str]:
+        """What of this run is still on the machine."""
+        left = []
+        if self.dir.exists() and not self.keep:
+            left.append(f"run dir {self.dir}")
+        # Every private tmux server of the run still up; a stopped server's leftover socket file is removed.
+        left += [f"tmux server -L {s} still running" for s in tmux_sockets(self.tag)]
+        mine = _own_chain()
+        got = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True)
+        for line in got.stdout.splitlines():
+            pid = line.strip().partition(" ")[0]
+            if str(self.dir) in line and pid.isdigit() and int(pid) not in mine:
+                left.append(f"process still running: {line.strip()[:200]}")
+        home = claude_home()
+        prefix = dashed(self.dir)
+        if (home / "projects").is_dir() and any(d.name.startswith(prefix) for d in (home / "projects").iterdir()):
+            left.append(f"Claude transcripts for the run under {home / 'projects'}")
+        config = home / ".claude.json"
+        if config.exists():
+            try:
+                keys = (json.loads(config.read_text()).get("projects") or {}).keys()
+            except ValueError:
+                keys = []
+            stale = [k for k in keys if k.startswith(str(self.dir)) or k.startswith(os.path.realpath(self.dir))]
+            if stale:
+                left.append(f"{len(stale)} entries for run folders in {config}")
+        return left
