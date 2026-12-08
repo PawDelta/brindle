@@ -140,9 +140,9 @@ def library(monkeypatch):
     replies = {"release": ownership("release"), "assign": assigned, "build": mine(ownership("build")),
                "sync": mine(ownership("sync")), "progress": mine(ownership("progress"))}
 
-    def call(method, path, body=None, **kw):
+    def call(method, path, body=None, keys=None, **kw):
         tail = path.rsplit("/", 1)[1]
-        calls.append((method, tail, body))
+        calls.append((method, tail, body if not keys else {**(body or {}), **keys}))     # as it goes on the wire
         view = {"rev": 1, "reviewers": [], "policy_reviewers": [], "decisions": [
             {"id": d["id"], "confirmed": None} for d in DECISIONS]}
         if tail in ("design", "votes"):

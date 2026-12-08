@@ -1,10 +1,23 @@
 # What check_no_stubs.py scans for the plan-ownership work (docs/design/plan-ownership.md,
-# "Complete and verified"). The specification task adds a `gone` line for every stub it
-# creates; the final task runs:
-#   python scripts/plan_ownership_e2e/check_no_stubs.py scripts/plan_ownership_e2e/stubs.txt
-# Until the feature's files exist, the scans below match nothing and the check fails on purpose.
+# "Complete and verified"). The final task runs:
+#   PAWDELTA_WEB=<pawdelta-web checkout> python scripts/plan_ownership_e2e/check_no_stubs.py
+# (or --web DIR; without either, the pawdelta-web checkout beside this repository).
 scan web backend/pro_api/analysis_ownership.py
 scan brindle src/brindle/plan_ownership.py
 scan brindle app/src/screens/Library/LibraryBoard.tsx
 scan brindle app/src/screens/Library/libraryStages.ts
 scan brindle app/src/screens/Session/Visuals/PlanReader.tsx
+
+# The stubs the specification step made (docs/design/plan-ownership-spec.md section 8): take,
+# assign, admin_release, build_from_board, import_plan, release, release_build, apply_ownership,
+# sync_owner and publish_progress raised NotImplementedError, and their failing tests were strict
+# xfail until the task that replaced each one.
+gone brindle src/brindle/plan_ownership.py NotImplementedError
+gone brindle tests/test_plan_take.py xfail
+gone brindle tests/test_plan_taken.py xfail
+gone brindle tests/test_plan_progress_publish.py xfail
+gone brindle tests/test_plan_ownership_routes.py xfail
+gone brindle tests/test_plan_ownership_contract.py xfail
+
+# Not a stub: plan_ownership's module docstring says where the stub table is.
+allow brindle src/brindle/plan_ownership.py stub table names the task

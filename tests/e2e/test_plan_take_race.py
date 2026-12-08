@@ -46,6 +46,7 @@ API = "/api/brindle/v1"
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 PLAN = "# Notes done\n\nTwo one-line edits."
+TITLE = "Mark both notes done"     # the plan's own title, not its text's heading: the Library names the doc by it
 SECTIONS = [{"id": "goal", "title": "Goal", "markdown": "Both notes say done."},
             {"id": "design", "title": "Design", "markdown": "Edit each note in its own task."}]
 SPLIT = [{"id": "w1", "title": "Mark note one done", "files": ["notes/one.txt"]},
@@ -135,6 +136,7 @@ class Library:
         # responder is written against its pinned starlette, not the one here.
         self.app = TestClient(main.app, base_url=HOST, headers={"Accept-Encoding": "identity"})
         self.mail: list[dict] = []
+        self.down: set[str] = set()      # API paths answered 503 to brindle while listed (an outage)
         real_send = mail.send
 
         def send(rt_, to, subject, text, html=None, headers=None):
@@ -181,6 +183,8 @@ class Library:
         from brindle.pro import auth
 
         assert url.startswith(HOST), url
+        if any(url[len(HOST + API):].startswith(path) for path in self.down):
+            return 503, {"error": {"code": "unavailable", "message": "down for the test"}}
         data, hdrs = None, {"Accept": "application/json", **headers}
         if isinstance(form, auth.RawBody):
             data, hdrs["Content-Type"] = form.data, form.content_type
@@ -297,15 +301,20 @@ def ok(response, step: str) -> dict:
     return response.json()
 
 
-def approved_plan(team) -> str:
+def approved_plan(team, *, no_org_key: bool = False) -> str:
     """The author's supervisor proposes a two-task plan; the author shares it to the org, asks for
-    approval and approves it; their next sync sends the owner's sign-off. Returns its Library doc id."""
+    approval and approves it; their next sync sends the owner's sign-off. Returns its Library doc id.
+    ``no_org_key``: the org's key can't be had meanwhile, so the plan is shared, and its owner's first
+    sync sent, without the key of its repository (as by an app from before keys)."""
     from brindle import plans
 
     a = team.author
-    with team.at(a):
+    if no_org_key:
+        team.lib.down.add(f"/orgs/{team.lib.org}/learning-key")
+    with contextlib.ExitStack() as outage, team.at(a):
+        outage.callback(team.lib.down.clear)
         visual_offers.person_spoke(a.db, a.boss, "Make a planning doc.")
-        pid = plans.propose(a.db, a.boss, PLAN, sections=SECTIONS, split=SPLIT)["id"]
+        pid = plans.propose(a.db, a.boss, PLAN, sections=SECTIONS, split=SPLIT, title=TITLE)["id"]
         ok(a.app.post(f"/v1/plans/{pid}/share", json={"scope": {"kind": "org", "id": team.lib.org},
                                                          "access": "edit"}), "share")
         rev = ok(a.app.get(f"/v1/plans/{pid}"), "read")["rev"]
@@ -370,8 +379,11 @@ def test_two_builders_press_build_at_once_one_builds_and_the_other_is_told_who(t
     assert lost.status_code == 409, lost.text
     err = lost.json()["error"]
     assert err["code"] == "claimed" and err["holder"]["id"] == jon.sub, err
-    # Jon's machine imported the plan into the session the Build started; Priya's imported nothing.
+    # Jon's machine imported the plan, under its title, into the session the Build started; Priya's
+    # imported nothing.
     assert imported(jon, doc) == [(won["plan_id"], won["session"], "approved")]
+    from brindle import plan_ownership as po, plans
+    assert po._title_of(jon.db, plans.get(jon.db, won["plan_id"])) == TITLE
     assert imported(priya, doc) == []
     record = team.lib.record(doc)
     assert record["build"]["by"] == jon.sub and record["plan_owner"] == jon.sub
@@ -417,3 +429,16 @@ def test_a_teammate_takes_the_plan_assigns_it_on_and_the_assignee_builds_it(team
     kinds = [e["event"].rsplit(".", 1)[-1] for e in team.lib.audit("")
              if e.get("detail", {}).get("doc_id") == doc]
     assert {"design_taken", "design_assigned", "design_build_claimed"} <= set(kinds), kinds
+
+
+def test_a_plan_shared_without_its_repository_key_is_buildable_once_its_owner_syncs_again(team):
+    doc = approved_plan(team, no_org_key=True)
+    priya = team.priya
+    # The Library holds no key for the plan's repository: no teammate's checkout can be matched to it.
+    refused = press_build(team, priya, doc, board_rev(team, priya, doc))
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "not_cloned", refused.text
+    # The owner's next sync, with the org key back, finds the Library without it and sends it.
+    with team.at(team.author):
+        ok(team.author.app.post(f"/v1/plans/{team.author_plan}/sync", json={}), "the owner's next sync")
+    built = ok(press_build(team, priya, doc, board_rev(team, priya, doc)), "Priya's Build")
+    assert imported(priya, doc) == [(built["plan_id"], built["session"], "approved")]

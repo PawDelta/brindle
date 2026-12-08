@@ -63,9 +63,9 @@ def board(db, session, monkeypatch):
     def call(method, path, body=None, **kw):
         line.calls.append((method, path))
         if (method, path) == ("GET", f"/analysis-docs/{DOC}/design"):
-            return 200, {**VIEW, "rev": line.rev}
-        if (method, path) == ("GET", f"/analysis-docs/{DOC}"):       # the key is on the doc's detail (F2)
-            return 200, {"id": DOC, "repo_key": KEY}
+            return 200, {**{k: v for k, v in VIEW.items() if k != "title"}, "rev": line.rev}
+        if (method, path) == ("GET", f"/analysis-docs/{DOC}"):       # the title and key are on the doc's detail
+            return 200, {"id": DOC, "title": VIEW["title"], "repo_key": KEY}
         assert (method, path, body) == ("POST", f"/analysis-docs/{DOC}/design/ownership/build", {"rev": line.rev})
         block = reply["body"]["ownership"]
         builder = {**block["build"]["by"], "id": line.me}

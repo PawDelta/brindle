@@ -242,8 +242,9 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
                                    409)
             view = _approved_view(doc_id, rev, client=client, store=store)
             _content(view)                  # an unreadable revision stops here, before the claim
-            repo_root = _checkout(db, _repo_key(doc_id, client=client, store=store), org, client=client,
-                                  store=store)
+            detail = _detail(doc_id, client=client, store=store)
+            view = {**view, "title": detail.get("title")}     # the doc's title, which the design's view lacks
+            repo_root = _checkout(db, detail.get("repo_key"), org, client=client, store=store)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         if pid is None:
             root = _builder(db, doc_id) or _start_builder(db, doc_id, repo_root)
@@ -406,9 +407,9 @@ def _read_design(doc_id: str, tail: str = "", *, client=None, store=None) -> dic
     return resp
 
 
-def _repo_key(doc_id: str, *, client=None, store=None) -> Any:
-    """The plan's repository key as the Library holds it: on the document's detail (GET
-    /analysis-docs/{id}, F2), never on the design's view, which carries none."""
+def _detail(doc_id: str, *, client=None, store=None) -> dict:
+    """The document's detail (GET /analysis-docs/{id}): what the design's view never carries, the
+    doc's ``title`` and the plan's ``repo_key`` (F2)."""
     from brindle.pro import analysis_docs as ad
 
     status, resp = ad._call("GET", ad._doc_path(doc_id), client=client, store=store)
@@ -416,7 +417,7 @@ def _repo_key(doc_id: str, *, client=None, store=None) -> Any:
         raise _signed_out()
     if status != 200:
         raise refusal(status, resp)
-    return resp.get("repo_key")
+    return resp
 
 
 def _approved_view(doc_id: str, rev: int, *, client=None, store=None) -> dict:
@@ -1051,6 +1052,35 @@ def apply_view(db, plan_id: str, view: dict) -> None:
         log.info("brindle: couldn't apply plan %s's ownership from the Library", plan_id, exc_info=True)
 
 
+# (Library, doc) pairs known to hold their repository key: the Library never replaces or drops a
+# stored key, so a key once seen needs no asking again while this process runs.
+_keyed: set[tuple[str, str]] = set()
+
+
+def _key_missing(db, plan_id: str, doc_id: str, *, client=None, store=None) -> bool:
+    """Whether the Library holds no repository key for ``doc_id`` while this machine has one to
+    send: a plan shared before keys, or whose owner's first sync had none. Asked of the doc's
+    detail, which carries the key (the design's view never does). A read that fails says nothing:
+    False now, and asked again at the next sync."""
+    from brindle import plans
+    from brindle.pro import analysis_docs as ad
+
+    client, store = ad._session(client, store)
+    known = (str(getattr(client, "base", "") or ""), doc_id)
+    if known in _keyed:
+        return False
+    try:
+        held = _detail(doc_id, client=client, store=store).get("repo_key")
+    except Exception:  # noqa: BLE001 - offline, refused: unknown, asked again next time
+        log.info("brindle: couldn't read whether the Library holds plan %s's repository key", plan_id,
+                 exc_info=True)
+        return False
+    if isinstance(held, str) and held:
+        _keyed.add(known)
+        return False
+    return share_repo_key(plans.get(db, plan_id), client=client, store=store) is not None
+
+
 def at_sync(db, plan_id: str, view: dict, *, client=None, store=None) -> None:
     """A sync's part in ownership: the design's block applied (``apply_ownership``, which skips
     one read before a change applied here) and, for the plan's owner, ``sync_owner`` while the
@@ -1070,8 +1100,8 @@ def at_sync(db, plan_id: str, view: dict, *, client=None, store=None) -> None:
         if row is None or not row["doc_id"] or row["state"] == TAKEN:
             return
         if _owner_id(stored) == row["owner"] and (
-                stored.get("awaiting_owner_sync") is True or ("repo_key" in view and view["repo_key"] is None)
-                or _owed(db, plan_id)):
+                stored.get("awaiting_owner_sync") is True or _owed(db, plan_id)
+                or _key_missing(db, plan_id, row["doc_id"], client=client, store=store)):
             sync_owner(db, plan_id, client=client, store=store)
         resume_import(db, row["doc_id"], stored, client=client, store=store)
     except Exception:  # noqa: BLE001 - offline, refused: the next sync sends it

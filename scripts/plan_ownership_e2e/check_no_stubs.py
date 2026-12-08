@@ -3,7 +3,9 @@
 
     python scripts/plan_ownership_e2e/check_no_stubs.py [LIST] [--brindle DIR] [--web DIR]
 
-LIST defaults to the stubs.txt beside this script.
+LIST defaults to the stubs.txt beside this script. The pawdelta-web checkout is
+``--web``, else ``$PAWDELTA_WEB`` (or ``$PLAN_E2E_WEB``), else the one beside
+this repository.
 
 The list file names what to scan and what must be gone, one entry per line
 (a line starting with ``#`` is a comment, blank lines are skipped):
@@ -26,6 +28,7 @@ any, 2 when the list file is wrong, 0 when clean.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -44,9 +47,14 @@ GENERIC = [
 
 
 def default_root(name: str) -> Path:
+    """The checkout to scan: this repository for brindle; for pawdelta-web the one PAWDELTA_WEB
+    (or PLAN_E2E_WEB) names, else the pawdelta-web checkout beside this repository."""
     here = Path(__file__).resolve().parent.parent.parent
     if name == "brindle":
         return here
+    named = os.environ.get("PAWDELTA_WEB") or os.environ.get("PLAN_E2E_WEB")
+    if named:
+        return Path(named)
     got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(here),
                          capture_output=True, text=True)
     main = Path(got.stdout.strip()).parent if got.returncode == 0 else here
