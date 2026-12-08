@@ -29,15 +29,22 @@ different engine\\<BUILD> folders):
   apart: a one-shot command is not watched) must be the same running processes after it (the command line
   of every process of the app's and the engine's that is gone is recorded), no file
   of that folder changed, and both files grow meanwhile. Then the app is opened again (as the updater's
-  restart does) and hands the session over to NEW's daemon: the worker's work must go on and the queued
-  message be delivered. The supervisor's own turn, cut short, waits at its prompt by design
-  (agents.resume, _needs_a_turn): its count.txt is recorded, not required. OLD's psmux spare (seen before
-  the install) and anything else that is not a live session's server must stop running from OLD's folder,
-  and the folder be gone at the first launch at which nothing runs from it. The psmux files of this run's
-  server are recorded before the install and after NEW's daemon starts, for the race of a spare a client
-  claims as NEW's daemon ends it.
-- daemon_stop (daemon_stop_pauses): a new worker (not finished when the stop lands) and a queued message
-  as for update; with the app closed, the bundled engine's `brindle daemon stop`; no agent or session
+  restart does) and hands the session over to NEW's daemon: once its recovery has reconciled the session,
+  the session must have a true status (starting, idle, processing or waiting: not paused, nor 'unknown'),
+  the worker's work must go on and the queued message be delivered. The supervisor's own turn, cut short,
+  waits at its prompt by design (agents.resume, _needs_a_turn): its count.txt is recorded, not required.
+  For old_engine_gone, OLD's psmux spare seen before the install must have been ended by NEW's daemon, and
+  what runs from OLD's folder while the sessions OLD started live is recorded (information: their psmux
+  servers, the runners, MCP servers and hooks in their panes run from it, and those servers start a spare
+  of their own again). Then those sessions are ended as a person ends them (closed in the app): within
+  180 s (three of NEW's cull sweeps, which end a spare left) nothing may run from OLD's folder, and the
+  folder must be gone at the next app launch. The psmux files of this run's server are recorded before
+  the install and after NEW's daemon starts, for the race of a spare a client claims as NEW's daemon ends it.
+- daemon_stop (daemon_stop_pauses): a session under NEW (its own, started with READY_TASK, when
+  old_engine_gone ended update's), a new worker and a queued message as for update. The phase first waits
+  for the session's earlier workers to be finished and merged (the repo allows one worker at once), and
+  the worker must be mid-task before the stop lands, or the phase stops as a set-up failure (not a result
+  about the product). With the app closed, the bundled engine's `brindle daemon stop`; no agent or session
   process may outlive the daemon, and opening the app resumes the session: the worker's work goes on and
   the queued message is delivered.
 - uninstall (uninstall_keeps_data, silent_uninstall_over_ssh): uninstall.exe /S (its delete-data box
@@ -54,6 +61,23 @@ different engine\\<BUILD> folders):
 
 uninstall_deletes_data is never run (the VM's data is its owner's), and the signed and staff builds
 need a release-candidate tag: those are written as ok null.
+
+Changed after run 2 (release-proof.json's notes_by_hand), so the next run tests what is promised; nothing
+is required less than before:
+- update_while_running read the session's status once, right after OLD's daemon had gone, and so could
+  read 'paused' before NEW's recovery had reconciled the session (run 2 read it 1.8 s before the
+  reconcile). It now waits up to 300 s for the session's status and requires a true one: 'unknown', which
+  that reconcile writes for a live pane it keeps, no longer passes, where before anything but paused,
+  failed or dead did.
+- old_engine_gone required that nothing but a live session's psmux server run from OLD's folder while the
+  sessions OLD started lived, which they can't: their runners, MCP servers and hooks run from it too, and
+  their servers start their own spare. That is now recorded as information, and the promise is tested
+  where it applies: once those sessions are ended, nothing runs from the folder within a cull sweep, and
+  it is gone at the next launch. Run 2 could not show that removal at all.
+- daemon_stop_pauses asked for its worker while update's worker still waited on its merge, and the repo
+  allows one worker at once, so brindle cancelled the task and no worker was mid-task at the stop: the
+  phase now waits for the earlier workers, and a worker not mid-task stops the phase as a set-up failure
+  instead of being recorded as a result.
 
 Kept out of the repo: every log (each phase's output is kept under ~/.brindle-vm/real-machine-proof/),
 the VM account's name and profile folder (<user>, as mvp_demo.redacted writes them, and again here
@@ -114,6 +138,13 @@ WORKER_TASK = ("Append the numbers 1 to {n} to the file {file} in your current f
                "exactly ONE number per Bash tool call (`echo N >> {file}`), no loops, scripts or batching, so it "
                "takes {n} separate tool calls. Commit nothing until all {n} are written; then commit {file} and "
                "report your result.")
+# daemon_stop's own session, under NEW, when old_engine_gone has ended update's: the supervisor only has to come to
+# its prompt, where start_worker gives it its work.
+READY_TASK = ("This is a test of brindle pausing and resuming you. Do this yourself: no assign, no worker, no goal. "
+              "Say ready and stop.")
+
+
+LIVE = ("starting", "idle", "processing", "waiting")     # a session's true status once it runs under a daemon
 
 
 def stamp() -> str:
@@ -415,6 +446,19 @@ class Vm:
                 f"agents.resume and _needs_a_turn)")
         return said, carried, came
 
+    def earlier_workers(self, root: str) -> list[str]:
+        """The workers of session ``root`` that still count against max_agents as autopilot.active_workers
+        counts them (reviewers left out): not yet reported, or reported but at work again or with their
+        branch still in brindle's hands (reviewing, fixing), and neither paused nor done."""
+        found = self.rows("WITH RECURSIVE t(id) AS (SELECT id FROM agents WHERE id = ? UNION "
+                          "SELECT a.id FROM agents a JOIN t ON a.parent_id = t.id) "
+                          "SELECT a.id, a.status, a.pipeline FROM agents a JOIN t ON a.id = t.id "
+                          "WHERE a.id != ? AND a.mode IN ('handoff', 'handoff_detached', 'assign') "
+                          "AND a.status NOT IN ('paused', 'done') "
+                          "AND (a.result IS NULL OR a.pipeline IS NOT NULL "
+                          "OR a.status IN ('starting', 'processing', 'waiting'))", root, root)
+        return [f"{w['id']} ({w['status']}{', ' + w['pipeline'] if w['pipeline'] else ''})" for w in found]
+
     def delivered(self, tag: str) -> bool:
         """Whether the queued message reached the supervisor: none is left in its chat queue, and it did what
         the message asked."""
@@ -556,8 +600,8 @@ class Vm:
                        f"the install {shown(running)}: left as they are")
         return ["no leftover psmux server of the VM owner's runs, and nothing runs from the install"]
 
-    def start_count_session(self) -> dict:
-        got = self.call("/v1/sessions", {"repo": self.state["repo1"], "prompt": COUNT_TASK, "name": "update proof",
+    def start_count_session(self, prompt: str = COUNT_TASK, name: str = "update proof") -> dict:
+        got = self.call("/v1/sessions", {"repo": self.state["repo1"], "prompt": prompt, "name": name,
                                          "provider": "claude", "watch": False})
         root = got.get("id")
         if not root:
@@ -743,13 +787,18 @@ class Vm:
         # Once OLD's daemon has gone, whichever Claude Code runs the session: the same (adopted) or a resumed one.
         new_agent = wait_for("agent under NEW's daemon", 300,
                              lambda: self.agents() if daemon["pid"] not in {pid for pid, _ in procs()} else None)
+        # The status as OLD's daemon left it can still be read before NEW's recovery has reconciled the session
+        # (run 2 read 'paused' 1.8 s before it did): the session is judged once that reconcile has had its say,
+        # and only a true status counts: 'unknown' (a live pane kept, its screen not yet read) does not.
+        first_status = self.root(root).get("status")
+        wait_for("the session's true status under NEW", 300, lambda: self.root(root).get("status") in LIVE)
         row = self.root(root)
         on, carried, came = self.after_resume(worker_file, "QUEUED-update")
-        resumed = bool(new_agent) and row.get("status") not in ("paused", "failed", "dead")
+        resumed = bool(new_agent) and row.get("status") in LIVE
         part_b = (f"app opened again (NEW): daemon {handed['new_daemon']}; OLD's daemon pid {daemon['pid']} "
                   f"{'exited' if old_gone else 'still runs'}; the session's agents {shown(agent)} -> "
-                  f"{shown(new_agent or {})} (status {row.get('status')}, Claude Code session {row.get('session_ref')}); "
-                  f"{on}")
+                  f"{shown(new_agent or {})} (status {first_status} once OLD's daemon had gone, then "
+                  f"{row.get('status')}; Claude Code session {row.get('session_ref')}); {on}")
         self.say(part_b)
         # The session carries on: its worker's work, through the install and after the hand-over, and the message
         # queued for its chat is delivered. The chat's own cut-short turn waits at its prompt by design (observed).
@@ -806,38 +855,54 @@ class Vm:
         print("\n".join(said), flush=True)
 
     def old_engine_gone(self, old_folder: Path, spares_before: dict, files_before: dict, files_after: dict) -> None:
-        """After the hand-over nothing but a live session's psmux server may run from OLD's folder (OLD's
-        spare must be ended by NEW), and the folder must be gone at the first launch at which nothing runs
-        from it. The race of a spare a client claims as NEW ends it is recorded as far as it shows."""
+        """OLD's folder is legitimately in use while the sessions OLD started live: their psmux servers, the
+        runners, MCP servers and hooks in their panes run from it, and those servers start their own spare
+        again. What runs from it then is recorded, as information. NEW's daemon must have ended OLD's spare
+        seen before the install. Then the sessions are ended as a person ends them (closed in the app,
+        /v1/sessions/<id>/close): within a cull sweep nothing may run from OLD's folder (NEW ends any spare
+        left), and the folder must be gone at the next app launch. The race of a spare a client claims as
+        NEW ends it is recorded as far as it shows."""
         started = stamp()
-
-        def others(listed: dict | None = None) -> dict:
-            listed = listed or procs()
-            sessions = self.session_pids(self.psmux_files(listed))
-            return {k: p for k, p in self.in_folder(old_folder, listed).items() if k[0] not in sessions}
-
-        settled = wait_for(f"nothing but live sessions running from {old_folder.name}", 120,
-                           lambda: not others()) is not None
         listed = procs()
-        running, other = self.in_folder(old_folder, listed), others(listed)
+        live = self.in_folder(old_folder, listed)
+        servers = self.session_pids(self.psmux_files(listed))
         # Still a spare (serving no session): one a client has claimed since is a live session's, not left.
         spare_left = {k: p for k, p in spares_before.items() if k in self.spares(old_folder, listed)}
         claimed_before = {s: f for s, f in files_before.items() if s != "__warm__" and f.get("started_as_spare")}
         claimed_after = {s: files_after.get(s, {"runs": False}) for s in claimed_before}
-        exists_first = old_folder.exists()
         said = [f"OLD's psmux spares before the install: {shown(spares_before) or 'none seen'}; still running after "
                 f"the hand-over: {shown(spare_left) or 'none'}",
-                f"after the hand-over (waited up to 120 s): running from engine\\{old_folder.name}: "
-                f"{shown(running) or 'nothing'}, of which not a live session's server: {shown(other) or 'none'}; "
-                f"the folder {'is still there' if exists_first else 'is gone'} after the launch that updated",
+                f"while the sessions OLD started live (information): running from engine\\{old_folder.name}: "
+                f"{shown(live) or 'nothing'}, of which live sessions' psmux servers: "
+                f"{shown({k: p for k, p in live.items() if k[0] in servers}) or 'none'}, spares: "
+                f"{shown(self.spares(old_folder, listed)) or 'none'}",
                 f"race (a spare a client claims as NEW's daemon ends it): this run's psmux files before the install "
                 f"{files_before}, right after NEW's daemon answered {files_after}; sessions running in a claimed spare "
                 f"before: {sorted(claimed_before) or 'none'}"
                 + (f", after NEW's daemon started: {claimed_after}" if claimed_before else "")
                 + "; a claim at the very moment NEW's daemon ends the spare could not be brought about or seen"]
-        nothing_runs = not running
-        gone = not exists_first
-        if exists_first and nothing_runs:
+        # Ended as a person ends them: every session of this run's home still open, closed in the app's way.
+        roots = [r["id"] for r in self.rows("SELECT id FROM agents WHERE parent_id IS NULL AND mode = 'interactive' "
+                                            "AND status != 'done' AND dismissed_at IS NULL")]
+        closed = []
+        for root_id in roots:
+            try:
+                got = self.call(f"/v1/sessions/{root_id}/close", {})
+                closed.append(root_id)
+                said.append(f"session {root_id} closed: {got}")
+            except Exception as e:  # noqa: BLE001 - said, and the check can't pass
+                said.append(f"session {root_id} not closed: {type(e).__name__}: {e}")
+        self.state["ended_sessions"] = sorted(set(self.state.get("ended_sessions", [])) | set(closed))
+        self.save()
+        ended = stamp()
+        # NEW's cull sweep (lifecycle.CULL_EVERY, 60 s) ends a spare left; three of them are allowed for.
+        settled = wait_for(f"nothing running from {old_folder.name}", 180, lambda: not self.in_folder(old_folder))
+        left = self.in_folder(old_folder)
+        said.append(f"sessions ended at {ended}; within 180 s after: running from engine\\{old_folder.name}: "
+                    f"{shown(left) or 'nothing'}"
+                    + (f" ({'; '.join((p['CommandLine'] or '')[:160] for p in left.values())})" if left else ""))
+        gone = not old_folder.exists()
+        if not gone and settled:
             before = (self.info() or {}).get("pid")
             self.say(f"closing the app ({self.close_app()}) and opening it again")
             opened = self.open_app()
@@ -849,39 +914,63 @@ class Vm:
                      else f"answering {answered} s after the app opened")
             said.append(f"next launch: daemon {daemon and daemon['pid']} ({which}), "
                         f"engine\\{old_folder.name} {'gone' if gone else 'still there: ' + str(sorted(os.listdir(old_folder))[:8])}")
-        elif exists_first:
-            said.append("live sessions' servers still run from it, so no launch at which nothing ran from it was seen: "
+        elif not gone:
+            said.append("something still runs from it, so no launch at which nothing ran from it was seen: "
                         "its removal is not shown")
         engines = sorted(os.listdir(self.p["install"] / "engine"))
         said.append(f"engine folder now holds {engines}")
-        if not settled or spare_left:
+        if spare_left or len(closed) != len(roots) or not settled or not gone:
             ok = False
         elif not spares_before:
             said.append("no OLD spare was seen before the install, so NEW ending one is not shown")
             ok = None
         else:
-            ok = gone if nothing_runs or not exists_first else None
+            ok = True
         self.record("old_engine_gone", ok, "; ".join(said), started, spares_before=shown(spares_before),
-                    spares_left=shown(spare_left), psmux_files_before=files_before, psmux_files_after=files_after)
+                    spares_left=shown(spare_left), psmux_files_before=files_before, psmux_files_after=files_after,
+                    running_while_sessions_lived=shown(live), sessions_ended=closed, running_after_end=shown(left))
 
     def daemon_stop(self) -> None:
         started = stamp()
         engine, root = self.engine(), self.state["root1"]
         daemon = self.daemon_of(engine)
+        setup = []
+        if daemon and root in self.state.get("ended_sessions", []):
+            # old_engine_gone ended update's session: this phase starts its own, under NEW.
+            row = self.start_count_session(READY_TASK, "daemon stop proof")
+            root = self.state["root1"]
+            setup.append(f"update's session was ended (old_engine_gone): session {root} started under NEW, Claude "
+                         f"Code session {row.get('session_ref')}")
         agent = self.agents()
         if not daemon or not agent:
             raise Stop(f"no live session on NEW to stop under: daemon {daemon}, agents {shown(agent)}")
+        # The repo's config allows one worker at once (max_agents 1): a worker of the session's still running
+        # (one still waiting on its review and merge, as in run 2) would get the new one's task cancelled.
+        if not wait_for("the session's earlier workers finished and merged", 900,
+                        lambda: not self.earlier_workers(root)):
+            raise Stop(f"setup: the session's earlier workers {self.earlier_workers(root)} were still running after "
+                       f"900 s, so this phase's worker could not start")
+        setup.append("no earlier worker of the session running")
         busy, worker_file = self.start_worker("stop")
+        busy = "; ".join([*setup, busy])
         queued_text, queued = self.queue_message("QUEUED-stop")
         busy += f"; {queued_text}"
         still_queued = bool(self.rows("SELECT value FROM agent_marks WHERE agent_id = ? AND kind = 'chat-queue'",
                                       root))
+        # The worker must be at its task as the stop lands, or the phase tests nothing: its set-up failed.
+        worker_at = self.counted(worker_file)
+        if not 0 < worker_at < WORKER_LINES:
+            raise Stop(f"setup: {worker_file} had {worker_at} of {WORKER_LINES} lines before the stop, so its worker "
+                       f"was not mid-task ({busy})")
         closed = self.close_app()      # so the app starts no daemon while this one stops
-        # The worker must still be at its task as the stop lands.
         worker_at = self.counted(worker_file)
         unfinished = 0 < worker_at < WORKER_LINES
+        if not unfinished:
+            self.open_app()
+            raise Stop(f"setup: {worker_file} had {worker_at} of {WORKER_LINES} lines once the app had closed, so its "
+                       f"worker was not mid-task as the stop was to land; the app opened again ({busy})")
         busy += (f"; {worker_file} had {worker_at} of {WORKER_LINES} lines as the stop began "
-                 f"({'the worker had not finished' if unfinished else 'the worker was not mid-task'})")
+                 f"(the worker had not finished)")
         listed = procs()
         before = self.engine_tree(listed)
         sessions = {k: p for k, p in before.items() if k[0] != daemon["pid"]}

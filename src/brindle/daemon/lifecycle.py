@@ -882,6 +882,12 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     is up. Read the pane using the provider's existing input detection,
     outside the resume/launch locks. False once the daemon is stopping, or for
     other providers and headless sessions (they keep their own readiness path).
+
+    A chat whose live pane the reconcile kept (settle_panes: the last daemon's
+    pause cut short, its Claude Code never stopped) is 'unknown': its screen
+    gives it its true status first (agents.screen_status). Idle, its prompt
+    is up; at work, False: the turn under way ends with a Stop hook, which
+    releases the queue then (agents._chat_turn_ended).
     """
     from brindle import agents, providers, tmux
 
@@ -889,11 +895,20 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     while not recovery.stopping.is_set():
         root = db.get_agent(root_id)
         if (root is None or root.provider != "claude" or root.headless or root.mode != "interactive"
-                or root.status not in ("starting", "idle", "processing", "waiting") or not root.tmux_window):
+                or root.status not in ("starting", "idle", "processing", "waiting", "unknown")
+                or not root.tmux_window):
             return False
         left = until - time.monotonic()
         if left <= 0:
             return False
+        if root.status == "unknown":
+            state = agents.screen_status(db, root, samples=2)
+            if state in ("processing", "waiting"):
+                return False
+            if state is None:   # unreadable, or it changed between reads: looked at again
+                recovery.stopping.wait(min(left, 0.5))
+                continue
+            root = db.get_agent(root_id) or root
         try:
             screen = sweep_timing.run("resume_prompt_capture", tmux.capture, root.tmux_window,
                                       lines=40, server=agents.server_of(root))

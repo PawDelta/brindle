@@ -3858,12 +3858,16 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     none reported within HOOKS_GRACE of its input box appearing) has only the
     screen to go by: it may leave 'starting', a single read may move it from
     'idle' to busy, and a ``samples`` >= 2 idle read delivers what's queued
-    even when the status was already idle, since no Stop hook ever will."""
+    even when the status was already idle, since no Stop hook ever will.
+
+    'unknown' is read too: a hooks CLI has it only where a daemon's recovery
+    kept a live pane of an agent marked paused (settle_panes: a pause cut
+    short, its CLI never stopped), and only its screen says where it is."""
     from brindle import prompt_answer
 
     provider = get_provider(agent.provider)
     if (agent.headless or not provider.uses_hooks
-            or agent.status not in ("starting", "idle", "processing", "waiting")):
+            or agent.status not in ("starting", "idle", "processing", "waiting", "unknown")):
         return None  # a headless pane shows output, not a TUI to read
     if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
                                       or agent_state(db, agent) == "waiting"):
@@ -7640,7 +7644,8 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
     or one that left the agent busy (brindle's own mail woke it), releases none."""
     from brindle import chat
 
-    if before.status not in ("processing", "waiting"):
+    # 'unknown': a turn running in a pane a daemon's recovery kept (settle_panes) before its screen was read.
+    if before.status not in ("processing", "waiting", "unknown"):
         return   # no turn brindle saw running: a repeated Stop of one already ended
     try:
         agent = db.get_agent(before.id)
