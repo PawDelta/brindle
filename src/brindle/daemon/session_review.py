@@ -268,9 +268,14 @@ def current_pr(db: DB, root_id: str, ws: Workspace):
     return row
 
 
+def pr_tracked_elsewhere(db: DB, root_id: str, url: str) -> bool:
+    return db.conn.execute("SELECT 1 FROM session_prs WHERE url = ? AND root_id != ? AND merged_at IS NULL",
+                           (url, root_id)).fetchone() is not None
+
+
 def adopt_head_pr(db: DB, root_id: str) -> None:
     """Record, as brindle's own Open PR does (``session_prs``), the open PR a
-    supervisor made with ``gh`` when it holds the session's HEAD, so the
+    supervisor made with ``gh`` on the session's exact HEAD, so the
     sidebar's PR line, its checks and its merge are followed too. Never waits
     on ``gh`` (``open_pr_for_head``); a session that has a PR already keeps it
     (a merged one only until the branch has commits beyond it)."""
@@ -287,20 +292,24 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
     if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return
     found = open_pr_for_head(head, ws.path, root_id)
+    if not found or not (url := found.get("url")):
+        return
     with _pr_lock:
-        if found and found.get("url") in _pr_closed:
+        if url in _pr_closed:
             return  # An older in-flight HEAD lookup may still report the retired PR.
-    if found and found.get("url"):
+    with db.tx() as conn:
+        if pr_tracked_elsewhere(db, root_id, url):
+            return
         # head_ref: where the PR really lives, when that isn't the session's branch: a Push must not go to ws.branch.
-        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES (?, ?, ?, ?, ?)"
-                        " ON CONFLICT (root_id, branch) DO UPDATE SET url = excluded.url,"
-                        " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at,"
-                        " merged_at = CASE WHEN url = excluded.url THEN merged_at END",
-                        (root_id, ws.branch, found["url"], found.get("headRefOid") or head, time.time()))
-        db.conn.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?", (root_id, ws.branch))
+        conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES (?, ?, ?, ?, ?)"
+                     " ON CONFLICT (root_id, branch) DO UPDATE SET url = excluded.url,"
+                     " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at,"
+                     " merged_at = CASE WHEN url = excluded.url THEN merged_at END",
+                     (root_id, ws.branch, url, head, time.time()))
+        conn.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?", (root_id, ws.branch))
         # Every adopted PR is managed outside brindle (its head may be another branch or a fork): Push is refused.
-        db.conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
-                        (root_id, ws.branch, found.get("headRefName") or ws.branch))
+        conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
+                     (root_id, ws.branch, found.get("headRefName") or ws.branch))
 
 
 def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
@@ -479,7 +488,7 @@ def _read_head_pr(key: tuple[str, str]) -> None:
     started = time.monotonic()
     try:
         with spawn.deadline(workspaces.PR_CHECKS_SECONDS):
-            found = workspaces.open_pull_request_for_commit(sha, cwd)
+            found = workspaces.open_pull_request_for_commit(sha, cwd, exact_head=True)
     except Exception:  # noqa: BLE001 - an unreadable answer is just no PR
         log.exception("brindle: couldn't look up the PR holding a session's HEAD")
         found = None
@@ -508,9 +517,7 @@ def note_head_pr(sha: str, cwd: str, pr: dict[str, Any]) -> None:
 
 
 def head_has_session_work(path: str, base: str | None, head: str) -> bool:
-    """Whether ``head`` carries commits beyond the session's ``base``. A HEAD
-    still on its base (a session with no commits yet) is inside every open PR
-    built on that base, so it identifies none of them as the session's."""
+    """Whether ``head`` carries commits beyond the session's ``base``."""
     if not base:
         return True
     for ref in (base, f"origin/{base}"):
@@ -523,7 +530,7 @@ def head_has_session_work(path: str, base: str | None, head: str) -> bool:
 
 
 def open_pr_for_head(sha: str, cwd: str, root_id: str | None = None) -> dict[str, Any] | None:
-    """The open PR (``{number, title, url, headRefName}``) containing ``sha``,
+    """The open PR (``{number, title, url, headRefName}``) with head ``sha``,
     whatever branch it was pushed under, as last read: never waits on ``gh``.
     A read is started in the background when the answer is missing or older
     than ``PR_STATE_TTL``; until the first lands: None. ``root_id``: the
@@ -576,9 +583,10 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
     open_pr_for_head(head, ws.path, root_id)     # starts a read when none is fresh
     with _pr_lock:
         cached = _head_cache.get((head, ws.path))
-    if cached and cached[1]:
+    url = (cached[1] or {}).get("url") if cached else None
+    if url and not pr_tracked_elsewhere(db, root_id, url):
         return True
-    head_missed = cached is not None and cached[1] == {}
+    head_missed = cached is not None and cached[1] is not None
     if recorded_open_pr_url(db, root_id, ws.branch, head_missed=head_missed):
         return True
     return False if head_missed else None

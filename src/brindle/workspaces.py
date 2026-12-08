@@ -1253,13 +1253,14 @@ def ensure_pr_footer(pr: dict, sha: str, cwd: str) -> None:
         db.conn.execute("INSERT OR IGNORE INTO pr_footer_done (url) VALUES (?)", (url,))
 
 
-def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
+def open_pull_request_for_commit(sha: str, cwd: str, *, exact_head: bool = False) -> dict | None:
     """The open PR (``{number, title, url, headRefName}``) that contains commit
     ``sha``, whatever its head branch, or a unique PR carrying the same complete
     changes under new commit identities. ``{}`` when none matches; None when
     ``gh`` is missing or couldn't say (nothing is known). A match without
-    brindle's footer gets it (``ensure_pr_footer``)."""
-    found = _open_pull_request_for_commit(sha, cwd)
+    brindle's footer gets it (``ensure_pr_footer``). With ``exact_head``,
+    only a PR whose head is ``sha`` matches."""
+    found = _open_pull_request_for_commit(sha, cwd, exact_head=exact_head)
     if found:
         try:
             ensure_pr_footer(found, sha, cwd)
@@ -1268,17 +1269,20 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     return found
 
 
-def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
+def _open_pull_request_for_commit(sha: str, cwd: str, *, exact_head: bool = False) -> dict | None:
     if not shutil.which("gh"):
         return None
     try:
-        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName"],
+        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json",
+                          "number,title,url,headRefName,headRefOid"],
                          cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
         return None
     if not isinstance(found, list):
         return None
+    if exact_head:
+        return next((pr for pr in found if isinstance(pr, dict) and pr.get("headRefOid") == sha), {})
     if found:
         return found[0] if isinstance(found[0], dict) else {}
     # A supervisor may copy the session's changes onto a fresh branch from

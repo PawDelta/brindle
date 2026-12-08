@@ -77,7 +77,7 @@ def test_closed_recorded_pr_does_not_hide_ready_session(db, tmp_path, monkeypatc
     monkeypatch.setattr(review, "_head_flights", set())
     monkeypatch.setattr(review._pr_pool, "submit", submit)
     monkeypatch.setattr(workspaces, "pull_request_checks", lambda *args: payload)
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda *args: {})
+    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda *args, **kwargs: {})
     monkeypatch.setattr(workspaces, "refresh_branch", lambda db, ws: ws)
     monkeypatch.setattr(git, "run", lambda *args, **kwargs: SimpleNamespace(stdout="", returncode=0))
     monkeypatch.setattr(git, "out", lambda args, path: head if args[0] == "rev-parse" else "1")

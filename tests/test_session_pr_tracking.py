@@ -11,6 +11,7 @@ from starlette.requests import Request
 from brindle import autopilot, git, spawn, status_cache, workspaces
 from brindle.daemon import routes_read, session_review as review
 from brindle.db import Agent, Workspace
+from brindle.service.inbox import _opened_pr
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def tracking(db, tmp_path, monkeypatch, real_github_lookups):
     return ws, lambda: routes_read.goal.__wrapped__(db, request)
 
 
-def test_goal_tracks_pr_on_fresh_branch_with_copied_changes(db, tracking, monkeypatch):
+def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monkeypatch):
     ws, goal = tracking
     git.run(["init", "-b", "main"], ws.path)
     git.run(["config", "user.name", "Test"], ws.path)
@@ -77,6 +78,9 @@ def test_goal_tracks_pr_on_fresh_branch_with_copied_changes(db, tracking, monkey
           "headRefOid": copied_head, "baseRefOid": base}
     unrelated = {**pr, "number": 999, "url": "https://github.com/o/r/pull/999", "headRefOid": base}
     candidates = [unrelated, pr]
+    exact = {"number": 456, "url": "https://github.com/o/r/pull/456", "headRefName": "session",
+             "headRefOid": session_head}
+    search_results = [unrelated, exact]
     real_read = spawn.read
 
     def read(args, **kwargs):
@@ -87,18 +91,19 @@ def test_goal_tracks_pr_on_fresh_branch_with_copied_changes(db, tracking, monkey
                        "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
         else:
             limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
-            payload = [] if "--search" in args else candidates[:limit]
+            payload = search_results if "--search" in args else candidates[:limit]
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
 
     monkeypatch.setattr(spawn, "read", read)
-    # Newer main changed the same file, so the raw diff's blob IDs differ.
     goal()  # starts discovery without waiting for gh
     dto = goal()
-    assert dto["pr_url"] == pr["url"]
+    assert dto["pr_url"] == exact["url"]
     assert (dto["pr_state"]["number"], dto["pr_state"]["state"], dto["pr_state"]["done"],
-            dto["pr_state"]["total"]) == (458, "ready", 1, 1)
-    assert db.conn.execute("SELECT head_ref FROM session_pr_heads").fetchone()[0] == "fresh-from-main"
-    assert db.conn.execute("SELECT pushed_sha FROM session_prs").fetchone()[0] == copied_head
+            dto["pr_state"]["total"]) == (456, "ready", 1, 1)
+    assert db.conn.execute("SELECT head_ref FROM session_pr_heads").fetchone()[0] == "session"
+    assert db.conn.execute("SELECT pushed_sha FROM session_prs").fetchone()[0] == session_head
+    search_results.clear()
+    # Newer main changed the same file, so the raw diff's blob IDs differ.
     # A match beyond gh's first page is found, but another equivalent PR
     # beyond that page prevents adopting a match on the first page.
     candidates[:] = [unrelated] * 30 + [pr]
@@ -194,7 +199,7 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     clock = [1.0]
     monkeypatch.setattr(review.time, "monotonic", lambda: clock[0])
 
-    def closing_during_lookup(*args):
+    def closing_during_lookup(*args, **kwargs):
         clock[0] = 2.0
         review.refresh_pr_states(db)
         return {"url": url, "headRefName": "old"}
@@ -208,7 +213,7 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     assert db.conn.execute("SELECT url FROM session_prs").fetchone()[0] is None
     # A later, fresh GitHub lookup can confirm the person reopened that PR.
     clock[0] = 3.0
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda *args: {"url": url})
+    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda *args, **kwargs: {"url": url})
     monkeypatch.setattr(workspaces, "pull_request_checks", lambda *args: {"state": "OPEN"})
     review._read_head_pr(("session-head", ws.path))
     assert goal()["pr_url"] == url
@@ -229,8 +234,30 @@ def test_session_without_commits_adopts_no_pr_built_on_its_base(db, tracking, mo
     monkeypatch.setattr(status_cache, "read_head", lambda path: head)
     # GitHub's commit search finds any open PR whose branch contains main's tip.
     monkeypatch.setattr(workspaces, "open_pull_request_for_commit",
-                        lambda *args: {"url": "https://github.com/o/r/pull/624", "headRefName": "unrelated"})
+                        lambda *args, **kwargs: {"url": "https://github.com/o/r/pull/624", "headRefName": "unrelated"})
     goal()
     goal()
     assert goal()["pr_url"] is None
     assert db.conn.execute("SELECT COUNT(*) FROM session_prs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("other_owner", [
+    pytest.param(False, id="contains-head", marks=pytest.mark.variant("Commit search returned a later PR head")),
+    pytest.param(True, id="tracked-by-other-session"),
+])
+def test_session_does_not_adopt_another_pr(db, tracking, monkeypatch, other_owner):
+    ws, goal = tracking
+    head = "session-head"
+    url = "https://github.com/o/r/pull/625"
+    pr = {"number": 625, "url": url, "headRefName": "other", "headRefOid": head if other_owner else "later-commit"}
+    if other_owner:
+        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                        " VALUES ('other', 'other', ?, ?, 1)", (url, head))
+    monkeypatch.setattr(git, "head", lambda path: head)
+    monkeypatch.setattr(git, "is_ancestor", lambda *args: False)
+    monkeypatch.setattr(spawn, "read", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps([pr])))
+    goal()  # Starts the shared HEAD lookup.
+    assert goal()["pr_url"] is None
+    assert db.conn.execute("SELECT url FROM session_prs WHERE root_id = 'root'").fetchone() is None
+    assert review._pr_open_state(db, "root") is False
+    assert _opened_pr(db, "root", ws.branch, ws.path, ws.base_branch) == (head, None)

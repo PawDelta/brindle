@@ -219,7 +219,7 @@ def test_a_stale_no_pr_answer_is_asked_again_soon_so_a_new_pr_is_announced(monke
         return done
 
     monkeypatch.setattr(review._pr_pool, "submit", run_now)
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd: pr)
+    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd, **kwargs: pr)
     review._head_cache.clear()
     review._head_flights.clear()
     review._head_changed.clear()

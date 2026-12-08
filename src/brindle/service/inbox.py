@@ -179,7 +179,7 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
 
 
 def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = None) -> tuple[str, dict | None]:
-    """HEAD and the open PR holding it (``{number, title, url}``): GitHub's last
+    """HEAD and the open PR on it (``{number, title, url}``): GitHub's last
     answer, else the open PR brindle recorded for this branch."""
     from brindle.daemon import session_review
 
@@ -189,14 +189,16 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = 
                   if session_review.head_has_session_work(path, base, head) else None)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
-    if not (opened and opened.get("url")):
-        url = session_review.recorded_open_pr_url(db, root_id, branch,
-                                                 head_missed=session_review.head_pr_known_none(head, path))
-        if url and (number := re.search(r"/pull/(\d+)$", url)):
-            prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
-                                   (root_id, branch)).fetchone()
-            opened = {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
-    return head, opened
+    url = (opened or {}).get("url")
+    if url and not session_review.pr_tracked_elsewhere(db, root_id, url):
+        return head, opened
+    head_missed = bool(url) or session_review.head_pr_known_none(head, path)
+    url = session_review.recorded_open_pr_url(db, root_id, branch, head_missed=head_missed)
+    if url and (number := re.search(r"/pull/(\d+)$", url)):
+        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
+                               (root_id, branch)).fetchone()
+        return head, {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
+    return head, None
 
 
 def _pr_generation(db: DB, source: str, state: str | None, *, failure_only: bool = False) -> int:
