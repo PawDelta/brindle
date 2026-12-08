@@ -12,7 +12,7 @@ An event is a change of that board: a task that starts, goes to review, merges
 one in each plan this account builds and publishes it (``sweep``). Publishing
 never raises: its outcome is recorded in ``plan_progress``. A publish that
 failed (offline, signed out, a server error) is sent again at the next pass; one
-the Library refused is sent again once the board changes; a 403 ``forbidden``
+whose body the Library refused (422) is sent again once the board changes; a 403 ``forbidden``
 means this claim is no longer the current build (or not this account's), and
 nothing more is published for it.
 """
@@ -30,6 +30,10 @@ from brindle.db import DB
 log = logging.getLogger(__name__)
 
 FAILED, REFUSED = "failed", "refused"     # plan_progress.owed
+# plans.state of a plan whose build runs: approved, or open again (or redirected) while a draft
+# revises it: its running workers run on, and their progress is still the claim's.
+BUILT_STATES = ("approved", "open", "redirected")
+BUILDING = ("building", "paused")         # plan_versions.state of the version being built
 
 
 def claim_of(review: Any) -> int | None:
@@ -59,12 +63,27 @@ def _share(db: DB, plan_id: str) -> tuple[str, dict] | None:
     return row["doc_id"], review if isinstance(review, dict) else {}
 
 
+def _built_split(db: DB, p: dict) -> list[dict]:
+    """The split of the version being built: a draft opened on a building plan may change the
+    plans row's split, while the Library takes only the built revision's worker ids."""
+    building = [v for v in db.plan_versions(p["id"]) if v["state"] in BUILDING]
+    if building:
+        row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND rev=?",
+                              (p["id"], building[-1]["rev"])).fetchone()
+        if row is not None:
+            split = json.loads(row["split"])
+            if isinstance(split, list):
+                return [w for w in split if isinstance(w, dict) and isinstance(w.get("id"), str)]
+    return p["split"]
+
+
 def body(db: DB, plan_id: str, claim: int) -> dict:
     """The progress item for plan ``plan_id`` under build claim ``claim``: ``{claim, workers, session}``."""
     from brindle import plans
 
     p = plans._row(db, plan_id)
-    workers = [{"id": w["id"], "state": w["state"]} for w in plans._board(db, p)]
+    board = plans._board(db, {**p, "split": _built_split(db, p)})
+    workers = [{"id": w["id"], "state": w["state"]} for w in board]
     return {"claim": claim, "workers": workers, "session": p["root_id"] or None}
 
 
@@ -111,9 +130,9 @@ def _send(db: DB, plan_id: str, doc_id: str, item: dict, *, client=None, store=N
         # Not the current claim (released, assigned on, built by someone else) or not this
         # account's build: nothing more is sent for this claim.
         _record(db, plan_id, item["claim"], item, sent=False, error=error, stopped=True)
-    elif 400 <= status < 500 and status not in (401, 408, 409, 429):
+    elif status == 422:     # the body itself (a worker id not in the built split): the same body fails again
         _record(db, plan_id, item["claim"], item, sent=False, owed=REFUSED, error=error)
-    else:   # the sign-in, a race lost on the server, a server error: worth sending again as it is
+    else:   # the sign-in, a race lost, a write gate, a server error: worth sending again as it is
         _record(db, plan_id, item["claim"], item, sent=False, owed=FAILED, error=error)
     log.info("brindle: the Library didn't take plan %s's progress (%s)", plan_id, error)
     return False
@@ -159,10 +178,14 @@ def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None
         return False
 
 
-def built_here(db: DB, sub: str) -> list[str]:
-    """The approved plans shared from this machine whose build claim account ``sub`` holds."""
+def built_here(db: DB, sub: str, org_id: str | None = None) -> list[str]:
+    """The plans shared from this machine whose build claim account ``sub`` holds: approved, or
+    revised by a draft while their build runs on. ``org_id``: only shares from that org (a share
+    older than plan_shares.org_id is kept)."""
     rows = db.conn.execute("SELECT s.plan_id, s.review FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                           " WHERE s.doc_id IS NOT NULL AND p.state='approved'").fetchall()
+                           f" WHERE s.doc_id IS NOT NULL AND p.state IN ({','.join('?' * len(BUILT_STATES))})"
+                           " AND (? IS NULL OR s.org_id IS NULL OR s.org_id=?)",
+                           (*BUILT_STATES, org_id, org_id)).fetchall()
     out = []
     for r in rows:
         try:
@@ -174,7 +197,7 @@ def built_here(db: DB, sub: str) -> list[str]:
     return out
 
 
-def sweep(db: DB, sub: str, *, client=None, store=None) -> int:
-    """The background pass: publish what is due for every plan account ``sub`` builds here.
-    Returns how many the Library took."""
-    return sum(publish_due(db, pid, client=client, store=store) is True for pid in built_here(db, sub))
+def sweep(db: DB, sub: str, org_id: str | None = None, *, client=None, store=None) -> int:
+    """The background pass: publish what is due for every plan account ``sub`` builds here
+    (shared from ``org_id``). Returns how many the Library took."""
+    return sum(publish_due(db, pid, client=client, store=store) is True for pid in built_here(db, sub, org_id))

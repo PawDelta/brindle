@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import mcp_server, plan_progress, plans, visual_offers
+from brindle import mcp_server, plan_docs, plan_progress, plans, visual_offers
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.pro import analysis_docs as ad
@@ -66,16 +66,35 @@ def test_merging_a_plan_task_publishes_its_state_to_the_library(db, session, mon
     assert body["session"] == boss.id
 
 
-def test_a_publish_that_fails_is_sent_again_at_the_next_event(db, session, monkeypatch):
+@pytest.mark.parametrize("failure", ["offline", "invalid_worker"])
+def test_a_publish_that_fails_is_sent_again_at_the_next_event(db, session, monkeypatch, failure):
     boss, _ = session
     pid, _, task_id = _building(db, boss)
-    sent = _server(monkeypatch, [auth.TransportError("no route to 10.0.0.1"), _fixture("progress.reply")])
-    assert plan_progress.publish_due(db, pid) is False          # the task started: offline, recorded
+    offline = failure == "offline"
+    first = auth.TransportError("no route to 10.0.0.1") if offline else _fixture("progress.invalid_worker")
+    sent = _server(monkeypatch, [first, _fixture("progress.reply"), _fixture("progress.reply")])
+    assert plan_progress.publish_due(db, pid) is False          # the task started: not taken, recorded
+    # The next pass, the board unchanged: a failure is sent again as it is (a last merge must land);
+    # a body the Library refused waits for a change, since it would be refused again.
+    assert plan_progress.publish_due(db, pid) is (True if offline else None)
     db.update_task(task_id, state="merged")                     # the next event: it merges
     assert plan_progress.publish_due(db, pid) is True
-    assert [b["workers"] for _, _, b in sent] == [[{"id": "schema", "state": "working"}],
-                                                   [{"id": "schema", "state": "merged"}]]
-    assert plan_progress.publish_due(db, pid) is None and len(sent) == 2    # nothing new: nothing sent
+    working, merged = [{"id": "schema", "state": "working"}], [{"id": "schema", "state": "merged"}]
+    assert [b["workers"] for _, _, b in sent] == ([working, working, merged] if offline else [working, merged])
+    assert plan_progress.publish_due(db, pid) is None           # nothing new: nothing sent
+
+
+def test_progress_is_published_while_a_draft_revises_the_building_plan(db, session, monkeypatch):
+    boss, _ = session
+    pid, _, task_id = _building(db, boss)
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **kw: None)     # the Library opens its draft
+    plans.start_draft(db, pid, author=plan_docs.PERSON)         # the plan is open again; its worker runs on
+    plans.propose(db, boss, PLAN, split=[{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}],
+                  plan_id=pid)                                  # the draft adds a worker the build doesn't have
+    db.update_task(task_id, state="merged")
+    sent = _server(monkeypatch, [_fixture("progress.reply")])
+    assert plan_progress.sweep(db, "u_priya") == 1
+    assert [b["workers"] for _, _, b in sent] == [[{"id": "schema", "state": "merged"}]]
 
 
 def test_a_stale_claim_refusal_stops_publishing_for_that_claim(db, session, monkeypatch):

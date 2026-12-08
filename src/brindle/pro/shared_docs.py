@@ -2748,5 +2748,5 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
             plans.settle_held_approval(db, row["plan_id"])
         except Exception:  # noqa: BLE001 - it stays held: the next pass looks again
             log.warning("brindle: couldn't settle plan %s's held approval", row["plan_id"], exc_info=True)
-    plan_progress.sweep(db, ent.sub, client=client, store=store)     # never raises; owed work waits
+    plan_progress.sweep(db, ent.sub, getattr(ent, "org_id", None), client=client, store=store)   # never raises
     return done

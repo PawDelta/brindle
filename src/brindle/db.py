@@ -1358,8 +1358,8 @@ CREATE TABLE IF NOT EXISTS plan_progress (
     claim INTEGER NOT NULL,        -- build.at, whole seconds, as the server sent it
     sent TEXT,                     -- JSON body the Library accepted last; NULL: none yet
     tried TEXT,                    -- JSON body of the last attempt
-    owed TEXT,                     -- NULL, 'failed' (sent again at the next pass) or 'refused' (sent again
-                                   -- once the board changes)
+    owed TEXT,                     -- NULL, 'failed' (sent again at the next pass) or 'refused' (422: sent
+                                   -- again once the board changes)
     error TEXT,                    -- why the last attempt didn't land
     stopped INTEGER NOT NULL DEFAULT 0,   -- the Library refused this claim (403 forbidden): nothing more is sent
     at REAL NOT NULL
