@@ -361,7 +361,12 @@ def test_windows_release_builds_signs_and_smoke_tests_the_bundled_engine_before_
     assert '!define BRINDLE_HOOKS_DIR "${__FILEDIR__}"\n' in hooks.split("!macro ", 1)[0]
     embedded = re.findall(r'File "/oname=[^"]*" "\$\{BRINDLE_HOOKS_DIR\}\\([^"]+)"', hooks)
     assert embedded and all((tauri_dir / name).is_file() for name in embedded), embedded
-    job = yaml.safe_load((ROOT / ".github/workflows/app-release.yml").read_text())["jobs"]["windows"]
+    # The installer is 32-bit, so the hooks run the x86 PowerShell: there Get-Process's .Path (and .MainModule)
+    # is empty for an x64 or ARM64 process, and a script that checks it never finds the app.
+    for name in (n for n in embedded if n.endswith(".ps1")):
+        code = [line.split("#")[0] for line in (tauri_dir / name).read_text().splitlines()]
+        assert not [line for line in code if re.search(r"\.(Path|MainModule)\b", line)], name
+    job =yaml.safe_load((ROOT / ".github/workflows/app-release.yml").read_text())["jobs"]["windows"]
     steps = {step.get("name"): step for step in job["steps"]}
     names = list(steps)
     signing = steps["Signing setup"]["run"]
