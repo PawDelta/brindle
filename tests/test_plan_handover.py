@@ -48,7 +48,8 @@ def _asked(db, root) -> None:
 @pytest.mark.parametrize("declined", [
     pytest.param(False, marks=pytest.mark.variant(
         "the plan answered the offer (planned): the main path, whose offer value differs from a decline's")),
-    True,     # said no to planning first, then asked for a plan: the offer stays dismissed
+    pytest.param(True, marks=pytest.mark.variant(
+        "the person said no to planning first, then asked for a plan: the offer stays dismissed, not planned")),
 ])
 def test_after_handover_the_new_supervisor_can_revise_the_plan(db, session, tmp_path, monkeypatch, declined):
     boss, _ = session
