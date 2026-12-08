@@ -146,6 +146,16 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
     assert (len(board.sessions), briefs(db, root)) == (1, 1)
 
 
+def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board):
+    got = po.build_from_board(db, DOC, 3)
+    pid, root = got["plan_id"], got["session"]
+    db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    po.at_sync(db, pid, {"rev": 3, "ownership": got["ownership"]})       # the claim is still this account's
+    po.resume_imports(db)
+    assert board.sessions == [root]
+    assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0] == 1
+
+
 def closed(db, board, pid, root):
     db.update_agent(root, dismissed_at=time.time())
 

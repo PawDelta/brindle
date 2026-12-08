@@ -100,11 +100,13 @@ def test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes(db, sessio
     _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})
     if route == "decide":
         plans.decide(db, pid, 1, True, picks={"d1": "repo"}, approval=PERSON_IN_APP)
-    else:               # a frozen version approved in the app: no picks, so the supervisor's
+    else:               # a frozen version approved in the app, on the vote the person cast on the doc
+        db.conn.execute("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
+                        " VALUES (?, 'd1', ?, 'repo', 1, 1.0)", (pid, plan_docs.PERSON))
         plans.approve_version(db, pid, 1, approval=PERSON_IN_APP)
     # What the sync sends as votes (F1): the person's pick, and the supervisor's where they picked none.
-    d1 = "repo" if route == "decide" else DECISIONS[0]["mine"]
-    assert plan_docs.confirmed(db, plans.get(db, pid)) == {"d1": d1, "d2": "repo"}
+    assert DECISIONS[0]["mine"] != "repo"
+    assert plan_docs.confirmed(db, plans.get(db, pid)) == {"d1": "repo", "d2": "repo"}
 
 
 class Crash(BaseException):
@@ -123,11 +125,18 @@ def library(monkeypatch):
                "sync": mine(ownership("sync")), "progress": mine(ownership("progress"))}
 
     def call(method, path, body=None, **kw):
-        calls.append((method, path.rsplit("/", 1)[1], body))
-        if path.endswith("/design/sign-offs"):
-            return 200, {"rev": 1, "reviewers": [], "policy_reviewers": [],
-                         "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
-        return 200, {"ownership": replies[path.rsplit("/", 1)[1]]}
+        tail = path.rsplit("/", 1)[1]
+        calls.append((method, tail, body))
+        view = {"rev": 1, "reviewers": [], "policy_reviewers": [], "decisions": [
+            {"id": d["id"], "confirmed": None} for d in DECISIONS]}
+        if tail in ("design", "votes"):
+            return 200, view
+        if tail == "sign-offs":
+            return 200, {**view, "sign_offs": [{"sub": "me", "rev": 1, "at": 5.0}]}
+        if tail == "build" and ("POST", "sign-offs") not in [c[:2] for c in calls]:
+            reply = json.loads((FIXTURES / "build.not_approved.json").read_text())   # a gateless plan, unsigned
+            return reply["status"], reply["body"]
+        return 200, {"ownership": replies[tail]}
 
     monkeypatch.setattr(ad, "_call", call)
     return calls
@@ -243,6 +252,10 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
     a, b = launch(db, pid, "a", checkout), launch(db, pid, "b", checkout)
+    # Worker a handed over to another provider: its agent stays (dismissed), its task moves on.
+    db.add_agent(Agent("a_a2", a.id, "developer", "codex", "boss", "assign", "processing", "%4", None, time.time()))
+    db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id='a_a'", (time.time(),))
+    db.update_task("t_a", agent_id="a_a2")
     merge_and_clean_up(db, a, "a")
     sh(f"git push -q origin main && git push -q origin {b.branch}", checkout)
     workspaces.remove(db, db.get_workspace(b.id))
@@ -255,28 +268,36 @@ def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, sessi
 @pytest.mark.parametrize("answer", ["claims", "claimed", "offline"])
 def test_building_a_shared_plan_written_here_claims_it_on_the_library(db, session, library, monkeypatch, answer):
     boss, started = session
-    pid = approved_shared_plan(db, boss)
+    monkeypatch.setattr(shared_docs, "sync", lambda db_, plan_id, **kw: None)
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, PLAN, DECISIONS, split=SCHEMA)["id"]
+    _shared(db, pid, {"rev": 1, "reviewers": [], "sign_offs": []})      # no review gate
     db.conn.execute("UPDATE plan_versions SET library_rev=1 WHERE plan_id=?", (pid,))
-    replay = ad._call
+    replay, offline = ad._call, [answer == "offline"]
 
     def call(method, path, body=None, **kw):
         if answer == "claimed" and path.endswith("/ownership/build"):
             reply = json.loads((FIXTURES / "build.claimed.json").read_text())     # Priya holds it
             return reply["status"], reply["body"]
-        if answer == "offline" and path.endswith("/ownership/build") and not library:
-            library.append(("POST", "build (unreachable)", body))
+        if offline[0]:
             raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
         return replay(method, path, body, **kw)
     monkeypatch.setattr(ad, "_call", call)
+    # The app's Approve: the approval, then its Build. The Library counts the plan approved only once signed.
     if answer == "claimed":     # the Library's refusal refuses the Build: nothing is built here
         with pytest.raises(ServiceError) as e:
-            plans.build(db, pid, 1, approval=PERSON_IN_APP)
+            plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
         assert e.value.code == po.CLAIMED and plans.get(db, pid)["state"] == "open" and started == []
         return
-    assert plans.build(db, pid, 1, approval=PERSON_IN_APP)["started"]
-    if answer == "offline":     # built without the claim; the next sync claims it
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert plans.get(db, pid)["state"] == "approved" and db.plan_versions(pid)[-1]["state"] == "building"
+    if answer == "offline":     # built without the claim; the next sync signs and claims it
+        assert library == []
+        offline[0] = False
         po.at_sync(db, pid, {"rev": 1, "ownership": mine(ownership("sync"))})
-    assert ("POST", "build", {"rev": 1}) in library
+    sent = [c[:2] for c in library if c[1] != "design"]
+    # The author's votes, the sign-off, then the claim (F1, spec 2.1).
+    assert sent[:3] == [("POST", "votes"), ("POST", "sign-offs"), ("POST", "build")]
     review = json.loads(db.conn.execute("SELECT review FROM plan_shares WHERE plan_id=?", (pid,)).fetchone()[0])
     assert plan_progress.builder_of(review) == "me"
 
@@ -302,7 +323,8 @@ def test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first(
     monkeypatch.setattr(po, "share_repo_key", lambda p, **kw: "a" * 64)
     po.release(db, "doc")
     # The approval's sign-off, the claim and its progress, the sync, and only then the build given up.
-    assert [(m, a) for m, a, _ in library] == [("POST", "sign-offs"), ("POST", "build"), ("PUT", "progress"),
-                                               ("POST", "sync"), ("POST", "release")]
-    assert library[1][2] == {"rev": 1} and library[3][2] == {"repo_key": "a" * 64}
+    sent = [c for c in library if c[1] != "design"]
+    assert [(m, a) for m, a, _ in sent] == [("POST", "sign-offs"), ("POST", "build"), ("PUT", "progress"),
+                                            ("POST", "sync"), ("POST", "release")]
+    assert sent[1][2] == {"rev": 1} and sent[3][2] == {"repo_key": "a" * 64}
     assert plans.get(db, pid)["state"] == po.TAKEN

@@ -2294,7 +2294,7 @@ def approve_version(db: DB, plan_id: str, version: Any, *, approval: Any, now: f
             plan_docs.record_event(c, p["id"], f"verdict:{v['rev']}", "sign_off", plan_docs.PERSON, at, rev=v["rev"])
             from brindle import plan_ownership
 
-            plan_ownership.cast_picks(c, p, (p["decision"] or {}).get("picks") or {}, v["rev"], at)     # F1
+            plan_ownership.cast_picks(c, p, plan_docs.confirmed(db, p), v["rev"], at)  # F1: the person's votes kept
         elif v["state"] != V_APPROVED:
             raise ServiceError("decided", f"version {n} is already {v['state']}", 409)
     if approved:
@@ -2355,7 +2355,7 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     paused = None
     from brindle import plan_ownership
 
-    plan_ownership.claim_at_build(db, p["id"], n)       # a shared plan's claim on the Library first (use case 19)
+    plan_ownership.claim_at_build(db, p["id"], n, expected_hold=expected_hold)  # the Library's claim first (use case 19)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
         p = _row(db, p["id"])

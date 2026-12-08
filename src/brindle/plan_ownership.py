@@ -770,14 +770,13 @@ def keep_work(db, ws, landed: str | None = None) -> None:
     branch (``workspaces.merge_back``; a squash merge's own commit, not the branch's tip), so
     a build given up still names the branch and counts the worker done once ``landed`` is on
     the remote. Never raises: the merge or removal stands."""
-    from brindle import agents
-
     try:
-        worker = agents.workspace_worker(db, ws)
-        if worker is None or ws.kind == "main":
+        # Any agent of the workspace: a worker handed over to another provider leaves its task on the new agent.
+        ids = [a.id for a in db.list_agents(ws.id)]
+        if not ids or ws.kind == "main":
             return
         for r in db.conn.execute("SELECT pt.plan_id, pt.worker_id FROM plan_tasks pt JOIN tasks t ON t.id=pt.task_id"
-                                 " WHERE t.agent_id=?", (worker.id,)).fetchall():
+                                 f" WHERE t.agent_id IN ({','.join('?' * len(ids))})", ids).fetchall():
             _keep(db, r["plan_id"], r["worker_id"], branch=ws.branch, landed=landed)
     except Exception:  # noqa: BLE001 - a build given up then counts this worker unfinished, never done
         log.warning("brindle: couldn't keep what %s leaves for its plan", ws.branch, exc_info=True)
@@ -1066,45 +1065,75 @@ def _owed(db, plan_id: str) -> bool:
     return _building_unclaimed(db, plans._row(db, plan_id), v, review) or _sign_off_owed(review, row["owner"], rev)
 
 
-def claim_at_build(db, plan_id: str, version: int, *, client=None, store=None) -> None:
+def claim_at_build(db, plan_id: str, version: int, *, expected_hold: str | None = None, client=None,
+                   store=None) -> None:
     """The person's Build of Version ``version`` of a shared plan written here (use case 19),
     before ``plans.build`` claims it locally: the Library's claim at the version's revision
     (POST build ``{rev}``), its block applied. A refusal from the Library (claimed by someone
     else, not the owner, a stale revision) refuses the Build with its reason. A Library that
     can't be reached (offline, a server error, signed out) leaves the Build to go ahead: the
     next sync claims it (``_owed``). Nothing is asked for a plan not shared, a version not
-    approved or already building, or a claim already stored for that revision."""
+    approved or already building, or a claim already stored for that revision, nor for a Build
+    ``plans.build`` would refuse here (a newer version, a shut gate, a held approval that
+    changed: ``expected_hold``). A gateless approval this account hasn't signed on the Library
+    is signed first, its votes before it (``_sign_approval``): the Library counts such a plan
+    approved only then. Only a refusal of the build route itself refuses the Build; any other
+    (an org's switch, a rate limit) leaves it to the next sync too."""
     from brindle import plan_progress, plans
 
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None or not row["doc_id"]:
         return
     p = plans._row(db, plan_id)
-    v = next((x for x in db.plan_versions(plan_id) if x["version"] == version), None)
-    if (v is None or v["state"] != plans.V_APPROVED or p["state"] != "open" or type(v["library_rev"]) is not int
+    try:
+        v = plans._latest_of(db.conn, p, version)
+    except ServiceError:
+        return          # plans.build refuses it
+    if (v["state"] != plans.V_APPROVED or p["state"] != "open" or type(v["library_rev"]) is not int
             or plans._draft_open(p, v)):
         return          # plans.build refuses it, or repeats a Build already started
-    review = _loads(row["review"])
+    shut = plans._gate(db.conn, p, v)
+    if (shut is not None and shut["state"] in plans.GATE_SHUT) or (expected_hold is not None and not db.conn.execute(
+            "SELECT 1 FROM plan_shares WHERE plan_id=? AND approve_wanted=?", (plan_id, expected_hold)).fetchone()):
+        return
+    review, rev = _loads(row["review"]), v["library_rev"]
     build = review.get("build") if isinstance(review.get("build"), dict) else {}
-    if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == v["library_rev"]:
+    if plan_progress.builder_of(review) == row["owner"] and build.get("rev") == rev:
         return
     try:
-        block = _server(BUILD, row["doc_id"], {"rev": v["library_rev"]}, client=client, store=store)
+        if _sign_off_owed(review, row["owner"], rev):
+            _sign_approval(db, p, row["doc_id"], rev, client=client, store=store)
+        block = _server(BUILD, row["doc_id"], {"rev": rev}, client=client, store=store)
     except Exception as e:
-        if isinstance(e, ServiceError) and 400 <= e.http_status < 500 and e.http_status != 401:
-            raise           # the Library's own refusal
+        if isinstance(e, ServiceError) and e.code in REFUSALS[BUILD] and e.code != AWAITING_OWNER_SYNC:
+            raise           # the build route's own refusal
         log.info("brindle: plan %s builds without the Library's claim for now (%s); the next sync claims it",
                  plan_id, getattr(e, "code", type(e).__name__))
         return
     apply_ownership(db, plan_id, block)
 
 
+def _sign_approval(db, p: dict, doc_id: str, rev: int, *, client=None, store=None) -> None:
+    """This account's sign-off of Library revision ``rev`` of an approved gateless plan, the
+    author's votes sent first (F1: the picks cast at approval, ``cast_picks``), each answer
+    kept (``_remember``)."""
+    from brindle.pro import analysis_docs as ad
+    from brindle.pro import review_policies, shared_docs
+
+    head = shared_docs._Head(db, p, doc_id, _read_design(doc_id, client=client, store=store), client, store)
+    shared_docs._send_votes(db, p["id"], head)
+    answer = review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/design/sign-offs"), {"rev": rev},
+                                 document=False, client=client, store=store)
+    shared_docs._remember(db, p["id"], answer)
+
+
 def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> None:
     """Recovery of a Build from the board that stopped after the server's claim (spec 5.3): a
     block whose claim (state ``claimed``) is this account's, of a document not written here,
-    with no import of that revision here or one whose supervisor has had no brief, resumes
-    it (``build_from_board``, which skips each step done). Never raises: the next sync or a
-    Build pressed again tries again."""
+    with no import of that revision here or a live one whose supervisor has had no brief,
+    resumes it (``build_from_board``, which skips each step done). An import the person
+    closed (its session or the plan) is left closed: only their Build imports afresh. Never
+    raises: the next sync or a Build pressed again tries again."""
     build = block.get("build") if isinstance(block, dict) else None
     by = build.get("by") if isinstance(build, dict) else None
     if not isinstance(by, dict) or build.get("state") != "claimed" or type(build.get("rev")) is not int:
@@ -1113,6 +1142,10 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
     if me is None or by.get("id") != me or _written_here(db, doc_id):
         return
     pid = _imported(db.conn, doc_id, me, build["rev"])
+    if pid is None and db.conn.execute(
+            "SELECT 1 FROM plans WHERE json_extract(origin, '$.doc_id')=? AND json_extract(origin, '$.rev')=?",
+            (doc_id, build["rev"])).fetchone() is not None:
+        return          # imported, then closed by the person (its session or the plan): only a Build starts afresh
     if pid is not None and db.conn.execute(
             "SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=? AND a.task=?",
             (pid, BUILDER_TASK.format(doc_id=doc_id))).fetchone() is None:
@@ -1142,9 +1175,11 @@ def resume_imports(db, *, client=None, store=None) -> None:
 def refresh_taken(db, *, client=None, store=None) -> None:
     """The background pass's look at each ``taken`` copy: its design read and its block applied
     (``at_sync``), so a copy handed back to its account comes back. Only the ownership is
-    read: a taken copy takes no revisions or review from the Library."""
+    read: a taken copy takes no revisions or review from the Library. A copy whose session the
+    person closed is no longer read."""
     for row in db.conn.execute("SELECT s.plan_id, s.doc_id FROM plan_shares s JOIN plans p ON p.id=s.plan_id"
-                               " WHERE p.state=? AND s.doc_id IS NOT NULL", (TAKEN,)).fetchall():
+                               " JOIN agents a ON a.id=p.root_id WHERE p.state=? AND s.doc_id IS NOT NULL"
+                               " AND a.dismissed_at IS NULL", (TAKEN,)).fetchall():
         try:
             at_sync(db, row["plan_id"], _read_design(row["doc_id"], client=client, store=store), client=client,
                     store=store)
@@ -1174,8 +1209,6 @@ def sync_owner(db, plan_id: str, *, client=None, store=None) -> dict:
     progress; then POST sync ``{repo_key?}`` (the key of the plan's primary repository: the
     server stores it only while it holds none). Each block is applied. Returns the last."""
     from brindle import plan_progress, plans
-    from brindle.pro import analysis_docs as ad
-    from brindle.pro import review_policies, shared_docs
 
     p = plans.get(db, plan_id)
     row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
@@ -1184,9 +1217,7 @@ def sync_owner(db, plan_id: str, *, client=None, store=None) -> dict:
     doc_id, me, review = row["doc_id"], row["owner"], _loads(row["review"])
     v, rev = _approved_version(db, plan_id)
     if _sign_off_owed(review, me, rev):
-        answer = review_policies.ask(db, p, "POST", ad._doc_path(doc_id, "/design/sign-offs"), {"rev": rev},
-                                     document=False, client=client, store=store)
-        shared_docs._remember(db, plan_id, answer)
+        _sign_approval(db, plans._row(db, plan_id), doc_id, rev, client=client, store=store)
     building = rev is not None and v["state"] in plan_progress.BUILDING and p["state"] in plan_progress.BUILT_STATES
     if _building_unclaimed(db, p, v, review):
         apply_ownership(db, plan_id, _server(BUILD, doc_id, {"rev": rev}, client=client, store=store))
