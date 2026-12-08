@@ -1850,6 +1850,16 @@ CREATE TABLE IF NOT EXISTS background_command_runs (
     max_progress_gap_seconds REAL
 );
 CREATE INDEX IF NOT EXISTS idx_bg_cmd_runs_lookup ON background_command_runs (repo_root, norm_command);
+-- What a plan worker left that outlives its workspace (plan_ownership: a build given up records
+-- it): its branch, once its worker launched, and the commit its merge landed on the session branch
+-- at (a squash merge's own commit), so a worker cleaned up after merging still counts done.
+CREATE TABLE IF NOT EXISTS plan_task_work (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    worker_id TEXT NOT NULL,
+    branch TEXT,
+    landed TEXT,
+    PRIMARY KEY (plan_id, worker_id)
+);
 """
 
 

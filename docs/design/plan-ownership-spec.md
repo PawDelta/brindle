@@ -18,7 +18,7 @@ Mock: [plan-ownership-mock.html](plan-ownership-mock.html), the version the pers
 | Daemon errors to the app | `ServiceError(code, message, status, **extra)` `src/brindle/service/errors.py:28`, `to_json` puts extra beside code and message | None |
 | Replies to the app, app types | `_DTO` `src/brindle/service/dto.py:15`; exported by `daemon/schema.py`; `npm run gen:api` to `app/src/api/schema.ts` | `PlanOwnershipDTO` and seven nested DTOs; `PlanOwnershipReplyDTO`. They keep `_DTO`'s `extra="ignore"`: the server deploys first and may add fields to the block |
 | Keep machines in step | `shared_docs._remember` `src/brindle/pro/shared_docs.py:459` writes `plan_shares.review` (keys in `REVIEW` `shared_docs.py:112`); `shared_docs.sync` `:2325` | Keys `owner`, `assigned`, `build` in that JSON; `apply_ownership` called from `_remember` |
-| Background sync of plans | `shared_docs.sync_open` `:2701` | Its query (states `open`, `redirected`) gains approved plans this account owns or builds (finding F3) |
+| Background sync of plans | `shared_docs.sync_open` `:2701` | Its query (states `open`, `redirected`) gains approved plans this account owns or builds (finding F3); its pass also reads each `taken` copy's ownership (`refresh_taken`) and resumes a Build from the board that stopped (`resume_imports`) |
 | Text of a Library revision as a local revision | `shared_docs._readable` `:1573`; `plan_docs.insert_revision` `src/brindle/plan_docs.py:314` | Source value `import` |
 | Plan row for a plan that did not start here | `shared_docs._import` `:1618` only adds a revision to an existing `open` plan | `import_plan`: the row, its revision, its `plan_shares` row and votes in one transaction |
 | Build from the app, work released after the reply | `_PersonPlanAction` `src/brindle/daemon/routes_visuals.py:430`; `plans.build` `src/brindle/plans.py:2329` | Board Build route through the same class; the claim call inside `plans.build` for a shared plan |
@@ -144,8 +144,11 @@ brindle reads only `owner: null` in the block, never the marker.
 | `plan_shares` row of an import | `owner` = builder's account, `org_id`, `doc_id`, `remote_rev` = imported rev | `import_plan` | `_own` `shared_docs.py:169` requires owner = this account | n/a |
 | `plan_history_events` | lines "built by" (kind `built`), "passed to" (`passed`), "released" (`released`), "back with you" (`returned`); a taken copy's event key is `taken:<since>:<state it left>`, which is the state it comes back to | `import_plan`, `apply_ownership` | reader timeline | none |
 | `plan_progress` (table) | per plan: `claim` (`build.at`), `sent` and `tried` (progress bodies), `owed` (`failed`: sent again at the next pass; `refused`: once the board changes), `error`, `stopped` (403 `forbidden` for this claim: nothing more sent) | `plan_progress.publish_progress` / `publish_due` (w8) | the same, from `shared_docs.sync_open`'s pass | none (a new table; a newer claim starts its row afresh) |
+| `plan_task_work` (table) | per plan worker: `branch` (its workspace's branch, kept whenever the workspace is removed, so also one named at launch) and `landed` (the commit its merge made on the session branch: a squash merge's own commit, not the branch tip) | `plan_ownership.keep_work`, from `workspaces.remove` and `workspaces.merge_back`; a release keeps each running worker's branch before stopping it (w7) | `release_build` (F4: `done` once `landed` is on the remote; `branches` after the workspace is gone) | none (a new table; `merges` is keyed by workspace and goes with it, so it is only a fallback) |
 
-One additive migration in `db.py`: the `origin` column; and one new table, `plan_progress` (w8), so a progress publish that did not land is sent again at the next event.
+Additive changes in `db.py`: the `origin` column; the `plan_progress` table (w8), so a progress publish that did not land is sent again at the next event; and the `plan_task_work` table (w7), so a build given up still knows its workers' merges and branches after their workspaces are cleaned up, and after brindle stopped between stopping a worker and the release.
+
+A block is never applied over a newer one: `plan_ownership.older` compares its latest time (`owner.since`, `assigned.at`, `last_release.at`, `build.at`) with what the share holds, and `apply_ownership` and `_remember` skip one read before a change applied here (a sync whose GET came before a Release, w7). `at_sync` then decides from what the share holds, not from the block it was handed.
 
 ## 4. Front-end specification
 
@@ -249,7 +252,7 @@ Build (`build_from_board`):
 | Stops after | Left behind | Recovery | Code |
 |---|---|---|---|
 | local checks | nothing | press Build again | `build_from_board` |
-| the server's claim, reply lost | claim held, no local plan | next sync: `apply_ownership` sees `build.by == me` and no plan with `origin.doc_id` → resumes import | `apply_ownership` |
+| the server's claim, reply lost | claim held, no local plan | next sync: `apply_ownership` sees `build.by == me` and no plan with `origin.doc_id` → resumes import (`resume_import`, from `at_sync` for a plan imported but not briefed and from `sync_open`'s `resume_imports` for a supervisor with no plan yet; with nothing local yet, pressing Build again resumes it) | `apply_ownership` |
 | claim, before the supervisor row | claim held, no supervisor, no plan | Build again (repeat =) or next sync | `build_from_board` |
 | supervisor row (`agents.spawn(..., defer_launch=True)`, no first message yet), during import | claim held, a supervisor with no plan, no committed plan (one transaction) | Build again or next sync: finds the supervisor that holds no plan and was made for `doc_id`, imports with its `root_id`; a launch with no plan after the import fails is stopped | `import_plan(root_id=supervisor)` |
 | import, before the first message | approved local plan with `root_id` = the supervisor, which has had no brief | Build again or next sync: sends the first message once (it is recorded) | `build_from_board` |
@@ -361,12 +364,19 @@ Every stub this task added, and the task that replaces it. The final task (w12) 
 | `src/brindle/plan_ownership.py` | `build_from_board` | w6 | `tests/test_plan_take.py::test_build_imports_the_approved_plan_and_a_linked_assign_starts` |
 | `src/brindle/plan_ownership.py` | `import_plan` | w6 | same test |
 | `src/brindle/plan_ownership.py` | `release` | w7 (done) | `tests/test_plan_taken.py::test_a_release_stopped_between_steps_is_finished_by_releasing_again` |
-| `src/brindle/plan_ownership.py` | `release_build` | w7 (done) | the same, `…::test_releasing_a_build_with_a_worker_running_is_refused_unless_it_is_stopped`, `…::test_a_build_given_up_records_only_merges_that_reached_the_remote` (F4) |
-| `src/brindle/plan_ownership.py` | `apply_ownership` | w7 (done) | `tests/test_plan_taken.py::test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan`, `…::test_authors_copy_comes_back_once_the_plan_is_handed_back` |
+| `src/brindle/plan_ownership.py` | `release_build` | w7 (done) | the same, `…::test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_when_repeated`, `…::test_a_build_given_up_records_only_merges_that_reached_the_remote` (F4: real worktrees, squash merges, workspaces removed), `…::test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done` |
+| `src/brindle/plan_ownership.py` | `apply_ownership` | w7 (done) | `tests/test_plan_taken.py::test_authors_copy_cannot_be_built_once_someone_else_owns_the_plan`, `…::test_authors_copy_comes_back_once_the_plan_is_handed_back`, `…::test_a_sync_read_before_a_release_landed_leaves_the_build_released`, `tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync` |
 | `src/brindle/plan_ownership.py` | `sync_owner` | w7 (done) | `tests/test_plan_taken.py::test_release_of_a_plan_awaiting_its_owners_sync_claims_the_build_here_first` |
 | `src/brindle/plan_ownership.py` | `publish_progress` | w8 (done; a delegation to `plan_progress.publish_progress`) | `tests/test_plan_progress_publish.py::test_merging_a_plan_task_publishes_its_state_to_the_library` |
 
-w7 also added `plan_ownership.cast_picks` (F1, called from `plans.decide`'s approval transaction; `…::test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes`) and `plan_ownership.at_sync` (called from `shared_docs._sync`: the design's block applied, and `sync_owner` for the owner while the plan awaits it or the Library holds no `repo_key`). Not done by w7: the claim inside `plans.build` for a shared plan written here (use case 19: today `sync_owner` claims such a build, at the owner's sync or before their assign or release), the sign-off at approval of a gateless shared plan (today `sync_owner` sends it), and `apply_ownership` resuming an import whose claim it finds (a Build pressed again resumes it, `build_from_board`).
+w7 also added:
+
+- `plan_ownership.cast_picks` (F1), called from the approval transactions of `plans.decide` and `plans.approve_version` (`…::test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes`).
+- `plan_ownership.claim_at_build` (use case 19), called by `plans.build` before its transaction for a shared plan written here: the Library's claim at the version's revision. A refusal from the Library (claimed by someone else, not the owner) refuses the Build with its reason. A Library that can't be reached (offline, a server error, signed out) lets the Build go ahead, and the next sync claims it (`…::test_building_a_shared_plan_written_here_claims_it_on_the_library`).
+- `plan_ownership.at_sync`, called from `shared_docs._sync`. It applies the design's block. For the owner it runs `sync_owner` while the plan awaits it, the Library holds no `repo_key`, a version builds here with no claim stored, or an approved version has no sign-off from this account and no review gate. It also resumes an import of a build this account holds (`resume_import`, the recovery row "the server's claim, reply lost" in 5.3).
+- `plan_ownership.refresh_taken` and `resume_imports`, called from `shared_docs.sync_open`'s pass. The first reads each `taken` copy's design so a copy handed back comes back; only its ownership is read, never its revisions. The second resumes the import of a Build that stopped after making its supervisor and before importing.
+
+A release or assign checks everything it can locally (`to`, a secret in the note, unpushed merges) before it stops a worker or pushes. It checks again for running workers after stopping them and after gathering the work.
 
 Not stubs, and final: route paths, request builder, refusal codes and `refusal`, `TAKEN`, `IMPORT`, `VIA_BOARD`, `Origin`, the DTOs. w9's test is written by the handover worker on its own branch.
 

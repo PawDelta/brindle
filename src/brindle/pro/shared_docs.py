@@ -481,9 +481,11 @@ def _remember(db: DB, plan_id: str, view: dict, *, connection=None) -> bool:
             elif "draft" in old:
                 kept["draft"] = old["draft"]
             # The ownership block's fields (plan_ownership): as the Library answered them, else as kept.
-            from brindle.plan_ownership import OWNERSHIP_KEYS
+            from brindle.plan_ownership import OWNERSHIP_KEYS, older
 
             block = view.get("ownership")
+            if older(block, old):
+                block = None        # read before a change of hands applied here: what is kept stands
             kept.update({k: block[k] if isinstance(block, dict) and k in block else old[k]
                          for k in OWNERSHIP_KEYS if (isinstance(block, dict) and k in block) or k in old})
             _record_signatures(c, plan_id, share_, view)
@@ -2765,4 +2767,8 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
         except Exception:  # noqa: BLE001 - it stays held: the next pass looks again
             log.warning("brindle: couldn't settle plan %s's held approval", row["plan_id"], exc_info=True)
     plan_progress.sweep(db, ent.sub, getattr(ent, "org_id", None), client=client, store=store)   # never raises
+    from brindle import plan_ownership
+
+    plan_ownership.refresh_taken(db, client=client, store=store)    # a copy handed back comes back (never raises)
+    plan_ownership.resume_imports(db, client=client, store=store)   # a Build from the board that stopped
     return done
