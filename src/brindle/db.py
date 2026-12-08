@@ -1349,6 +1349,21 @@ CREATE TABLE IF NOT EXISTS plan_library_saves (
     claimed_at REAL,               -- a save under way; one older than CLAIM_FOR is presumed dead
     refused_at REAL                -- the Library refused the last save: the pass waits before the next
 );
+-- The progress this machine published for a plan it builds (brindle.plan_progress): for the build
+-- claim ``claim`` (the server's build.at), the body the Library last accepted and the last one tried.
+-- A publish that didn't land is owed and sent again at the next event; a stale-claim refusal stops
+-- publishing for that claim. A newer claim starts the row afresh.
+CREATE TABLE IF NOT EXISTS plan_progress (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    claim INTEGER NOT NULL,        -- build.at, whole seconds, as the server sent it
+    sent TEXT,                     -- JSON body the Library accepted last; NULL: none yet
+    tried TEXT,                    -- JSON body of the last attempt
+    owed TEXT,                     -- NULL, 'failed' (sent again at the next pass) or 'refused' (422: sent
+                                   -- again once the board changes)
+    error TEXT,                    -- why the last attempt didn't land
+    stopped INTEGER NOT NULL DEFAULT 0,   -- the Library refused this claim (403 forbidden): nothing more is sent
+    at REAL NOT NULL
+);
 -- Comment threads on a plan, anchored to a text range, a diagram, a decision
 -- or a whole section; a suggestion is a thread with a replacement; replies
 -- name their thread in parent_id.

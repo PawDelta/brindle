@@ -4,6 +4,13 @@ import { DaemonClient, DaemonError } from "./client";
 import type { SessionDTO } from "./schema";
 import { BASE_URL, FakeDaemon, freshProviders } from "../test/fakeDaemon";
 import { REPO, root, worker } from "../test/fixtures";
+import takeRequest from "../../../tests/fixtures/plan_ownership/local/take.request.json";
+import assignRequest from "../../../tests/fixtures/plan_ownership/local/assign.request.json";
+import buildRequest from "../../../tests/fixtures/plan_ownership/local/build.request.json";
+import releaseRequest from "../../../tests/fixtures/plan_ownership/local/release.request.json";
+import adminReleaseRequest from "../../../tests/fixtures/plan_ownership/local/admin-release.request.json";
+import takeReply from "../../../tests/fixtures/plan_ownership/local/take.reply.json";
+import takeTaken from "../../../tests/fixtures/plan_ownership/local/take.taken.json";
 
 describe("DaemonClient", () => {
   it("posts each milestone name once for simultaneous reports of the same step", async () => {
@@ -46,6 +53,33 @@ describe("DaemonClient", () => {
     existing = false;
     await client.startSession({ repo: REPO });
     expect(steps).toEqual(["first_session"]);
+  });
+
+  it.each([
+    ["take", (c: DaemonClient) => c.takePlan("doc_plan1"), takeRequest],
+    ["assign", (c: DaemonClient) => c.assignPlan("doc_plan1", "u_jon"), assignRequest],
+    ["build", (c: DaemonClient) => c.buildFromBoard("doc_plan1", 3), buildRequest],
+    ["release", (c: DaemonClient) => c.releasePlan("doc_plan1", { note: "w3 is half done on its branch, pushed.", stopWorkers: true }), releaseRequest],
+    ["admin-release", (c: DaemonClient) => c.adminReleasePlan("doc_plan1", "Sam has left the team."), adminReleaseRequest],
+  ])("plan ownership %s sends the contract's request", async (_route, call, request) => {
+    const sent: { method?: string; path: string; body: unknown }[] = [];
+    const client = new DaemonClient({
+      baseUrl: BASE_URL,
+      token: "t",
+      fetch: async (input, init) => {
+        sent.push({ method: init?.method, path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)) });
+        return Response.json(takeReply.body);
+      },
+    });
+    await call(client);
+    expect(sent).toEqual([request]);
+  });
+
+  it("a plan ownership refusal keeps its code and who holds the plan", async () => {
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: "t", fetch: async () => Response.json(takeTaken.body, { status: takeTaken.status }) });
+    const refused = await client.takePlan("doc_plan1").catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(DaemonError);
+    expect([(refused as DaemonError).code, (refused as DaemonError).holder]).toEqual(["taken", { id: "u_sam", name: "Sam" }]);
   });
 
   it("sends the token and the repo, and returns the route's JSON", async () => {
