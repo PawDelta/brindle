@@ -620,6 +620,7 @@ def sees(who, *, column=ANY, owner=ANY, builder=ANY, assigned_by=ANY, can=ANY, i
     label = "everyone" if who == EVERYONE else who if isinstance(who, str) else ", ".join(who)
 
     def do(ctx: Context) -> str:
+        noted = len(ctx.state.get("behind", []))
         for name in _people(ctx, who):
             end, last, behind = time.monotonic() + within, None, False
             while True:
@@ -636,7 +637,9 @@ def sees(who, *, column=ANY, owner=ANY, builder=ANY, assigned_by=ANY, can=ANY, i
                         break
                     raise Failed(f"{name}'s view to settle: not within {within:.0f}s: {last}")
                 pause(2.0)
-        return f"{label}: {', '.join(parts)}"
+        lag = " (the server's feed only: the app's Inbox doesn't show it)" if len(
+            ctx.state.get("behind", [])) > noted else ""
+        return f"{label}: {', '.join(parts)}{lag}"
     return Step(f"{label} sees: {', '.join(parts)}", do)
 
 
