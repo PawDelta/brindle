@@ -185,14 +185,13 @@ def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = 
 
     try:
         head = git.head(path)       # from the git files: every Inbox read asks, for every session
-        opened = (session_review.open_pr_for_head(head, path, root_id)
+        opened = (session_review.open_pr_for_head(db, head, path, root_id)
                   if session_review.head_has_session_work(path, base, head) else None)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
-    url = (opened or {}).get("url")
-    if url and not session_review.pr_tracked_elsewhere(db, root_id, url):
+    if opened:
         return head, opened
-    head_missed = bool(url) or session_review.head_pr_known_none(head, path)
+    head_missed = opened == {} or session_review.head_pr_known_none(head, path)
     url = session_review.recorded_open_pr_url(db, root_id, branch, head_missed=head_missed)
     if url and (number := re.search(r"/pull/(\d+)$", url)):
         prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",

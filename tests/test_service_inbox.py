@@ -625,10 +625,11 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     monkeypatch.setattr(inbox.view, "snapshot", lambda *args, **kwargs: [
         {"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}])
     pr = {"number": 408, "title": "Fix things", "url": "https://github.com/o/r/pull/408"}
+    prs = [pr]
     asked = []
     session_review._head_cache.clear()
     monkeypatch.setattr(session_review._pr_pool, "submit", lambda fn, *a: asked.append(a) or fn(*a) or _Done())
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd, **kwargs: pr)
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: prs)
     monkeypatch.setattr(session_review, "session_pr_state", lambda *args: None)
 
     def cards():
@@ -653,7 +654,7 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     cards()   # the first read for a new HEAD only starts the background look
     assert cards() == []
     monkeypatch.setattr(git, "out", lambda args, path: "head1")
-    pr = None
+    prs = None
     session_review._head_cache.clear()
     assert [i.kind for i in cards()] == ["pr_ready"]
     # A PR brindle recorded stands while GitHub's answer is missing: Open PR never makes the card vanish.
@@ -661,7 +662,7 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
                     (ws.branch, "https://github.com/o/r/pull/7"))
     assert [(i.kind, i.detail) for i in cards()] == [("pr_opened", "#7")]
     # GitHub answering "none open" (closed unmerged) is not "no answer": the recorded PR stops standing.
-    pr = {}
+    prs = []
     session_review._head_cache.clear()
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
 

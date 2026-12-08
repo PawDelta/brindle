@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from brindle import autopilot, git, spawn, status_cache, workspaces
 from brindle.daemon import routes_read, session_review as review
-from brindle.db import Agent, Workspace
+from brindle.db import Agent, DB, Workspace
 from brindle.service.inbox import _opened_pr
 
 
@@ -80,8 +80,20 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
     candidates = [unrelated, pr]
     exact = {"number": 456, "url": "https://github.com/o/r/pull/456", "headRefName": "session",
              "headRefOid": session_head}
-    search_results = [unrelated, exact]
+    tracked = {**pr, "headRefName": "other", "headRefOid": session_head}
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
+                    " VALUES ('other', 'other', ?, ?, 1)", (tracked["url"], session_head))
+    search_results = [unrelated, tracked] + [unrelated] * 28 + [exact]
     real_read = spawn.read
+    footer_owners = []
+
+    def footer(candidate, sha, path):
+        reader = DB.reader(db.path)
+        try:
+            row = reader.conn.execute("SELECT root_id FROM session_prs WHERE url = ?", (candidate["url"],)).fetchone()
+            footer_owners.append(row["root_id"] if row else None)
+        finally:
+            reader.done()
 
     def read(args, **kwargs):
         if args[0] != "gh":
@@ -91,17 +103,23 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
                        "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
         else:
             limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 30
-            payload = search_results if "--search" in args else candidates[:limit]
+            payload = (search_results if "--search" in args else candidates)[:limit]
         return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
 
     monkeypatch.setattr(spawn, "read", read)
-    goal()  # starts discovery without waiting for gh
+    monkeypatch.setattr(workspaces, "ensure_pr_footer", footer)
+    assert review._pr_open_state(db, "root") is True
+    with monkeypatch.context() as inbox_git:
+        inbox_git.setattr(git, "head", lambda path: session_head)
+        assert _opened_pr(db, "root", ws.branch, ws.path, ws.base_branch)[1]["url"] == exact["url"]
+    assert footer_owners == []
     dto = goal()
     assert dto["pr_url"] == exact["url"]
     assert (dto["pr_state"]["number"], dto["pr_state"]["state"], dto["pr_state"]["done"],
             dto["pr_state"]["total"]) == (456, "ready", 1, 1)
     assert db.conn.execute("SELECT head_ref FROM session_pr_heads").fetchone()[0] == "session"
-    assert db.conn.execute("SELECT pushed_sha FROM session_prs").fetchone()[0] == session_head
+    assert db.conn.execute("SELECT pushed_sha FROM session_prs WHERE root_id = 'root'").fetchone()[0] == session_head
+    assert footer_owners == ["root"]
     search_results.clear()
     # Newer main changed the same file, so the raw diff's blob IDs differ.
     # A match beyond gh's first page is found, but another equivalent PR
@@ -199,12 +217,12 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     clock = [1.0]
     monkeypatch.setattr(review.time, "monotonic", lambda: clock[0])
 
-    def closing_during_lookup(*args, **kwargs):
+    def closing_during_lookup(*args):
         clock[0] = 2.0
         review.refresh_pr_states(db)
-        return {"url": url, "headRefName": "old"}
+        return [{"url": url, "headRefName": "old"}]
 
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", closing_during_lookup)
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", closing_during_lookup)
     review._read_head_pr(("session-head", ws.path))
     assert goal()["pr_url"] is None
     # A lookup already in flight at retirement can still finish with the old PR.
@@ -213,7 +231,8 @@ def test_closed_pr_is_not_readopted_from_cached_head(db, tracking, monkeypatch):
     assert db.conn.execute("SELECT url FROM session_prs").fetchone()[0] is None
     # A later, fresh GitHub lookup can confirm the person reopened that PR.
     clock[0] = 3.0
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda *args, **kwargs: {"url": url})
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda *args: [{"url": url}])
+    monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda *args: None)
     monkeypatch.setattr(workspaces, "pull_request_checks", lambda *args: {"state": "OPEN"})
     review._read_head_pr(("session-head", ws.path))
     assert goal()["pr_url"] == url
@@ -233,8 +252,8 @@ def test_session_without_commits_adopts_no_pr_built_on_its_base(db, tracking, mo
     head = git.head(ws.path)
     monkeypatch.setattr(status_cache, "read_head", lambda path: head)
     # GitHub's commit search finds any open PR whose branch contains main's tip.
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit",
-                        lambda *args, **kwargs: {"url": "https://github.com/o/r/pull/624", "headRefName": "unrelated"})
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head",
+                        lambda *args: [{"url": "https://github.com/o/r/pull/624", "headRefName": "unrelated"}])
     goal()
     goal()
     assert goal()["pr_url"] is None
@@ -253,6 +272,8 @@ def test_session_does_not_adopt_another_pr(db, tracking, monkeypatch, other_owne
     if other_owner:
         db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at)"
                         " VALUES ('other', 'other', ?, ?, 1)", (url, head))
+    footer_edits = []
+    monkeypatch.setattr(workspaces, "ensure_pr_footer", lambda candidate, *args: footer_edits.append(candidate["url"]))
     monkeypatch.setattr(git, "head", lambda path: head)
     monkeypatch.setattr(git, "is_ancestor", lambda *args: False)
     monkeypatch.setattr(spawn, "read", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps([pr])))
@@ -261,3 +282,4 @@ def test_session_does_not_adopt_another_pr(db, tracking, monkeypatch, other_owne
     assert db.conn.execute("SELECT url FROM session_prs WHERE root_id = 'root'").fetchone() is None
     assert review._pr_open_state(db, "root") is False
     assert _opened_pr(db, "root", ws.branch, ws.path, ws.base_branch) == (head, None)
+    assert footer_edits == []
