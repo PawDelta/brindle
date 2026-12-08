@@ -12,6 +12,8 @@
       "can": {"take": false, "assign": true, "build": true, "release": true, "admin_release": false}
     },
     "plan_id": "v_imported1",
-    "session": "a_builder1"
+    "session": "a_builder1",
+    "work_saved": [],
+    "work_trashed": []
   }
 }

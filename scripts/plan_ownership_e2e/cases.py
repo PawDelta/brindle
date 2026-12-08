@@ -1838,8 +1838,8 @@ def ownership_cases() -> list[Case]:
          picks_arrive("mate1", {"order": "two"}), cost=WORKERS)
     case(40, "unpushed", "A released build whose worker branch was never pushed is recorded `pushed: false`, and the "
                          "next supervisor starts that worker fresh (F4)",
-         # One worker at a time, released once it has committed: its worktree holds no edits a Stop must keep
-         # (stopping a worker mid-edit answers 409 kept, a product gap reported apart from this case).
+         # One worker at a time, released once it has committed (a worker stopped mid-edit has its edits saved
+         # in a work-in-progress commit: uc12 checks that).
          seed(real=True, chain=True),
          local("author", "build"),
          sees("author", column="building", within=BUILD_WAIT),
@@ -2070,9 +2070,14 @@ def mid_edit(who: str) -> Step:
 
 def edit_kept(who: str) -> Step:
     """The release stopped the worker ``mid_edit`` wrote into without losing its edit: the worker's
-    branch holds ``WIP_FILE`` as it was written, and the release recorded that branch."""
+    branch holds ``WIP_FILE`` as it was written, the commit that put it there is brindle's
+    work-in-progress commit (its subject starts ``plan_ownership.WIP_SUBJECT`` and its message
+    carries the ``WIP_TRAILER`` line), not one the live worker made itself, and the release recorded
+    that branch."""
     def do(ctx: Context) -> str:
         import subprocess
+
+        from brindle import plan_ownership
 
         wip = ctx.state.get("wip")
         if not wip:
@@ -2086,9 +2091,16 @@ def edit_kept(who: str) -> Step:
         if got.returncode != 0 or got.stdout != WIP_TEXT:
             raise Failed(f"branch {wip['branch']} does not hold the uncommitted edit {WIP_FILE}: "
                          f"{(got.stderr or got.stdout).strip()}")
-        return f"branch {wip['branch']} holds {WIP_FILE}, and the release recorded it"
-    return Step(f"the stopped worker's branch holds its uncommitted edit ({WIP_FILE}), and the release recorded "
-                "that branch", do)
+        by = subprocess.run(["git", "-C", str(ctx.inst(who).checkout), "log", "-1", "--format=%B", wip["branch"],
+                             "--", WIP_FILE], capture_output=True, text=True)
+        message = by.stdout.strip()
+        if (by.returncode != 0 or not message.startswith(plan_ownership.WIP_SUBJECT)
+                or plan_ownership.WIP_TRAILER not in message.splitlines()):
+            raise Failed(f"{WIP_FILE} on branch {wip['branch']} was not put there by brindle's work-in-progress "
+                         f"commit: {message[:200] or by.stderr.strip()}")
+        return f"branch {wip['branch']} holds {WIP_FILE} in brindle's work-in-progress commit, and the release recorded it"
+    return Step(f"the stopped worker's branch holds its uncommitted edit ({WIP_FILE}) in brindle's work-in-progress "
+                "commit, and the release recorded that branch", do)
 
 
 def done_on_copy(who: str) -> Step:

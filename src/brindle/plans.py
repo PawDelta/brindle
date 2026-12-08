@@ -856,7 +856,8 @@ def _board(db: DB, p: dict) -> list[dict]:
             if results:
                 w["test_state"] = "passing" if max(results, key=lambda r: r[0])[1] else "failing"
         out.append(w)
-    return out
+    from brindle import plan_ownership
+    return plan_ownership.with_inherited(db, p, out)    # what the previous builder merged
 
 
 def doc_tasks(db: DB, doc_id: str) -> list[dict] | None:

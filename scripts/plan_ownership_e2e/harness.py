@@ -286,9 +286,11 @@ Seen = list[tuple[str, str, "int | None"]]     # (method, path, the Library's st
 class FaultProxy:
     """The local Library's front door: a pass-through HTTP proxy in the driver's process, on the
     Library's public port (the one its tokens and entitlements name as their issuer, so every caller
-    must use it), forwarding to the port the Library really listens on. Every caller goes through it
-    unchanged: the installations, the driver, a WebSocket upgrade (tunnelled byte for byte) and a reply
-    of unknown length (passed on as it comes).
+    must use it), forwarding to the port the Library really listens on. Every caller goes through it:
+    the installations, the driver, a WebSocket upgrade (tunnelled byte for byte) and a reply of unknown
+    length (passed on as it comes). A request goes on unchanged but for its ``X-Forwarded-For``, which
+    the proxy sets to the address of the machine it came from (:func:`machine_address`), as a front door
+    names its client: whatever the caller sent there is dropped.
 
     A case arms a rule for one installation's requests, told apart by the token family of the bearer
     token they carry (:class:`WireScope`), for the next request that matches it:

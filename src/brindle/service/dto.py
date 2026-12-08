@@ -773,10 +773,14 @@ class PlanOwnershipDTO(_DTO):
 class PlanOwnershipReplyDTO(_DTO):
     """The daemon's answer to a board action (take, assign, build, release, admin release):
     the plan's ownership block as the Library left it. A Build also names the local plan it
-    imported and the session it started."""
+    imported and the session it started. A release or assign that stopped workers names those whose
+    uncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the
+    trash because that commit couldn't be made (``work_trashed``)."""
     ownership: PlanOwnershipDTO
     plan_id: str | None = None
     session: str | None = None
+    work_saved: list[str] = Field(default_factory=list)
+    work_trashed: list[str] = Field(default_factory=list)
 
 
 class PlanDeliveryItemDTO(_DTO):

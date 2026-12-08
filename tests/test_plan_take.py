@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, mcp_server, plan_docs, plans, visual_offers
+from brindle import agents, mcp_server, plan_docs, plan_progress, plans, visual_offers
 from brindle import plan_ownership as po
 from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
@@ -47,6 +47,32 @@ def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session,
     plans.to_dto(db, plans.get(db, pid))        # the app can open it
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert started == ["schema"]
+
+
+def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(db, session, monkeypatch):
+    boss, _ = session
+    view = {**VIEW, "split": [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]}
+    # The previous builder released it with worker schema merged and on the remote.
+    block = {**ownership("build"), "last_release": {"by": {"id": "u_jon", "name": "Jon"}, "at": 1796000200,
+                                                    "note": None, "done": ["schema"], "branches": [],
+                                                    "reason": None}}
+    pid = po.import_plan(db, DOC, view, block, root_id=boss.id)
+    assert [t["state"] for t in plans.doc_tasks(db, DOC)] == ["merged", "queued"]
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((path.rsplit("/", 1)[1], body))
+        return 200, {"ownership": ownership("release") if path.endswith("/release") else block}
+    monkeypatch.setattr(ad, "_call", call)
+    asyncio.run(mcp_server.assign("developer", "ui", plan_worker=f"{pid}:ui"))
+    (link,) = db.conn.execute("SELECT task_id FROM plan_tasks WHERE plan_id=?", (pid,)).fetchall()
+    db.update_task(link["task_id"], state="merged")
+    # Every worker of the split merged: the progress the Library reads Shipped from.
+    assert plan_progress.publish_progress(db, pid) is True
+    assert sent[-1][1]["workers"] == [{"id": "schema", "state": "merged"}, {"id": "ui", "state": "merged"}]
+    # Released again by this builder (ui's merge only here): schema is still recorded done.
+    po.release_build(db, pid, push=False)
+    assert sent[-1][0] == "release" and sent[-1][1]["done"] == ["schema"]
 
 
 class Crash(BaseException):
