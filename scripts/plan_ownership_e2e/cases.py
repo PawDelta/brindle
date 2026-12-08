@@ -14,6 +14,7 @@ import pathlib
 import sqlite3
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import quote
@@ -62,12 +63,11 @@ class Case:
         """The case's own function, or its steps in order (each one's observation, joined). Whatever a
         step changed outside its own plan (a checkout moved aside, a daemon stopped, a membership
         deactivated, a fault armed on the wire) it registers an undo for, and every undo runs once
-        the case ends, passed or not, so one failed case never breaks the ones after it."""
-        if self.run is not None:
-            return self.run(ctx)
+        the case ends, passed or not, so one failed case never breaks the ones after it; among them,
+        closing every session the case started (``Context.begin``)."""
         ctx.begin()
         try:
-            got = self._steps(ctx)
+            got = self.run(ctx) if self.run is not None else self._steps(ctx)
         except (Failed, Blocked) as e:
             left = ctx.unwind()
             if left:
@@ -255,10 +255,12 @@ def side_by_side(ctx: Context) -> str:
 # -- the baseline flow that works today -----------------------------------------------------------
 
 
-def _prompt(chain: bool = False) -> str:
+def _prompt(chain: bool = False, tag: str = "") -> str:
     """The real supervisor's instructions. ``chain``: each worker after the first waits for the one
     before it to merge (``after`` in the split, ``depends_on`` in its assign), so it starts only once
-    that one has merged and is still at work for minutes after."""
+    that one has merged and is still at work for minutes after. ``tag``: a prefix for the workers'
+    branch names (``e2e/<tag><worker>``), one of each plan's own: a branch an earlier case left (kept
+    by a release, with its commits) is never one a later case's worker starts on."""
     sections = [
         {"id": "context", "title": "Context", "markdown": "Two notes in this test repo still say todo."},
         {"id": "goals", "title": "Goals", "markdown": "Both notes say done."},
@@ -274,8 +276,8 @@ def _prompt(chain: bool = False) -> str:
               **({"after": [prev[w["id"]]]} if w["id"] in prev else {})} for w in SPLIT]
     assigns = "\n".join(
         f"   - plan_worker \"<plan id>:{w['id']}\", agent_profile \"dev.claude-haiku\", weight \"light\", "
-        f"files [\"{w['file']}\"], branch \"e2e/{w['id']}\", "
-        + (f"depends_on [\"e2e/{prev[w['id']]}\"], " if w["id"] in prev else "")
+        f"files [\"{w['file']}\"], branch \"e2e/{tag}{w['id']}\", "
+        + (f"depends_on [\"e2e/{tag}{prev[w['id']]}\"], " if w["id"] in prev else "")
         + f"done_when \"grep -qx '{w['after']}' {w['file']} "
         f"and the change is committed\", task \"In {w['file']}, replace the line `{w['before']}` with "
         f"`{w['after']}`. Change nothing else. Commit it, then report.\""
@@ -892,7 +894,8 @@ def _share(ctx: Context, plan_id: str) -> None:
 def _real_plan(ctx: Context, chain: bool = False) -> str:
     """The author's real supervisor proposes the two-task plan and queues its split (baseline-build's steps 1-2)."""
     a = ctx.inst("author")
-    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(chain), "name": "e2e plan",
+    tag = f"{uuid.uuid4().hex[:6]}-"         # this plan's own branch names: none an earlier case left
+    started = a.call("POST", "/sessions", {"repo": str(a.checkout), "prompt": _prompt(chain, tag), "name": "e2e plan",
                                            "autopilot": False})
     root = (started.get("agent") or {}).get("id") or started.get("id") or (started.get("session") or {}).get("id")
     if not root:
