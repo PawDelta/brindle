@@ -16,7 +16,7 @@ safeguards 5-7).
 | `web_server.py` | the local Library, run inside pawdelta-web's environment; seeds the accounts |
 | `setup_dynamodb_local.py` | fetches AWS's DynamoDB Local into the cache |
 | `cleanup.py` | removes what a killed run left behind |
-| `check_no_stubs.py`, `stubs.txt` | fails on leftover stubs in both repos |
+| `check_no_stubs.py`, `stubs.txt` | fails on leftover stubs in both repos; set `PAWDELTA_WEB` to the pawdelta-web checkout to scan |
 
 ## Prerequisites
 

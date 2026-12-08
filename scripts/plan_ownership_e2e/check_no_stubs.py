@@ -4,8 +4,8 @@
     python scripts/plan_ownership_e2e/check_no_stubs.py [LIST] [--brindle DIR] [--web DIR]
 
 LIST defaults to the stubs.txt beside this script. The pawdelta-web checkout is
-``--web``, else ``$PAWDELTA_WEB`` (or ``$PLAN_E2E_WEB``), else the one beside
-this repository.
+``--web``, else ``$PAWDELTA_WEB`` (or ``$PLAN_E2E_WEB``); with neither it exits 2
+saying so, rather than scan whatever checkout is nearby.
 
 The list file names what to scan and what must be gone, one entry per line
 (a line starting with ``#`` is a comment, blank lines are skipped):
@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -46,22 +45,14 @@ GENERIC = [
 ]
 
 
-def default_root(name: str) -> Path:
+def default_root(name: str) -> Path | None:
     """The checkout to scan: this repository for brindle; for pawdelta-web the one PAWDELTA_WEB
-    (or PLAN_E2E_WEB) names, else the pawdelta-web checkout beside this repository."""
-    here = Path(__file__).resolve().parent.parent.parent
+    (or PLAN_E2E_WEB) names, or None. No guess at a checkout nearby: the server's ownership code
+    lives on a branch, and scanning some other checkout would check the wrong code."""
     if name == "brindle":
-        return here
+        return Path(__file__).resolve().parent.parent.parent
     named = os.environ.get("PAWDELTA_WEB") or os.environ.get("PLAN_E2E_WEB")
-    if named:
-        return Path(named)
-    got = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(here),
-                         capture_output=True, text=True)
-    main = Path(got.stdout.strip()).parent if got.returncode == 0 else here
-    for up in (main.parent, main.parent.parent):
-        if (up / "pawdelta-web").is_dir():
-            return up / "pawdelta-web"
-    return main.parent / "pawdelta-web"
+    return Path(named) if named else None
 
 
 def files(root: Path, glob: str) -> list[Path]:
@@ -95,12 +86,17 @@ def main() -> int:
     ap.add_argument("--brindle", type=Path, default=None)
     ap.add_argument("--web", type=Path, default=None)
     args = ap.parse_args()
-    roots = {"brindle": (args.brindle or default_root("brindle")).resolve(),
-             "web": (args.web or default_root("web")).resolve()}
+    named = {"brindle": args.brindle or default_root("brindle"), "web": args.web or default_root("web")}
+    roots = {repo: root.resolve() for repo, root in named.items() if root is not None}
     scans, gones, allows, errors = parse(args.list)
-    for repo, root in roots.items():
-        if any(r == repo for r, *_ in scans + gones) and not root.is_dir():
-            errors.append(f"no {repo} checkout at {root}")
+    for repo in ("brindle", "web"):
+        if not any(r == repo for r, *_ in scans + gones):
+            continue
+        if repo not in roots:
+            errors.append("which pawdelta-web checkout to scan? set PAWDELTA_WEB (or PLAN_E2E_WEB) to it, "
+                          "or pass --web DIR")
+        elif not roots[repo].is_dir():
+            errors.append(f"no {repo} checkout at {roots[repo]}")
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 2
