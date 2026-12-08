@@ -37,7 +37,8 @@ from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials, shared_docs as sd
 from pro_fixtures import backend, claims, pro_env, sign, signing_key  # noqa: F401
-from test_plans import AUTH, TOKEN, session  # noqa: F401
+from test_plans import AUTH, TOKEN, asked, session  # noqa: F401
+from test_plans import asked as ask_for_approval
 from test_share_panel_access import PeopleLibrary, add_person, as_, person
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM_LOGIN, parts, sent  # noqa: F401
 
@@ -148,7 +149,8 @@ def compat(parts, backend, monkeypatch):
 
 
 def signers(plan):
-    return [r["sub"] for r in plan["gate"]["reviewers"] if r.get("sub")]
+    """Who the plan asks to sign off: its gate's reviewers, or the ones a draft names."""
+    return [r["sub"] for r in (plan["gate"]["reviewers"] if plan["gate"] else plan["draft_reviewers"]) if r.get("sub")]
 
 
 def signs_in(tmp_path, backend, library, net, sub):
@@ -163,9 +165,11 @@ def signs_in(tmp_path, backend, library, net, sub):
 @pytest.mark.parametrize(("invitee", "sign_off"), [
     pytest.param("never_opened", True, marks=pytest.mark.variant("no brindle of ann's at share time: her first sign-in finds it")),
     pytest.param("online", True, marks=pytest.mark.variant("an Inbox already read must still take the new share")),
-    pytest.param("online", False, marks=pytest.mark.variant("the panel's comment-only invite reaches the recipient as a waiting item without a review request")),
+    pytest.param("online", False, marks=pytest.mark.variant("the panel's comment-only invite is never asked to sign off, even once approval is asked for")),
 ])
 def test_the_share_reaches_the_invitee_online_or_the_first_time_they_sign_in(db, compat, backend, tmp_path, invitee, sign_off):
+    """A draft is quiet: someone added from the panel to sign it off gets the plan, not a review
+    request, until the person asks for approval; then they are asked."""
     pid, library, app, net = compat
     ann = None
     if invitee == "online":
@@ -177,14 +181,19 @@ def test_the_share_reaches_the_invitee_online_or_the_first_time_they_sign_in(db,
 
     added = add_person(app, pid, {**ANN_SIGNS, "sign_off": sign_off})
     assert added.status_code == 202, added.json()
-    assert ANN in library.scopes and library.reviewers == (REQUIRED_ANN if sign_off else [])
-    assert signers(app.get(f"/v1/plans/{pid}").json()) == (["ann"] if sign_off else [])
+    plan = app.get(f"/v1/plans/{pid}").json()
+    assert ANN in library.scopes and library.reviewers == []        # nobody is asked to sign off a draft
+    assert plan["shared"] and signers(plan) == (["ann"] if sign_off else [])     # named, asked with the ask
 
     ann = ann or signs_in(tmp_path, backend, library, net, "ann")
     inbox_team.poll(db, client=net["client"], store=ann)          # her brindle's sync, signed in as her
     shared, = inbox_team.items("ann")
     assert (shared.kind, shared.doc, shared.from_person.sub) == ("shared_with_you", DOC, library.author)
-    assert shared.inbox_group == ("from_team" if sign_off else "needs_you")
+    assert shared.inbox_group == "needs_you"                       # given it, not asked to review it
+    assert not as_(library, app, "ann")["can_sign_off"]
+
+    asked(db, pid, **net)                                           # the person asks for approval
+    assert library.reviewers == (REQUIRED_ANN if sign_off else [])
     opened = as_(library, app, "ann")
     assert opened is not None and opened["can_comment"] and opened["can_sign_off"] is sign_off
 
@@ -193,8 +202,9 @@ def test_the_share_reaches_the_invitee_online_or_the_first_time_they_sign_in(db,
     pytest.param("before", marks=pytest.mark.variant("the sharer went offline after the upload, before the share")),
     pytest.param("after", marks=pytest.mark.variant("the share committed and only its answer was lost")),
 ])
-def test_a_share_cut_off_midway_is_never_half_done_and_try_again_lands_once(compat, backend, cut):
+def test_a_share_cut_off_midway_is_never_half_done_and_try_again_lands_once(db, compat, backend, cut):
     pid, library, app, _ = compat
+    asked(db, pid)                  # out for approval: whoever is added to sign off is asked at once
     library.cut = cut
     first = add_person(app, pid,ANN_SIGNS)
     assert first.status_code == 202, first.json()
@@ -222,8 +232,9 @@ def test_a_share_cut_off_midway_is_never_half_done_and_try_again_lands_once(comp
     pytest.param("older", marks=pytest.mark.variant("a share answer without its design view: fails on base")),
     pytest.param("newer", marks=pytest.mark.variant("fields a newer Library adds to the share answer are ignored")),
 ])
-def test_a_share_answer_from_another_library_version_still_shows_the_sign_off(compat, answers):
+def test_a_share_answer_from_another_library_version_still_shows_the_sign_off(db, compat, answers):
     pid, library, app, _ = compat
+    asked(db, pid)                  # out for approval: the share asks ann's sign-off at once
     library.answers = answers
     assert add_person(app, pid,ANN_SIGNS).status_code == 202
     added = app.get(f"/v1/plans/{pid}").json()
@@ -263,6 +274,7 @@ def test_asking_someone_to_sign_off_keeps_their_access_on_either_library(db, com
     the current Library and on one before #328, which also refuses the new
     ``{sign_off}`` (422): neither may cost an editor their edit."""
     pid, library, app, net = compat
+    ask_for_approval(db, pid)       # out for approval: asking ann to sign off reaches the Library at once
     library.older = older
     if older:
         sd.ensure_doc(db, plan_docs._plan(db, pid), None, None, **net)

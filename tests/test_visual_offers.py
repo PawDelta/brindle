@@ -19,7 +19,7 @@ def terminal_input(client, root):
     def send(text, **fields):
         nonlocal sequence
         sequence += 1
-        submitted_at = offers.time.time()
+        submitted_at = offers.wall_clock()
         generation = client.post(path, json={"refresh": observer, "submitted_at": submitted_at}).json()["generation"]
         return client.post(path, json={"text": text, "generation": generation, "sequence": sequence,
                                       "submitted_at": submitted_at, **fields})
@@ -27,7 +27,7 @@ def terminal_input(client, root):
 
 
 @pytest.fixture
-def session(db, tmp_path, monkeypatch):
+def session(db, tmp_path, monkeypatch, distinct_clock):
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     monkeypatch.delenv("BRINDLE_AGENT_ID", raising=False)
     monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: True)
@@ -68,6 +68,7 @@ def test_offer_limits(db, session, monkeypatch, case, kind, counts, reason):
     boss, worker = session
     clock = [1000000.0]
     monkeypatch.setattr(offers.time, "time", lambda: clock[0])
+    monkeypatch.setattr(offers, "wall_clock", lambda: clock[0])
     question = "Which layout?"
     if case in ("open", "cooldown", "daily", "duplicate", "dismissals", "expired", "old_dismissals"):
         total = 4 if case == "daily" else 2 if case in ("dismissals", "old_dismissals") else 1
@@ -329,8 +330,8 @@ def test_superseded_terminal_observation_cannot_restore_consent(db, session):
         # Cancellation reaches the actual dispatch before the older request.
         assert client.post(path, json={"begin": True, "expires_at": offers.time.time() - 1}).status_code == 409
         generation = client.post(path, json={"begin": True}).json()["generation"]
-        newer = {"text": "Don't make a visual", "generation": generation, "sequence": 2, "submitted_at": offers.time.time()}
-        older = {"text": "Make a visual", "generation": generation, "sequence": 1, "submitted_at": offers.time.time()}
+        newer = {"text": "Don't make a visual", "generation": generation, "sequence": 2, "submitted_at": offers.wall_clock()}
+        older = {"text": "Make a visual", "generation": generation, "sequence": 1, "submitted_at": offers.wall_clock()}
         assert client.post(path, json=newer).status_code == 200
         assert client.post(path, json=older).status_code == 409
         assert client.post(path, json={"text": "Make a visual"}).status_code == 400
@@ -338,7 +339,7 @@ def test_superseded_terminal_observation_cannot_restore_consent(db, session):
             visuals.publish(db, worker, "Superseded", "<p>no</p>")
         # A replaced view's larger sequence cannot override the new view either.
         next_generation = client.post(path, json={"begin": True}).json()["generation"]
-        assert client.post(path, json={"refresh": generation, "submitted_at": offers.time.time()}).status_code == 409
+        assert client.post(path, json={"refresh": generation, "submitted_at": offers.wall_clock()}).status_code == 409
         assert client.post(path, json={**older, "generation": next_generation}).status_code == 200
         assert client.post(path, json={**newer, "sequence": 99}).status_code == 409
         visuals.publish(db, worker, "Current view", "<p>yes</p>")
@@ -350,7 +351,7 @@ def test_superseded_terminal_observation_cannot_restore_consent(db, session):
         path = f"/v1/sessions/{boss.id}/visual-input"
         # An observation already holding the old snapshot remains superseded.
         assert client.post(path, json={"text": "Make a visual", "generation": old_context, "sequence": 2,
-                                       "submitted_at": offers.time.time()}).status_code == 409
+                                       "submitted_at": offers.wall_clock()}).status_code == 409
         assert send("Don't make a visual").status_code == 200
         with pytest.raises(ServiceError):
             visuals.publish(db, worker, "Cancelled after direct message", "<p>no</p>")
@@ -369,6 +370,7 @@ def test_refresh_processed_after_direct_cancellation_cannot_relabel_old_ask(db, 
     boss, worker = session
     clock = [1000000.0]
     monkeypatch.setattr(offers.time, "time", lambda: clock[0])
+    monkeypatch.setattr(offers, "wall_clock", lambda: clock[0])
     token = "t" * 43
     with TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"}) as client:
         path = f"/v1/sessions/{boss.id}/visual-input"
@@ -422,7 +424,7 @@ def test_legacy_unscoped_grants_are_revoked(db, session):
     db.conn.execute("ALTER TABLE visual_input_state DROP COLUMN invalidated_at")
     reopened = DB(db.path)
     try:
-        assert offers.refresh_input(reopened, boss, observer, offers.time.time()) == observer
+        assert offers.refresh_input(reopened, boss, observer, offers.wall_clock()) == observer
         with pytest.raises(ServiceError):
             with reopened.tx() as c:
                 offers.consume(c, boss.id)
@@ -458,7 +460,7 @@ def app_vouches(boss, text, expires_at, submitted_at=None):
     token = "t" * 43
     with TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"}) as client:
         return client.post(f"/v1/sessions/{boss.id}/visual-input", json={
-            "typed_words": text, "expires_at": expires_at, "submitted_at": submitted_at or offers.time.time()})
+            "typed_words": text, "expires_at": expires_at, "submitted_at": submitted_at or offers.wall_clock()})
 
 
 def typed_into_cli(db, boss, text, vouched=True):
@@ -510,7 +512,7 @@ def app_saw_enter(boss, typed=True):
     with TestClient(build_app(token), headers={"Authorization": f"Bearer {token}"}) as client:
         return client.post(f"/v1/sessions/{boss.id}/visual-input", json={
             "typed_words": None, "typed": typed, "expires_at": offers.time.time() + 60,
-            "submitted_at": offers.time.time()})
+            "submitted_at": offers.wall_clock()})
 
 
 @pytest.mark.variant("catches an accepted Claude Code suggestion being refused as the person's words")
@@ -567,6 +569,7 @@ def test_messages_taken_in_together_each_keep_their_own_enter(db, session, tmp_p
     boss, _ = session
     clock = type("Clock", (), {"now": 1_000_000.0, "time": lambda self: self.now})()
     monkeypatch.setattr(offers, "time", clock)
+    monkeypatch.setattr(offers, "wall_clock", clock.time)
     transcript = tmp_path / "session.jsonl"
     transcript.write_text("")
     hook = {"transcript_path": str(transcript), "tool_name": "Read", "tool_input": {}}
@@ -596,7 +599,7 @@ def test_messages_taken_in_together_each_keep_their_own_enter(db, session, tmp_p
 def test_typed_words_reach_the_engine(db, session, monkeypatch):
     """A vouch landing after its own prompt's hook is refused, and the debug log says why, not what."""
     monkeypatch.setattr(offers.debuglog, "enabled", lambda: True)
-    submitted_at = offers.time.time()
+    submitted_at = offers.wall_clock()
     agents.handle_hook(db, session[0].id, "prompt-submit", {"prompt": "show me again"})
     assert app_vouches(session[0], "show me again", offers.time.time() + 60, submitted_at).status_code == 409
     log = offers.debuglog.log_path().read_text()
@@ -615,6 +618,7 @@ def test_staged_message_is_quotable_in_the_turn_it_started(db, session, tmp_path
     boss, _ = session
     clock = [1_000_000.0]
     monkeypatch.setattr(offers.time, "time", lambda: clock[0])
+    monkeypatch.setattr(offers, "wall_clock", lambda: clock[0])
     db.update_agent(boss.id, provider=provider)
     transcript = tmp_path / "rollout.jsonl"
     ask = "status (visually)" if provider == "claude" else "open board"
@@ -695,7 +699,7 @@ def _report_came_late(db, boss, worker):
 
 
 def _report_lands_after_a_newer_cancel(db, boss, worker):
-    submitted_at = offers.time.time()
+    submitted_at = offers.wall_clock()
     agents.send_message(db, boss.id, "Don't make a visual", person=True)
     assert app_vouches(boss, "well render first", offers.time.time() + 60, submitted_at).status_code == 409
     typed_into_cli(db, boss, "well render first", vouched=False)
@@ -872,6 +876,7 @@ def test_answered_visual_allows_one_revision(db, session, monkeypatch):
     visuals.answer(db, v["id"], 2, "a")
     now = offers.time.time()
     monkeypatch.setattr(offers.time, "time", lambda: now + offers.FOLD + 1)
+    monkeypatch.setattr(offers, "wall_clock", lambda: now + offers.FOLD + 1)
     with pytest.raises(ServiceError):
         visuals.publish(db, boss, "Too late", "<p>no</p>", visual_id=v["id"])
 

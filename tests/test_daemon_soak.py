@@ -4,13 +4,18 @@ real tmux server, must hand back every fd and SQLite connection they open."""
 import asyncio
 import contextlib
 import faulthandler
+import gc
 import json
 import os
 import signal
 import sqlite3
 import socket
+import subprocess
+import sys
+import _thread
 import threading
 import time
+from collections import Counter
 
 import anyio
 import httpx2 as httpx
@@ -23,10 +28,12 @@ from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
 
 TOKEN = "t" * 43
-ROUNDS = 2
-EVENT_CLIENTS = 10
+# One load round: each read route once, then this many events-feed clients. Three rounds (the warm-up
+# and two measured) do no more of either than the two rounds of twice the routes and 10 clients before.
+ROUNDS = 1
+EVENT_CLIENTS = 7
 
-DEADLINE = 50.0     # seconds the whole test may wait on the daemon before it fails
+DEADLINE = 120.0 if sys.platform == "win32" else 50.0   # seconds the whole test may wait on the daemon (Windows takes ~40)
 pause = threading.Event()   # never set: pause.wait(n) is a plain timed wait
 
 # path -> the status it must answer; the 404s and the 402 are deliberate error paths
@@ -46,14 +53,33 @@ READ_PATHS = {
 def wall_clock(seconds: float):
     """Interrupt the test thread after ``seconds`` wherever it is waiting (a
     handshake, an HTTP call, a receive, cleanup): the client's own waits have
-    no timeout. The serial pass runs tests on the main thread, where alarms land."""
+    no timeout. The serial pass runs tests on the main thread, where alarms land.
+    Windows has no interval timer signal: a watchdog thread raises KeyboardInterrupt
+    in the main thread (``_thread.interrupt_main``), turned into the same TimeoutError."""
+    message = f"the daemon soak took over {seconds:.0f}s: it is stalled"
+    # Should the raise itself be swallowed or cleanup block, print where and kill the run.
+    faulthandler.dump_traceback_later(seconds + 5, exit=True)
+    if sys.platform == "win32":
+        expired = threading.Event()
+        watchdog = threading.Timer(seconds, lambda: (expired.set(), _thread.interrupt_main()))
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            yield
+        except KeyboardInterrupt:
+            if expired.is_set():
+                raise TimeoutError(message) from None
+            raise
+        finally:
+            watchdog.cancel()
+            faulthandler.cancel_dump_traceback_later()
+        return
+
     def expire(signum, frame):
-        raise TimeoutError(f"the daemon soak took over {seconds:.0f}s: it is stalled")
+        raise TimeoutError(message)
 
     old = signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, seconds)
-    # Should the raise itself be swallowed or cleanup block, print where and kill the run.
-    faulthandler.dump_traceback_later(seconds + 5, exit=True)
     try:
         yield
     finally:
@@ -76,20 +102,174 @@ class Tracked(sqlite3.Connection):
         Tracked.live.discard(id(self))
 
 
-def open_fds() -> int:
-    return len(os.listdir("/dev/fd"))
+# Kinds of handle no growth is allowed in: a POSIX descriptor, and on Windows a File (a file, pipe or
+# socket, what a descriptor is on POSIX) or a Process (a child whose Popen was never let go). Other kinds
+# may grow once, by less than one handle per request: the system's own thread pool workers (Thread, Event,
+# ALPC Port) come and go on idle timers. The 425 handles against 407 that CI runs (47734613858,
+# 47890839488, 47946824961) found were not those: they were Semaphores of locks only a reference cycle
+# held (a cached LicenseError's traceback, fixed in license.request_cached), which the old count, taken
+# without a collection, saw or not by when the collector last ran (soak-handles.md in scripts/windows).
+# A stopped Thread still held (STOPPED_THREAD, counted on every platform) is strict too: it is a few
+# bytes on POSIX but two kernel Semaphores on Windows, and a daemon that runs for days must not keep them.
+STOPPED_THREAD = "stopped Thread"
+STRICT = frozenset({"fd", "File", "Process", STOPPED_THREAD})
+UNKNOWN = "?"       # a handle closed while its kind was being asked
 
 
-def settled(measure, limit: float = 5.0) -> int:
-    """``measure()`` once it has stopped changing for a second (worker threads
-    are still winding down after a socket closes)."""
+def census() -> Counter:
+    """This process's open handles by kind: ``fd`` for each descriptor on POSIX,
+    each handle's object type on Windows. Counted after a garbage collection:
+    what only a reference cycle holds (a Popen's process handle, a file) is let
+    go at whichever collection comes next, and two counts must agree on it."""
+    gc.collect()
+    if sys.platform != "win32":
+        return Counter({"fd": len(os.listdir("/dev/fd"))})
+    return Counter(_windows_handle_types())
+
+
+def _windows_handle_types() -> list[str]:
+    """The object type of each handle this process has open, from
+    NtQueryInformationProcess(ProcessHandleInformation) and NtQueryObject."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):     # PROCESS_HANDLE_TABLE_ENTRY_INFO
+        _fields_ = [("handle", wintypes.HANDLE), ("handle_count", ctypes.c_size_t),
+                    ("pointer_count", ctypes.c_size_t), ("access", wintypes.DWORD),
+                    ("type_index", wintypes.ULONG), ("attributes", wintypes.ULONG), ("reserved", wintypes.ULONG)]
+
+    class Name(ctypes.Structure):      # UNICODE_STRING, at the start of OBJECT_TYPE_INFORMATION
+        _fields_ = [("length", wintypes.USHORT), ("maximum", wintypes.USHORT), ("buffer", ctypes.c_void_p)]
+
+    handle_information, type_information, length_mismatch = 51, 2, 0xC0000004
+    ntdll = ctypes.WinDLL("ntdll")
+    for call in (ntdll.NtQueryInformationProcess, ntdll.NtQueryObject):
+        call.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                         ctypes.POINTER(wintypes.ULONG)]
+        call.restype = ctypes.c_ulong
+    size, needed = 64 * 1024, wintypes.ULONG()
+    for _ in range(8):      # the table can grow between asking its size and reading it
+        table = ctypes.create_string_buffer(size)
+        status = ntdll.NtQueryInformationProcess(wintypes.HANDLE(-1), handle_information, table, size,
+                                                 ctypes.byref(needed))
+        if status != length_mismatch:
+            break
+        size = max(2 * size, needed.value + 4096)
+    if status:
+        raise OSError(f"no handle list: NTSTATUS {status:#x}")
+    count = ctypes.c_size_t.from_buffer(table).value
+    entries = (Entry * count).from_buffer(table, 2 * ctypes.sizeof(ctypes.c_size_t))
+    names: dict[int, str] = {}      # type index: its name, asked of the first handle of the type
+    info, kinds = ctypes.create_string_buffer(4096), []
+    for entry in entries:
+        name = names.get(entry.type_index)
+        if name is None:
+            if ntdll.NtQueryObject(entry.handle, type_information, info, len(info), None):
+                kinds.append(UNKNOWN)   # the next handle of its type is asked instead
+                continue
+            got = Name.from_buffer(info)
+            name = names[entry.type_index] = ctypes.wstring_at(got.buffer, got.length // 2)
+        kinds.append(name)
+    return kinds
+
+
+LOCK_TYPES = (type(threading.Lock()), type(threading.RLock()))
+
+
+def lock_owners() -> Counter:
+    """Each live ``_thread.lock`` and ``_thread.RLock`` reachable from an object the
+    collector tracks, counted by the type of the first such object found holding it.
+    On CPython 3.12 for Windows each of these locks holds a kernel Semaphore (its
+    emulated condition variable), so this explains that kind of the census."""
+    owners: dict[int, str] = {}
+    for holder in gc.get_objects():
+        for ref in gc.get_referents(holder):
+            if type(ref) in LOCK_TYPES and id(ref) not in owners:
+                owners[id(ref)] = f"{type(holder).__module__}.{type(holder).__qualname__}"
+    return Counter(owners.values())
+
+
+def stopped_threads() -> int:
+    """How many Thread objects that have finished something still holds. Each keeps
+    its locks, so on Windows these grow the census's Semaphores: two CI runs
+    (47903386646, 47909598863) found 188, 190, 192, one such thread per round,
+    which the test's own fixture kept (soak-semaphores.md in scripts/windows)."""
+    return sum(1 for o in gc.get_objects() if isinstance(o, threading.Thread) and o.ident and not o.is_alive())
+
+
+def strict(counts: Counter) -> int:
+    """How many of ``counts`` are of a kind in STRICT: what the soak waits on to settle."""
+    return sum(n for kind, n in counts.items() if kind in STRICT)
+
+
+def leaks(counts: list[Counter], requests: int) -> dict[str, list[int]]:
+    """What grew like a leak across ``counts``, a census after the warm-up and
+    one after each load round of ``requests`` requests: each kind (and
+    ``total``) that did, with its growth at each round from the first count.
+
+    A leak grows with the work; a bundle opened once does not. So: a STRICT
+    kind above its first count at all (one that dipped and came back is not);
+    growth of another kind, or of the total, of one handle per request or more,
+    from the first count (half that rate shows by the second round) or within
+    a single round."""
+    def total(c: Counter) -> int:
+        return sum(c.values())
+
+    found = {}
+    for kind in sorted({kind for c in counts for kind in c} | {"total"}):
+        at = [total(c) if kind == "total" else c[kind] for c in counts]
+        grown = [n - at[0] for n in at[1:]]
+        each = [n - previous for previous, n in zip(at, at[1:])]
+        if max(grown) >= (1 if kind in STRICT else requests) or (kind not in STRICT and max(each) >= requests):
+            found[kind] = grown
+    return found
+
+
+@pytest.mark.parametrize("rounds, leaked", [
+    pytest.param([Counter(), Counter({"Event": 8, "IRTimer": 4, "WaitCompletionPacket": 4, "TpWorkerFactory": 1,
+                                      "IoCompletion": 1}), Counter({"Event": 8})], False,
+                 marks=pytest.mark.variant("a bundle of the system thread pool's kinds opened once, other than "
+                                           "File (the mix is invented: a pool's workers come and go)")),
+    pytest.param([Counter({"Event": 20, "Semaphore": 20}), Counter({"Event": 40, "Semaphore": 40})], True,
+                 marks=pytest.mark.variant("a leak spread over two kinds, each under the limit: only the total shows it")),
+    pytest.param([Counter({"File": -1}), Counter()], False,
+                 marks=pytest.mark.variant("a file closed after one count and opened again by the next is no leak")),
+    pytest.param([Counter({"Key": 27}), Counter({"Key": 54})], True,
+                 marks=pytest.mark.variant("a leak at half a handle per request shows only by the second round")),
+    pytest.param([Counter({"File": 1}), Counter({"File": 1})], True,
+                 marks=pytest.mark.variant("a single file, pipe or socket left open")),
+])
+def test_the_soak_tells_a_leak_from_a_bundle_opened_once(rounds, leaked):
+    after_warm_up = Counter({"File": 230, "Process": 1, "Event": 96, "Thread": 38, "Key": 28, "ALPC Port": 6})
+    assert bool(leaks([after_warm_up] + [after_warm_up + grown for grown in rounds], requests=54)) is leaked
+
+
+def control(tmp_path) -> None:
+    """Check that the census sees what a leak holds: a file and a child process
+    held open must show in it, and kinds it can't name must stay few, so a
+    census that counts nothing can't let the soak pass."""
+    before = census()
+    assert sum(before.values()) > 0 and before[UNKNOWN] <= sum(before.values()) // 20, before
+    with open(tmp_path / "held", "w"), \
+            subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+        grown = census() - before
+        child.stdin.close()
+    if sys.platform == "win32":     # the file and the child's stdin pipe; the child itself
+        assert grown["File"] >= 2 and grown["Process"] >= 1, grown
+    else:
+        assert grown["fd"] >= 2, grown
+
+
+def settled(measure, key=lambda value: value, limit: float = 5.0):
+    """``measure()`` once ``key`` of it has stopped changing for a second
+    (worker threads are still winding down after a socket closes)."""
     deadline, last, same = time.monotonic() + limit, None, 0
     while time.monotonic() < deadline:
         now = measure()
-        same = same + 1 if now == last else 0
+        same = same + 1 if key(now) == last else 0
         if same >= 5:
-            break
-        last = now
+            return now
+        last = key(now)
         pause.wait(0.2)
     return measure()
 
@@ -123,9 +303,11 @@ class Sockets:
 
 @pytest.mark.serial
 @pytest.mark.slow("a leak soak must repeat every read route and the events feed against a real tmux server")
-def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
+def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch, tmp_path, record_property):
+    control(tmp_path)
     ws = workspaces.create(db, str(repo), "feat/soak").workspace
-    pane = tmux._tmux("new-session", "-d", "-s", "soak", "-P", "-F", "#{pane_id}", "sh").stdout.strip()
+    shell = "cmd" if sys.platform == "win32" else "sh"
+    pane = tmux._tmux("new-session", "-d", "-s", "soak", "-P", "-F", "#{pane_id}", shell).stdout.strip()
     db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "idle", pane, None, 1000.0,
                        tmux_server=tmux.current_server()))
     # The daemon is the file's only user, as in production: SQLite keeps the fd
@@ -137,23 +319,40 @@ def test_daemon_leaks_nothing_under_load(db, repo, monkeypatch):
     paths = {p.format(repo=repo, ws=ws.id): status for p, status in READ_PATHS.items()}
     headers = {"Authorization": f"Bearer {TOKEN}"}
 
-    def hammer(client, socks):
+    def hammer(client, socks) -> int:
+        """One load round; returns how many requests it made."""
+        requests = 0
         for _ in range(ROUNDS):
             for path, status in paths.items():
                 got = client.get(path, headers=headers).status_code
+                requests += 1
                 assert got == status, f"{path}: {got}, expected {status}"
         for _ in range(EVENT_CLIENTS):
             with socks.connect("/v1/events") as sock:
+                requests += 1
                 socks.receive(sock)     # the replay: the feed has its DB open
+        return requests
+
+    def record(name: str) -> Counter:
+        """The settled census, recorded with the test's result, pass or fail:
+        the kinds Windows' handles are of are known only from such records."""
+        # The read's background threads (view.read_screens_later) may still be ending: settle on them too.
+        counts = settled(lambda: census() + Counter({STOPPED_THREAD: stopped_threads()}), key=strict)
+        record_property(f"handles_{name}", dict(sorted(counts.items())))
+        record_property(f"locks_{name}", dict(sorted(lock_owners().items())))
+        return counts
 
     deadline = time.monotonic() + DEADLINE
     with wall_clock(DEADLINE), TestClient(build_app(TOKEN)) as client:
         socks = Sockets(client, deadline)
-        hammer(client, socks)   # warm-up: lazily opened files and thread pools are not leaks
-        fds = settled(open_fds)
+        requests = hammer(client, socks)   # warm-up: lazily opened files and thread pools are not leaks
+        counts = [record("after_warm_up")]
         conns = settled(lambda: len(Tracked.live))
-        hammer(client, socks)
-        assert settled(open_fds) <= fds
+        for round_ in ("after_round_1", "after_round_2"):
+            hammer(client, socks)
+            counts.append(record(round_))
+        found = leaks(counts, requests)
+        assert not found, f"grew like a leak over {requests} requests a round (growth per round): {found}"
         assert settled(lambda: len(Tracked.live)) <= conns
 
 

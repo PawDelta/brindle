@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from portable import exists
 from brindle import agents, autopilot, cull, disk, gates, mcp_server, open_items, pipeline, tasks, tmux, workspaces
 from brindle.db import Agent, Workspace
 
@@ -45,7 +46,7 @@ def boss(db, repo, monkeypatch):
     home = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("boss", home.id, "supervisor", "claude", None, "interactive", "idle", "@998", None, T0))
     db.add_autopilot("boss")
-    autopilot.set_goal(db, "boss", "Ship it", [("Done", "test -f done.txt", None)])
+    autopilot.set_goal(db, "boss", "Ship it", [("Done", exists("done.txt"), None)])
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
     return db.get_agent("boss")
 
@@ -171,7 +172,7 @@ def takeover(db, boss, worker, told, monkeypatch):
 
 
 @pytest.mark.parametrize("via", ["sweep", "requeue"])
-def test_a_stuck_worker_is_taken_over_after_the_hour(db, boss, takeover, told, via):
+def test_a_stuck_worker_is_taken_over_after_the_hour(db, boss, takeover, told, monkeypatch, via):
     if via == "sweep":
         open_items.sweep(db, T0 + open_items.AUTO_REASSIGN_AFTER - 1, panes())
         assert takeover["removed"] == []
@@ -180,7 +181,13 @@ def test_a_stuck_worker_is_taken_over_after_the_hour(db, boss, takeover, told, v
     else:
         assert "feat/stuck" in mcp_server.requeue("w1")
 
-    assert takeover["removed"] == [("w", {"force": True, "delete_branch": False})]
+    [(ws_id, kw)] = takeover["removed"]
+    guard = kw.pop("guard")
+    assert (ws_id, kw) == ("w", {"force": True, "delete_branch": False})
+    # Forced past its saved changes only: what is in it is asked at each step of the removal.
+    assert guard() is None
+    monkeypatch.setattr(disk, "live_in", lambda *a, **k: True)   # something came into it meanwhile
+    assert guard()
     assert [ws for ws, _ in takeover["started"]] == [boss.workspace_id]   # launched on behalf of the supervisor
     assert "Build the thing" in takeover["started"][0][1] and "feat/stuck" in takeover["started"][0][1]
     assert db.open_items("boss") == []

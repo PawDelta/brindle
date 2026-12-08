@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, FolderGroup } from "../../api/client";
-import { docQueue, folderTree, groupDocs, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, type DesignRecord } from "./libraryStages";
+import { docQueue, folderTree, groupDocs, latestRows, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, versionLine, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
 const TEAM = { kind: "group", id: "t1", name: "Founding Team" };
@@ -100,6 +100,46 @@ it("the list pins Needs you on top and groups the rest by folder as repo / folde
     ["Not in a folder", ["loose"], 0],             // last, however new
   ]);
   expect(groupDocs(docs, "none", queue, records, folders).map((g) => g.docs.map((d) => d.id))).toEqual([["cloud"], ["loose", "sandbox", "outbox"]]);
+});
+
+/* A plan the Library holds as several documents (earlier approvals each left a copy), and one that isn't a plan. */
+const ofPlan = (id: string, plan: string, updated_at: number, latest_version?: number): AnalysisDoc =>
+  ({ id, updated_at, latest_version, source: { kind: "goal", ref: plan } });
+const versions = (...states: ("asking" | "approved" | "archived" | "withdrawn")[]) =>
+  states.map((state, i) => ({ version: i + 1, rev: i + 1, state }));
+
+it("the Library has one row per plan, at its latest version, and counts it once", () => {
+  const docs: AnalysisDoc[] = [
+    ofPlan("cloud-1", "v_cloud", 100, 1), ofPlan("cloud-2", "v_cloud", 200, 2), ofPlan("cloud-3", "v_cloud", 300, 2),   // 2 and 3 tie on version: the newer wins
+    ofPlan("outbox", "v_outbox", 150),
+    { id: "analysis", updated_at: 50, source: { kind: "task", ref: "feat/x" } },                                        // not a plan: kept as is
+    { id: "analysis-2", updated_at: 40, source: { kind: "task", ref: "feat/x" } },                                      // same ref, still not a plan
+  ];
+  const records = new Map<string, DesignRecord>([
+    ["cloud-1", { design: { versions: versions("archived"), latest_version: 1 } }],
+    ["cloud-2", { design: { versions: versions("archived", "approved"), latest_version: 2 } }],
+    ["cloud-3", { design: { versions: versions("archived", "approved"), latest_version: 2 } }],
+  ]);
+  expect(latestRows(docs, records).map((d) => d.id)).toEqual(["cloud-3", "outbox", "analysis", "analysis-2"]);
+  expect(groupDocs(docs, "none", docQueue([]), records, []).flatMap((g) => g.docs.map((d) => d.id))).toEqual(["cloud-3", "outbox", "analysis", "analysis-2"]);
+  expect(stageCounts(docs, docQueue([]), records).drafting).toBe(4);
+  // The list's own `latest_version` ranks documents before any detail is read.
+  expect(latestRows(docs.slice(0, 3)).map((d) => d.id)).toEqual(["cloud-3"]);
+});
+
+it("a plan's earlier versions are Archived, newest first; a plan with none yet is a Draft; a newer version the detail hasn't reached is flagged", () => {
+  const doc = ofPlan("p", "v_p", 1);
+  const withVersions = (...states: Parameters<typeof versions>) => ({ design: { versions: versions(...states), latest_version: states.length } }) as DesignRecord;
+  expect(versionLine(doc, withVersions("archived", "archived", "asking"))).toMatchObject({ latest: 3, newerPending: false, archived: [{ version: 2 }, { version: 1 }] });
+  // A withdrawn ask never became a version anyone read: it is not shown as one.
+  expect(versionLine(doc, withVersions("archived", "withdrawn", "approved")).archived.map((v) => v.version)).toEqual([1]);
+  expect(versionLine(doc, { design: null })).toEqual({ latest: null, newerPending: false, archived: [] });
+  expect(versionLine(doc, withVersions("asking")).archived).toEqual([]);
+  // The list says Version 3 but the detail read stops at 2.
+  expect(versionLine({ ...doc, latest_version: 3 }, withVersions("archived", "approved"))).toMatchObject({ latest: 2, newerPending: true });
+  expect(versionLine({ ...doc, latest_version: 2 }, withVersions("archived", "approved")).newerPending).toBe(false);
+  // Before any detail, the list's own number is the version.
+  expect(versionLine({ ...doc, latest_version: 4 }, undefined)).toMatchObject({ latest: 4, newerPending: false });
 });
 
 it("the sidebar groups folders by the repo each was made for, newest first, and folders of an unknown repo by their scope", () => {

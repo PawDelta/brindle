@@ -30,6 +30,8 @@ def _zoomed(window: str) -> str:
     return tmux._tmux("display-message", "-p", "-t", window, "#{window_zoomed_flag}").stdout.strip()
 
 
+@pytest.mark.skipif(not tmux.DIALECT.sidebar, reason="psmux has no in-terminal sidebar to hide (Psmux.sidebar; "
+                                                     "toggle_sidebar is off-on-windows in scripts/windows/conformance.json)")
 def test_toggle_sidebar_hides_and_restores(session, tmp_path):
     chat = tmux.new_window(session, "chat", str(tmp_path), ["sleep", "60"], {})
     side = tmux.split_left(chat, str(tmp_path), ["sleep", "60"], {})

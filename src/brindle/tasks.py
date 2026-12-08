@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import fcntl
 import fnmatch
 import hashlib
 import json
@@ -40,7 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
-from brindle import agents, bus, conflicts, git, savings, spawn
+from brindle import agents, bus, conflicts, filelock, git, paths, savings, spawn
 from brindle.db import DB, Agent, Task, Workspace
 
 
@@ -783,6 +782,12 @@ def _goal_line(db: DB, root_id: str) -> str:
     return text.strip().splitlines()[0] if text.strip() else ""
 
 
+def clash_task_key(repo_root: str, caller_id: str | None, task_text: str) -> str:
+    """One logical task's identity for ``notify_clash``, the same whether its
+    repo comes from the caller, a task row or a workspace (paths.key)."""
+    return json.dumps([paths.key(repo_root), caller_id, task_text])
+
+
 def notify_clash(db: DB, caller_root: str, clash: Clash, outcome: str,
                  task_key: str | None = None) -> None:
     """Tell both sessions' supervisors about a cross-session clash, each
@@ -1270,7 +1275,7 @@ def _refers_to(dep: str, t: Task, from_repo: str | None = None) -> bool:
     branch with the same name."""
     if dep in (t.id, f"task:{t.id}") or (t.agent_id is not None and dep == t.agent_id):
         return True
-    return dep == t.branch and (from_repo is None or from_repo == t.repo_root)
+    return dep == t.branch and (from_repo is None or paths.same(from_repo, t.repo_root))
 
 
 def _cancel(db: DB, task_id: str, reason: str, *, spare_held: bool = False) -> list[str]:
@@ -1677,13 +1682,15 @@ def start_when_room(db: DB, task_id: str, poll: float = ROOM_POLL) -> bool:
 
 def session_paused(db: DB, t: Task) -> bool:
     """Whether ``t``'s session (its caller, or the caller's root) is paused:
-    a paused session starts nothing, whatever wakes its queued tasks."""
+    a paused session starts nothing, whatever wakes its queued tasks. Nor
+    does one whose chat failed at launch (agents.failed_at_launch)."""
     if not t.caller_id:
         return False
-    from brindle import autopilot
+    from brindle import agents, autopilot
 
     caller, root = db.get_agent(t.caller_id), db.get_agent(autopilot.root_of(db, t.caller_id))
-    return any(a is not None and a.status == "paused" for a in (caller, root))
+    return (any(a is not None and a.status == "paused" for a in (caller, root))
+            or agents.failed_at_launch(db, root))
 
 
 def plan_holds(db: DB, t: Task) -> bool:
@@ -2023,12 +2030,8 @@ def _launch_lock(repo_root: str) -> Iterator[None]:
     locks = brindle_home() / "locks"
     locks.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(repo_root.encode()).hexdigest()[:16]
-    with open(locks / f"launch-{name}.lock", "w") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    with open(locks / f"launch-{name}.lock", "w") as f, filelock.held(f):
+        yield
 
 
 def _launch_refusal(db: DB, t: Task) -> str | None:
@@ -2144,7 +2147,7 @@ def _launch_overlap(db: DB, t: Task, caller_ws: Workspace) -> tuple[bool, str | 
         outcome, proceed = "allowed to start with a warning", True
     if clash.cross_session and t.caller_id:
         notify_clash(db, autopilot.root_of(db, t.caller_id), clash, outcome,
-                     task_key=json.dumps([t.repo_root, t.caller_id, t.task_text]))
+                     task_key=clash_task_key(t.repo_root, t.caller_id, t.task_text))
     return proceed, clash.warning
 
 
@@ -2363,10 +2366,13 @@ def _matches(glob: str, path: str) -> bool:
 
 def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: list[str] | None,
                  depends_on: list[str] | None, overlap: str | None,
-                 caller_id: str | None = None) -> str:
+                 caller_id: str | None = None, *, refused: str | None = None,
+                 behind: str | None = None, overlap_first: bool = False) -> str:
     """What ``assign``/``handoff`` would do, without doing it: the profile, the
     files each glob matches in ``ws``'s checked-out branch, overlaps with
-    active workers, and whether it would queue."""
+    active workers, and whether it would queue. ``refused``: the plan checks'
+    reply when they stop it; ``behind``: the plan it would queue behind, which
+    ``overlap_first`` (handoff) reports only if no overlap stops it first."""
     lines = ["Dry run: nothing started or queued.", f"profile: {profile}"]
     lines += [f"profile: {w}" for w in why]
     if files:
@@ -2391,6 +2397,9 @@ def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: lis
         lines.append(f"overlap: this task {warning} ({done} by the repo's overlap setting)")
     else:
         lines.append("overlap: none")
+    if refused:
+        lines.append(f"queue: refused: {refused.removeprefix('Not started: ')}")
+        return "\n".join(lines)
     try:
         unmet = unmet_dependencies(db, ws, depends_on, caller_id=caller_id)
     except agents.AgentError as e:
@@ -2399,6 +2408,10 @@ def dry_run_text(db: DB, ws: Workspace, profile: str, why: list[str], files: lis
         if unmet:
             lines.append(f"queue: would queue until {', '.join(unmet)} merge"
                          f"{'s' if len(unmet) == 1 else ''}")
+            if behind:
+                lines.append(f"queue: would also queue {behind}")
+        elif behind and not (overlap_first and mode in ("block", "queue")):
+            lines.append(f"queue: would queue {behind}")
         elif mode == "block":
             lines.append("queue: would not start (overlap)")
         elif mode == "queue":
@@ -2425,7 +2438,7 @@ def list_text(db: DB, repo_root: str, full: bool = False) -> str:
         if t.state == "started":
             worker = db.get_agent(t.agent_id) if t.agent_id else None
             ws = db.get_workspace(worker.workspace_id) if worker else None
-            if ws is None or ws.repo_root != repo_root:
+            if ws is None or not paths.same(ws.repo_root, repo_root):
                 continue
             review = pipeline.review_state(db, ws)
             if review is None:

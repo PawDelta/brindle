@@ -38,7 +38,6 @@ logged, and server error text is sanitized before it is shown.
 from __future__ import annotations
 
 import errno
-import fcntl
 import http.client
 import io
 import json
@@ -60,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from brindle import airgap, keystore, library_timing, spawn
+from brindle import airgap, filelock, keystore, library_timing, private_file, spawn
 from brindle.pro import license, loopback
 
 log = logging.getLogger(__name__)
@@ -797,8 +796,12 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
 def _user_home() -> Path:
     """The account's own home directory, from the password database: not
     ``$HOME``, which a sandboxed or test process may have pointed elsewhere."""
-    import pwd
-
+    if not hasattr(os, "getuid"):     # Windows: the profile directory, which is the account's home there
+        return Path.home()
+    try:
+        import pwd
+    except ImportError:
+        return Path.home()
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
@@ -830,12 +833,8 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
     that needed a fresh token failed with lock_timeout before it was sent.
     A daemon request waiting to acquire the lock also stops at its deadline."""
     path = lock_path()
-    old = os.umask(0o077)
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    finally:
-        os.umask(old)
+    private_file.make_dir(path.parent)
+    fd = private_file.open_no_link(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         deadline = time.monotonic() + timeout
         request = spawn.current()
@@ -843,7 +842,7 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
             if request is not None and (request.stopped or request.left() <= 0):
                 raise AuthError("the request ended while waiting for the sign-in refresh", code="lock_timeout")
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                filelock.acquire(fd, blocking=False)
                 break
             except BlockingIOError:
                 left = deadline - time.monotonic()
@@ -858,7 +857,7 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
             with keystore.uncached_reading(), spawn.starts_at_once():
                 yield
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            filelock.release(fd)
     finally:
         os.close(fd)
 
@@ -1105,19 +1104,11 @@ def signin_marker() -> Path:
 def _write_marker() -> None:
     # Put in place whole (a fresh file renamed over it): a reader never sees
     # it half written, and a marker file that lost its write permission is
-    # still replaced. Only a folder that can't be written to stops it.
+    # still replaced. Only a folder that can't be written to stops it. This user's
+    # alone: whoever could change it would make every holder drop its sign-in.
     import secrets
-    import tempfile
 
-    path = signin_marker()
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".signin.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_hex(8))
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+    private_file.write_text(signin_marker(), secrets.token_hex(8))
 
 
 def signin_generation(marker: Path | None = None) -> str:
@@ -1140,12 +1131,13 @@ def _bump_lock_generation() -> None:
     # The fallback when the marker can't be replaced (its folder can't be
     # written to): the refresh lock's own file, which every caller here holds
     # open for writing (refresh_lock), gets a fresh generation, written in
-    # place at a fixed length.
+    # place at a fixed length, from the start of this descriptor of its own (no
+    # os.pwrite: Windows has none).
     import secrets
 
-    fd = os.open(lock_path(), os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = private_file.open_no_link(lock_path(), os.O_WRONLY)
     try:
-        os.pwrite(fd, secrets.token_hex(8).encode(), 0)
+        os.write(fd, secrets.token_hex(8).encode())
     finally:
         os.close(fd)
 

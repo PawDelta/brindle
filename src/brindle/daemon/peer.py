@@ -6,7 +6,28 @@ connecting process (LOCAL_PEERPID on macOS, SO_PEERCRED on Linux), so the
 guard refuses a caller that is, or descends from, a live brindle agent's
 process (its tmux pane, its CLI, its MCP server: see :mod:`brindle.procs`),
 or one whose environment carries BRINDLE_AGENT_ID. Telemetry settings check
-turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`."""
+turn-ons on both transports. See :mod:`brindle.daemon.routes_active_ping`.
+
+Windows (TCP_ONLY) has only loopback TCP. There :func:`with_peer` names each
+connection's caller from the kernel's TCP table (:func:`pin_tcp_peer`), once,
+at its first request: the process of this user that owns the connection's
+other end, held open while the connection lasts and any request given it
+runs, so its pid can't pass to another process, and refused when it
+began after its socket was bound (its pid was reused). That pid is each
+request's PEER_PID, as on the Unix socket, with the token still required. A
+caller that can't be named that way has none, so whatever asks which agent a
+caller is gets no answer and refuses. The lookup reads the whole TCP table,
+so it is never made per request. Windows lets a process of the same user
+choose any parent it can open and write into any of its processes at the same
+integrity level, so on Windows these checks hold against an agent's mistakes
+and casual misuse, not against a hostile process of the person's own user:
+the trust of Linux without Yama's ptrace limit. Windows keeps each process's
+environment in its memory, which isn't read, so there the agent variables a
+process inherits (BRINDLE_AGENT_ID, CLAUDECODE, ...) aren't seen: agents are
+found by their panes' ancestry, launch command lines and executables alone,
+and an agent's process that is detached or re-parented (its parent exited,
+or it chose another) escapes them. A command line is untrusted text that can
+hold secrets: it is matched, never logged or returned."""
 
 from __future__ import annotations
 
@@ -20,14 +41,18 @@ import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from pathlib import PurePath
+from pathlib import PurePath, PureWindowsPath
 from threading import Lock
 
-from brindle import procs
+from brindle import pidctl, procs
 from brindle.daemon import process_probe
 
+TCP_ONLY = pidctl.WINDOWS       # the daemon has no Unix socket here: its clients and hooks use TCP, with the token
 PEER_PID = "brindle.peer_pid"   # scope key: the pid of a Unix-socket caller
 PEER_TCP = "brindle.peer_tcp"   # scope key: a TCP connection's (far end, this end), from its socket
+PEER_BIRTH = "brindle.peer_birth"   # scope key: when a PEER_PID named over TCP (Windows) began
+TCP_PIN_LIMIT = 2.0              # seconds a request waits for Windows to name its TCP caller
+_tcp_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="brindle-tcp-peer")
 SOL_LOCAL = 0                    # macOS <sys/un.h>
 LOCAL_PEERPID = 2
 PANE_TTL = 5.0
@@ -69,26 +94,57 @@ def with_peer(base: type[asyncio.Protocol]) -> type[asyncio.Protocol]:
     Unix-socket connection's peer pid to the app as ``scope[PEER_PID]``, and
     each TCP connection's own endpoints, as its socket has them, as
     ``scope[PEER_TCP]`` (``scope["client"]`` can be rewritten from a
-    forwarding header: it names no caller)."""
+    forwarding header: it names no caller). On Windows each request on TCP
+    also gets the connection's caller (:class:`_TcpCaller`), if it could be
+    named, as ``scope[PEER_PID]`` and ``scope[PEER_BIRTH]``: looked up once
+    per connection, at its first request, never again for the requests a
+    kept-alive connection carries after it."""
 
     class PeerProtocol(base):  # type: ignore[valid-type, misc]
+        _tcp_caller: _TcpCaller | None = None
+
         def connection_made(self, transport) -> None:
             super().connection_made(transport)
             sock = transport.get_extra_info("socket")
             if sock is None:
                 return
             key, value = PEER_TCP, tcp_ends(sock)
-            if sock.family == socket.AF_UNIX:
+            if sock.family == getattr(socket, "AF_UNIX", None):     # Windows' Python has none
                 key, value = PEER_PID, peer_pid(sock)
             if value is None:
                 return
             app = self.app
+            caller = self._tcp_caller = _TcpCaller(value) if key == PEER_TCP and pidctl.WINDOWS else None
 
             async def app_with_peer(scope, receive, send) -> None:
                 scope[key] = value
-                await app(scope, receive, send)
+                pinned = await caller.acquire() if caller is not None else None
+                if pinned is None:
+                    await app(scope, receive, send)
+                    return
+                scope[PEER_PID], scope[PEER_BIRTH] = pinned.pid, pinned.birth
+                try:
+                    await app(scope, receive, send)
+                finally:
+                    caller.release()
 
             self.app = app_with_peer
+
+        def connection_lost(self, exc) -> None:
+            try:
+                super().connection_lost(exc)
+            finally:
+                if self._tcp_caller is not None:
+                    self._tcp_caller.lost()
+
+        def handle_websocket_upgrade(self, *event) -> None:
+            # uvicorn's HTTP protocols hand the connection to a WebSocket protocol here (which
+            # names its caller itself): this one gets no more requests, and never its loss.
+            try:
+                super().handle_websocket_upgrade(*event)
+            finally:
+                if self._tcp_caller is not None:
+                    self._tcp_caller.lost()
 
     PeerProtocol.__name__ = PeerProtocol.__qualname__ = f"Peer{base.__name__}"
     return PeerProtocol
@@ -186,6 +242,25 @@ def _launched_by(p: procs.Proc) -> str | None:
 
 
 CALLER_UNREAD = "the caller can't be checked (it exited, or isn't this user's process)"
+DESKTOP_FOLDER = "brindle"      # the desktop app's productName (app/src-tauri/tauri.conf.json)
+
+
+def person_route_refusal(refused: str | None, *, named_over_tcp: bool) -> str | None:
+    """The guard's answer on a person's route for a caller :func:`agent_caller`
+    answered ``refused`` about: the one rule for a caller it can't read.
+
+    - A caller whose ancestry (on Windows, its kernel ancestry) reaches a
+      known agent is refused: agent_caller names the agent.
+    - Where the caller's identity is the permission itself (a turn-on,
+      registering or supervising a hold, launch settings, jobs, job kill),
+      unknown is refused: those routes take CALLER_UNREAD as a refusal, or
+      grant only on :func:`caller_agents`' positive answer.
+    - On any other person route, a caller named over TCP (Windows) that
+      can't be read keeps the rule it had before Windows named callers: the
+      token alone. On the Unix socket it is refused, as it always was."""
+    if refused == CALLER_UNREAD and named_over_tcp:
+        return None
+    return refused
 
 
 def agent_caller(pid: int) -> str | None:
@@ -230,6 +305,12 @@ def desktop_app_caller(pid: int) -> bool:
     executable = process_probe.executable(pid)
     if not executable:
         return False
+    if pidctl.WINDOWS:
+        # Cargo's output directory, or the folder Tauri's installers (NSIS,
+        # MSI) name after the product: %LOCALAPPDATA%\brindle, %ProgramFiles%\brindle.
+        windows = PureWindowsPath(executable)
+        return (windows.is_absolute() and windows.name.lower() == "brindle-desktop.exe"
+                and windows.parent.name.lower() in ("debug", "release", DESKTOP_FOLDER))
     if sys.platform.startswith("linux"):
         # /proc/<pid>/exe appends this suffix after the package replaces the file.
         executable = executable.removesuffix(" (deleted)")
@@ -626,7 +707,9 @@ TCP_LOOKUP_LIMIT = 5.0      # seconds lsof gets to name the process
 
 
 def names_tcp_peers() -> bool:
-    """Whether this platform can name a TCP peer (macOS with lsof, Linux's /proc)."""
+    """Whether a route can name a TCP peer itself (macOS with lsof, Linux's
+    /proc). Windows names one in :func:`with_peer`, as PEER_PID, once per
+    connection: one it couldn't name there isn't looked up again."""
     if sys.platform == "darwin":
         return bool(shutil.which("lsof") or os.path.exists("/usr/sbin/lsof"))
     return sys.platform.startswith("linux") and os.path.isdir("/proc/net")
@@ -652,7 +735,7 @@ def _endpoint(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ipaddress.ip_address(host).version == 6 else f"{host}:{port}"
 
 
-def _tcp_peer_lsof(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+def _tcp_peer_lsof(client: tuple[str, int], server: tuple[str, int]) -> int | None:  # posix-only: only tcp_peer_pid's darwin branch calls it
     from brindle import spawn
 
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
@@ -681,16 +764,147 @@ def _proc_address(hexed: str):
     return address, int(port, 16)
 
 
-def _tcp_peer_proc(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+def _address(end: tuple[str, int]):
+    """(address, port), an IPv4-mapped IPv6 address as the IPv4 one."""
     import ipaddress
 
-    def norm(end: tuple[str, int]):
-        address = ipaddress.ip_address(end[0])
-        if address.version == 6 and address.ipv4_mapped is not None:
-            address = address.ipv4_mapped
-        return address, int(end[1])
+    address = ipaddress.ip_address(end[0])
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address, int(end[1])
 
-    mine, theirs = norm(client), norm(server)
+
+class PinnedPeer:
+    """A TCP caller Windows named, held open: ``pid``, when it began
+    (``birth``), and ``close`` to let it go."""
+
+    def __init__(self, process, birth: int) -> None:
+        self._process, self.pid, self.birth = process, process.pid, birth
+
+    def close(self) -> None:
+        self._process.close()
+
+
+def pin_tcp_peer(client: tuple[str, int], server: tuple[str, int]) -> PinnedPeer | None:
+    """Windows: the process of this user that owns the established TCP
+    connection from ``client`` to ``server`` (both (address, port) as the
+    daemon sees them), held open, or None when it can't be named for sure.
+
+    The kernel's table names the connection's owning pid and when its
+    socket was bound. The process is opened (from then on its pid is no
+    other's) and kept only if it still runs, its token's user is this
+    daemon's, and it began no later than the socket: a process with a
+    reused pid always began after the socket of the one that had it. Any
+    failure, a missing row or a bind time Windows doesn't give is None."""
+    from brindle.daemon import winproc
+
+    api = winproc.API
+    if api is None:
+        return None
+    try:
+        mine, theirs = _address(client), _address(server)
+        rows = [row for row in api.tcp_rows(mine[0].version)
+                if row.state == winproc.ESTABLISHED and _address(row.local) == mine and _address(row.remote) == theirs]
+        if len(rows) != 1 or rows[0].pid <= 0 or rows[0].created <= 0:
+            return None
+        process = api.open(rows[0].pid)
+    except Exception:  # noqa: BLE001 - not named
+        return None
+    try:
+        birth = process.created()
+        if process.running() and process.user() == api.me() and 0 < birth <= rows[0].created:
+            return PinnedPeer(process, birth)
+    except Exception:  # noqa: BLE001 - not named
+        pass
+    process.close()
+    return None
+
+
+class _TcpCaller:
+    """Windows: the caller behind one loopback TCP connection.
+
+    The kernel's TCP table is read at most once per connection
+    (:func:`pin_tcp_peer`, off the event loop), at its first request: a
+    connection that sends none costs nothing, and the requests a kept-alive
+    connection carries after the first reuse the answer. A request waits for
+    it at most TCP_PIN_LIMIT seconds and goes on unnamed after that (a later
+    request of the connection may still get the answer). The process named
+    stays held open, so its pid is no other process's, until the connection
+    is gone and no request that was given it still runs. Whatever the lookup
+    pins after the connection is gone is closed as soon as it does: the
+    lookup's own thread closes it, so that needs no event loop, even one
+    that has stopped."""
+
+    def __init__(self, ends) -> None:
+        self._ends = ends
+        self._lock = Lock()
+        self._lookup: Future | None = None
+        self._settled = False
+        self._pinned: PinnedPeer | None = None
+        self._users = 0
+        self._lost = False
+
+    async def acquire(self) -> PinnedPeer | None:
+        """The connection's caller for one request, which must call
+        :meth:`release` when it is answered; None when it can't be named."""
+        with self._lock:
+            if self._lost:
+                return None
+            lookup, start = self._lookup, self._lookup is None
+            if start:
+                try:
+                    lookup = self._lookup = _tcp_executor.submit(pin_tcp_peer, *self._ends)
+                except RuntimeError:     # the executor is shut down: the daemon is stopping
+                    self._settled = True
+                    return None
+        if start:
+            lookup.add_done_callback(self._settle)      # outside the lock: it runs at once if the lookup is done
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(lookup)), TCP_PIN_LIMIT)
+        except asyncio.TimeoutError:
+            return None
+        self._settle(lookup)
+        with self._lock:
+            if self._lost or self._pinned is None:
+                return None
+            self._users += 1
+            return self._pinned
+
+    def _settle(self, lookup: Future) -> None:
+        """Take the lookup's answer once, on whichever thread sees it first."""
+        with self._lock:
+            if self._settled:
+                return
+            self._settled = True
+            pinned = None if lookup.cancelled() or lookup.exception() is not None else lookup.result()
+            if not self._lost:
+                self._pinned, pinned = pinned, None
+        if pinned is not None:      # the connection went first: nobody will use it
+            pinned.close()
+
+    def release(self) -> None:
+        """A request that :meth:`acquire` named was answered."""
+        with self._lock:
+            self._users -= 1
+            done = self._pinned if self._lost and self._users == 0 else None
+            if done is not None:
+                self._pinned = None
+        if done is not None:
+            done.close()
+
+    def lost(self) -> None:
+        """The connection is gone: let the process go once no request uses it."""
+        with self._lock:
+            self._lost = True
+            done = self._pinned if self._users == 0 else None
+            if done is not None:
+                self._pinned = None
+        if done is not None:
+            done.close()
+
+
+def _tcp_peer_proc(client: tuple[str, int], server: tuple[str, int]) -> int | None:  # posix-only: only tcp_peer_pid's linux branch calls it
+    mine, theirs = _address(client), _address(server)
     inode = None
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:

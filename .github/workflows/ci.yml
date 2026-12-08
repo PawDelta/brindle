@@ -1,6 +1,7 @@
 name: CI
 
-# One Linux job and two macOS shards on every pull request and push to main. A push
+# One Linux job, two macOS shards and the whole suite on Windows (held to its known failures) on
+# every pull request and push to main. A push
 # that only changes docs or the desktop app (app/, tested by app.yml) runs
 # nothing. On docs-only or app-only pull requests, the test jobs start and
 # skip their steps, so the checks report success under their usual names. The
@@ -11,6 +12,15 @@ on:
     paths-ignore: ["**/*.md", "*.md", "docs/**", "assets/**", "LICENSE", "CLA.md", "app/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      windows_suite:
+        description: Measure the whole Python suite on Windows (runs only that)
+        type: boolean
+        default: false
+      files:
+        description: With windows_suite, run only these test files (space-separated), in one job
+        type: string
+        default: ""
   workflow_call:   # a release runs the same jobs
 
 # Keep pushes independent: app-release waits for the checks on each main SHA.
@@ -23,7 +33,88 @@ permissions:
   contents: read
 
 jobs:
+  # By hand only. The whole suite, in eight parts, or just the files named (part 0, a few minutes):
+  #   gh workflow run ci.yml --ref <branch> -f windows_suite=true
+  #   gh workflow run ci.yml --ref <branch> -f windows_suite=true -f files="tests/test_a.py tests/test_b.py"
+  # Every test file in a pytest process of its own (scripts/windows/suite_triage.py); the per-file
+  # results and pytest logs are the artifacts (`gh run download <run>`), the results for
+  # `suite_triage.py report`. The job is green whatever the tests did. The other jobs are skipped.
+  # Never on main: the release gate (app/scripts/release_publish.mjs) takes the newest ci.yml run of a
+  # commit on main, and a green measurement would stand in for CI. To measure main, push a branch at
+  # the same commit; a dispatch on main runs the ordinary jobs instead.
+  windows-suite:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_suite == true && github.ref != 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.files && '[0]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check files out as committed (LF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Leave git's line ends to the runner's own config again
+        run: git config --global --unset core.autocrlf
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - name: Install psmux 3.4.0
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\psmux.zip"
+          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
+      - name: Run the suite, one process per file
+        shell: pwsh
+        timeout-minutes: 160
+        env:
+          PART: ${{ matrix.part }}
+          FILES: ${{ inputs.files }}
+        run: |
+          # As for a Windows user: no bash or sh on PATH. Node stays: the person's machine has it for the
+          # agent CLIs, and the tests that need it run (test-windows-part filters PATH the same way).
+          $env:PATH = ($env:PATH -split ';' | Where-Object {
+            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
+          }) -join ';'
+          "image: $env:ImageOS $env:ImageVersion, $env:PROCESSOR_ARCHITECTURE, $((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors) logical processors"
+          psmux -V
+          git --version
+          foreach ($key in "core.autocrlf", "core.symlinks", "core.longpaths", "core.fscache", "credential.helper", "init.defaultBranch") {
+            "git ${key}: $(git config --get-all $key)"
+          }
+          foreach ($name in "bash", "sh", "node", "npm", "tmux", "psmux", "wsl") {
+            "on PATH, ${name}: $([bool](Get-Command $name -CommandType Application -ErrorAction SilentlyContinue))"
+          }
+          if ($env:PART -eq "0") {
+            $mine = @($env:FILES -replace '\\', '/' -split '\s+' | Where-Object { $_ })
+            foreach ($file in $mine) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "no such test file: $file" } }
+          } else {
+            $files = @(Get-ChildItem tests -Recurse -Filter test_*.py |
+              ForEach-Object { (Resolve-Path -Relative $_.FullName) -replace '^\.\\', '' -replace '\\', '/' } | Sort-Object)
+            $mine = @(for ($i = [int]$env:PART - 1; $i -lt $files.Count; $i += 8) { $files[$i] })
+          }
+          # An empty list would run the whole suite.
+          if (-not $mine) { throw "no test files to run" }
+          uv run --no-sync python scripts/windows/suite_triage.py run "$env:RUNNER_TEMP\suite" --jobs 2 --stall 60 @mine
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-suite-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}\suite\*.json
+            ${{ runner.temp }}\suite\*.log
+          if-no-files-found: error
+
   changes:
+    if: inputs.windows_suite != true || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -52,6 +143,7 @@ jobs:
   # The desktop app bundles its engine, so app/package.json and pyproject.toml
   # carry one version (scripts/bump_version.py sets both).
   version-match:
+    if: inputs.windows_suite != true || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -99,6 +191,89 @@ jobs:
           # the committed azuredeploy.json (the Deploy to Azure button's template) must match the Bicep
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
 
+  # Native Windows runs the whole suite, in parts, as windows-suite measures it (every test file in a
+  # pytest process of its own, psmux and node installed, no bash on PATH), but leaving out the hangs
+  # tests/windows_known_failures.txt lists. test-windows then holds the results to that list: a failure
+  # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
+  # line). To make the list anew from a run: download the windows-results-* artifacts into one folder
+  # and run `python scripts/windows/known_failures.py write <folder>`.
+  test-windows-part:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check files out as committed (LF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Leave git's line ends to the runner's own config again
+        run: git config --global --unset core.autocrlf
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - name: Install psmux 3.4.0
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\psmux.zip"
+          Invoke-WebRequest https://github.com/psmux/psmux/releases/download/v3.4.0/psmux-v3.4.0-windows-x64.zip -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($got -ne "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721") { throw "psmux checksum is $got" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
+      - name: Run part of the suite, one process per file
+        shell: pwsh
+        timeout-minutes: 50
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          # As in windows-suite: no bash or sh on PATH; node stays.
+          $env:PATH = ($env:PATH -split ';' | Where-Object {
+            $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
+          }) -join ';'
+          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --jobs 2 --stall 60
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-results-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}\suite\*.json
+            ${{ runner.temp }}\suite\*.log
+          if-no-files-found: error
+          retention-days: 14
+
+  test-windows:
+    needs: [changes, test-windows-part]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    env:
+      CODE: ${{ needs.changes.outputs.code }}
+    steps:
+      - name: Docs-only change
+        if: env.CODE != 'true'
+        run: echo "Only docs changed; tests skipped."
+      - uses: actions/checkout@v7
+        if: env.CODE == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: env.CODE == 'true'
+        with:
+          pattern: windows-results-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      # A part that did not finish leaves test files with no result, which the check names.
+      - name: Every failure is a known one, and every known one still fails
+        if: env.CODE == 'true'
+        run: python3 scripts/windows/known_failures.py check "$RUNNER_TEMP/results"
+
   test:
     needs: changes
     strategy:
@@ -143,6 +318,13 @@ jobs:
       - run: uv sync
         if: env.CODE == 'true'
       - run: uv run python scripts/check_test_quality.py
+        if: env.CODE == 'true'
+      # Windows bug classes that read as fine on this runner: a secret file private only by its mode, a folder compared as text.
+      - run: uv run python scripts/check_private_files.py
+        if: env.CODE == 'true'
+      - run: uv run python scripts/check_folder_spelling.py
+        if: env.CODE == 'true'
+      - run: uv run python scripts/check_posix_only.py
         if: env.CODE == 'true'
       - run: uv run python -m pytest -q -n auto -m 'not serial' $SHARD_ARGS
         if: env.CODE == 'true' && env.GATE != 'true'

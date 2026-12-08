@@ -12,7 +12,6 @@ identity and otherwise one entry per provider.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
@@ -28,7 +27,7 @@ from pathlib import Path
 from typing import BinaryIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from brindle import subscription_usage
+from brindle import filelock, subscription_usage
 from brindle.config import RepoConfig, brindle_home
 
 CLAUDE_FRESH_SECONDS = 15 * 60   # the status line only reports while a session runs
@@ -603,10 +602,14 @@ def fullest(q: Quota, *, now: float | None = None) -> Window | None:
     return max(serving, key=lambda w: w.used, default=None)
 
 
+def clock(ts: float) -> str:
+    """The local time of day, such as "9:05am" (Windows' strftime has no ``%-I``)."""
+    return time.strftime("%I:%M%p", time.localtime(ts)).lstrip("0").lower()
+
+
 def _when(ts: float) -> str:
     t = time.localtime(ts)
-    clock = time.strftime("%-I:%M%p", t).lower()
-    return clock if time.strftime("%F", t) == time.strftime("%F") else f"{time.strftime('%a', t)} {clock}"
+    return clock(ts) if time.strftime("%F", t) == time.strftime("%F") else f"{time.strftime('%a', t)} {clock(ts)}"
 
 
 def note(provider: str, repo_root: str | None = None) -> str | None:
@@ -947,7 +950,7 @@ def _claim_usage_refresh(force: bool, key: str, *, stamp_name: str = CLAUDE_USAG
     try:
         stamp.parent.mkdir(parents=True, exist_ok=True)
         with open(stamp.with_name(stamp.name + ".lock"), "a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(lock)
             try:
                 asked = stamp.stat().st_mtime
             except FileNotFoundError:

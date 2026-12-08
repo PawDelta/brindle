@@ -7,6 +7,9 @@ directory themselves, so an agent still runs in its worktree on that server;
 import os
 import shlex
 import shutil
+import socket
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -30,32 +33,103 @@ def test_dead_pane_exits_are_read_as_tmux_prints_them(monkeypatch):
     assert panes.exits == {"%1": (143, None), "%2": (None, 15), "%3": (None, 15),
                            "%4": (None, "zzz")}
     assert panes["%5"] and not panes["%1"] and panes.tags == {"%5": {tmux.AGENT_TAG: "abc"}}
-    assert panes.activity == {"%5": 1700000000.0}
+    # psmux's window_activity never moves, so it isn't read there (list_panes).
+    assert panes.activity == ({} if isinstance(tmux.DIALECT, tmux.Psmux) else {"%5": 1700000000.0})
 
 
+def test_a_failed_commands_error_names_the_variables_it_set_but_not_their_values(monkeypatch):
+    """A variable of a workspace's services can hold a password, and the
+    error is logged and shown."""
+    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **k: subprocess.CompletedProcess(args, 1, "", "no"))
+    chain = tmux._chain([["new-session", "-d", "-e", "FIRST_KEY=first=secret", "--", "cat"],
+                         ["set-environment", "-t", "=s_t", "SECOND_KEY", "-second secret"],
+                         ["set-environment", "-g", "THIRD_KEY", "third-secret"]])
+    with pytest.raises(tmux.TmuxError) as error:
+        tmux._tmux(*chain)
+    text = str(error.value)
+    assert all(name in text for name in ("FIRST_KEY", "SECOND_KEY", "THIRD_KEY"))
+    assert "secret" not in text
+
+
+PANE_FOLDER = """\
+import os, socket, sys
+try:
+    here = os.getcwd()
+except OSError as e:     # a folder deleted under it: say so rather than never answer
+    here = repr(e)
+socket.create_connection(("127.0.0.1", int(sys.argv[1]))).sendall(here.encode())
+"""
+
+
+def pane_folder(session, start, worktree):
+    """The folder a pane brindle opens in ``worktree`` runs in, its session started in
+    ``start``, as the pane's own process reads it: sent back on a local socket (psmux
+    has no sh or pwd)."""
+    tmux.ensure_session(session, str(start), {})
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(30)
+        tmux.new_window(session, "w", str(worktree),
+                        [sys.executable, "-c", PANE_FOLDER, str(server.getsockname()[1])], {})
+        conn, _ = server.accept()
+        with conn:
+            return b"".join(iter(lambda: conn.recv(65536), b"")).decode()
+
+
+def same_folder(a, b):
+    """Whether ``a`` and ``b`` are one folder (Windows: whatever the case, or a short 8.3 name)."""
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def start_persons_server(here, monkeypatch):
+    """The person's tmux server, started from the folder ``here``."""
+    tmux.kill_server()
+    monkeypatch.chdir(here)
+    tmux.ensure_session("persons", str(here), {})
+    monkeypatch.chdir(here.parent)
+
+
+@pytest.mark.variant("every platform, psmux too: the POSIX test below reaches the same lines")
+def test_a_pane_runs_in_its_worktree_not_where_the_server_started(tmp_path, monkeypatch):
+    started, worktree = tmp_path / "started-here", tmp_path / "worktree"
+    started.mkdir()
+    worktree.mkdir()
+    start_persons_server(started, monkeypatch)
+    # psmux runs a server per session: the pane's own session starts elsewhere too.
+    assert same_folder(pane_folder("brindle_elsewhere", started, worktree), worktree)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses to remove a folder a live process "
+                    "sits in, so a server's start folder can't be deleted under it there")
 def test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted(tmp_path, monkeypatch):
     doomed, worktree = tmp_path / "started-here", tmp_path / "worktree"
     doomed.mkdir()
     worktree.mkdir()
     # The person's server, started from a directory that is then replaced.
-    tmux.kill_server()
-    monkeypatch.chdir(doomed)
-    tmux._tmux("-f", os.devnull, "new-session", "-d", "-s", "persons", "/bin/sh")
-    monkeypatch.chdir(tmp_path)
+    start_persons_server(doomed, monkeypatch)
     shutil.rmtree(doomed)
     doomed.mkdir()
 
-    tmux.ensure_session("brindle_dead_cwd", str(worktree), {})
-    out, t = tmp_path / "pane.cwd", shutil.which(tmux._bin())
-    tmux.new_window("brindle_dead_cwd", "w", str(worktree),
-                    ["/bin/sh", "-c", f'/bin/pwd -P > "$0"; {t} wait-for -S dead-cwd', str(out)], {})
-    tmux._tmux("wait-for", "dead-cwd")
-    assert out.read_text().strip() == str(worktree.resolve())
+    assert same_folder(pane_folder("brindle_dead_cwd", tmp_path, worktree), worktree)
     assert tmux.has_session("persons")
     [check] = doctor.tmux_cwd_checks()
     assert check.level == doctor.WARN
 
 
+@pytest.mark.variant("other tests run this session setup; only this one asks how many lines a pane keeps")
+def test_an_agents_window_keeps_the_long_history(tmp_path):
+    """The Windows app's view scrolls all of a pane's history: 2,000 lines was tmux's default."""
+    tmux.ensure_session("brindle_history", str(tmp_path), {})
+    pane = tmux.new_window("brindle_history", "w", str(tmp_path), ["cat"], {})
+    limit = tmux._tmux("display-message", "-p", "-t", pane, "#{history_limit}").stdout.strip()
+    assert int(limit) >= 50_000
+
+
+NO_WINDOW_STYLES = pytest.mark.skipif(
+    sys.platform == "win32", reason="psmux is sent no window styles (tmux.Psmux.STYLES): there is no "
+    "pane background to set or re-theme")
+
+
+@NO_WINDOW_STYLES
 @pytest.mark.variant("regression: light mode black-on-black came from a fixed window-style bg; failed on base")
 def test_theme_leaves_the_pane_background_to_the_terminal(tmp_path):
     """A fixed pane bg painted over the app's light palette: black text on black."""
@@ -102,6 +176,7 @@ def test_theme_uses_client_palette_with_fallback_for_older_tmux(monkeypatch, rej
     assert ("@1", "pane-border-style") in options
 
 
+@NO_WINDOW_STYLES
 def test_daemon_start_rethemes_running_brindle_sessions_only(tmp_path, monkeypatch):
     """An update leaves running panes with the old dark window-style: the
     daemon's start (serve) re-themes brindle's sessions, not the person's own."""

@@ -114,7 +114,10 @@ _GIT_CONTEXT = re.compile(r"(?i)(?:\bgit\s+(?:diff|show|log|rev-parse|rev-list|c
 _SECRET_NAME = re.compile(r"(?i)token|key|secret|passw|passphrase|auth|bearer|credential")
 _SECRET_NEAR = re.compile(rf"{_SECRET_NAME.pattern}|[=:]\s*[\"'`]?\s*$")
 _NEAR = 120     # how far along the line, either way, a secret name counts as near
-PATH =re.compile(r"(?<![\w.~/])(?:~|/)[\w.@+-]*(?:/[\w.@+-]+)+")
+# A folder path on screen: POSIX (/a/b, ~/a), or Windows (C:\a\b, C:/a, \\server\share,
+# ~\a, with 8.3 short names such as RUNNER~1, and either slash after it).
+PATH = re.compile(r"(?<![\w.~/])(?:~|/)[\w.@+-]*(?:/[\w.@+-]+)+"
+                  r"|(?<![\w.~/\\])(?:[A-Za-z]:|\\\\[\w.$-]+|~)(?:[\\/][\w.@+~$-]+)+")
 
 PROMPT = """\
 A command-line coding agent has just started and stopped on the screen below \

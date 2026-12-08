@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 
 async def meta(request: Request) -> JSONResponse:
     """What the app checks before anything else: which engine and API this is."""
+    from brindle import doctor
+
     listening = getattr(request.app.state, "first_meta_listening_at", None)
     began = time.monotonic()
     recovery = getattr(request.app.state, "recovery", None)
@@ -49,7 +51,7 @@ async def meta(request: Request) -> JSONResponse:
         "api_version": API_VERSION,
         "pid": os.getpid(),
         "db_path": str(db_path()),
-        "tmux": shutil.which("tmux") is not None,
+        "tmux": shutil.which(doctor.mux_bin()) is not None,
         "airgap": airgap.enabled(),
         "pty_view": True,       # WS /v1/pty_view: the Windows app's WSL bridge
         "visuals": visuals.enabled(),   # the visuals capability: the app shows the feature only when on
@@ -134,7 +136,23 @@ async def restart_engine(request: Request) -> Response:
     return Response(status_code=202, background=BackgroundTask(restart))
 
 
+async def stop_engine(request: Request) -> Response:
+    """``brindle daemon stop`` where no signal reaches the daemon's handlers
+    (Windows): the daemon stops as it does on SIGTERM, pausing its sessions on
+    the way out (lifecycle.StopRequests). The guard has checked the token
+    before this runs. A stop already under way is left as it is: the answer
+    says so (``already``), and nothing is started again or cut short. The stop
+    begins once the answer is written."""
+    stops = getattr(request.app.state, "stop_requests", None)
+    if stops is None:
+        return Response(status_code=404)
+    already = stops.pending()
+    return JSONResponse({"stopping": True, "already": already}, status_code=202,
+                        background=None if already else BackgroundTask(stops.begin))
+
+
 ROUTES = [Route("/v1/meta", meta), Route("/v1/engine/restart", restart_engine, methods=["POST"]),
+          Route("/v1/engine/stop", stop_engine, methods=["POST"]),
           Route("/v1/recovery/prioritize", prioritize_recovery, methods=["POST"]),
           Route("/v1/recovery/viewed", viewed_session, methods=["POST"]),
           Route("/v1/sessions/attached", session_attached, methods=["POST"]),

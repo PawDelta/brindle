@@ -1,0 +1,19 @@
+# The tests that failed in the full gate run on the Windows VM (2026-12-06), by function: every
+# row of each is run again. The last one failed only under load, beside other work on the VM.
+tests/test_picker.py::test_wsl_browser_sign_in_points_the_login_at_the_windows_browser
+tests/test_profiles.py::test_an_unknown_user_in_add_dirs_is_reported_not_raised
+tests/test_cloud_login.py::test_wsl_browser_signin_opens_the_windows_browser
+tests/test_corporate_usage.py::test_claude_corporate_cli_usage_parses_org_spend_and_no_weekly
+tests/test_supervisor_launch_speed.py::test_recovery_guidance_refreshes_the_shared_repo_key_after_origin_changes
+tests/test_efficiency_review.py::test_review_stall_waits_for_both_slots
+tests/test_visual_offers.py::test_asked_quote_accepts_what_the_person_typed
+tests/test_visual_offers.py::test_asked_quote_is_not_for_workers_or_plans
+tests/test_visual_offers.py::test_asked_quote_allows_one_publication_per_message
+tests/test_visual_offers.py::test_visual_request_stress
+tests/test_init.py::test_demo_repo_has_failing_goal
+tests/test_launch_health.py::test_failed_brindle_mcp_start_is_told_to_the_supervisor
+tests/test_launch_health.py::test_mcp_tool_error_is_not_a_failed_start
+tests/test_permission_grants.py::test_scratchpads_in_each_claude_code_layout
+tests/test_permission_grants.py::test_allow_all_grants_within_each_policy_and_unblock_narrows_the_deny_that_blocks
+tests/test_mcp_stale_engine.py::test_an_app_update_is_served_by_the_new_install_on_the_same_connection
+tests/test_launch_health.py::test_brindle_start_returns_within_budget

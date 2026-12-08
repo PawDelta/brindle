@@ -1,8 +1,13 @@
 import re
+import sys
+
+import pytest
 
 from brindle import sidebar_logo
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the sidebar's braid image is not supported on Windows "
+                    "yet: sidebar_logo.probe raises NotImplementedError there (no termios)")
 def test_pane_style_background_beats_osc11(monkeypatch):
     # A brindle session paints its panes #17130f; the outer terminal's own colour
     # (OSC 11) differs, and the image must match the pane, not the terminal.

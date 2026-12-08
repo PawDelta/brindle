@@ -207,15 +207,17 @@ def repos(db: DB, request: Request) -> Any:
     tmux look GET /sessions shares (no git on this path, and tmux only when
     such a repo has a chat that may be running). brindle's own repos
     (practice runs) are listed as before, flagged ``demo``."""
-    from brindle import scratch
+    from brindle import paths, scratch
     from brindle.config import brindle_home
     from brindle.demo import is_demo_repo
 
     now = time.monotonic()
     opened = {root: float(created_at) for root, created_at in db.conn.execute(
         "SELECT repo_root, MIN(created_at) FROM workspaces GROUP BY repo_root")}
-    home = str(brindle_home()).rstrip("/") + "/"
-    scratch_root = str(scratch.scratch_dir()).rstrip("/") + "/"
+    # Compared with forward slashes: on Windows a root may be stored either way.
+    home = paths.slashed(str(brindle_home())).rstrip("/") + "/"
+    scratch_root = paths.slashed(str(scratch.scratch_dir())).rstrip("/") + "/"
+    temp_roots = tuple(paths.slashed(t) for t in TEMP_ROOTS)
     look: list = []
 
     def running(chats: list[str]) -> bool:
@@ -229,17 +231,19 @@ def repos(db: DB, request: Request) -> Any:
 
     listed = []
     for root, (used, chats) in db.repo_activity().items():
-        mine = root.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
-        if root.startswith(scratch_root):
+        slashed = paths.slashed(root)
+        mine = slashed.startswith(home)      # brindle's own (practice runs, scratch), wherever its home is
+        if slashed.startswith(scratch_root):
             keep = running(chats)
         elif not _still_a_repo(root, now):
             keep = False
         else:
-            keep = mine or not root.startswith(TEMP_ROOTS) or running(chats)
+            keep = mine or not slashed.startswith(temp_roots) or running(chats)
         if keep:
             listed.append((used, root))
     listed.sort(key=lambda u: (is_demo_repo(u[1]), opened.get(u[1], float("inf")), u[1]))
-    return [RepoDTO(repo_root=r, name=r.rstrip("/").rsplit("/", 1)[-1], demo=is_demo_repo(r)).to_json()
+    return [RepoDTO(repo_root=r, name=paths.slashed(r).rstrip("/").rsplit("/", 1)[-1],
+                    demo=is_demo_repo(r)).to_json()
             for _, r in listed]
 
 
@@ -322,23 +326,28 @@ class SnapshotView:
         self.lock = threading.Lock()
         self.key: tuple[str | None, int, bool] | None = None
         self.at = 0.0
-        self.began = 0.0    # when the rendering ``rows`` holds began
+        # Renderings begun so far, and which of them ``rows`` holds. A count,
+        # not a time: Windows' clock ticks every 15.6 ms, and a rendering begun
+        # in the tick a reader arrived in read as begun before it.
+        self.begun = 0
+        self.held = 0
         self.rows: list[dict] | None = None
 
     def read(self, db: DB, repo: str | None, read_screens: bool = True) -> list[dict]:
-        arrived = time.monotonic()
+        arrived, seen = time.monotonic(), self.begun
         with self.lock:
             waited = time.monotonic() - arrived
             if (self.rows is not None and self.key is not None and self.key[0] == repo
-                    and self.key[2] == read_screens and self.began > arrived):
+                    and self.key[2] == read_screens and self.held > seen):
                 _log_read(waited, None, read_screens)
                 return self.rows
             newest = db.conn.execute("SELECT MAX(id) FROM events").fetchone()[0] or 0
             key = (repo, newest, read_screens)
             if self.rows is None or self.key != key or time.monotonic() - self.at >= 0.25:
                 began = time.monotonic()
+                self.begun += 1
                 self.rows = _snapshot_rows(db, repo, read_screens)
-                self.key, self.at, self.began = key, time.monotonic(), began
+                self.key, self.at, self.held = key, time.monotonic(), self.begun
                 _log_read(waited, self.at - began, read_screens)
             else:
                 _log_read(waited, None, read_screens)
@@ -488,8 +497,8 @@ def workspace_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 
@@ -536,8 +545,8 @@ def session_file(db: DB, request: Request) -> Any:
     rel = request.query_params.get("path")
     if not rel:
         raise ServiceError("invalid", "path is required", 400)
-    name, dir_fd, _, data, _ = read_edit_target(ws, rel)
-    os.close(dir_fd)
+    name, folder, _, data, _ = read_edit_target(ws, rel)
+    folder.close()
     return {"path": name, "content": data.decode(), "base": git.hash_blob(ws.path, data, name)}
 
 
@@ -996,9 +1005,11 @@ _usable_cache = _UsableCache()
 
 
 def _usable_answer(db: DB, repo: str) -> dict:
+    from brindle import paths
     from brindle.service import sessions as svc
 
-    known = db.conn.execute("SELECT 1 FROM workspaces WHERE repo_root=? LIMIT 1", (repo,)).fetchone()
+    known = db.conn.execute(f"SELECT 1 FROM workspaces WHERE {paths.sql_same('repo_root')} LIMIT 1",
+                            (paths.sql_arg(repo),)).fetchone()
     root = repo if known else git.main_repo_root(repo)   # a repo brindle knows needs no git to name it
     usable = svc.usable_providers(root)
     return {"usable": usable, "default": usable[0] if usable else None}
@@ -1295,7 +1306,8 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     if not visuals.enabled():
         return []
     rows = db.conn.execute(
-        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id"
+        "SELECT p.id, p.root_id, p.created_at, p.updated_at, v.title, v.repo_root, s.doc_id AS shared, s.org_id,"
+        " p.library_doc_id, (SELECT MAX(version) FROM plan_versions pv WHERE pv.plan_id=p.id) AS latest_version"
         " FROM plans p JOIN visuals v ON v.id=p.id"
         " LEFT JOIN plan_shares s ON s.plan_id=p.id AND s.doc_id IS NOT NULL"
         " WHERE p.state IN ('writing', 'open', 'redirected')"
@@ -1303,6 +1315,9 @@ def _local_plan_drafts(db: DB, session: str | None, listed: set) -> list[dict]:
     ).fetchall()
     return [{"doc_id": r["id"], "kind": "design", "title": r["title"],
              "created_at": r["created_at"], "updated_at": r["updated_at"],
+             **({"latest_version": r["latest_version"]} if r["latest_version"] else {}),
+             # Its private Library copy (shared_docs.save_private), which this row stands for in the list.
+             **({"private_copy": r["library_doc_id"]} if r["library_doc_id"] and not r["shared"] else {}),
              "draft": {"repo": r["repo_root"], "session": r["root_id"],
                        **({"shared": True} if r["shared"] else {}), **({"org": r["org_id"]} if r["shared"] and r["org_id"] else {})}}
             for r in rows if (not r["shared"] or r["shared"] not in listed) and not identity_lock.locked_by(r["root_id"])]
@@ -1390,6 +1405,9 @@ def analysis_docs(db: DB, request: Request) -> Any:
     if include_drafts:
         docs = _with_plan_repos(db, docs, _repo(request))
     if drafts:
+        # An open plan of this Mac's is one row, opened in its session: its private Library copy isn't a second.
+        private = {d.pop("private_copy") for d in drafts if "private_copy" in d}
+        docs = [d for d in docs if d.get("doc_id") not in private]
         # A saved copy may still be visible after its local share link has been removed.
         saved = {source.get("ref") for d in docs if isinstance(source := d.get("source"), dict)
                  and source.get("kind") == "goal" and isinstance(source.get("ref"), str)}

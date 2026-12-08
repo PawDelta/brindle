@@ -68,6 +68,8 @@ def test_hung_reload_check_is_logged_through_real_read_and_serialization(monkeyp
     conn = mcp_stdio.Connection(r, out_w, wants_reload=wants_reload, replace=lambda: False)
     conn._clock = clock
     dog = mcp_stdio.StallWatchdog(conn, after=120)
+    if conn._threaded:      # Windows asks for no reload (no exec in place): ask here, at the same point
+        monkeypatch.setattr(conn, "_should_reload", lambda: wants_reload(False))
     os.write(w, b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"assign"}}\n')
     os.close(w)
 
@@ -114,8 +116,12 @@ def test_many_realistic_threads_still_log_the_whole_entry(monkeypatch, count, gr
 
 
 def test_watchdog_that_cannot_start_does_not_stop_serving(monkeypatch):
+    start = threading.Thread.start
+
     def refuse(self):
-        raise RuntimeError("can't start new thread")
+        if self.name != "brindle-mcp-pipe":     # Windows reads its pipes in these: no serving without them
+            raise RuntimeError("can't start new thread")
+        start(self)
 
     monkeypatch.setattr(threading.Thread, "start", refuse)
     r, w = os.pipe()

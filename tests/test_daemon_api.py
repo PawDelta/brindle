@@ -2,12 +2,12 @@ import asyncio
 import dataclasses
 import json
 import os
-import resource
 import shutil
 import signal
 import socket
 import sqlite3
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -16,12 +16,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import run_scenario, sh
+from conftest import rewrite_git_paths, run_scenario, sh
 from starlette.websockets import WebSocket, WebSocketDisconnect
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import AcceptConnection, CloseConnection, Request, TextMessage
 
-from brindle import cost, doctor, git, identity_lock, keystore, knowledge, procs, tmux, workspaces
+from brindle import cost, doctor, git, identity_lock, keystore, knowledge, pidctl, procs, tmux, workspaces
 from brindle import kb as kb_mod
 from brindle.daemon import events, lifecycle, peer, session_review, terminal
 from brindle.daemon.app import build_app
@@ -53,8 +53,7 @@ def repo(_repo_template, tmp_path):
     """A copy of the module's template repo, its origin the copy's own."""
     for name in ("origin.git", "proj"):
         shutil.copytree(_repo_template / name, tmp_path / name, symlinks=True)
-    config = tmp_path / "proj" / ".git" / "config"
-    config.write_text(config.read_text().replace(str(_repo_template / "origin.git"), str(tmp_path / "origin.git")))
+    rewrite_git_paths([tmp_path / "proj" / ".git" / "config"], _repo_template / "origin.git", tmp_path / "origin.git")
     return tmp_path / "proj"
 
 
@@ -144,10 +143,11 @@ def test_tcp_start_binds_loopback_only_and_keeps_its_files_private(monkeypatch):
         os.chmod(d, 0o755)
         socks, info = lifecycle.prepare(TOKEN, unix=True, tcp=True, sock_path=d / "daemon.sock")
         try:
-            assert socks[1].getsockname() == ("127.0.0.1", info["port"])
-            assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
-            assert stat.S_IMODE(os.stat(d / "daemon.sock").st_mode) == 0o600
-            assert stat.S_IMODE(os.stat(lifecycle.info_path()).st_mode) == 0o600
+            assert socks[-1].getsockname() == ("127.0.0.1", info["port"])
+            if sys.platform != "win32":    # where TCP alone is listened on, and file modes are no privacy
+                assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+                assert stat.S_IMODE(os.stat(d / "daemon.sock").st_mode) == 0o600
+                assert stat.S_IMODE(os.stat(lifecycle.info_path()).st_mode) == 0o600
             assert lifecycle.read_info() == info
         finally:
             for s in socks:
@@ -181,7 +181,20 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             assert pid == 4242
             sent.append(f"{signal.Signals(sig).name[3:]}@{now[0]:.1f}")
 
+        def kill_check(pid):
+            assert pid == 4242
+
+        def note(name, now=now, sent=sent):
+            sent.append(f"{name}@{now[0]:.1f}")
+
         with monkeypatch.context() as m:
+            if lifecycle.ASKS_TO_STOP:
+                # Windows: no signal reaches the daemon. The stop is a request to it, and the end is
+                # pidctl.kill (TerminateProcess), where elsewhere SIGTERM then SIGKILL by os.kill.
+                m.setattr(pidctl, "kill", lambda pid: (kill_check(pid), note("KILL"))[1])
+                ask = lambda info: (note("TERM"), True)[1]  # noqa: E731
+            else:
+                ask = lifecycle._ask_to_stop
             m.setattr(lifecycle, "read_info", lambda info=info: info)
             m.setattr(lifecycle, "_is_daemon", lambda pid: True)
             m.setattr(lifecycle, "_says_pausing",
@@ -189,7 +202,7 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
             m.setattr(procs, "alive", lambda pid, gone=gone_at, now=now, sent=sent:
                       now[0] < gone and "KILL" not in "".join(sent))
             m.setattr(os, "kill", kill)
-            assert lifecycle.stop(clock=lambda now=now: now[0], wait=wait) == info
+            assert lifecycle.stop(clock=lambda now=now: now[0], wait=wait, ask=ask) == info
         assert sent == signals, pausing_until
 
 
@@ -215,7 +228,8 @@ def test_tcp_daemon_needs_the_token_on_requests_and_as_the_ws_first_frame(tmp_pa
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BRINDLE_HOME", "relative-home")     # a UNC path needs it made absolute
-    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: {})
+    # No panes. A snapshot, as tmux gives it: on Windows each caller is named, and checked against it.
+    monkeypatch.setattr(tmux, "list_panes", lambda *a, **k: tmux.PaneSnapshot(None))
     socks, info = lifecycle.prepare(TOKEN, unix=False, tcp=True)
     conn = lifecycle.connection(lifecycle.read_info())
     assert conn["url"] == f"http://127.0.0.1:{info['port']}" and "token" not in conn
@@ -1609,18 +1623,27 @@ def test_doc_results_compare_briefed_tasks_with_similar_ones_only(db, briefed, e
 
 
 def test_peer_pid_names_the_unix_socket_caller():
+    if sys.platform == "win32":
+        pytest.skip("no Unix socket on Windows: the daemon listens on TCP alone (peer.TCP_ONLY)")
     a, b = socket.socketpair(socket.AF_UNIX)
     with a, b:
         assert peer.peer_pid(a) == os.getpid()
 
 
+INFINITY = 2**63 - 1    # macOS's resource.RLIM_INFINITY
+
+
 @pytest.mark.parametrize("soft,hard,refused", [
     pytest.param(256, 4096, False, marks=pytest.mark.variant("finite hard descriptor limit")),
-    (256, resource.RLIM_INFINITY, False),
+    (256, INFINITY, False),
     (256, 4096, True), (100000, 100000, False),
 ])
 def test_daemon_start_raises_file_limit_before_binding(monkeypatch, soft, hard, refused):
     limit = [soft, hard]
+    # A ``resource`` of the test's own, which the daemon imports where it runs: Windows has none.
+    resource = SimpleNamespace(RLIMIT_NOFILE=8, RLIM_INFINITY=INFINITY,
+                               getrlimit=lambda which: tuple(limit), setrlimit=None)
+    monkeypatch.setitem(sys.modules, "resource", resource)
 
     def setlimit(which, value):
         if refused:
@@ -1634,12 +1657,11 @@ def test_daemon_start_raises_file_limit_before_binding(monkeypatch, soft, hard, 
         if refused or soft == hard:
             assert limit[0] == soft
         else:
-            assert soft < limit[0] <= (hard if hard != resource.RLIM_INFINITY else 65536)
+            assert soft < limit[0] <= (hard if hard != INFINITY else 65536)
         assert limit[1] == hard
         raise Started()
 
-    monkeypatch.setattr(resource, "getrlimit", lambda which: tuple(limit))
-    monkeypatch.setattr(resource, "setrlimit", setlimit)
+    resource.setrlimit = setlimit
     monkeypatch.setattr(lifecycle, "prepare", prepare)
     with pytest.raises(Started):
         lifecycle.serve()

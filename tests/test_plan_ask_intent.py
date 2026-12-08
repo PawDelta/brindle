@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cli, intent, mcp_server, plans, visual_offers
+from brindle import agents, cli, intent, mcp_server, pidctl, plans, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import holds
 from brindle.db import DB, Agent, Workspace
@@ -178,20 +178,34 @@ def test_publisher_reopens_a_cache_entry_culled_between_open_and_lock(db, monkey
     assert intent.pick(messages, "plan", turn=turn, ask=model("1")) == 0
     [entry] = list(Path(db.path + ".intent").iterdir())
     now = entry.stat().st_mtime + visual_offers.FOLD + 1
-    flock = intent.fcntl.flock
+    acquire = intent.filelock.acquire
     culled = False
 
-    def cull_before_lock(slot, operation):
+    def cull_before_lock(slot, **how):
         nonlocal culled
         if not culled:
             culled = True
             intent.prune_cache(db.path, now)
-            assert not entry.exists()
-        flock(slot, operation)
+            assert entry.exists() == pidctl.WINDOWS     # Windows can't remove a file the publisher has open
+        acquire(slot, **how)
 
-    monkeypatch.setattr(intent.fcntl, "flock", cull_before_lock)
+    monkeypatch.setattr(intent.filelock, "acquire", cull_before_lock)
+    if pidctl.WINDOWS:     # the cull leaves the open entry, so the publisher goes on with what it holds
+        assert intent.pick(messages, "plan", turn=turn, ask=model("0")) == 0
+        return
     assert intent.pick(messages, "plan", turn=turn, ask=model("0")) is None
     assert intent.pick(messages, "plan", turn=turn, ask=model("1")) is None
+
+
+@pytest.mark.variant("on Windows a cull that holds the entry open can't remove it: the stale entry must go once it is closed")
+def test_the_cull_removes_a_stale_cache_entry_and_keeps_a_fresh_one(db):
+    turn = intent.Turn(db.path, "boss", 1)
+    assert intent.pick(["please help me build this plan"], "plan", turn=turn, ask=model("1")) == 0
+    [entry] = list(Path(db.path + ".intent").iterdir())
+    intent.prune_cache(db.path, entry.stat().st_mtime + visual_offers.FOLD - 1)
+    assert entry.exists()
+    intent.prune_cache(db.path, entry.stat().st_mtime + visual_offers.FOLD + 1)
+    assert not entry.exists()
 
 
 @pytest.mark.parametrize("stalled", [pytest.param(False, marks=pytest.mark.variant("a detached prefetch with no publisher waiting must still record its failure")), pytest.param(True, marks=pytest.mark.variant(
@@ -267,8 +281,8 @@ def test_one_message_grants_one_plan(db, session, monkeypatch):
     say(db, session, "ok so lets test the plan, please make a test one")
     assert proposed()
     pid = plans.holding(db, "boss")["id"]
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
-    assert not proposed()                                   # the message was spent on the first plan
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
+    assert not proposed()                                # the message was spent on the first plan
     assert len(gullible.calls) == 1
 
 

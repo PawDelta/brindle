@@ -24,7 +24,6 @@ the report, merge or check it describes.
 
 from __future__ import annotations
 
-import fcntl
 import gzip
 import io
 import json
@@ -36,6 +35,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+from brindle import filelock, private_file
 from brindle.config import brindle_home
 from brindle.db import DB, Agent, HistoryEntry, Workspace
 from brindle.redact import REDACTED, mask, mask_data
@@ -140,7 +140,7 @@ def archive_lock() -> Iterator[None]:
     rewritten, so neither loses the other's lines."""
     fd = os.open(_private_dir(archive_dir()) / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        filelock.acquire(fd)
         yield
     finally:
         os.close(fd)
@@ -148,11 +148,12 @@ def archive_lock() -> Iterator[None]:
 
 def _private_dir(d: Path) -> Path:
     """``d`` (under ``archive_dir()``) and every folder from there down to it,
-    made 0700."""
+    made 0700, or on Windows given an ACL of this user's alone (never left to the
+    interpreter: only CPython 3.12.4+ gives ``mkdir(mode=0o700)`` one)."""
     root = archive_dir()
     for p in [*(root / q for q in reversed(d.relative_to(root).parents)), d]:
-        p.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(p, 0o700)
+        private_file.make_dir(p)
+        os.chmod(p, 0o700)   # POSIX: tightens one made before; Windows: only the read-only flag
     return d
 
 
@@ -228,7 +229,8 @@ def archive(db: DB, ws: Workspace | None, members: list[Agent], reason: str) -> 
         with archive_lock():   # retention may be rewriting this file (disk.retain)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a") as f:
-                os.fchmod(f.fileno(), 0o600)
+                if hasattr(os, "fchmod"):       # Windows: the folder's ACL decides
+                    os.fchmod(f.fileno(), 0o600)
                 f.write(json.dumps(mask_data(entry)) + "\n")
     except Exception:
         log.exception("brindle: couldn't archive %s", ws.id if ws else members[0].id)

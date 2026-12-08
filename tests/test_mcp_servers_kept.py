@@ -88,7 +88,8 @@ def test_a_write_claude_code_makes_while_brindle_is_writing_is_kept(config, tmp_
 
     def claude_code_first(point):
         def step(*a, **k):
-            if when == point and not seen and (point == "write" or isinstance(a[0], int)):  # an int: the held lock
+            # the held lock: its descriptor, or (Windows, which opens no directory) its path
+            if when == point and not seen and (point == "write" or isinstance(a[0], int) or str(a[0]).endswith(".lock")):
                 seen.append(point)
                 getattr(claude, how)()
             return real[point](*a, **k)

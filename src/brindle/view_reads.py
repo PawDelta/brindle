@@ -10,6 +10,7 @@ import time
 from collections import defaultdict
 from functools import cached_property
 
+from brindle import paths
 from brindle.chat import _QUEUE as chat_queue
 from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
 
@@ -56,7 +57,10 @@ class ViewReads(DB):
         return {ws.id: ws for ws in super().find_workspaces()}
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
-        return [ws for ws in self._workspaces.values() if not repo_root or ws.repo_root == repo_root]
+        # Folders compared as DB.find_workspaces does: by paths.key, so on Windows every
+        # spelling of the repo (git's C:/..., a lower-case drive) finds its workspaces.
+        key = paths.key(repo_root) if repo_root else None
+        return [ws for ws in self._workspaces.values() if not key or paths.key(ws.repo_root) == key]
 
     def get_workspace(self, workspace_id: str) -> Workspace | None:
         return self._workspaces.get(workspace_id)

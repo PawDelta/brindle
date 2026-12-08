@@ -1,0 +1,1048 @@
+{
+ "about": "Audit every test the whole Windows suite skips: why, and whether it should. Classes and parts: scripts/windows/skip_audit.py.",
+ "run": {
+  "id": 47715882017,
+  "branch": "brindle/session-2",
+  "commit": "e1c498fc",
+  "skipped": 149
+ },
+ "elsewhere_counts": null,
+ "counts": {
+  "feature-absent": 115,
+  "also-skipped-elsewhere": 8,
+  "blocked": 26,
+  "could-run": 0
+ },
+ "parts": [
+  {
+   "id": "cr1-region-reads-without-localtime",
+   "title": "Telemetry region: TZ, LC_* and LANGUAGE rows without an /etc/localtime link",
+   "cause": "The rows build the system zone from an /etc/localtime symlink (platform_marks.no_etc_localtime), but what they check is the same code on Windows: telemetry_region._locale_names reads LOCALE_VARIABLES and LANGUAGE on every platform, and consent_required reads TZ beside the system zone (the registry's on Windows, _system_zone).",
+   "work": "Give each row its system zone through a patched region._system_zone (a Windows key name such as 'W. Europe Standard Time' for Berlin, 'Eastern Standard Time' for New York, None for the copied file) and stub _windows_value's LocaleName, in Windows-side rows or a host-neutral variant; the symlink rows stay for POSIX.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr2-mcp-reload-pass-on",
+   "title": "MCP reload scenarios through Windows' pass-on to a backend",
+   "cause": "mcp_stdio has no exec in place on Windows: Connection._pass_on starts the new install beside itself (a Backend) at the same idle moment, after the same check, and passes the client on. These scenarios drive only the exec path (execs, take_handover); tests/test_mcp_reload_windows.py covers the pass-on's mechanics but none of these triggers.",
+   "work": "Run each scenario through _pass_on with a fake or real backend, as test_mcp_reload_windows.py does, asserting the backend got the client and its session where the POSIX test asserts an exec.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr3-psmux-stand-ins",
+   "title": "psmux stand-ins for the hung-server and pane-tag tests",
+   "cause": "What they check exists on Windows: every psmux call gets the same time limit (BRINDLE_TMUX_TIMEOUT), kill_server and reap_server refuse the default server, and Psmux.pane_main refuses to start a program whose pane it can't tag ('this pane could not say whose it is'). The tests drive POSIX stand-ins: a /bin/sh script as the tmux binary, and tmux._tags_itself's /bin/sh wrapper, which psmux's panes don't use.",
+   "work": "A stand-in psmux Windows can start (a Python script behind the dialect's binary, BRINDLE_TMUX_BIN) that blocks or logs; for the tag tests, drive Psmux.pane_main with the tag's set-option failing, and the recovery row's untagged child through pane_main's tag step.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr4-ping-wake-without-fifos",
+   "title": "Active ping: wake a waiting send in another process without a FIFO (product work)",
+   "cause": "A send waiting when the privacy notice is recorded is woken by a byte on its own FIFO (active_ping._Waiter). Windows has no os.mkfifo, so _wait_for falls back to _Unwoken and the send goes only when its first while runs out, later than the notice's own schedule: the behaviour should exist there and doesn't.",
+   "work": "A Windows waiter that _wake_waiting_sends can reach from any process (a named event per waiter, or a short look at the state file's notice), then these tests as they are; the setup-race test hooks the new waiter's setup instead of os.mkfifo.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr5-claude-scratchpads",
+   "title": "Claude Code's scratchpads on Windows (product work)",
+   "cause": "worktree_cleanup._tmp_base and permission_grants.scratchpads look only in <tmp>/claude-<uid>, found by os.getuid, so on Windows they find none: a session's scratchpad worktree is never swept and its scratchpad isn't one of its write roots (a visual published from it is refused).",
+   "work": "Find where Claude Code on Windows keeps a session's scratchpad, teach both lookups that root (owner checked by the folder's SID instead of st_uid), and build the tests' fake root from the same helper instead of claude-<uid>.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr6-node-on-the-suite-runner",
+   "title": "Node on the whole-suite Windows runner",
+   "cause": "The whole-suite job takes node and npm off PATH to match the first triage VM; the tests skip without them. The allowlist job (test-windows) keeps node and runs these files; the OpenCode plugin's node call hanging there is being diagnosed on diag/win-opencode-node-hang.",
+   "work": "Keep node on PATH in the windows-suite job (or a leg of it) and settle the plugin's node hang; no test change is needed.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr7-soak-wall-clock",
+   "title": "Daemon soak tests: a wall clock and descriptor count Windows has",
+   "cause": "The daemon's leak and overload behaviour is the same on Windows; only the harness is POSIX's: test_daemon_soak.wall_clock uses SIGALRM/setitimer and open_fds counts /dev/fd.",
+   "work": "A wall clock from faulthandler.dump_traceback_later plus a watchdog thread, a handle count from GetProcessHandleCount (ctypes), and a psmux session running a Windows shell instead of sh.",
+   "tests": [],
+   "count": 0
+  },
+  {
+   "id": "cr8-unreadable-stand-ins",
+   "title": "Unreadable files and processes faked the Windows way",
+   "cause": "The tests make something unreadable the POSIX way (chmod 0, a /proc entry refused), but the rule they check runs on Windows too: the company fingerprint never reads file contents, and procs._windows_cwds excuses an unreadable process only when the repo's own live_check_ignore names its image (wincwd.image_names), naming it otherwise. No Windows test covers that excuse.",
+   "work": "Fingerprint: make the read fail by an ACL that denies this user, or a patched open of that path. Process scan: the three rows as rows of test_on_windows_..., with the as_windows fake's unreadable process given the image 'syncd'.",
+   "tests": [],
+   "count": 0
+  }
+ ],
+ "unclassified": [],
+ "tests": [
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_brief_and_map_neighbourhood",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_export_md_docx_and_zip_bytes",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_import_upload_and_removal",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_org_policy_enforced_off_blocks_upload",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_share_and_unshare_with_the_team",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_upload_at_merge_read_list_and_scopes",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/e2e/test_analysis_docs_e2e.py::test_versions_and_shared_editing_draft_publish",
+   "reason": "set BRINDLE_E2E_BACKEND to a pawdelta-web checkout",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "macOS and Linux CI (and a local macOS run): no leg sets BRINDLE_E2E_BACKEND",
+   "why": "Runs brindle against a pawdelta-web backend checkout named by BRINDLE_E2E_BACKEND; no CI leg has one."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_a_waiter_on_a_descriptor_past_selects_limit_waits_and_wakes",
+   "reason": "os.mkfifo, fcntl and resource.RLIMIT_NOFILE: Windows has no FIFOs or descriptor limit, so there is no FIFO waiter (_Unwoken)",
+   "class": "feature-absent",
+   "why": "The FIFO waiter's descriptors above select's limit under RLIMIT_NOFILE (active_ping._Waiter's selector). Windows has no FIFO, descriptor limit or _Waiter (_Unwoken); a Windows waiter (part cr4) would not be a descriptor."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_an_environment_opt_out_is_kept_until_an_explicit_turn_on[daemon]",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage-extract-and-run]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage-manually-extracted]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[linux-app-unix]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[linux-app-upgraded]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[mac-app-tcp]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "feature-absent",
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_tcp_telemetry_resolves_the_socket_peer[agent]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "Names the real process at the far end of a loopback TCP connection (peer.tcp_peer_pid; names_tcp_peers is false on Windows). fix/win-name-tcp-peer adds the Windows lookup (peer.pin_tcp_peer, run by with_peer).",
+   "port": "Once it merges: drop NO_TCP_PEER on these two rows; the caller then arrives as PEER_PID from with_peer, not from tcp_peer_pid."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_tcp_telemetry_resolves_the_socket_peer[person]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "Names the real process at the far end of a loopback TCP connection (peer.tcp_peer_pid; names_tcp_peers is false on Windows). fix/win-name-tcp-peer adds the Windows lookup (peer.pin_tcp_peer, run by with_peer).",
+   "port": "Once it merges: drop NO_TCP_PEER on these two rows; the caller then arrives as PEER_PID from with_peer, not from tcp_peer_pid."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_the_ping_goes_through_the_proxy_the_environment_names[env1-shell_exports1-tunnel]",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_the_ping_goes_through_the_proxy_the_environment_names[env4-shell_exports4-tunnel]",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_the_ping_goes_through_the_proxy_the_environment_names[env5-shell_exports5-tunnel]",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_active_ping.py::test_the_ping_goes_through_the_proxy_the_environment_names[env6-shell_exports6-nothing]",
+   "reason": "Windows: no login shell to read",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_agents.py::test_command_running_sees_a_command_under_an_antigravity_worker_so_not_stopped",
+   "reason": "command_running always says no on Windows: a command can't be told from what brings it up (a console's host, Git's bash)",
+   "class": "feature-absent",
+   "why": "agents.command_running returns False on Windows by design: a command can't be told from what brings it up there (a console's host, Git's bash), so it always says no, as when unsure."
+  },
+  {
+   "test": "tests/test_app_install.py::test_a_changed_app_still_starts_through_its_launcher",
+   "reason": "the macOS app bundle (.app, quarantine, codesign) does not exist on Windows",
+   "class": "feature-absent",
+   "why": "The macOS app bundle: its launcher, quarantine mark and signature. app_install.runnable is True whenever not MACOS; the Windows desktop app is a Tauri installer build with none of these."
+  },
+  {
+   "test": "tests/test_app_install.py::test_a_downloaded_copy_runs_only_once_its_quarantine_is_cleared",
+   "reason": "the macOS app bundle (.app, quarantine, codesign) does not exist on Windows",
+   "class": "feature-absent",
+   "why": "The macOS app bundle: its launcher, quarantine mark and signature. app_install.runnable is True whenever not MACOS; the Windows desktop app is a Tauri installer build with none of these."
+  },
+  {
+   "test": "tests/test_app_install.py::test_a_launcher_start_ignores_the_callers_python_settings",
+   "reason": "the launcher script is macOS's",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "The macOS app's launcher script (app_install vouching for the copy it starts); the Windows desktop app has no launcher script."
+  },
+  {
+   "test": "tests/test_app_install.py::test_hooks_after_an_update_verify_once_without_waiting",
+   "reason": "the launcher script is macOS's",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "The macOS app's launcher script (app_install vouching for the copy it starts); the Windows desktop app has no launcher script."
+  },
+  {
+   "test": "tests/test_app_install.py::test_the_launcher_never_starts_a_copy_that_arrived_during_its_scan",
+   "reason": "the launcher script is macOS's",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "The macOS app's launcher script (app_install vouching for the copy it starts); the Windows desktop app has no launcher script."
+  },
+  {
+   "test": "tests/test_app_install.py::test_the_launcher_starts_only_the_copy_vouched_for",
+   "reason": "the launcher script is macOS's",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "The macOS app's launcher script (app_install vouching for the copy it starts); the Windows desktop app has no launcher script."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_a_downloaded_copy_dropped_in_is_not_started_until_its_mark_is_cleared",
+   "reason": "app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_a_failed_update_vouch_reaps_the_launcher",
+   "reason": "app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_a_half_copied_or_marked_app_is_never_started_by_the_engine_left_on_the_old_one",
+   "reason": "app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_a_real_quarantined_app_starts_only_once_brindle_clears_its_mark",
+   "reason": "codesign, quarantine and the launcher are macOS's",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_an_in_app_update_during_a_helper_start_still_starts_the_helper",
+   "reason": "app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_app_replace_scenarios.py::test_no_agent_hook_or_server_starts_brindle_from_inside_the_app",
+   "reason": "app bundles are macOS's: app_install walks a bundle's folders by descriptor (os.fwalk, dir_fd), which Windows lacks, and it guards nothing there (runnable is true when not MACOS)",
+   "class": "feature-absent",
+   "why": "Replacing a macOS app bundle under a running engine: app_install walks the bundle by descriptor (os.fwalk, dir_fd, which Windows lacks) and guards nothing off macOS (runnable is True when not MACOS); codesign and quarantine are macOS's (that row also skips on Linux)."
+  },
+  {
+   "test": "tests/test_auth_failure_handling.py::test_test_server_survives_closing_its_first_session",
+   "reason": "tests the conftest's test-server keeper session, a POSIX tmux one (/bin/sh); the Windows test run has no keeper, and psmux's server ends with its last session",
+   "class": "feature-absent",
+   "why": "Tests the conftest's per-test tmux server keeper (a /bin/sh session) and its socket file. On Windows conftest._tmux_path is None on purpose: no keeper, psmux keeps no socket files (tmux.socket_dir raises) and its server ends with its last session."
+  },
+  {
+   "test": "tests/test_build_caches.py::test_engine_builds_of_two_worktrees_sharing_a_cargo_target_keep_separate_work_dirs",
+   "reason": "the macOS app bundle (.app, quarantine, codesign) does not exist on Windows",
+   "class": "feature-absent",
+   "why": "app/scripts/build_engine.sh builds the macOS app's engine (Darwin uname, entitlements, .icns); the Windows desktop build doesn't use it."
+  },
+  {
+   "test": "tests/test_chat_ctrl_c.py::test_ctrl_c_reaches_the_chat_after_a_drag_left_it_in_copy_mode",
+   "reason": "a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty",
+   "class": "feature-absent",
+   "why": "The fix is brindle's copy-mode key bindings, checked through a real attached tmux client on a pty. psmux is sent no bind-key (conformance.json: 'bind-key ...' off-on-windows), the left sidebar split it uses is off too, and Windows has no pty."
+  },
+  {
+   "test": "tests/test_chat_selection.py::test_toggle_sidebar_hides_and_restores",
+   "reason": "psmux has no in-terminal sidebar to hide (Psmux.sidebar; toggle_sidebar is off-on-windows in scripts/windows/conformance.json)",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_codemap.py::test_graphify_single_flight",
+   "reason": "Windows can't hand a held lock to a child by descriptor (codemap._HANDS_LOCK_OVER): its runners take the lock themselves, as the next test has them",
+   "class": "feature-absent",
+   "why": "Hands a held lock to the runner by descriptor; codemap._HANDS_LOCK_OVER is False on Windows, where a lock is its process's, and test_runners_claim_the_lock_themselves_where_it_cannot_be_handed_over covers what Windows does."
+  },
+  {
+   "test": "tests/test_cull.py::test_lock_cleanup[race-check-lock]",
+   "reason": "Windows can't unlink a lock file while a waiter has it open (filelock): cleanup never takes one from under a waiter",
+   "class": "feature-absent",
+   "why": "The race (cull unlinking a lock a waiter just opened) can't happen on Windows: it refuses to unlink an open file (brindle.filelock), so cull leaves it. The 'held' row runs there."
+  },
+  {
+   "test": "tests/test_cull.py::test_lock_cleanup[race-waiter]",
+   "reason": "Windows can't unlink a lock file while a waiter has it open (filelock): cleanup never takes one from under a waiter",
+   "class": "feature-absent",
+   "why": "The race (cull unlinking a lock a waiter just opened) can't happen on Windows: it refuses to unlink an open file (brindle.filelock), so cull leaves it. The 'held' row runs there."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[agent]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[always-brindle]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[always-claude]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[antigravity]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[closed]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[codex]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[db-answer]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[deny]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[expired-always]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[expired-once]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[forged-json]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[in-flight]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[locked]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[lost]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[mutated]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[native]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[once]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[retried]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[shared-rule]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[terminal]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_every_held_request_is_offered_and_answered_by_its_own_id",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[allowed]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[denied]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[prompt-drawn-late]",
+   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "class": "blocked",
+   "blocked_on": "fix/win-name-tcp-peer",
+   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
+   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+  },
+  {
+   "test": "tests/test_daemon_api.py::test_peer_pid_names_the_unix_socket_caller",
+   "reason": "no Unix socket on Windows: the daemon listens on TCP alone (peer.TCP_ONLY)",
+   "class": "feature-absent",
+   "why": "The daemon listens on TCP alone on Windows (peer.TCP_ONLY): there is no Unix socket caller."
+  },
+  {
+   "test": "tests/test_daemon_pty_view.py::test_a_view_shows_the_pane_types_into_it_and_goes_when_closed",
+   "reason": "a pty for a real tmux client: Windows has no pty (and no pty_view)",
+   "class": "feature-absent",
+   "why": "daemon/pty_view.PtyView: a real tmux client on a pty, resized by SIGWINCH. Windows has neither; the app's view there is psmux's ControlView (tested in test_mux_windows.py)."
+  },
+  {
+   "test": "tests/test_daemon_pty_view.py::test_a_view_that_fails_once_its_session_is_made_leaves_no_session",
+   "reason": "psmux's view is a control client on the agent's own session (ControlView): no view session is made to be left behind",
+   "class": "feature-absent",
+   "why": "PtyView makes a view session; on psmux the view is a control client on the agent's own session (ControlView), which makes none to leave behind."
+  },
+  {
+   "test": "tests/test_daemon_pty_view.py::test_an_older_servers_client_is_the_executable_listening_on_its_socket[False]",
+   "reason": "the tmux client is found by a Unix socket's peer; Windows has no AF_UNIX socket here and psmux's view (ControlView) needs no client binary",
+   "class": "feature-absent",
+   "why": "Finds the tmux client binary from its Unix socket's listening peer; psmux has no AF_UNIX socket, and its view (Psmux ControlView) needs no client binary."
+  },
+  {
+   "test": "tests/test_daemon_pty_view.py::test_an_older_servers_client_is_the_executable_listening_on_its_socket[True]",
+   "reason": "the tmux client is found by a Unix socket's peer; Windows has no AF_UNIX socket here and psmux's view (ControlView) needs no client binary",
+   "class": "feature-absent",
+   "why": "Finds the tmux client binary from its Unix socket's listening peer; psmux has no AF_UNIX socket, and its view (Psmux ControlView) needs no client binary."
+  },
+  {
+   "test": "tests/test_daemon_pty_view.py::test_taking_the_window_holds_when_the_terminal_speaks_right_after_the_switch",
+   "reason": "a pty and SIGWINCH for a real tmux client: Windows has neither (and no pty_view)",
+   "class": "feature-absent",
+   "why": "daemon/pty_view.PtyView: a real tmux client on a pty, resized by SIGWINCH. Windows has neither; the app's view there is psmux's ControlView (tested in test_mux_windows.py)."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[lsof-partial]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[proc-unreadable]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-and-a-shell-in-the-worktree]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-capabilities]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-no-status]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-other-group]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-own-ids]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[runner-root-ids]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[ssh-agent]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[systemd-not-from-pid-1]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_disk_cleanup.py::test_a_partial_process_scan_keeps_every_worktree[systemd-user-manager]",
+   "reason": "scans /proc and lsof's answers (Linux's and macOS's): a Windows process has no ids to compare",
+   "class": "feature-absent",
+   "why": "/proc status ids, capabilities, systemd and runner services, ssh-agent and lsof's partial answers are Linux's and macOS's. Windows reads folders from each process (procs._windows_cwds, wincwd), with no ids to compare: the test_on_windows_ tests cover that scan."
+  },
+  {
+   "test": "tests/test_doctor_context.py::test_clean_mac_installer_checks_git",
+   "reason": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1",
+   "class": "feature-absent",
+   "why": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1."
+  },
+  {
+   "test": "tests/test_doctor_context.py::test_clean_mac_installer_guides_missing_tmux",
+   "reason": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1",
+   "class": "feature-absent",
+   "why": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1."
+  },
+  {
+   "test": "tests/test_doctor_context.py::test_clean_mac_installer_withholds_next_steps_when_doctor_fails",
+   "reason": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1",
+   "class": "feature-absent",
+   "why": "scripts/install.sh is the POSIX installer; Windows installs with scripts/install.ps1."
+  },
+  {
+   "test": "tests/test_fair_share.py::test_fair_share_queued_tasks_start_round_robin_across_sessions[lone-session]",
+   "reason": "Windows has no load average: the machine worker limit stays at the core count",
+   "class": "feature-absent",
+   "why": "fair_share.limit returns the core count where os.getloadavg is missing: with no load average the load is unknown, never light, so a lone session gets no idle headroom on Windows."
+  },
+  {
+   "test": "tests/test_git_reads.py::test_background_fetch_uses_signed_in_gh_for_github[token-in-gh-config]",
+   "reason": "a background fetch signs in through gh only inside Apple's sandbox-exec (git._background_gh_helper), which Windows doesn't have",
+   "class": "feature-absent",
+   "why": "gh's sign-in for a background fetch runs only inside Apple's sandbox-exec (git._background_gh_helper returns None without it), so no credential prompt can open; Windows has no such sandbox."
+  },
+  {
+   "test": "tests/test_git_reads.py::test_background_fetch_uses_signed_in_gh_for_github[token-moved-to-keychain-after-the-check]",
+   "reason": "no sandbox-exec here, or this run is sandboxed already",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI too: it needs a working /usr/bin/sandbox-exec",
+   "why": "gh's sign-in for a background fetch runs only inside Apple's sandbox-exec (git._background_gh_helper returns None without it), so no credential prompt can open; Windows has no such sandbox."
+  },
+  {
+   "test": "tests/test_git_reads.py::test_background_fetch_uses_signed_in_gh_for_github[unmigrated-keychain-host-beside-it]",
+   "reason": "a background fetch signs in through gh only inside Apple's sandbox-exec (git._background_gh_helper), which Windows doesn't have",
+   "class": "feature-absent",
+   "why": "gh's sign-in for a background fetch runs only inside Apple's sandbox-exec (git._background_gh_helper returns None without it), so no credential prompt can open; Windows has no such sandbox."
+  },
+  {
+   "test": "tests/test_git_reads.py::test_missing_developer_tools_is_explained_before_git_runs",
+   "reason": "Apple's Command Line Developer Tools are macOS's: spawn.ensure_git checks for them only on darwin, and the fake xcode-select is a shell script Windows can't start",
+   "class": "feature-absent",
+   "why": "Apple's Command Line Developer Tools: spawn.ensure_git checks for them only on darwin."
+  },
+  {
+   "test": "tests/test_github_connect.py::test_keychain_item_reads_back_for_its_maker_and_a_locked_keychain_refuses_without_asking",
+   "reason": "Security.framework is macOS's",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "macOS's Security.framework keychain; Windows keeps the connection in its Credential Manager (test_keystore_windows.py)."
+  },
+  {
+   "test": "tests/test_jobs_executor.py::test_authorize_and_confine_job_launch",
+   "reason": "requires macOS Seatbelt confinement",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "Sandboxed jobs run only under macOS Seatbelt, their wrapper watching with kqueue: spawn.trusted_sandbox_launcher refuses other platforms ('run this command in the worker's native shell')."
+  },
+  {
+   "test": "tests/test_jobs_kill.py::test_live_wrapper_signals_its_group_and_publishes_the_claim",
+   "reason": "wrapper uses macOS kqueue",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "Sandboxed jobs run only under macOS Seatbelt, their wrapper watching with kqueue: spawn.trusted_sandbox_launcher refuses other platforms ('run this command in the worker's native shell')."
+  },
+  {
+   "test": "tests/test_jobs_kill.py::test_recovery_settles_unverifiable_survivors[record_is_fifo]",
+   "reason": "os.mkfifo: Windows has no FIFOs, so a record can't be one",
+   "class": "feature-absent",
+   "why": "Guards a job record replaced by a FIFO; Windows has no os.mkfifo, so a record can't be one."
+  },
+  {
+   "test": "tests/test_jobs_kill.py::test_wrapper_survives_daemon_closing_pipe_after_release",
+   "reason": "wrapper uses macOS kqueue",
+   "class": "feature-absent",
+   "elsewhere": "Linux CI skips it too (its skip runs it on macOS only)",
+   "why": "Sandboxed jobs run only under macOS Seatbelt, their wrapper watching with kqueue: spawn.trusted_sandbox_launcher refuses other platforms ('run this command in the worker's native shell')."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_a_launched_cli_gets_the_settings_its_pane_would_start_without",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_pane[other-403]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_a_worker_its_supervisors_helper_launched_asks_the_daemon_from_its_own_pane[wk-200]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra0-None]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra1-None]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra2-None]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra3-None]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra4-None]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra5-hang]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra6-exit]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_only_allowed_valid_settings_are_read_from_the_login_shell[extra7-cut]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_the_login_read_never_runs_the_interactive_profile[bash-.bashrc-.bash_profile]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_the_login_read_never_runs_the_interactive_profile[zsh-.zshrc-.zprofile]",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_the_pings_opt_outs_and_proxies_come_from_the_one_login_read_and_only_its_failure_is_no_answer",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_login_shell_env.py::test_turned_off_nothing_is_read_or_added",
+   "reason": "Windows has no login shell to read: brindle.login_shell_env reads none there",
+   "class": "feature-absent",
+   "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
+  },
+  {
+   "test": "tests/test_model_availability.py::test_a_saturated_machine_spends_the_discovery_budget_not_the_request_deadline",
+   "reason": "POSIX process groups",
+   "class": "feature-absent",
+   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
+  },
+  {
+   "test": "tests/test_model_availability.py::test_isolated_helper_passes_exact_env_and_safe_payload",
+   "reason": "POSIX process groups",
+   "class": "feature-absent",
+   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
+  },
+  {
+   "test": "tests/test_model_availability.py::test_isolation_caps_output_from_mock_child",
+   "reason": "POSIX process groups",
+   "class": "feature-absent",
+   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
+  },
+  {
+   "test": "tests/test_model_availability.py::test_isolation_wall_timeout_kills_mock_child_group",
+   "reason": "POSIX process groups",
+   "class": "feature-absent",
+   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
+  },
+  {
+   "test": "tests/test_model_availability.py::test_real_helper_entry_point_with_no_endpoint_cannot_contact_providers",
+   "reason": "POSIX process groups",
+   "class": "feature-absent",
+   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
+  },
+  {
+   "test": "tests/test_overhead_fixes.py::test_messages_go_through_the_inbox_without_waiting_for_idle",
+   "reason": "Windows' Python has no Unix sockets, so Claude Code's inbox isn't used there: its messages go to the pane (inbox.deliverable)",
+   "class": "feature-absent",
+   "why": "inbox.deliverable needs socket.AF_UNIX, which Windows' Python lacks: Claude Code's messages go through the pane there."
+  },
+  {
+   "test": "tests/test_permission_providers.py::test_a_disk_images_launcher_and_older_hook_scripts_never_shadow_or_drop_an_install",
+   "reason": "macOS disk images and the older shell-script codex-hook, in folders whose names hold newlines and quotes: Windows has no disk images, its hook was never a shell script, and its file names can",
+   "class": "feature-absent",
+   "why": "macOS disk images, the .app bundle's codex launcher smoke test and the older shell-script codex-hook: Windows has no disk images or bundle, and its hook was never a shell script."
+  },
+  {
+   "test": "tests/test_permission_providers.py::test_bundle_smoke_runs_codex_launcher[False]",
+   "reason": "the macOS app bundle (.app, quarantine, codesign) does not exist on Windows",
+   "class": "feature-absent",
+   "why": "macOS disk images, the .app bundle's codex launcher smoke test and the older shell-script codex-hook: Windows has no disk images or bundle, and its hook was never a shell script."
+  },
+  {
+   "test": "tests/test_permission_providers.py::test_bundle_smoke_runs_codex_launcher[True]",
+   "reason": "the macOS app bundle (.app, quarantine, codesign) does not exist on Windows",
+   "class": "feature-absent",
+   "why": "macOS disk images, the .app bundle's codex launcher smoke test and the older shell-script codex-hook: Windows has no disk images or bundle, and its hook was never a shell script."
+  },
+  {
+   "test": "tests/test_private_files_windows.py::test_folders_made_on_two_threads_at_once_leave_the_process_umask_as_it_was",
+   "reason": "Windows makes a folder private by its ACL, never the umask",
+   "class": "feature-absent",
+   "why": "private_file.make_dir makes a folder private by its ACL on Windows and never touches the umask, whose race this test pins."
+  },
+  {
+   "test": "tests/test_remnants.py::test_a_tests_tmux_server_starts_at_its_first_write_with_the_keeper",
+   "reason": "tmux's socket file: psmux (Windows) keeps none, and tmux.socket_dir raises there",
+   "class": "feature-absent",
+   "why": "Tests the conftest's per-test tmux server keeper (a /bin/sh session) and its socket file. On Windows conftest._tmux_path is None on purpose: no keeper, psmux keeps no socket files (tmux.socket_dir raises) and its server ends with its last session."
+  },
+  {
+   "test": "tests/test_sessions.py::test_a_resumed_chat_is_shown_with_its_conversation_and_sidebar",
+   "reason": "a pty (pty, termios, fcntl) holding a real tmux client: Windows has no pty",
+   "class": "feature-absent",
+   "why": "A real tmux client on a pty showing the chat beside its sidebar: no pty on Windows, and the sidebar split is off on psmux (conformance.json: 'split-window -d -h -b ...' off-on-windows)."
+  },
+  {
+   "test": "tests/test_sidebar_logo.py::test_pane_style_background_beats_osc11",
+   "reason": "the sidebar's braid image is not supported on Windows yet: sidebar_logo.probe raises NotImplementedError there (no termios)",
+   "class": "feature-absent",
+   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
+  },
+  {
+   "test": "tests/test_sidebar_nav.py::test_sidebar_survives_a_resize_that_leaves_a_frame_off_screen_and_an_unexpected_error",
+   "reason": "curses sidebar: watch.run refuses on Windows (no curses module)",
+   "class": "feature-absent",
+   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
+  },
+  {
+   "test": "tests/test_sidebar_nav.py::test_watch_wheel_down_scrolls_under_ncurses_mouse_version_1",
+   "reason": "curses sidebar: watch.run refuses on Windows (no curses module)",
+   "class": "feature-absent",
+   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_a_dismissed_sidebar_stays_gone_until_a_relaunch",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_a_stranded_sidebar_comes_home_to_the_attached_root_session",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_follow_moves_a_sidebar_left_alone_in_its_window",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_removing_a_workspace_rescues_the_sidebar",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_second_supervisor_in_the_same_repo_gets_its_own_sidebar",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_sidebar_follow_stays_with_the_person_when_an_unwatched_session_changes_window",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_sidebar_here_pulls_it_from_another_session",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_sidebar_persist.py::test_sidebar_killed_with_a_workers_session_comes_back_in_the_root_session",
+   "reason": "psmux has no in-terminal sidebar (tmux.Psmux.sidebar): _ensure_sidebar opens none there",
+   "class": "feature-absent",
+   "why": "psmux has no in-terminal sidebar: Dialect.sidebar is False and agents._ensure_sidebar returns at once (conformance.json: 'split-window -d -h -b ... left sidebar' off-on-windows); the app shows the same sessions."
+  },
+  {
+   "test": "tests/test_spawn.py::test_spawn_overload_and_request_deadline[hung-up-sidebar-read]",
+   "reason": "quarantined: flaky on loaded CI runners",
+   "class": "also-skipped-elsewhere",
+   "elsewhere": "every OS: an unconditional pytest.mark.skip (quarantined)",
+   "why": "Quarantined as flaky on loaded runners (real processes and signals); the read-tracked-at-start row pins the race it kept hitting."
+  },
+  {
+   "test": "tests/test_telemetry_region.py::test_region_a_real_zone_outside_the_table_needs_no_opt_in",
+   "reason": "no system tzdata",
+   "class": "feature-absent",
+   "why": "_system_zones is zoneinfo.available_timezones, empty on Windows without tzdata: zones there are registry key names, and a real zone outside the table is an installed Windows zone (_windows_zones), which the 'Pacific Standard Time' rows cover."
+  },
+  {
+   "test": "tests/test_telemetry_region.py::test_region_reads_every_zone_and_locale_category[env2-posix/America/New_York-False]",
+   "reason": "Windows has no /etc/localtime link or tzdata posix/ and right/ trees: its system zone comes from the registry",
+   "class": "feature-absent",
+   "why": "An /etc/localtime link into tzdata's posix/ or right/ tree; _system_zone reads the registry on Windows."
+  },
+  {
+   "test": "tests/test_telemetry_region.py::test_region_reads_every_zone_and_locale_category[env3-right/America/New_York-False]",
+   "reason": "Windows has no /etc/localtime link or tzdata posix/ and right/ trees: its system zone comes from the registry",
+   "class": "feature-absent",
+   "why": "An /etc/localtime link into tzdata's posix/ or right/ tree; _system_zone reads the registry on Windows."
+  },
+  {
+   "test": "tests/test_telemetry_region.py::test_region_tables_match_tzdata",
+   "reason": "no system tzdata tables",
+   "class": "feature-absent",
+   "why": "Checks brindle's zone table against the system's tzdata tables (/usr/share/zoneinfo zone.tab, iso3166.tab). Windows has none, and brindle doesn't depend on the tzdata package; the table is the same data everywhere and is checked on macOS and Linux."
+  },
+  {
+   "test": "tests/test_tmux.py::test_a_pane_runs_in_its_worktree_on_a_server_whose_directory_was_deleted",
+   "reason": "Windows refuses to remove a folder a live process sits in, so a server's start folder can't be deleted under it there",
+   "class": "feature-absent",
+   "why": "Windows refuses to remove a folder a live process sits in, so a server's start folder can't be deleted under it."
+  },
+  {
+   "test": "tests/test_tmux.py::test_daemon_start_rethemes_running_brindle_sessions_only",
+   "reason": "psmux is sent no window styles (tmux.Psmux.STYLES): there is no pane background to set or re-theme",
+   "class": "feature-absent",
+   "why": "psmux is sent no window styles (tmux.Psmux.STYLES; conformance.json: 'set-option -w window options and window-style' off-on-windows): no pane background to set or re-theme."
+  },
+  {
+   "test": "tests/test_tmux.py::test_theme_leaves_the_pane_background_to_the_terminal",
+   "reason": "psmux is sent no window styles (tmux.Psmux.STYLES): there is no pane background to set or re-theme",
+   "class": "feature-absent",
+   "why": "psmux is sent no window styles (tmux.Psmux.STYLES; conformance.json: 'set-option -w window options and window-style' off-on-windows): no pane background to set or re-theme."
+  },
+  {
+   "test": "tests/test_tmux_hang.py::test_from_inside_a_pane_brindle_switches_the_client",
+   "reason": "tmux.switch_client moves a terminal between sessions: off on psmux (Windows), where it raises TmuxError",
+   "class": "feature-absent",
+   "why": "tmux.switch_client raises on psmux (conformance.json: 'switch-client -c / -E' off-on-windows): 'brindle attach' from inside a pane doesn't move that terminal there."
+  },
+  {
+   "test": "tests/test_tmux_hang.py::test_orphan_servers_keeps_the_socket_of_a_live_server_it_could_not_list[None]",
+   "reason": "tmux's AF_UNIX socket files: psmux (Windows) keeps none, and tmux.socket_dir raises there",
+   "class": "feature-absent",
+   "why": "tmux's AF_UNIX socket files: psmux keeps none, and tmux.socket_dir raises there."
+  },
+  {
+   "test": "tests/test_tmux_hang.py::test_orphan_servers_keeps_the_socket_of_a_live_server_it_could_not_list[connect]",
+   "reason": "tmux's AF_UNIX socket files: psmux (Windows) keeps none, and tmux.socket_dir raises there",
+   "class": "feature-absent",
+   "why": "tmux's AF_UNIX socket files: psmux keeps none, and tmux.socket_dir raises there."
+  },
+  {
+   "test": "tests/test_tmux_hang.py::test_orphan_servers_keeps_the_socket_of_a_live_server_it_could_not_list[metadata]",
+   "reason": "tmux's AF_UNIX socket files: psmux (Windows) keeps none, and tmux.socket_dir raises there",
+   "class": "feature-absent",
+   "why": "tmux's AF_UNIX socket files: psmux keeps none, and tmux.socket_dir raises there."
+  },
+  {
+   "test": "tests/test_upgrade.py::test_an_upgraded_sidebar_runs_again_in_its_pane",
+   "reason": "the curses sidebar re-exec: Windows has no curses and watch.run refuses there",
+   "class": "feature-absent",
+   "why": "The curses sidebar re-executing itself after an upgrade: Windows has no curses sidebar and no exec in place (a new install starts beside the old one)."
+  },
+  {
+   "test": "tests/test_upgrade.py::test_sidebar_upgrade_waits_for_the_new_install_instead_of_exiting",
+   "reason": "exec in place and the curses sidebar: Windows starts the new install beside itself and has no curses",
+   "class": "feature-absent",
+   "why": "The curses sidebar re-executing itself after an upgrade: Windows has no curses sidebar and no exec in place (a new install starts beside the old one)."
+  },
+  {
+   "test": "tests/test_watch.py::test_idle_sidebar_ticks_do_no_work",
+   "reason": "curses sidebar loop: watch.run refuses on Windows (no curses module to patch or draw with)",
+   "class": "feature-absent",
+   "why": "The curses sidebar: watch.run refuses on Windows (no curses module), and sidebar_logo.probe raises NotImplementedError there (no termios); psmux has no sidebar pane to run it in."
+  }
+ ]
+}

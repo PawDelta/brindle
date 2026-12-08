@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import run_scenario, sh
+from platform_marks import WINDOWS
 from test_daemon_api import _repo_template, repo  # noqa: F401 - a copied template repo, not conftest's rebuild
 from test_reliability import CLAUDE_BUSY, CLAUDE_IDLE
 
@@ -25,6 +27,11 @@ from brindle.pro.team_policy import Access, AgentSetup, ClaudeSetup, ModelsSetup
 from brindle.service.dto import SessionDTO
 
 TOKEN = "t" * 43
+# A file name that is also a pathspec matching other work. Windows can't hold ":" or "*" in a name;
+# there a glob of brackets matches abc.txt, the unrelated staged file.
+PATHSPEC_NAME = "ab[c].txt" if WINDOWS else ":(glob)*"
+# Check commands in the platform's shell (cmd.exe on Windows): one that passes, and one that prints and fails.
+PASSES, BOOM = ("exit /b 0", "echo boom & exit /b 1") if WINDOWS else ("true", "echo boom; false")
 REAL_PREFLIGHT = preflight.check
 REAL_ONBOARDED = providers.claude_onboarded
 
@@ -110,7 +117,7 @@ def test_repo_git_identity_is_set_for_that_repo_only(db, world, tmp_path, monkey
 
 
 def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None = None,
-          token: str | None = TOKEN) -> tuple[int, dict]:
+          token: str | None = TOKEN, tcp: bool = False) -> tuple[int, dict]:
     raw = json.dumps(body or {}).encode()
     path, _, query = path.partition("?")
     sent: list[dict] = []
@@ -128,6 +135,8 @@ def _send(method: str, path: str, body: dict | None = None, peer_pid: int | None
                          (b"content-type", b"application/json")]}
     if peer_pid is not None:
         scope[peer.PEER_PID] = peer_pid
+    if tcp:     # on loopback TCP, as on Windows, where peer.with_peer names the caller as the peer pid
+        scope[peer.PEER_TCP] = (scope["client"], scope["server"])
     asyncio.run(build_app(TOKEN)(scope, receive, send))
     out = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
     return sent[0]["status"], json.loads(out)
@@ -188,8 +197,9 @@ def test_an_action_reaches_its_engine_call(db, world, monkeypatch, method, path,
 
 
 def _review_lock_returns_busy_without_starting_work(db, world, monkeypatch, checks):
-    import fcntl
     import hashlib
+
+    from brindle import filelock
 
     started = []
     monkeypatch.setattr(config, "load_repo_config", lambda *a, **k: config.RepoConfig(checks=checks))
@@ -201,23 +211,24 @@ def _review_lock_returns_busy_without_starting_work(db, world, monkeypatch, chec
     directory = config.brindle_home() / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / f"{name}.lock").open("w") as holder:
-        flock = fcntl.flock
-        flock(holder.fileno(), fcntl.LOCK_EX)
+        acquire = filelock.acquire
+        acquire(holder)
 
-        def guarded_flock(fd, operation):
-            if os.fstat(fd).st_ino == os.fstat(holder.fileno()).st_ino:
-                assert operation != fcntl.LOCK_EX, "review route attempted an unbounded lock wait"
-            return flock(fd, operation)
+        def guarded_acquire(file, *, shared=False, blocking=True):
+            # Another open of the holder's file: a waiting (blocking) take of it never ends.
+            if os.path.samestat(os.fstat(file if isinstance(file, int) else file.fileno()), os.fstat(holder.fileno())):
+                assert not blocking, "review route attempted an unbounded lock wait"
+            return acquire(file, shared=shared, blocking=blocking)
 
-        monkeypatch.setattr(fcntl, "flock", guarded_flock)
+        monkeypatch.setattr(filelock, "acquire", guarded_acquire)
         before = time.monotonic()
         code, reply = _send("POST", "/v1/workspaces/w-1/review")
         assert time.monotonic() - before < 1
         assert code == 409 and reply["error"]["code"] == "busy", reply
         assert started == [] and len(db.list_agents("w-1")) == 1
         assert not agents._review_request_file("w-1", "reviewer").exists()
-        flock(holder.fileno(), fcntl.LOCK_UN)
-        monkeypatch.setattr(fcntl, "flock", flock)
+        filelock.release(holder)
+        monkeypatch.setattr(filelock, "acquire", acquire)
         code, reply = _send("POST", "/v1/workspaces/w-1/review")
         assert code == 200 and len(started) == 1, reply
 
@@ -266,7 +277,7 @@ def test_closing_a_session_stops_and_hides_all_its_agents_but_keeps_their_work(d
     pytest.param("../proj/app.py", "shown", None, 400, marks=pytest.mark.variant("review edit traversal escape")),
     pytest.param("out/m.py", "shown", None, 400, marks=pytest.mark.variant("review edit symlink escape")),
     pytest.param(".git/HEAD", "shown", None, 400, marks=pytest.mark.variant("the worktree's own git link")),
-    pytest.param(":(glob)*", "shown", None, 200,
+    pytest.param(PATHSPEC_NAME, "shown", None, 200,
                  marks=pytest.mark.variant("a name that is pathspec magic must not commit other work")),
     pytest.param("pkg/m.py", "shown", "swap", 400,
                  marks=pytest.mark.variant("a directory swapped for an escaping symlink mid-edit")),
@@ -280,14 +291,14 @@ def test_an_edit_from_review_commits_on_the_workers_branch(db, repo, world, tmp_
     wt, outside = tmp_path / "wt", tmp_path / "outside"
     sh(f"git worktree add -q -b rev {wt} main", repo)
     (wt / "pkg").mkdir()
-    for name in ("pkg/m.py", ":(glob)*"):
+    for name in ("pkg/m.py", PATHSPEC_NAME):
         (wt / name).write_text("print('hi')\n")
     sh("git add -A && git commit -qm more", wt)
     # HEAD, the index and the worktree all differ for app.py; abc.txt is unrelated staged work.
     (wt / "app.py").write_text("print('staged')\n")
     (wt / "abc.txt").write_text("wip\n")
     sh("git add app.py abc.txt", wt)
-    (wt / "app.py").write_text("print('working')\n")
+    (wt / "app.py").write_text("print('working')\n", newline="")    # as given: the app is shown the file's bytes
     (wt / "new.txt").write_text("draft\n")
     outside.mkdir()
     (outside / "m.py").write_text("outside\n")
@@ -463,12 +474,14 @@ def test_routing_put_writes_its_scope(db, repo, world, monkeypatch, tmp_path, sc
     if "exclude_providers" in written:
         # The light candidate runs on claude: the cascade replaces it with one on another provider.
         # Only claude and a codex stub are installed, whatever the machine has (CI has neither).
-        codex = tmp_path / "clis" / "codex"
+        # Windows finds a program by its extension, and its git is in a folder of Git for Windows' own.
+        codex = tmp_path / "clis" / ("codex.cmd" if WINDOWS else "codex")
         codex.parent.mkdir()
-        codex.write_text("#!/bin/sh\nexit 1\n")
+        codex.write_text("@exit /b 1\n" if WINDOWS else "#!/bin/sh\nexit 1\n")
         codex.chmod(0o755)
+        system = [os.path.dirname(shutil.which("git"))] if WINDOWS else ["/usr/bin", "/bin"]
         monkeypatch.setenv("PATH", os.pathsep.join([str(codex.parent), os.path.dirname(shutil.which("claude")),
-                                                    "/usr/bin", "/bin"]))
+                                                    *system]))
         name, _ = autopilot.choose_profile(db, "sup", str(repo), weight="light")
         assert agents.load_profile(name, str(repo)).provider != "claude"
 
@@ -710,20 +723,19 @@ NOFLOCK = False  # True: children skip flock, which must make the lock test belo
         pytest.mark.variant("race: cross-process delete during update")]),
 ])
 def test_api_key_lifecycle_key_updates_hold_the_store_lock(monkeypatch, provider_http, fault):
-    import fcntl
     import multiprocessing
 
     import key_lock_procs
-    from brindle import keys_cmds, keystore
+    from brindle import filelock, keys_cmds, keystore
 
     name = "ANTHROPIC_API_KEY"
     keys_cmds.store(name, SECRET, None)
     if fault == "lock-unavailable":
-        def refuse(fd, op):
+        def refuse(*args, **kwargs):
             raise OSError("no lock")
 
         with monkeypatch.context() as m:
-            m.setattr(fcntl, "flock", refuse)
+            m.setattr(filelock, "acquire", refuse)
             with pytest.raises(keystore.CredentialError):
                 keystore.set_check(name, "rejected", SECRET)
             with pytest.raises(keystore.CredentialError):
@@ -808,11 +820,11 @@ def test_terminal_input_takes_one_printable_line_into_an_action_terminal_only(wo
     windows, typed = {}, []
     monkeypatch.setattr(providers, "claude_binary", lambda: "claude")
     monkeypatch.setattr(tmux, "ensure_session", lambda *a: None)
+    # Each window keeps the name it was opened with: the shell's command is the platform's (PowerShell on Windows).
     monkeypatch.setattr(tmux, "new_window", lambda session, name, cwd, argv, env, tag:
-                        windows.setdefault(tag[1], argv) and f"%{len(windows)}")
+                        windows.setdefault(tag[1], (name, argv)) and f"%{len(windows)}")
     monkeypatch.setattr(tmux, "tagged_panes", lambda session, key: [
-        (f"%{i + 1}", "shell" if argv[-1] == "-l" else "login claude", True, tid)
-        for i, (tid, argv) in enumerate(windows.items())])
+        (f"%{i + 1}", name, True, tid) for i, (tid, (name, _)) in enumerate(windows.items())])
     monkeypatch.setattr(tmux, "send_keys", lambda target, *keys, **kw: typed.append((target, *keys)))
     monkeypatch.setenv("SHELL", "/bin/zsh")
     code, shell = _send("POST", "/v1/terminals/shell", {"cwd": str(repo)})
@@ -822,7 +834,7 @@ def test_terminal_input_takes_one_printable_line_into_an_action_terminal_only(wo
     assert typed == []
     assert _send("POST", "/v1/providers/claude/login", {"method": "device"})[0] == 400
     code, reply = _send("POST", "/v1/providers/claude/login", {"method": "console"})
-    assert code == 200 and windows[reply["terminal"]] == ["claude", "auth", "login", "--console"]
+    assert code == 200 and windows[reply["terminal"]][1] == ["claude", "auth", "login", "--console"]
     code, sent = _send("POST", f"/v1/terminals/{reply['terminal']}/input", {"text": "ab-12"})
     assert code == 200 and typed == [("%2", "-l", "--", "ab-12"), ("%2", "Enter")]
     # One printable line only, and only into a running action terminal (never an agent's pane).
@@ -1344,18 +1356,18 @@ CLAUDE_PROMPT = "Bash command\n  npm test\nDo you want to proceed?\n" + "\n".joi
 HOLD = 2    # the repo's permission_hold_seconds in these tests
 # A hold running out is the behaviour: the hook's real wait can't be faked away.
 WAITS_OUT_THE_HOLD = pytest.mark.slow("waits out the hook's real permission hold (HOLD seconds)")
-
-
 class _HookConnection:
     """A hook's connection to the daemon's Unix socket, served by the real app
     as an agent's own process reaches it: a peer pid, and no token."""
     paths: list[str] = []
+    tcp = False
 
     def __init__(self, path, timeout):
         _HookConnection.paths.append(path)
 
     def request(self, method, url, body, headers):
-        self.reply = _send(method, url, json.loads(body), peer_pid=310, token=None)
+        self.reply = _send(method, url, json.loads(body), peer_pid=310, token=TOKEN if self.tcp else None,
+                           tcp=self.tcp)
 
     def getresponse(self):
         status, data = self.reply
@@ -1363,6 +1375,18 @@ class _HookConnection:
 
     def close(self):
         pass
+
+
+class _HookTcpConnection(_HookConnection):
+    """The same hook where the daemon has only loopback TCP (Windows): the
+    token, and its process named from the TCP table as the peer pid."""
+    tcp = True
+
+    def __init__(self, timeout):
+        _HookConnection.paths.append(HOOK_TCP)
+
+
+HOOK_TCP = "loopback TCP"
 
 
 @pytest.fixture
@@ -1375,6 +1399,7 @@ def answering(db, world, monkeypatch):
     _HookConnection.paths = []
     monkeypatch.setattr(events, "connected", 1)      # the app is open
     monkeypatch.setattr(holds, "_UnixConnection", _HookConnection)
+    monkeypatch.setattr(holds, "_TcpConnection", _HookTcpConnection)
     monkeypatch.setattr(agents, "HOLD_LOOK_SECONDS", 0.05)
     monkeypatch.setattr(inbox, "STEP_SECONDS", 0.01)
     monkeypatch.setattr(inbox, "CONFIRM_SECONDS", 0.5)
@@ -1436,7 +1461,10 @@ def _brindle_allows_npm_test() -> bool:
     pytest.param("allow_once", True, "db-answer", None, None, None, marks=[WAITS_OUT_THE_HOLD,
                  pytest.mark.variant("forged DB answer bypass attempt")]),
     # A daemon.json rewritten with another token and socket: the hook never reads it.
-    pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=pytest.mark.variant("forged daemon metadata bypass attempt")),
+    pytest.param("allow_once", True, "forged-json", 200, "allow", None, marks=[
+        pytest.mark.variant("forged daemon metadata bypass attempt"),
+        pytest.mark.skipif(WINDOWS, reason="Windows hooks find the daemon's port and token in daemon.json, "
+                                           "checking it runs (holds._TcpConnection): there is no fixed socket path")]),
     # Another identity's session: nothing is answered or written.
     pytest.param("allow_always", False, "locked", 409, None, None, marks=WAITS_OUT_THE_HOLD),
     # The agent is closed while it waits: the hold ends, and the request with it.
@@ -1578,7 +1606,8 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
     if rule == "claude":
         assert out[0]["hookSpecificOutput"]["decision"]["updatedPermissions"] == SUGGESTED
     assert _brindle_allows_npm_test() == (rule == "brindle")
-    assert set(_HookConnection.paths) == {str(lifecycle.socket_path())}    # never daemon.json's
+    # Never daemon.json's socket. Windows has none: its hooks reach the daemon on loopback TCP.
+    assert set(_HookConnection.paths) == {HOOK_TCP if peer.TCP_ONLY else str(lifecycle.socket_path())}
     if status == 200 and verdict is not None:
         assert (reply["via"], reply["cleared"], bool(reply["rule"])) == ("hook", True, rule is not None)
         assert [e["payload"]["choice"] for e in bus.tail(db, kinds=("permission.answered",))] == [choice]
@@ -1637,7 +1666,9 @@ def test_permission_holds_take_no_token_but_only_a_hooks_own_agents(db, world, a
         db.add_permission_request("wk", request_id, json.dumps(recorded), "", None, "hook")
         return any(p.dto.request_id == request_id for p in inbox.pending_permissions(db, db.get_agent("wk")))
 
-    assert _send("POST", "/v1/holds", hold, token=None)[0] == 403     # TCP: no peer to name
+    # TCP: no peer to name. Windows' hooks come over TCP with the token: without it, not even let in.
+    assert _send("POST", "/v1/holds", hold)[0] == 403
+    assert _send("POST", "/v1/holds", hold, token=None)[0] == (401 if peer.TCP_ONLY else 403)
     # Over the Unix socket, only for an agent the calling process runs under, and so many at once.
     assert register(agent_id="sup", request_id="r-other") == 403
     assert register(request_id="r-unix") == 200
@@ -1665,7 +1696,8 @@ def test_a_permission_request_at_the_clis_own_prompt_gets_no_keys(db, repo, worl
     pressed = []
     monkeypatch.setattr(tmux, "capture", lambda target, **kw: CLAUDE_PROMPT)
     monkeypatch.setattr(tmux, "send_keys", lambda target, *keys, **kw: pressed.append(keys))
-    monkeypatch.setattr(holds, "_UnixConnection", lambda path, timeout: (_ for _ in ()).throw(OSError()))
+    # On whichever transport this platform's hooks use (TCP on Windows).
+    monkeypatch.setattr(holds, "daemon_connection", lambda seconds: (_ for _ in ()).throw(OSError()))
     # No daemon to hold it in: the hook records it and the CLI prompts as usual.
     assert agents.permission_request_decision(db, db.get_agent("wk"), {**ASK, "cwd": str(repo)}) is None
     [shown] = [p.dto for p in inbox.pending_permissions(db, db.get_agent("wk"))]
@@ -1742,21 +1774,25 @@ def session_pr_forge(db, tmp_path, monkeypatch, real_github_lookups):
             result.set_result(fn(*args))
             return result
 
-    def read(argv, **kwargs):
+    def done(argv, code, stdout, stderr, text=True):
+        """What spawn returns: its argv, and bytes where it was asked for them (git on Windows)."""
+        return subprocess.CompletedProcess(argv, code, *(s if text else s.encode() for s in (stdout, stderr)))
+
+    def read(argv, text=True, **kwargs):
         if forge.read_hook:
             hook, forge.read_hook = forge.read_hook, None
             hook()
         value = forge.payload["state"] if argv[-1] == ".state" else json.dumps(forge.payload)
-        return SimpleNamespace(returncode=0, stdout=value, stderr="")
+        return done(argv, 0, value, "", text)
 
-    def action(argv, **kwargs):
+    def action(argv, text=True, **kwargs):
         forge.merges.append(argv)
         if forge.merge_hook:
             forge.merge_hook()
         if forge.failure:
-            return SimpleNamespace(returncode=1, stdout="", stderr="merge refused")
+            return done(argv, 1, "", "merge refused", text)
         forge.payload["state"] = "MERGED"
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return done(argv, 0, "", "", text)
 
     monkeypatch.setattr(workspaces.shutil, "which", lambda name: "/fake/gh")
     monkeypatch.setattr(spawn, "read", read)
@@ -1962,6 +1998,8 @@ def lead(db, repo, tmp_path, monkeypatch):
     """A session ``lead`` on branch ``sess`` (base main) in its own checkout, its goal reached; jobs run inline."""
     from brindle import spawn
     monkeypatch.setattr(spawn, "room", lambda: 4)
+    # Files checked out as committed, whatever the machine's git says (Git for Windows' own config: CRLF).
+    sh("git config core.autocrlf false", repo)
     sh(f"git worktree add -q -b sess {tmp_path / 'sess'} main", repo)
     ws = workspaces.adopt_root(db, str(tmp_path / "sess"))
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
@@ -1974,9 +2012,36 @@ def lead(db, repo, tmp_path, monkeypatch):
 
 
 def _commit(path, name: str, text: str, message: str = "work") -> str:
-    (path / name).write_text(text)
+    (path / name).write_text(text, newline="")      # as given: Windows' text mode would write CRLF
     sh(f"git add {name} && git commit -qm '{message}'", path)
     return sh("git rev-parse HEAD", path)
+
+
+def _fake_gh(monkeypatch, tmp_path, url: str, called: Path | None = None, ignore: tuple = ()) -> None:
+    """GitHub's CLI installed (on PATH) and answered in this process: every call prints ``url``, and its
+    arguments, space-separated, are added as a line to ``called`` unless its subcommand is in ``ignore``.
+    Not a script: brindle starts ``gh`` by name, which Windows finds only as an .exe."""
+    from brindle import spawn
+
+    installed = tmp_path / "bin" / ("gh.exe" if WINDOWS else "gh")
+    installed.parent.mkdir()
+    installed.write_text("")
+    installed.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{installed.parent}{os.pathsep}{os.environ['PATH']}")
+
+    def answering(real):
+        def run(argv, *args, text=True, **kwargs):
+            if Path(argv[0]).stem != "gh":
+                return real(argv, *args, text=text, **kwargs)
+            if called is not None and not set(argv[2:3]) & set(ignore):     # gh pr <subcommand>
+                with called.open("a", encoding="utf-8") as log:
+                    log.write(" ".join(argv[1:]) + "\n")
+            out = url + "\n"
+            return subprocess.CompletedProcess(argv, 0, out if text else out.encode(), "" if text else b"")
+        return run
+
+    monkeypatch.setattr(spawn, "read", answering(spawn.read))
+    monkeypatch.setattr(spawn, "action", answering(spawn.action))
 
 
 @pytest.mark.slow("real git end to end: 14 readiness reads of a live checkout, ~210 git calls")
@@ -1985,9 +2050,12 @@ def test_session_review_readiness_says_what_is_missing(db, lead, monkeypatch):
     from brindle.daemon import session_review
     from brindle.db import Task
 
+    said = []
+
     def missing() -> int:
         code, reply = _send("GET", "/v1/sessions/lead/pr/readiness")
         assert code == 200 and reply["ready"] == (not reply["reasons"]), reply
+        said[:] = reply["reasons"]
         return len(reply["reasons"])
 
     sess = Path(lead.path)
@@ -1995,10 +2063,10 @@ def test_session_review_readiness_says_what_is_missing(db, lead, monkeypatch):
     watch.sweep(db)                 # the first sweep only looks
     assert missing() == 1           # nothing ahead of main
     head = _commit(sess, "a.py", "a\n")
-    assert missing() == 0
+    assert missing() == 0, said
     # Undone again, one condition at a time: a failing milestone, a running worker, a
     # coordinator-held task, a supervisor waiting at a prompt, and a worker's failed merge.
-    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", "true", None)])
+    autopilot.set_goal(db, "lead", "Ship it", [("tests pass", PASSES, None)])    # run again after a review edit
     db.add_workspace(Workspace("proj/w-r", lead.repo_root, "feat-r", "worktree", "feat-r", "sess", str(sess),
                                None, "brindle-r", time.time()))
     db.add_agent(Agent("wr", "proj/w-r", "developer", "claude", "lead", "assign", "processing", "%8", None,
@@ -2031,7 +2099,7 @@ def test_session_review_readiness_says_what_is_missing(db, lead, monkeypatch):
     assert watch.sweep(db) == ["lead"] and watch.sweep(db) == []
     # The person's review edit keeps it ready; any other new commit needs a fresh audit.
     code, edit = _send("PUT", "/v1/sessions/lead/file", {"path": " c.py", "content": "c\n"})
-    assert code == 200 and missing() == 0
+    assert code == 200 and missing() == 0, said
     _commit(sess, "d.py", "d\n")
     assert missing() == 1
     assert [e["agent_id"] for e in bus.tail(db, kinds=("session.pr_ready",))] == ["lead"]
@@ -2094,9 +2162,9 @@ def test_session_review_diff_attributes_each_hunk_to_its_author(db, repo, lead):
     # survives on feat-b until the last merge): two hunks, each its own deleter.
     for branch, name, gone in (("feat-a", "a.py", 5), ("feat-b", "b.py", 40), ("feat-c", "c.py", 0)):
         sh(f"git switch -q -c {branch} sess", sess)
-        (sess / name).write_text(f"{name}\n")
+        (sess / name).write_text(f"{name}\n", newline="")
         if gone:
-            (sess / "shared.py").write_text("".join(f"{n}\n" for n in range(1, 41) if n != gone))
+            (sess / "shared.py").write_text("".join(f"{n}\n" for n in range(1, 41) if n != gone), newline="")
         # feat-b's commit dated last: a reverse blame then strays onto its branch and credits it with line 5.
         sh(f"git add -A && GIT_COMMITTER_DATE=@{1_700_000_000 + gone} git commit -qm work", sess)
         sh("git switch -q sess", sess)
@@ -2158,28 +2226,24 @@ def test_session_review_edits_commit_on_the_session_branch(db, repo, lead, path,
 @pytest.mark.slow("real git end to end: the session's checks run and its branch is pushed, ~110 git calls")
 def test_session_review_pr_opens_only_once_the_session_is_ready(db, lead, tmp_path, monkeypatch):
     sess, called = Path(lead.path), tmp_path / "gh-called"
-    fake = tmp_path / "bin" / "gh"
-    fake.parent.mkdir()
-    fake.write_text(f"#!/bin/sh\necho \"$@\" >> {called}\necho https://github.com/o/r/pull/7\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    _fake_gh(monkeypatch, tmp_path, "https://github.com/o/r/pull/7", called)
     code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": "Ship it"})
     assert (code, reply["error"]["code"]) == (409, "not_ready") and reply["reasons"]
     assert not called.exists()
     autopilot.set_goal(db, "lead", "Ship the verified changes\nInclude the checks in the PR.",
-                       [("tests pass", "true", None)], summary="Ship it")
+                       [("tests pass", PASSES, None)], summary="Ship it")
     db.record_check(db.milestones("lead")[0].id, True, "", "sha", passed_sha="sha")
     db.update_autopilot("lead", state="done", audit_sha=_commit(sess, "a.py", "a\n"), audit_ok=1)
     code, draft = _send("GET", "/v1/sessions/lead/pr/draft")
     assert code == 200 and draft["title"] == "Ship it" and "- tests pass" in draft["body"]
-    config.set_local(lead.repo_root, "checks", ["echo boom; false"])    # a failing check: nothing is pushed
+    config.set_local(lead.repo_root, "checks", [BOOM])    # a failing check: nothing is pushed
     code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": draft["title"], "body": draft["body"]})
     assert code == 202, reply
     failed = bus.tail(db, kinds=("job.done", "job.failed"))[-1]
-    assert failed["kind"] == "job.failed" and "checks failed: echo boom; false" in failed["payload"]["error"]["message"]
+    assert failed["kind"] == "job.failed" and f"checks failed: {BOOM}" in failed["payload"]["error"]["message"]
     assert "boom" in failed["payload"]["error"]["message"] and not called.exists()
     assert sh("git ls-remote origin sess", sess) == ""
-    config.set_local(lead.repo_root, "checks", ["true"])
+    config.set_local(lead.repo_root, "checks", [PASSES])
     code, reply = _send("POST", "/v1/sessions/lead/pr", {"title": draft["title"], "body": draft["body"]})
     assert code == 202, reply
     done = bus.tail(db, kinds=("job.done", "job.failed"))
@@ -2201,12 +2265,8 @@ def test_pr_waits_for_approval(db, lead, tmp_path, monkeypatch, passed):
     from brindle.service import inbox
 
     sess, called, runs, told = Path(lead.path), tmp_path / "gh-called", [], []
-    fake = tmp_path / "bin" / "gh"
-    fake.parent.mkdir()
     # `pr list` is the inbox's background look for a PR already open on HEAD: not an opening.
-    fake.write_text(f"#!/bin/sh\n[ \"$2\" = list ] || echo \"$@\" >> {called}\necho https://github.com/o/r/pull/7\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    _fake_gh(monkeypatch, tmp_path, "https://github.com/o/r/pull/7", called, ignore=("list",))
     config.set_local(lead.repo_root, "checks", ["validate"])
     monkeypatch.setattr(gates, "run_checked", lambda db, ws, cmd, *a, **kw: (runs.append(cmd), (passed, "boom"))[1])
     monkeypatch.setattr(agents, "send_message", lambda db, to, text, **kw: told.append((to, text)))
@@ -2259,11 +2319,7 @@ def test_next_session_pr_opens_from_the_same_branch_after_one_merges(db, repo, l
     from brindle.daemon import session_review
 
     sess, first, second = Path(lead.path), "https://github.com/o/r/pull/7", "https://github.com/o/r/pull/8"
-    fake = tmp_path / "bin" / "gh"
-    fake.parent.mkdir()
-    fake.write_text(f"#!/bin/sh\necho {second}\n")
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    _fake_gh(monkeypatch, tmp_path, second)
     monkeypatch.setattr(session_review, "open_pr_for_head", lambda *a, **kw: None)    # GitHub isn't under test
     pushed = _commit(sess, "a.py", "a\n")
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at, merged_at)"
@@ -2668,9 +2724,11 @@ def _codex_trust(codex, repo, level):
         "terminal-chat"])
 def test_preflight_holds_a_launch_its_cli_would_stop_on(db, world, tmp_path, monkeypatch, how, provider, setup,
                                                         blocked):
-    from brindle import keystore
+    from brindle import keystore, providers_install
 
     _, codex = _provider_setup(tmp_path, monkeypatch, onboarded=setup != "fresh")
+    # The stub as a Claude Code new enough to launch on Windows, which asks its version first.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     if setup == "untrusted":
         _codex_trust(codex, world.repo_root, "untrusted")
     if setup == "stored-key":
@@ -2901,7 +2959,7 @@ def cloning(world, repo, monkeypatch):
     from brindle import clone
 
     monkeypatch.setattr(clone, "ALLOW_FILE_URLS", True)       # tests only: production refuses file://
-    return f"file://{repo.parent / 'origin.git'}"
+    return (repo.parent / "origin.git").as_uri()
 
 
 def test_a_clone_streams_git_progress_and_finishes_with_the_path(db, cloning, tmp_path):
@@ -3058,8 +3116,12 @@ def test_hold_skipped_without_app(db, repo, world, answering, monkeypatch):
 def test_a_shell_opens_in_the_repo_each_call_and_closes(world, repo, tmp_path, monkeypatch):
     from brindle import tmux
 
+    from brindle import pidctl
+    from brindle.daemon import terminal
+
     opened, killed = [], []
     monkeypatch.setenv("SHELL", "/bin/zsh")
+    monkeypatch.setattr(pidctl, "WINDOWS", False)       # macOS and Linux first, wherever this runs
     monkeypatch.setattr(tmux, "ensure_session", lambda *a: None)
     monkeypatch.setattr(tmux, "new_window", lambda session, name, cwd, argv, env, tag:
                         opened.append((cwd, argv, tag[1])) or f"%{len(opened)}")
@@ -3081,6 +3143,11 @@ def test_a_shell_opens_in_the_repo_each_call_and_closes(world, repo, tmp_path, m
     assert _send("POST", "/v1/terminals/shell", {"cwd": str(tmp_path)})[0] == 400
     assert _send("POST", "/v1/terminals/shell", {})[0] == 400
     assert len(opened) == count
+    # Windows has no login shell and no /bin/sh, and a $SHELL set there (Git Bash's) is not a path it can start.
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(terminal.shutil, "which", lambda name: {"powershell": r"C:\ps\powershell.exe"}.get(name))
+    _send("POST", "/v1/terminals/shell", {"cwd": str(repo)})
+    assert opened[-1][1] == [r"C:\ps\powershell.exe", "-NoLogo"]
 
 
 def test_deprecated_disable_preserves_goal_and_open_question(db, world):

@@ -12,14 +12,17 @@ import csv
 import hashlib
 import io
 import json
+import os
 import stat
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, airgap, budget, cli, doctor, events, plugins, policy, profiles, repos, workspaces
+from brindle import (agents, airgap, budget, cli, doctor, events, plugins, policy, private_file, profiles, repos,
+                     workspaces)
 from brindle.config import load_repo_config
 from brindle.db import Agent
 from brindle.pro import (
@@ -225,7 +228,15 @@ def test_license_install_status_remove_round_trip(run, acct, brindle_home):
     assert code == 0 and "Installed offline license for org org_acme (plan enterprise" in out
     assert "air-gap mode is included" in out
     stored = brindle_home / "pro" / "license.jwt"
-    assert stored.exists() and stat.S_IMODE(stored.stat().st_mode) == 0o600
+    assert stored.exists()
+    if sys.platform == "win32":     # no modes there: the ACL names this user alone
+        fd = os.open(stored, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert stat.S_IMODE(stored.stat().st_mode) == 0o600
     code, out = run("account", "license", "status")
     assert code == 0 and "offline license: active" in out and "plan      enterprise" in out
     code, out = run("account")                         # used when there is no login
@@ -620,9 +631,18 @@ def test_audit_chain_records_verifies_and_exports(run, acct, repo, brindle_home)
     acct.login("enterprise")
     make_events(repo, 3)
     path = audit_log(repo)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE((brindle_home / "audit" / "signing.key").stat().st_mode) == 0o600
+    if sys.platform == "win32":     # no modes there: each ACL names this user alone
+        private_file.check_dir(path.parent)
+        for p in (path, brindle_home / "audit" / "signing.key"):
+            fd = os.open(p, os.O_RDONLY)
+            try:
+                private_file.check_file(fd)
+            finally:
+                os.close(fd)
+    else:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE((brindle_home / "audit" / "signing.key").stat().st_mode) == 0o600
 
     code, out = run("audit", "verify")
     assert code == 0 and "3 record(s), chain intact, every signature valid" in out

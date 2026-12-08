@@ -9,6 +9,7 @@ import pytest
 from coverage import CoverageData
 
 from conftest import sh
+from test_check_scope import quoted
 from brindle import check_scope, coverage_map, git, workspaces
 
 
@@ -81,4 +82,4 @@ def test_overlapping_session_recordings_preserve_both_maps(db, repo, monkeypatch
 
     for ws, commit, node, _ in sessions:
         (Path(ws.path) / "mod.py").write_text("def value():\n    return 'updated'\n")
-        assert check_scope.command(ws, check, scope, (commit, ["mod.py"])) == f"{check} {node}"
+        assert check_scope.command(ws, check, scope, (commit, ["mod.py"])) == f"{check} {quoted([node])}"

@@ -2,10 +2,13 @@ import asyncio
 import json
 import os
 import select
+import queue
 import shutil
+import socket
 import subprocess
 import sys
 import sysconfig
+import threading
 import time
 import venv
 from types import SimpleNamespace
@@ -171,6 +174,7 @@ def test_failed_report_is_redelivered_once(db, tmp_path, monkeypatch, finding):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(tmux, "subprocess", SimpleNamespace(run=transport, TimeoutExpired=subprocess.TimeoutExpired))
+        monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # the fake answers as tmux, not as psmux
 
         def screen(*a, **k):
             if db.get_agent("boss").provider == "claude":
@@ -368,10 +372,83 @@ def test_a_server_upgraded_under_refuses_tools_once_the_new_engine_migrated_the_
     assert exit.value.exit_code == int(bool(incompatible))
 
 
-def _wire(monkeypatch, modern=False):
-    """A client's pipes to a server, and the server's (faked) exec of the new
-    install: it records that the process was replaced, as execv would.
-    ``modern``: the client opens as Claude Code 2.1.318 does (see _modern)."""
+# What a Connection does at a reload, by its own test: exec the new install in
+# place, or where it can't (Windows) pass the client on to it, started beside it.
+PASS_ON = not hasattr(select, "PIPE_BUF")
+
+
+class _Successor:
+    """The new install's server where there is no exec in place: a real one,
+    on pipes and a thread (and event loop) of its own, as start_successor
+    starts it beside the old process, marked a backend so it never reloads.
+    ``got``: every message it was sent, in order."""
+
+    def __init__(self) -> None:
+        self.got = []
+        self._in, self._to_it = os.pipe()
+        self._from_it, self._out = os.pipe()
+        self._open = {self._to_it, self._from_it}
+        self._ended = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()     # a failed test doesn't wait on it
+
+    def _run(self) -> None:
+        got = self.got
+
+        class Recording(mcp_stdio.Connection):
+            async def _dispatch(self, send, line):
+                if line.strip():
+                    got.append(json.loads(line))
+                await super()._dispatch(send, line)
+
+        async def serve():
+            conn = Recording(self._in, self._out, wants_reload=mcp_server._reload_policy(True),
+                             replace=lambda: pytest.fail("a backend never reloads"))
+            await conn.serve(mcp_server._run_server)
+
+        try:
+            anyio.run(serve)
+        finally:
+            os.close(self._out)     # its output ends: the server in front of it reads EOF
+            os.close(self._in)
+            self._ended.set()
+
+    def _close(self, fd: int) -> None:
+        if fd in self._open:
+            self._open.discard(fd)
+            os.close(fd)
+
+    def backend(self) -> mcp_stdio.Backend:
+        def wait():
+            self._ended.wait()
+            self._close(self._from_it)
+
+        return mcp_stdio.Backend(self._to_it, self._from_it, lambda: self._close(self._to_it), wait)
+
+
+class _Moves(list):
+    """One entry (1) per move of the client onto the new install. ``done`` is
+    set at each, from whichever thread made it; ``successor``: the last
+    backend started, where the move is a pass-on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.done = threading.Event()
+        self.successor: _Successor | None = None
+
+    def made(self, successor: _Successor | None = None) -> bool:
+        self.append(1)
+        self.successor = successor
+        self.done.set()
+        return True
+
+
+def _wire(monkeypatch, modern=False, ready=lambda: True):
+    """A client's pipes to a server, and the server's move onto the new
+    install once ``ready()`` says that install works: a faked exec, which
+    records that the process was replaced, as execv would; or where there is
+    no exec in place, a real server started beside it (_Successor), which it
+    passes the client on to. ``modern``: the client opens as Claude Code
+    2.1.318 does (see _modern)."""
     monkeypatch.setattr(upgrade, "preload", lambda: None)
     update = SimpleNamespace(installed=False)
     monkeypatch.setattr(upgrade, "install", SimpleNamespace(changed=lambda: update.installed))
@@ -379,14 +456,53 @@ def _wire(monkeypatch, modern=False):
     monkeypatch.delenv(mcp_stdio.HANDOVER_ENV, raising=False)
     to_server, from_client = os.pipe()
     from_server, to_client = os.pipe()
-    execs = []
+    execs = _Moves()
+
+    def start_backend():
+        if not ready():
+            return None
+        successor = _Successor()
+        execs.made(successor)
+        return successor.backend()
+
     old = mcp_stdio.Connection(to_server, to_client, wants_reload=mcp_server._wants_reload,
-                               replace=lambda: execs.append(1) or True)
+                               replace=lambda: bool(ready()) and execs.made(), start_backend=start_backend)
     if modern:
         _send(from_client, _modern(0, "server/discover"), _modern(**LISTEN))
     else:
         _send(from_client, INIT, {"method": "notifications/initialized"})
     return old, update, (to_server, to_client), (from_client, from_server), execs
+
+
+async def _moved_then_close(execs, from_client) -> None:
+    """Once the server has moved the client on, the client goes away: where it
+    passed the client on to a backend, the server lives on until then."""
+    await anyio.to_thread.run_sync(execs.done.wait, abandon_on_cancel=True)
+    os.close(from_client)
+
+
+def _handover(execs) -> mcp_stdio.Handover:
+    """What the new install was given of the connection: the handover the
+    exec passed on, or the same, read off what the backend it was passed on
+    to was sent (the session replayed to it, then whatever followed)."""
+    if not PASS_ON:
+        return mcp_stdio.take_handover()
+    got = execs.successor.got
+    replayed = ("initialize", "notifications/initialized", mcp_stdio._LISTEN)
+    init = next((m for m in got if m.get("method") == "initialize"), None)
+    return mcp_stdio.Handover(
+        initialize=json.dumps(init) if init else None,
+        initialized=any(m.get("method") == "notifications/initialized" for m in got),
+        unread=b"".join(json.dumps(m).encode() + b"\n" for m in got if m.get("method") not in replayed),
+        listens=tuple(json.dumps(m) for m in got if m.get("method") == mcp_stdio._LISTEN))
+
+
+def _rest(fd: int) -> list[dict]:
+    """Every frame left on ``fd`` (a client's read end), to the end."""
+    data = b""
+    while chunk := os.read(fd, 65536):
+        data += chunk
+    return [json.loads(line) for line in data.splitlines() if line]
 
 
 def _send(fd, *messages):
@@ -396,8 +512,10 @@ def _send(fd, *messages):
 async def _answers(fd, until_id) -> list[dict]:
     got, buf = [], b""
     while until_id not in [r.get("id") for r in got]:
-        await anyio.wait_readable(fd)
-        *lines, buf = (buf + os.read(fd, 65536)).split(b"\n")
+        # Read in a thread: Windows can't wait on a pipe (anyio's wait takes only sockets there).
+        reading = mcp_stdio._in_thread(os.read, fd, 65536)
+        await asyncio.wait({reading})
+        *lines, buf = (buf + reading.result()).split(b"\n")
         got += [json.loads(line) for line in lines if line]
     return got
 
@@ -426,17 +544,24 @@ LISTEN = {"id": "listen:0", "method": "subscriptions/listen", "notifications": {
 def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypatch, replacement_knows_the_column,
                                                                        modern):
     """The update migrated the database under a session's `brindle mcp`: the
-    server execs the installed brindle on the same stdio and that one answers
-    the next call, already initialized. It serves the call only if its code
-    declares the new schema; a replacement as old as the database's writer
-    refuses, as the old server would have. A modern client's listen stream,
-    open throughout, isn't waited for: it goes on in the new server, which
-    doesn't acknowledge it a second time."""
+    server execs the installed brindle on the same stdio (or, with no exec in
+    place, starts it beside itself and passes the client on) and that one
+    answers the next call, already initialized. It serves the call only if
+    its code declares the new schema; a replacement as old as the database's
+    writer refuses, as the old server would have. A modern client's listen
+    stream, open throughout, isn't waited for: it goes on in the new server,
+    which doesn't acknowledge it a second time."""
     monkeypatch.setattr(mcp_server, "_caller", lambda db: (None, SimpleNamespace(repo_root="/repo")))
-    old, update, server_fds, (from_client, from_server), execs = _wire(monkeypatch, modern)
     call = {"id": 1, "method": "tools/call", "params": {"name": "list_repos", "arguments": {}}}
     declared = brindle_db._declared_columns()
     newer = {**declared, "workspaces": declared["workspaces"] | {"from_a_newer_engine"}}
+
+    def new_install():      # the new install's code, as its server starts
+        if replacement_knows_the_column:
+            monkeypatch.setattr(brindle_db, "_declared_columns", lambda: newer)
+        return True
+
+    old, update, server_fds, (from_client, from_server), execs = _wire(monkeypatch, modern, ready=new_install)
 
     async def scenario():
         if modern:      # the listen's acknowledgement is still being written when the reload is wanted
@@ -461,20 +586,19 @@ def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypat
             with anyio.fail_after(30):
                 await old.serve(mcp_server._run_server)
                 assert execs == [1]
-                # The new process, on the install as it is now.
-                update.installed = False
-                if replacement_knows_the_column:
-                    monkeypatch.setattr(brindle_db, "_declared_columns", lambda: newer)
-                new = mcp_stdio.Connection(*server_fds, mcp_stdio.take_handover(),
-                                           wants_reload=mcp_server._wants_reload, replace=lambda: False)
-                await new.serve(mcp_server._run_server)
+                if not PASS_ON:
+                    # The new process, on the install as it is now.
+                    update.installed = False
+                    new = mcp_stdio.Connection(*server_fds, mcp_stdio.take_handover(),
+                                               wants_reload=mcp_server._wants_reload, replace=lambda: False)
+                    await new.serve(mcp_server._run_server)
 
     answers = []
     anyio.run(scenario)
     # initialize (or discover) answered once, by the old server; the listen never is
     assert [a["id"] for a in answers if "id" in a] == [0, 1]
-    if select.select([from_server], [], [], 0)[0]:     # and whatever the new server wrote after
-        answers.extend(json.loads(line) for line in os.read(from_server, 65536).splitlines() if line)
+    os.close(server_fds[1])
+    answers.extend(_rest(from_server))      # and whatever the new server wrote after
     result = next(a for a in answers if a.get("id") == 1)["result"]
     refused = bool(result.get("isError")) and "Reconnect" in json.dumps(result)
     assert refused is not replacement_knows_the_column
@@ -484,7 +608,8 @@ def test_after_a_schema_bump_the_next_call_goes_to_the_reloaded_server(monkeypat
 
 def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
     """No call has to come in, and no daemon has to start: an idle server
-    that sees its install change on its next look execs the new one."""
+    that sees its install change on its next look execs the new one (or
+    passes its client on to it)."""
     old, update, _, (from_client, from_server), execs = _wire(monkeypatch)
     next_look = anyio.Event()
     looks = [next_look]     # then none: the server waits for its next look forever
@@ -498,6 +623,7 @@ def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
                 await _answers(from_server, 0)      # the session is up, and idle
                 update.installed = True
                 next_look.set()
+                await _moved_then_close(execs, from_client)
 
             tg.start_soon(update_lands)
             with anyio.fail_after(30):
@@ -505,7 +631,7 @@ def test_an_idle_server_reloads_once_its_install_changes(monkeypatch):
 
     anyio.run(scenario)
     assert execs == [1]
-    handover = mcp_stdio.take_handover()
+    handover = _handover(execs)
     assert json.loads(handover.initialize)["method"] == "initialize" and handover.initialized
 
 
@@ -513,17 +639,16 @@ def test_an_update_that_completes_during_a_failed_reload_is_reloaded_onto(monkey
     """The first attempt found the install half-written; by the time its
     check failed the update had finished. That finished install is tried
     next, with no further request or install change needed."""
-    old, update, _, (from_client, from_server), _ = _wire(monkeypatch)
     attempts = []
 
-    def replace():
+    def ready():
         attempts.append(update.installed)
         if update.installed == "half-written":
             update.installed = "complete"   # lands while the check runs
             return False
         return True
 
-    old._replace = replace
+    old, update, _, (from_client, from_server), execs = _wire(monkeypatch, ready=ready)
 
     async def scenario():
         async with anyio.create_task_group() as tg:
@@ -532,13 +657,14 @@ def test_an_update_that_completes_during_a_failed_reload_is_reloaded_onto(monkey
                 update.installed = "half-written"
                 _send(from_client, {"id": 1, "method": "ping"})
                 await _answers(from_server, 1)      # served here, since the reload failed
+                await _moved_then_close(execs, from_client)
 
             tg.start_soon(client)
             with anyio.fail_after(30):
                 await old.serve(mcp_server._run_server)
 
     anyio.run(scenario)
-    assert attempts == ["half-written", "complete"] and old.replaced
+    assert attempts == ["half-written", "complete"] and execs == [1]
 
 
 def test_a_call_after_an_update_is_not_held_behind_a_long_call_in_flight(monkeypatch):
@@ -557,7 +683,7 @@ def test_a_call_after_an_update_is_not_held_behind_a_long_call_in_flight(monkeyp
                 await release.wait()
             await write.send(SessionMessage(types.JSONRPCResponse(jsonrpc="2.0", id=request.id, result={})))
 
-        async with anyio.create_task_group() as tg:
+        async with write, anyio.create_task_group() as tg:    # its output ends with its input, as a server's does
             async for message in read:
                 if isinstance(message.message, types.JSONRPCRequest):
                     tg.start_soon(answer, message.message)
@@ -574,6 +700,7 @@ def test_a_call_after_an_update_is_not_held_behind_a_long_call_in_flight(monkeyp
                 assert execs == []      # not reloaded under the handoff
                 release.set()
                 answers.extend(await _answers(from_server, 1))
+                await _moved_then_close(execs, from_client)
 
             tg.start_soon(client)
             with anyio.fail_after(30):
@@ -581,15 +708,16 @@ def test_a_call_after_an_update_is_not_held_behind_a_long_call_in_flight(monkeyp
 
     anyio.run(scenario)
     assert [a["id"] for a in answers] == [0, 2, 1]
-    assert execs == [1] and mcp_stdio.take_handover().unread == b""
+    assert execs == [1] and _handover(execs).unread == b""
 
 
 _WHICH_BUILD = '''
 @mcp.tool()
-def which_build(hold: str = "") -> str:
-    if hold:    # test fifos: say it started, then answer once released
-        with open(hold + ".started", "w") as started: started.write("x")
-        open(hold).read()
+def which_build(hold: int = 0) -> str:
+    if hold:    # the test's port: say it started (connect), then answer once released (a byte)
+        import socket
+        with socket.create_connection(("127.0.0.1", hold)) as held:
+            held.recv(1)
     return {build!r}
 '''
 
@@ -600,12 +728,39 @@ def _app_install(at, build):
     dependencies from this environment."""
     import brindle
 
-    venv.create(at, with_pip=False, symlinks=True)
-    site = next(at.glob("lib/python*/site-packages"))
+    venv.create(at, with_pip=False, symlinks=os.name != "nt")
+    site = next(at.glob("lib/python*/site-packages"), at / "Lib" / "site-packages")     # Windows: Lib\site-packages
     shutil.copytree(os.path.dirname(brindle.__file__), site / "brindle", ignore=shutil.ignore_patterns("__pycache__"))
     with open(site / "brindle" / "mcp_server.py", "a") as f:
         f.write(_WHICH_BUILD.format(build=build))
-    (site / "deps.pth").write_text(sysconfig.get_path("purelib") + "\n")
+    # A site dir, not a bare path: its own .pth files run too (Windows' pywin32 finds its modules through one).
+    (site / "deps.pth").write_text(f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n")
+
+
+def _app_python(app):
+    return app / "Scripts" / "python.exe" if os.name == "nt" else app / "bin" / "python"
+
+
+def _move_install(app, moved):
+    """The app's folder renamed to ``moved``, as the updater does. Windows
+    moves a running program's file, but not always the folder it runs from:
+    under x64 emulation on ARM64 it refuses that folder for as long as the
+    program runs. So there every file moves, then the emptied folders go: the
+    same old install at ``moved``, its running program among it."""
+    if os.name != "nt":
+        os.rename(app, moved)
+        return
+    inside = sorted(app.rglob("*"))     # each folder before what is in it
+    moved.mkdir()
+    for path in inside:
+        if path.is_dir():
+            (moved / path.relative_to(app)).mkdir()
+        else:
+            os.rename(path, moved / path.relative_to(app))
+    for path in reversed(inside):
+        if path.is_dir():
+            path.rmdir()
+    app.rmdir()
 
 
 class _Client:
@@ -613,7 +768,16 @@ class _Client:
 
     def __init__(self, argv, cwd, log):
         self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
-        self.buf, self.frames = b"", []
+        self.log = log.name
+        self.frames, self._inbox = [], queue.Queue()
+        # Read in a thread: Windows can't wait on a pipe. None: the server closed the connection.
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            if line.strip():
+                self._inbox.put(json.loads(line))
+        self._inbox.put(None)
 
     def send(self, id, method, **params):
         _send(self.proc.stdin.fileno(), _modern(id, method, **params))
@@ -621,11 +785,15 @@ class _Client:
     def answer(self, id):
         end = time.monotonic() + 90
         while not (got := [f for f in self.frames if f.get("id") == id]):
-            assert select.select([self.proc.stdout], [], [], max(0, end - time.monotonic()))[0], f"no answer to {id}"
-            chunk = os.read(self.proc.stdout.fileno(), 65536)
-            assert chunk, f"the server closed the connection before answering {id}"
-            *lines, self.buf = (self.buf + chunk).split(b"\n")
-            self.frames += [json.loads(line) for line in lines if line]
+            left = end - time.monotonic()
+            assert left > 0, f"no answer to {id}"
+            try:
+                frame = self._inbox.get(timeout=left)
+            except queue.Empty:
+                raise AssertionError(f"no answer to {id}") from None
+            assert frame is not None, (f"the server closed the connection before answering {id}; it said:\n"
+                                       + open(self.log, errors="replace").read()[-4000:])
+            self.frames.append(frame)
         return got[0]
 
     def build(self, id, send=True, **args):
@@ -643,16 +811,19 @@ def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_p
     """The app updater renames the running app away (to a tauri_updated_app
     temp dir, later deleted) and puts the new one at its path. The server a
     session started from the old app answers the next call from the new
-    install, on the same stdio: no reconnect, and no request lost, even one
-    in flight while the update landed. Claude Code's subscriptions/listen,
-    open for the whole connection, isn't waited for, and carries on in the
-    new process (acknowledged once, as the client saw)."""
+    install, on the same stdio (by an exec in place, or on Windows through
+    the new install it starts beside itself): no reconnect, and no request
+    lost, even one in flight while the update landed. Claude Code's
+    subscriptions/listen, open for the whole connection, isn't waited for,
+    and carries on in the new process (acknowledged once, as the client saw)."""
     app, staged = tmp_path / "Applications" / "brindle.app", tmp_path / "download" / "brindle.app"
     _app_install(app, "old")
     _app_install(staged, "new")
     moved = tmp_path / "T" / "tauri_updated_appXYZ"
     log = open(tmp_path / "server.log", "wb")
-    client = _Client([str(app / "bin" / "python"), "-P", "-m", "brindle", "mcp"], tmp_path, log)
+    hold = socket.create_server(("127.0.0.1", 0))   # a held call connects, and answers once sent a byte
+    hold.settimeout(60)
+    client = _Client([str(_app_python(app)), "-P", "-m", "brindle", "mcp"], tmp_path, log)
     try:
         client.send(0, "server/discover")
         client.answer(0)
@@ -661,27 +832,26 @@ def test_an_app_update_is_served_by_the_new_install_on_the_same_connection(tmp_p
         assert "which_build" in [t["name"] for t in client.answer(1)["result"]["tools"]]
         assert client.build(2) == "old"
         if mid_call:
-            hold = str(tmp_path / "hold")
-            os.mkfifo(hold)
-            os.mkfifo(hold + ".started")
-            started = os.open(hold + ".started", os.O_RDONLY | os.O_NONBLOCK)
-            os.open(hold + ".started", os.O_WRONLY)     # kept open: no EOF before the tool writes
-            client.send(3, "tools/call", name="which_build", arguments={"hold": hold})
-            assert select.select([started], [], [], 60)[0], "the held call never started"
+            client.send(3, "tools/call", name="which_build", arguments={"hold": hold.getsockname()[1]})
+            held, _ = hold.accept()     # the held call started (it raises if it never does)
         moved.parent.mkdir()
-        os.rename(app, moved)       # what the updater does
+        _move_install(app, moved)       # what the updater does
         os.rename(staged, app)
         if old_deleted:
-            shutil.rmtree(moved)
+            # Windows refuses to delete a running program (the old engine's launcher): the rest goes, its brindle too.
+            shutil.rmtree(moved, ignore_errors=os.name == "nt")
+            assert [p for p in moved.rglob("*") if p.is_file()] in ([], [_app_python(moved)])
         if mid_call:
             client.send(4, "tools/call", name="which_build", arguments={})
-            open(hold, "w").close()                 # the held call may finish now
+            held.sendall(b"x")                      # the held call may finish now
+            held.close()
             assert client.build(3, send=False) == "old"     # finished where it started
         assert client.build(4, send=not mid_call) == "new"
         assert client.build(5) == "new" and client.proc.poll() is None
         acks = [f for f in client.frames if f.get("method") == "notifications/subscriptions/acknowledged"]
         assert len(acks) == 1 and not [f for f in client.frames if f.get("id") == "listen:0"]
     finally:
+        hold.close()
         client.proc.stdin.close()
         client.proc.wait(30)
         log.close()

@@ -14,8 +14,8 @@ from brindle.pro import review_policies as rp
 from brindle.pro import shared_docs as sd
 from brindle.service.errors import ServiceError
 from pro_fixtures import backend, fixed_identity, pro_env, signing_key  # noqa: F401 - fixtures
-from test_plans import AUTH, TOKEN, session  # noqa: F401 - fixture
-from test_shared_plan_docs import BASE, DESIGN, TEAM, Library, parts  # noqa: F401 - fixture
+from test_plans import AUTH, TOKEN, asked, session  # noqa: F401 - fixture
+from test_shared_plan_docs import BASE, DESIGN, TEAM, Library, parts, share_asked  # noqa: F401 - fixture
 
 ME = {"sub": "user_1", "required": True}
 ORG = "org_1"
@@ -108,7 +108,7 @@ def shared(db, parts, backend, monkeypatch):  # noqa: F811 - fixture
     pid, _, net = parts
     lib = Governed(backend)
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
-    sd.share(db, pid, TEAM, reviewers=[ME], **net)
+    share_asked(db, pid, TEAM, reviewers=[ME], **net)
     sd.sign_off(db, pid, 1, **net)
     return pid, lib, net
 
@@ -212,15 +212,17 @@ def test_an_admin_waives_the_revision_on_screen_through_the_daemon_under_the_lib
     """Two local edits reach the Library as one revision, so the numbers differ, and the fake refuses the wrong one."""
     pid, lib, _ = shared
     lib.rules = [rule()]
-    plan_docs.edit(db, pid, 1, "summary", 0, "Workers", "People")
-    plan_docs.edit(db, pid, 2, "summary", 0, "People", "Agents")
+    plans.start_draft(db, pid, author=plan_docs.PERSON)                 # r2: version 1 is frozen
+    plan_docs.edit(db, pid, 2, "summary", 0, "Workers", "People")
+    plan_docs.edit(db, pid, 3, "summary", 0, "People", "Agents")
+    asked(db, pid)                                                      # out for approval as version 2
     with TestClient(build_app(TOKEN), headers=AUTH) as app:
         got = app.post(f"/v1/plans/{pid}/policy-override",
-                       json={"rev": 3, "org_id": ORG, "policy": "security", "action": "waive", "reason": "Security is at an offsite."})
+                       json={"rev": 4, "org_id": ORG, "policy": "security", "action": "waive", "reason": "Security is at an offsite."})
         assert got.status_code == 200, got.json()
         policy = got.json()["gate"]["policies"][0]
         assert (policy["status"], policy["waiver"]["by"]) == ("waived", "user_1")
-        assert app.post(f"/v1/plans/{pid}/sign-off", json={"rev": 3}).json()["gate"]["state"] == "ready"
+        assert app.post(f"/v1/plans/{pid}/sign-off", json={"rev": 4}).json()["gate"]["state"] == "ready"
 
 
 def test_an_admin_names_themself_and_the_rule_waits_until_they_sign(db, shared):
@@ -264,7 +266,7 @@ def test_a_refused_override_changes_nothing_and_a_closed_review_takes_none(db, s
     assert rp.REFUSED not in sd.link(db, pid)["review"]             # an admin check says nothing about the rules
 
     lib.rules = []
-    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+    plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     with pytest.raises(ServiceError) as e:
         rp.override(db, pid, 1, ORG, "security", "waive", "r", **net)
     assert e.value.code == "review_closed"

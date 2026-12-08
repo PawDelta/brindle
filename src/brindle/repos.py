@@ -95,9 +95,11 @@ def _normalize(path: str) -> str:
 
 
 def _owned(repo_root: str) -> bool:
+    if not hasattr(os, "getuid"):      # Windows has no uid: don't refuse
+        return True
     try:
         return os.stat(repo_root).st_uid == os.getuid()
-    except (OSError, AttributeError):  # no uid on this platform: don't refuse
+    except (OSError, AttributeError):
         return True
 
 

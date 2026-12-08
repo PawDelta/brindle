@@ -43,6 +43,7 @@ import time
 import uuid
 from pathlib import Path
 
+from brindle import pidctl
 from brindle.config import brindle_home
 from brindle.db import DB, WAITER_CLAIM, Agent
 
@@ -77,9 +78,9 @@ def applies_poke(provider: str, mode: str | None, headless: bool = False) -> boo
     return applies(provider, mode, headless) and mode == "interactive"
 
 
-def hook_entry(command: str) -> dict:
-    """The hook settings Claude Code runs the waiter with."""
-    return {"type": "command", "command": command, "asyncRewake": True, "timeout": TIMEOUT}
+def hook_entry(command: dict) -> dict:
+    """The hook settings Claude Code runs the waiter with (``command``: what it runs)."""
+    return {"type": "command", **command, "asyncRewake": True, "timeout": TIMEOUT}
 
 
 def _path(agent_id: str) -> Path:
@@ -155,13 +156,7 @@ def live(agent: Agent) -> bool:
     pid, _, beat = found
     if pid <= 0 or time.time() - beat > HEARTBEAT:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
+    return pidctl.exists(pid)
 
 
 def _register(agent_id: str) -> str:
@@ -312,13 +307,7 @@ def _was_handed(path: Path) -> bool | None:
 def _gone(state: dict) -> bool:
     if time.time() - state["at"] > CLAIM_EXPIRES:
         return True
-    try:
-        os.kill(state["pid"], 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        pass
-    return False
+    return not pidctl.exists(state["pid"])
 
 
 def reclaim(db: DB, agent_id: str | None = None) -> None:
@@ -409,7 +398,9 @@ def prune(known: set[str]) -> None:
 def main(db: DB, agent_id: str) -> int:
     """``brindle _hook await-mail``: the exit code Claude Code reads (2: wake
     the model with stderr). Mail taken but not handed over (the write fails,
-    or Claude Code stops the hook first: SIGTERM) is queued again."""
+    or Claude Code stops the hook first: SIGTERM) is queued again. On Windows
+    Claude Code's stop ends this process at once and no handler runs: what it
+    held goes back at the next reclaim, which finds its pid gone."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     got = wait(db, agent_id)
     if not got:

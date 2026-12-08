@@ -6,10 +6,11 @@ person approves."""
 import asyncio
 import json
 
+import conftest
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, bus, mcp_server, plan_docs, plans, spawn, visual_offers
+from brindle import agents, bus, mcp_server, plan_docs, plans, providers, spawn, visual_offers
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
 from brindle.service import inbox
@@ -67,8 +68,11 @@ def test_a_question_on_a_live_supervisors_plan_is_delivered_to_it(db, session, t
         {"id": "arch", "title": "Architecture", "kind": "mermaid", "markdown": "graph LR; app-->daemon"}])["id"]
     # The real liveness check, a tmux read through brindle.spawn, answered by a stand-in tmux: pane alive.
     fake_tmux = tmp_path / "tmux"
-    fake_tmux.write_text("#!/bin/sh\necho 0\n")
-    fake_tmux.chmod(0o755)
+    if conftest._WINDOWS:     # a program: there is no sh to run a script
+        fake_tmux = conftest._windows_program(fake_tmux, "print(0)\n")
+    else:
+        fake_tmux.write_text("#!/bin/sh\necho 0\n")
+        fake_tmux.chmod(0o755)
     monkeypatch.setenv("BRINDLE_TMUX_BIN", str(fake_tmux))
     monkeypatch.setattr(agents, "is_alive", REAL_IS_ALIVE)
     before = messages(db)
@@ -244,7 +248,8 @@ def test_the_person_reviews_a_design_doc_through_the_routes(db, session, tmp_pat
         assert got["state"] == "redirected" and got["verdict"]["attachments"] == ["costs.png"]
         assert got["verdict"]["picks"] == {"d1": "repo"}
         said = messages(db)[-1]
-        assert "Does a rented VM count?" in said and "Repo first." in said and costs in said
+        assert "Does a rented VM count?" in said and "Repo first." in said
+        assert providers.PROVIDERS["claude"].format_attachment(costs) in said   # the path as the CLI is told it
         assert "Label the arrows." not in said             # resolved: not carried
         assert [t["sent"] for t in got["threads"]][:3] == [True, False, True]
         assert got["threads"][0]["replies"][0]["sent"] is True   # the verdict carried the reply too

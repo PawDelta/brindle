@@ -53,11 +53,11 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     process (the daemon saving a theme) read config.json, then this one wrote
     ``active_ping: false``, then the other replaced the file with its copy,
     and the ping came back on. Every process's writer lock keeps both."""
-    import fcntl
     import json
     import multiprocessing
 
     import config_lock_procs
+    from brindle import filelock
 
     path = config.user_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,17 +65,17 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
     ctx = multiprocessing.get_context("spawn")
     have_read, go, done = ctx.Event(), ctx.Event(), ctx.Event()
     other = ctx.Process(target=config_lock_procs.stale_setting_write, args=(have_read, go, done))
-    real_flock = fcntl.flock
+    real_acquire = filelock.acquire
 
-    def flock(fd, op):
+    def acquire(file, *, shared=False, blocking=True):
         # This process found the other holding the file: let it finish its write.
         try:
-            real_flock(fd, op | fcntl.LOCK_NB)
+            real_acquire(file, shared=shared, blocking=False)
         except BlockingIOError:
             go.set()
-            real_flock(fd, op)
+            real_acquire(file, shared=shared, blocking=blocking)
 
-    monkeypatch.setattr(fcntl, "flock", flock)
+    monkeypatch.setattr(filelock, "acquire", acquire)
     other.start()
     try:
         assert have_read.wait(30), "the other process never read the settings"
@@ -85,6 +85,49 @@ def test_an_opt_out_survives_another_process_saving_a_stale_copy(brindle_home, m
         other.join(30)
     assert done.is_set() and other.exitcode == 0
     assert json.loads(path.read_text()) == {"active_ping": False, "visuals": "on"}
+
+
+@pytest.mark.parametrize("reader", [
+    "closes the file a moment later",
+    pytest.param("keeps it open", marks=pytest.mark.variant(
+        "a reader that never lets go must not hold the write up for good, nor cost the file")),
+])
+def test_a_setting_is_written_on_windows_while_a_reader_has_the_file_open(brindle_home, monkeypatch, reader):
+    """PUT /v1/app/theme failed with WinError 5: Windows refuses to replace
+    a file someone has open, and readers of config.json open it all the time.
+    The replace waits for the reader by the clock, and when it gives up the
+    file is as it was, with no temp file left."""
+    import json
+    import os
+    from pathlib import Path
+
+    path = config.user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"theme": "light"}))
+    monkeypatch.setattr(config.pidctl, "WINDOWS", True)
+    if reader == "keeps it open":
+        monkeypatch.setattr(config, "REPLACE_WAIT", 0.0)
+    opened, real_replace = [open(path, encoding="utf-8")], os.replace
+
+    def replace(src, dst):      # as Windows does it
+        if Path(dst) == path and opened:
+            if reader == "closes the file a moment later":
+                opened.pop().close()
+            raise PermissionError(13, "Access is denied", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(config.os, "replace", replace)
+    try:
+        if reader == "keeps it open":
+            with pytest.raises(PermissionError):
+                config.set_user("theme", "dark")
+        else:
+            config.set_user("theme", "dark")
+    finally:
+        for f in opened:
+            f.close()
+    assert json.loads(path.read_text())["theme"] == ("dark" if reader == "closes the file a moment later" else "light")
+    assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []
 
 
 @pytest.mark.parametrize("stopped", [

@@ -85,9 +85,9 @@ def test_empty_required_section_blocks_sign_off(db, session, blocks, refused):
         assert plans.get(db, pid)["state"] == "open"
         # Filled, it goes.
         plan_docs.edit(db, pid, 1, plan_docs.revision(db, pid)["sections"][-1]["id"], 0, "", "1. Ship it.")
-        plans.decide(db, pid, 2, True, approval=PERSON_IN_APP)
+        plans.decide(db, pid, 2, True, approval=PERSON_IN_APP, then_build=True)
     else:
-        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP)
+        plans.decide(db, pid, 1, True, approval=PERSON_IN_APP, then_build=True)
     assert plans.get(db, pid)["state"] == "approved"
 
 

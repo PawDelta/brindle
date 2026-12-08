@@ -143,6 +143,26 @@ def test_a_session_is_back_once_its_pane_runs_before_claude_draws_its_prompt(db,
         runner.join(5)
 
 
+@pytest.mark.variant("regression: a follow-up left reading its pane past its test reads the next tests' faked panes")
+def test_a_resumed_sessions_follow_up_ends_with_its_test(db, tmp_path, monkeypatch):
+    """A resumed session's follow-up reads its pane on a thread of its own for up to
+    RESUME_PROMPT_WAIT: it ends with the test that resumed the session, never reading a
+    later test's faked panes (conftest's prompt_follow_ups_end_on_leaving)."""
+    from conftest import prompt_follow_ups_end_on_leaving
+
+    _add(db, tmp_path, "s", None, None)
+    db.update_agent("s", tmux_window="%s")
+    db.set_status("s", "starting")
+    looked = threading.Event()
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: looked.set() or "Resuming…")    # its prompt never comes up
+    with pytest.MonkeyPatch.context() as test:
+        with prompt_follow_ups_end_on_leaving(test) as started:
+            lifecycle._after_prompt("s", lifecycle.Recovery())
+            assert looked.wait(5)       # it is reading the pane as the test ends
+    [(thread, _)] = started
+    assert not thread.is_alive()
+
+
 @pytest.mark.variant("the session the person last had open must be recovered before any other")
 def test_the_session_the_person_had_open_comes_back_before_any_other_starts(db, tmp_path, monkeypatch):
     """Five sessions came back side by side, the one on screen among them:
@@ -372,6 +392,8 @@ def test_a_session_recovery_opens_its_windows_in_a_few_tmux_calls(db, tmp_path, 
     take a handful of tmux processes each."""
     fake = FakeTmux()
     monkeypatch.setattr(tmux, "_start", fake.start)
+    # FakeTmux answers as tmux, not as psmux, which runs a chain one command per process anyway
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())
     path = tmp_path / "s"
     path.mkdir()
     ws = Workspace(id="ws-s", repo_root=str(tmp_path), name="s", kind="worktree", branch="s", base_branch="main",
@@ -508,6 +530,7 @@ def test_resume_shared_catalog_coalesces_codex_discovery(db, tmp_path, monkeypat
     lifecycle._record_resume([{"id": "s", "server": here}])
     fake_tmux = FakeTmux()
     monkeypatch.setattr(tmux, "_start", fake_tmux.start)
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Dialect())    # FakeTmux answers as tmux, not as psmux
     monkeypatch.setattr(procs, "stop", lambda ids, *a, **kw: 0)
     monkeypatch.setattr(spawn, "wait_for_room", lambda *a, **kw: None)
     monkeypatch.setattr(agents, "settle_panes", lambda db_, candidates, **kw: {"s"})

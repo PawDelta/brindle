@@ -7,13 +7,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from urllib.parse import urlparse
 
 import pytest
 
-from brindle import ci_adapters, ci_client
+from brindle import ci_adapters, ci_client, private_file
 from brindle.ci_client import CIError
 from brindle.db import DB, Agent
 from conftest import sh
@@ -914,7 +915,14 @@ def test_plan_texts_are_saved_beside_the_plan_and_rechecked(plan, ci_repo, tmp_p
     assert adapter.reviews[0][0] == text
     out = tmp_path / "out"
     assert json.loads((out / "plan_texts.json").read_text()) == {h: text}
-    assert oct((out / "plan_texts.json").stat().st_mode)[-3:] == "600"
+    if sys.platform == "win32":     # no modes there: the ACL names this user alone
+        fd = os.open(out / "plan_texts.json", os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+    else:
+        assert oct((out / "plan_texts.json").stat().st_mode)[-3:] == "600"
 
     trigger = {"kind": "validate", "pr": 7, "head_sha": head(ci_repo), "fork": False}
     assert ci_client.start(REPO, trigger, out, client=server.client, token=CI_TOKEN, providers=["claude"],

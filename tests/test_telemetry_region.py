@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from brindle import telemetry_region as region
+from platform_marks import no_etc_localtime
 
 TZDATA = Path("/usr/share/zoneinfo")
 ZONE_TAB = TZDATA / "zone.tab"          # tzdata's zone -> country table
@@ -121,22 +122,44 @@ def test_region_a_real_zone_outside_the_table_needs_no_opt_in(monkeypatch):
     assert _required(monkeypatch, "America/Denver", ["C.UTF-8"]) is False
 
 
+# The system zones the rows below use, as Windows's registry names them.
+WINDOWS_KEYS = {"Europe/Berlin": "W. Europe Standard Time", "America/New_York": "Eastern Standard Time"}
+
+
+def _give_system_zone(monkeypatch, tmp_path, system):
+    """Make ``system`` (an IANA name; None: a copied file naming no zone) the
+    system's own zone: through an /etc/localtime link where there is one, and
+    as the registry's key name on Windows (no link, no locale of its own)."""
+    if sys.platform == "win32":
+        key = WINDOWS_KEYS.get(system)
+        monkeypatch.setattr(region, "_system_zone", lambda: key)
+        monkeypatch.setattr(region, "_windows_zones", lambda: frozenset(WINDOWS_KEYS.values()))
+        monkeypatch.setattr(region, "_windows_value", lambda *args, **kwargs: None)
+        assert region._system_zone() == key
+        return
+    link = tmp_path / "localtime"
+    if system is None:
+        link.write_bytes(b"TZif")
+    else:
+        target = tmp_path / "zoneinfo" / system
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"")
+        link.symlink_to(target)
+    monkeypatch.setattr(region, "LOCALTIME", link)
+    monkeypatch.setattr(region, "TIMEZONE_FILE", tmp_path / "no-timezone")
+    assert region._system_zone("linux") == system
+
+
 @pytest.mark.parametrize("tz", [
     pytest.param("CET-1CEST,M3.5.0/2,M10.5.0/3", marks=pytest.mark.variant("a POSIX TZ rule hid the system zone")),
     pytest.param("Europe/Not_A_Zone", marks=pytest.mark.variant("a TZ naming no real zone hid the system's")),
 ])
 def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch, tmp_path, tz):
     """TZ that names no real zone (a POSIX rule, a made-up name) falls back
-    to /etc/localtime: here Berlin, so the opt-in is required though the
-    locale says nothing."""
-    zoneinfo = tmp_path / "zoneinfo" / "Europe"
-    zoneinfo.mkdir(parents=True)
-    (zoneinfo / "Berlin").write_bytes(b"")
-    link = tmp_path / "localtime"
-    link.symlink_to(zoneinfo / "Berlin")
-    monkeypatch.setattr(region, "LOCALTIME", link)
+    to the system's zone (/etc/localtime, the registry's on Windows): here
+    Berlin, so the opt-in is required though the locale says nothing."""
+    _give_system_zone(monkeypatch, tmp_path, "Europe/Berlin")
     monkeypatch.setenv("TZ", tz)
-    assert region._system_zone("linux") == "Europe/Berlin"
     monkeypatch.setattr(region, "_locale_names", lambda: ["C.UTF-8"])
     region.consent_required.cache_clear()
     try:
@@ -155,10 +178,11 @@ def test_region_a_tz_naming_no_real_zone_never_hides_the_system_zone(monkeypatch
         "a TZ naming a place outside the EU turned the count on over an unknown system zone")),
     # Final review, finding 3: tzdata's posix/ and right/ trees, read as their zone
     # (unread, the zone names no place and an opt-in is asked for).
-    pytest.param({"LANG": "en_US.UTF-8"}, "posix/America/New_York", False, marks=pytest.mark.variant(
-        "an /etc/localtime link under zoneinfo/posix/ not read as its zone")),
-    pytest.param({"LANG": "en_US.UTF-8"}, "right/America/New_York", False, marks=pytest.mark.variant(
-        "an /etc/localtime link under zoneinfo/right/ not read as its zone")),
+    # (Windows has no such trees: its zone is the registry's key.)
+    pytest.param({"LANG": "en_US.UTF-8"}, "posix/America/New_York", False, marks=[no_etc_localtime, pytest.mark.variant(
+        "an /etc/localtime link under zoneinfo/posix/ not read as its zone")]),
+    pytest.param({"LANG": "en_US.UTF-8"}, "right/America/New_York", False, marks=[no_etc_localtime, pytest.mark.variant(
+        "an /etc/localtime link under zoneinfo/right/ not read as its zone")]),
     # Second reviewer (B): only LC_ALL and LANG were read.
     pytest.param({"LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "America/New_York", True,
                  marks=pytest.mark.variant("an EU LC_TIME (or another LC_ category) not read")),
@@ -185,16 +209,7 @@ def test_region_reads_every_zone_and_locale_category(monkeypatch, tmp_path, env,
         monkeypatch.delenv(name)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    link = tmp_path / "localtime"
-    if system is None:
-        link.write_bytes(b"TZif")
-    else:
-        target = tmp_path / "zoneinfo" / system
-        target.parent.mkdir(parents=True)
-        target.write_bytes(b"")
-        link.symlink_to(target)
-    monkeypatch.setattr(region, "LOCALTIME", link)
-    monkeypatch.setattr(region, "TIMEZONE_FILE", tmp_path / "no-timezone")
+    _give_system_zone(monkeypatch, tmp_path, system)
     monkeypatch.setattr(region, "_bare_regions", lambda: [])
     region.consent_required.cache_clear()
     try:

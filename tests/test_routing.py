@@ -3,6 +3,7 @@ the tier, after an explicit profile and a milestone's, before the default."""
 
 import asyncio
 import json
+import shutil
 import time
 
 import pytest
@@ -52,7 +53,11 @@ def boss(db, repo, monkeypatch):
 @pytest.fixture(autouse=True)
 def everything_available(monkeypatch):
     monkeypatch.setattr("brindle.local_setup.memory_problem", lambda profile: None)
-    monkeypatch.setattr("shutil.which", lambda cli: f"/usr/bin/{cli}")
+    # Every CLI is installed. Where one really is (claude, the conftest stand-in
+    # on PATH), its own path: Windows asks that program its version, and
+    # "/usr/bin/claude" isn't a file there.
+    real_which = shutil.which
+    monkeypatch.setattr("shutil.which", lambda cli: real_which(cli) or f"/usr/bin/{cli}")
     monkeypatch.setattr(quota, "headroom", lambda provider, cfg=None, repo_root=None: 100.0)
 
 

@@ -3,15 +3,15 @@
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import time
 from types import SimpleNamespace
 
+import conftest
 import pytest
 from conftest import run_scenario
 
-from brindle import cloud_login, model_access, spawn
+from brindle import cloud_login, model_access, pidctl, spawn
 
 NOW = 1_800_000_000.0
 
@@ -203,6 +203,8 @@ def test_custom_adc_lapse_does_not_open_a_different_login(tmp_path, monkeypatch,
     (set(), None),                                      # nothing to open it with: print the URL
 ])
 def test_wsl_browser_signin_opens_the_windows_browser(have, opener, tmp_path, monkeypatch):
+    # It holds when the suite itself runs over ssh: conftest's ambient_brindle_env takes the caller's
+    # SSH_* away, which this sign-in would otherwise read as a remote terminal with no browser to open.
     monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr("brindle.providers.is_wsl", lambda: True)
     env = {"CLOUDSDK_CONFIG": str(tmp_path / "gcloud")}     # no DISPLAY / WAYLAND_DISPLAY, as on WSL2
@@ -216,11 +218,7 @@ def test_wsl_browser_signin_opens_the_windows_browser(have, opener, tmp_path, mo
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    return pidctl.exists(pid)
 
 
 def test_issue189_a_timed_out_gcloud_leaves_no_process_behind(tmp_path, monkeypatch):
@@ -232,6 +230,14 @@ def test_issue189_a_timed_out_gcloud_leaves_no_process_behind(tmp_path, monkeypa
     gcloud.write_text(f"#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > {pidfile}.tmp\n"
                       f"mv {pidfile}.tmp {pidfile}\nwait\n")
     gcloud.chmod(0o755)
+    if conftest._WINDOWS:     # a program that starts the python, as gcloud's wrapper does, and waits for it
+        tmp = f"{pidfile}.tmp"
+        conftest._windows_program(gcloud, (
+            "import os, subprocess, sys\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import threading; threading.Event().wait(30)'])\n"
+            f"open({tmp!r}, 'w').write(str(child.pid))\n"
+            f"os.replace({tmp!r}, {str(pidfile)!r})\n"
+            "child.wait()\n"))
     monkeypatch.setenv("PATH", f"{gcloud.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(cloud_login, "CLI_TIMEOUT", 2.0)   # room for a loaded machine to start the script
     try:
@@ -244,7 +250,7 @@ def test_issue189_a_timed_out_gcloud_leaves_no_process_behind(tmp_path, monkeypa
     finally:
         if pidfile.exists():
             try:
-                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+                pidctl.kill(int(pidfile.read_text()))
             except (ProcessLookupError, ValueError):
                 pass
 

@@ -11,8 +11,9 @@ import type { AppStore } from "../../store/store";
 import { describeItem, itemKey, kindLabel, prDecision } from "./items";
 
 export interface InboxSink {
-  /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action. */
-  notify(title: string, body: string, link?: string): void;
+  /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
+     `session`: the session (root id) whose item it is, for a sink whose click shows it. */
+  notify(title: string, body: string, link?: string, session?: string): void;
   /* The tray / menu-bar badge (src-tauri set_inbox_count). */
   count(n: number): void;
 }
@@ -93,7 +94,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
         if (seen && isNew && !alreadyAnnounced) {
-          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined);
+          sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
         }
         // A failure card also establishes that the PR is already open.
         // Seed both histories on initial sync without announcing old items.
@@ -144,12 +145,21 @@ export interface NotificationApi {
 const PR_ACTIONS = "pr-opened";
 export const OPEN_ON_GITHUB = "open-github";
 
+/* A notification the shell shows itself (src-tauri notifications.rs). */
+export type ShellToast = (n: { title: string; body: string; link?: string; session?: string }) => Promise<unknown>;
+
+/* Windows: the shell's own toasts, whose click brings the window forward to what they are about
+   (the plugin's hear no click once they leave the screen, and none before a PR's). */
+const windowsToast: ShellToast | null =
+  typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent) ? (n) => invoke("notification_show", n) : null;
+
 /* The real sink inside the Tauri shell. Notification permission is asked for
-   once, the first time there is something to say. A notification with a `link`
-   (an opened PR) carries an "Open on GitHub" action, and a click on it opens
-   the link in the system browser (the desktop plugin reports clicks and actions
-   only for notifications shown while a listener exists, so it is set up first). */
-export function tauriSink(api: NotificationApi = { isPermissionGranted, requestPermission, sendNotification, registerActionTypes, onAction } as NotificationApi, open: OpenUrl = openExternal): InboxSink {
+   once, the first time there is something to say. On Windows the shell shows it
+   (`toast`); if it can't, or elsewhere, the plugin does. There a notification with
+   a `link` (an opened PR) carries an "Open on GitHub" action, and a click on it
+   opens the link in the system browser (the desktop plugin reports clicks and
+   actions only for notifications shown while a listener exists, so it is set up first). */
+export function tauriSink(api: NotificationApi = { isPermissionGranted, requestPermission, sendNotification, registerActionTypes, onAction } as NotificationApi, open: OpenUrl = openExternal, toast: ShellToast | null = windowsToast): InboxSink {
   let allowed: Promise<boolean> | null = null;
   let listening: Promise<unknown> | null = null;
   const permitted = () =>
@@ -165,9 +175,17 @@ export function tauriSink(api: NotificationApi = { isPermissionGranted, requestP
       // Without actions the notification still shows, as text.
     }));
   return {
-    notify(title, body, link) {
+    notify(title, body, link, session) {
       void permitted().then(async (ok) => {
         if (!ok) return;
+        if (toast) {
+          try {
+            await toast({ title, body, link, session });
+            return;
+          } catch {
+            // The plugin's notification still says it.
+          }
+        }
         if (link) {
           await listen();
           api.sendNotification({ title, body, actionTypeId: PR_ACTIONS, extra: { url: link } });

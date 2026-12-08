@@ -52,7 +52,6 @@ recent entries and what a sweep would reap now (``run(dry_run=True)``).
 
 from __future__ import annotations
 
-import fcntl
 import logging
 import os
 import re
@@ -61,7 +60,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import agents, git, procs, sweep_timing, tmux
+from brindle import agents, filelock, git, procs, sweep_timing, tmux
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Workspace
 
@@ -256,7 +255,7 @@ def _paused_sessions(db: DB, tree: list[Agent], panes,
 def _kill(s: tmux.SessionInfo, stop_procs: bool) -> Callable[[], None]:
     def act() -> None:
         if stop_procs:
-            procs.terminate(procs.descendants([p.pid for p in s.panes if not p.dead]))
+            procs.stop_panes([p.pid for p in s.panes if not p.dead])
         tmux.kill_session(s.name)
     return act
 
@@ -701,7 +700,7 @@ def run(db: DB, now: float | None = None, *, dry_run: bool = False) -> list[str]
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as lock:
         try:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(lock, blocking=False)
         except BlockingIOError:
             return []
         return _apply(db, now, plan(db, now, tmux.list_panes(), tmux.session_infos()))

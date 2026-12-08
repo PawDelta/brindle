@@ -24,7 +24,7 @@ import json
 import logging
 import time
 
-from brindle import agents, bus, disk, git, identity_lock, learning, pipeline, tasks, tmux, workspaces
+from brindle import agents, bus, disk, git, identity_lock, learning, paths, pipeline, tasks, tmux, workspaces
 from brindle.db import DB, Agent, OpenItem, Task, Workspace
 from brindle.providers import get_provider
 
@@ -275,7 +275,7 @@ def _repoint(db: DB, worker: Agent, ws: Workspace, task: Task | None, new: Task,
     for t in tasks.queued(db):
         deps = tasks._loads(t.depends_on)
         now_deps = [f"task:{new.id}" if d in (worker.id, f"workspace:{ws.id}")
-                    or (d == ws.branch and t.repo_root == ws.repo_root)
+                    or (d == ws.branch and paths.same(t.repo_root, ws.repo_root))
                     or (task is not None and tasks._refers_to(d, task, t.repo_root)) else d for d in deps]
         if t.id != new.id and now_deps != deps:
             state["moved"] = state["moved"] + [[t.id, deps, now_deps]]
@@ -373,7 +373,10 @@ def reassign(db: DB, item: OpenItem, now: float | None = None, *, actor: Agent |
         _hold_off(db, item, now, actor)
         return None
     try:
-        workspaces.remove(db, ws, force=True, delete_branch=False)
+        # Forced past its saved changes, not past what is in it: that is read again at each step.
+        workspaces.remove(db, ws, force=True, delete_branch=False, guard=lambda: (
+            "a process of another session is in it now, or someone attached to it"
+            if disk.live_in(db, ws.path, own=ws, stopping=[worker.id]) else None))
     except (workspaces.WorkspaceError, git.GitError, OSError) as e:
         _undo_takeover(db, state)
         return _give_up(db, item, worker, f"removing its worktree failed: {e}", actor)

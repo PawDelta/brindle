@@ -6,8 +6,11 @@ permission prompt is left to the permission policy."""
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -68,6 +71,10 @@ def launch(db, repo, monkeypatch):
     """launch(question, options, reply, ...) starts worker w1 on a fake pane
     and a fake model; returns (pane, the prompts the model was sent)."""
     clock = Clock(1000.0)
+    # subprocess waits on a child in this thread through the same ``time``
+    # module, which Clock can't tell from brindle's own waits: it keeps the
+    # real functions, copied before they are patched below.
+    monkeypatch.setattr(subprocess, "time", types.SimpleNamespace(**vars(time)))
     monkeypatch.setattr(time, "time", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(tmux, "paste", lambda *a, **k: None)
@@ -227,6 +234,13 @@ def test_unrecognized_startup_prompt(db, launch, question, options, reply, keys,
     assert all(str(worktrees_dir()) not in p for p in asked)  # folder paths never leave the machine
 
 
+@pytest.mark.variant("a Windows folder path (drive, 8.3 short name, either slash) went to the model unmasked")
+def test_a_windows_folder_path_is_hidden_from_the_model():
+    # A drive path with an 8.3 short name and a forward slash after it, as a CLI shows a Windows worktree.
+    screen = "Trust this folder?\nC:\\Users\\RUNNER~1\\proj\\feature/README.md\n> Yes"
+    assert "C:" not in prompt_answer.normalize(screen)
+
+
 @pytest.mark.variant("a thread beside the test calls the patched time functions: CI run 46520797103's flake")
 def test_other_thread_waiting_beside_the_sweeps_never_tells_the_supervisor_twice(db, launch):
     # The first sweep asks boss about w1's permission prompt and gives it
@@ -252,6 +266,25 @@ def test_other_thread_waiting_beside_the_sweeps_never_tells_the_supervisor_twice
     thread.join()
     sweeps(db, launch.clock, n=1)
     assert not errors
+    assert db.pending_count("boss") == 1
+
+
+@pytest.mark.variant("a child process the test's own thread waits on: CI run 47945721166's flake")
+def test_waiting_on_a_child_between_the_sweeps_never_tells_the_supervisor_twice(db, launch):
+    # subprocess polls a child it waits on with a time limit, and each sweep
+    # runs `tmux list-panes` that way: slow to exit once, that ran the fake
+    # time past the 120s.
+    launch("Requesting permission for read_file\n{path}/README.md", ["Allow", "Deny"],
+           {"kind": "trust", "option": "Allow"})
+    prompt_answer.finish_launch(db, db.get_agent("w1"))
+    sweeps(db, launch.clock, n=1)
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)  # runs until written to
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            child.wait(0.2)
+    finally:
+        child.communicate(b"\n")
+    sweeps(db, launch.clock, n=1)
     assert db.pending_count("boss") == 1
 
 

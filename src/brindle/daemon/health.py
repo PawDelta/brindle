@@ -36,9 +36,11 @@ def _queues(app) -> tuple[int, int]:
 
 
 def _load() -> float:
+    if not hasattr(os, "getloadavg"):      # Windows has none
+        return 0.0
     try:
         return os.getloadavg()[0]
-    except OSError:
+    except (OSError, AttributeError):
         return 0.0
 
 

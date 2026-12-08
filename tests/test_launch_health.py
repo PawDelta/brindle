@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cli, cull, pool, procs, providers, secrets, sessions, tmux, workspaces
+from brindle import agents, cli, cull, filelock, pool, procs, providers, secrets, sessions, tmux, workspaces
 from brindle.db import Agent
 from brindle.providers import ClaudeCode, trust_folder
 
@@ -185,9 +185,9 @@ def test_concurrent_trusts_all_land(tmp_path, claude_config, monkeypatch):
             second_waiting.set()        # about to contend for the lock
         return real_lock(*a, **k)
 
-    def second_is_blocked():            # parked in the lock's flock, not yet in the critical section
+    def second_is_blocked():            # parked in the lock's flock (LockFileEx), not yet in the critical section
         frame = sys._current_frames().get(second.ident)
-        return frame is not None and frame.f_code.co_name == "held"
+        return frame is not None and frame.f_code in (filelock.acquire.__code__, filelock._windows_call.__code__)
 
     def replace(config, data, mode):
         name = threading.current_thread().name
@@ -219,15 +219,43 @@ def test_concurrent_trusts_all_land(tmp_path, claude_config, monkeypatch):
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
 
 
-@pytest.mark.variant("failed trust write preserves config")
-def test_trust_cleans_up_its_temp_file_when_the_write_fails(tmp_path, claude_config, monkeypatch):
+def test_a_folder_is_trusted_on_windows_where_no_directory_opens(tmp_path, claude_config, monkeypatch):
+    """Windows refuses os.open on a directory: brindle's hold on Claude
+    Code's lock failed, so no folder was ever marked trusted (a session in a
+    freshly cloned repo sat on Claude Code's trust dialog) and the lock was
+    left behind for Claude Code's own writers to wait out."""
+    from brindle import pidctl
+
+    real_open = os.open
+
+    def windows_open(path, flags, *args, **kwargs):
+        if os.path.isdir(path):
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(os, "open", windows_open)
+    assert trust_folder(str(tmp_path)) is True
+    projects = json.loads((claude_config / ".claude.json").read_text())["projects"]
+    assert projects[os.path.realpath(tmp_path)]["hasTrustDialogAccepted"] is True
+    assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
+
+
+@pytest.mark.parametrize("target, name", [
+    pytest.param(os, "replace", id="write",
+                 marks=pytest.mark.variant("failed trust write preserves config")),
+    # Claude Code's lock directory is made, then can't be held: it must not stay for Claude Code to wait out.
+    pytest.param(providers._ClaudeLock, "__init__", id="lock",
+                 marks=pytest.mark.variant("failed hold on Claude Code's lock leaves no lock directory")),
+])
+def test_trust_cleans_up_what_it_made_when_it_fails(tmp_path, claude_config, monkeypatch, target, name):
     config = claude_config / ".claude.json"
     before = config.read_text()
 
-    def fail(src, dst):
+    def fail(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(os, "replace", fail)
+    monkeypatch.setattr(target, name, fail)
     assert trust_folder(str(tmp_path)) is False
     assert config.read_text() == before
     assert sorted(p.name for p in claude_config.iterdir()) == [".claude.json"]
@@ -277,7 +305,9 @@ def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, sl
     assert ["_cull", "--repo", ws.repo_root] in [argv[4:] for argv in detached]
     # Each subprocess start waits on costs wall time: about 30 now, 83 before.
     assert len(calls) <= 40, calls
-    assert len([c for c in calls if "window-style" in " ".join(c)]) == 1   # one batched tmux call
+    styled = [c for c in calls if "window-style" in " ".join(c)]
+    # One batched tmux call; psmux takes a chain a command at a time and is sent no window styles.
+    assert len(styled) == (0 if isinstance(tmux.DIALECT, tmux.Psmux) else 1)
     assert not any("ls-remote" in c for c in calls)     # no network probe for the default branch
 
 
@@ -1015,7 +1045,8 @@ def test_new_pane_publication_and_early_delivery_schedule_once(db, health, monke
     a = db.get_agent(a.id)
     lh.prepare(db, a, "resumed-account", argv_task=True)
     monkeypatch.setenv("BRINDLE_AGENT_ID", a.id)
-    monkeypatch.setenv("TMUX_PANE", "%new")
+    # The pane this process runs in: TMUX_PANE alone on tmux, psmux also asks its session.
+    monkeypatch.setattr(tmux.DIALECT, "own_pane", lambda: "%new")
     monkeypatch.setattr(tmux, "current_server", lambda: "new-server")
     seen = []
     monkeypatch.setattr(lh, "capture", lambda a: seen.append((a.tmux_window, a.tmux_server)) or "new baseline")
@@ -1053,6 +1084,17 @@ def test_mcp_retry_extends_inherited_startup_budget(db, root, launches, detached
     assert budgets[-1] > budgets[0] if extended else budgets[-1] == budgets[0]
 
 
+def _claude_cache(monkeypatch, home):
+    """Moves Claude Code's cache folder into ``home`` (on Windows it is in
+    %LOCALAPPDATA%, which HOME doesn't move) and gives it back: where Claude
+    Code 2.1.337 (env-paths' ``claude-cli-nodejs``) writes its MCP logs."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("LOCALAPPDATA", str(home))
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    return {"darwin": home / "Library" / "Caches" / "claude-cli-nodejs",
+            "win32": home / "claude-cli-nodejs" / "Cache"}.get(sys.platform, home / ".cache" / "claude-cli-nodejs")
+
+
 @pytest.mark.parametrize("stamp,sid,outcome", [
     ("1970-01-01T00-01-40-800Z", "sess-1", "mcp-failed"),     # same second as the launch
     ("1970-01-01T00-01-40-800Z", "other-session", None),      # another session's failure
@@ -1063,7 +1105,7 @@ def test_failed_brindle_mcp_start_is_told_to_the_supervisor(db, health, monkeypa
     lh, a, now, _, _, reports = health
     now[0] = 100.5
     lh.prepare(db, a, "effective-account")      # launched at t=100.5s
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_cache(monkeypatch, tmp_path)
     db.update_agent(a.id, provider="claude", session_ref="sess-1")
     logs = lh.mcp_log_dir(db.get_workspace(a.workspace_id).path)
     logs.mkdir(parents=True)
@@ -1099,7 +1141,7 @@ CONNECT_FAILED = {"error": "Connection failed (404): Error POSTing to endpoint: 
 def test_mcp_tool_error_is_not_a_failed_start(tmp_path, monkeypatch, files, failed):
     from brindle import launch_health
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    _claude_cache(monkeypatch, tmp_path)
     worktree = str(tmp_path / "wt")
     logs = launch_health.mcp_log_dir(worktree)
     logs.mkdir(parents=True)
@@ -1108,3 +1150,22 @@ def test_mcp_tool_error_is_not_a_failed_start(tmp_path, monkeypatch, files, fail
             "".join(json.dumps(row) + "\n" for row in rows))
 
     assert launch_health.mcp_failed(worktree, "sess-ok", 0.0) is failed
+
+
+@pytest.mark.variant("pins mcp_log_dir to where Claude Code writes a long worktree's logs (cut name, cache root): "
+                     "the other log tests make the folder with mcp_log_dir itself, so a wrong folder passes them")
+def test_a_long_worktrees_failed_mcp_start_is_read_where_claude_code_logs_it(tmp_path, monkeypatch):
+    """Claude Code cuts a worktree's dashed name at 200 characters and adds a
+    hash, as for its scratchpads; on Windows its cache is in %LOCALAPPDATA%,
+    and a long name takes its logs past the 260-character limit, where Claude
+    Code (Node) still writes them and brindle must still read them."""
+    from pathlib import Path
+
+    from brindle import launch_health, paths
+    from test_permission_grants import LONG_NAME, LONG_START
+
+    logs = Path(paths.extended(_claude_cache(monkeypatch, tmp_path) / LONG_NAME / "mcp-logs-brindle"))
+    logs.mkdir(parents=True)
+    (logs / "2026-11-09T17-50-37-437Z.jsonl").write_text(json.dumps(CONNECT_FAILED) + "\n")
+
+    assert launch_health.mcp_failed(LONG_START, "sess-ok", 0.0)

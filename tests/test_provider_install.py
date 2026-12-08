@@ -5,11 +5,13 @@ temporary PATH, a fake home; nothing real is installed or run."""
 import asyncio
 import json
 import os
+import shutil
+import sys
 import time
 
 import pytest
 
-from brindle import agents, company_identity, company_login, provider_homes, providers, workspaces
+from brindle import agents, company_identity, company_login, git, provider_homes, providers, workspaces
 from brindle import providers_install as pi
 from brindle.daemon import routes_actions
 from brindle.daemon.app import build_app
@@ -39,6 +41,10 @@ def _send(method: str, path: str, body: dict | None = None) -> tuple[int, object
 
 def _exe(path, body: str = "echo 1.0.0"):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":     # a program there, not a script: one that answers --version, as claude must
+        from conftest import _ANSWER_VERSION, _windows_program
+
+        return _windows_program(path, _ANSWER_VERSION)
     path.write_text(f"#!/bin/sh\n{body}\n")
     path.chmod(0o755)
     return path
@@ -52,7 +58,9 @@ def machine(tmp_path, monkeypatch):
     home.mkdir()
     bin_dir.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    # Besides the bin folder only git's own, which brindle needs (/usr/bin and /bin hold it elsewhere).
+    system = [os.path.dirname(shutil.which("git"))] if sys.platform == "win32" else ["/usr/bin", "/bin"]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), *system]))
     monkeypatch.setattr(pi, "STANDARD", {p: [f"~/std/{pi.CLI[p]}"] for p in pi.PROVIDERS})
     monkeypatch.setattr(routes_actions, "_spawn", lambda target: target())
     return home, bin_dir
@@ -80,7 +88,7 @@ def test_provider_logout_runs_the_cli_with_brindles_config_home(machine, tmp_pat
     code, row = _send("POST", f"/v1/providers/{provider}/logout")
     assert (code, row["signed_in"]) == (200, False)
     [(cmd, env)] = runs
-    assert cmd == [str(exe), *argv]
+    assert [os.path.normcase(cmd[0]), *cmd[1:]] == [os.path.normcase(exe), *argv]     # PATHEXT's .EXE, not .exe
     assert env[variable] == str(brindles)
     # brindle keeps launching with its own home; the person's login stays.
     assert _row(provider)["signed_in"] is False
@@ -124,6 +132,8 @@ def test_only_instructions_and_markdown_are_copied_once_and_never_through_a_link
 @pytest.mark.variant("a sign-in finishing after spawn must not move a running agent to another config home")
 def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after(machine, db, repo, tmp_path,
                                                                                  monkeypatch):
+    if sys.platform == "win32":     # brindle reads claude's version before it builds a launch there
+        _exe(machine[1] / "claude")
     brindle_home = tmp_path / "brindle-claude"
     monkeypatch.setenv("BRINDLE_CLAUDE_CONFIG_HOME", str(brindle_home))
     ws = workspaces.adopt_root(db, str(repo))
@@ -148,6 +158,8 @@ def test_an_agent_keeps_the_home_decided_at_spawn_when_a_sign_in_completes_after
         seen.append(("pane", agents.agent_env(ws, agent.id, agent).get("CLAUDE_CONFIG_DIR")))
         raise Opened
 
+    # Not this test's concern, and four git runs: on a busy macOS runner the call went past 10 s.
+    monkeypatch.setattr(git, "missing_identity", lambda path, env=None: [])
     monkeypatch.setattr(agents, "model_problem", sign_in_completes)
     monkeypatch.setattr(company_identity, "launch_check", identity_check)
     monkeypatch.setattr(agents, "launch_blockers", preflight)

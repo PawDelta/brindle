@@ -1,9 +1,9 @@
 /* The pieces a list row and a board card share: the stage pill, the linked work item, the
    reviewers' faces with their sign-off rings, and how the scope a design lives in is named. */
 
-import type { DocScope, WorkItemLink } from "../../api/client";
+import type { DesignVersion, DocScope, WorkItemLink } from "../../api/client";
 import { pill } from "../../components/ui";
-import type { DesignRecord, DesignStage } from "./libraryStages";
+import type { DesignRecord, DesignStage, VersionLine } from "./libraryStages";
 import { signOffs, taskProgress } from "./libraryStages";
 
 /* A design's scope, as the list's "Shared with" column names it. */
@@ -16,13 +16,13 @@ export function scopeLabel(scope?: DocScope, named?: DocScope[]): string {
 /* What the pill says: the person's part when the design waits on them, else its stage (Building
    with how many of its plan's tasks merged). */
 export function StagePill({ stage, need, record }: { stage: DesignStage; need: "review" | "changes" | null; record?: DesignRecord | null }) {
-  if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes asked"}</span>;
+  if (need) return <span className={`${pill} whitespace-nowrap text-sap`} data-stage="needs-you">{need === "review" ? "Needs your approval" : "Changes requested"}</span>;
   const progress = taskProgress(record);
   switch (stage) {
     case "building":
       return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Building{progress ? ` · ${progress.merged} of ${progress.total} green` : ""}</span>;
     case "approved":
-      return <span className={`${pill} text-pass`} data-stage={stage}>Approved</span>;
+      return <span className={`${pill} whitespace-nowrap text-pass`} data-stage={stage}>Ready to build</span>;
     case "shipped":
       return <span className={`${pill} text-ink-2`} data-stage={stage}>Shipped</span>;
     case "in-review":
@@ -30,6 +30,34 @@ export function StagePill({ stage, need, record }: { stage: DesignStage; need: "
     default:
       return <span className={`${pill} pill-hollow text-ink-3`} data-stage={stage}>Drafting</span>;
   }
+}
+
+/* Which version of its plan the row is at: "Version N", or "Draft" before the first. When the list
+   knows a newer version than the detail read has reached, it says so beside it. */
+export function VersionTag({ line }: { line: VersionLine }) {
+  return (
+    <span data-field="version" className="inline-flex flex-wrap items-center gap-x-2 text-[11.5px] text-ink-3">
+      <span className={`${pill} pill-hollow whitespace-nowrap text-ink-2`} data-state={line.latest === null ? "draft" : "latest"} data-version={line.latest ?? undefined}>
+        {line.latest === null ? "Draft" : `Version ${line.latest}`}
+      </span>
+      {line.newerPending && <span role="status" data-state="newer-pending">A newer version exists and hasn't arrived yet</span>}
+    </span>
+  );
+}
+
+/* A plan's earlier versions under its row: each Archived, opened read-only. */
+export function ArchivedVersions({ versions, onOpen }: { versions: DesignVersion[]; onOpen(version: number): void }) {
+  if (!versions.length) return null;
+  return (
+    <ul aria-label="Archived versions" data-field="archived-versions" className="flex flex-col pb-1 pl-8 pr-8">
+      {versions.map((v) => (
+        <li key={v.version} data-archived-version={v.version} data-state="archived" className="flex items-center gap-2 text-xs text-ink-3">
+          <button type="button" className="py-0.5 text-left text-ink-2 hover:underline" onClick={() => onOpen(v.version)}>Version {v.version}</button>
+          <span className={`${pill} pill-hollow text-ink-3`}>Archived</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /* The linked work item's key and state; nothing until the design has one. */

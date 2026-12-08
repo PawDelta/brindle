@@ -16,7 +16,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from brindle import spawn
+from brindle import pidctl, spawn
 
 # The test script `npm init` writes; it always fails, so it's no check.
 NPM_PLACEHOLDER = "no test specified"
@@ -59,8 +59,11 @@ def _python(root: Path, d: Detected) -> None:
     else:
         d.stacks.append("Python")
         if uses_pytest:
-            if (root / ".venv" / "bin" / "python").exists():
-                py = ".venv/bin/python"
+            # A venv's python where checks run: cmd.exe on Windows reads a program path with backslashes.
+            venv, venv_py = ((("Scripts", "python.exe"), r".venv\Scripts\python") if pidctl.WINDOWS
+                             else (("bin", "python"), ".venv/bin/python"))
+            if root.joinpath(".venv", *venv).exists():
+                py = venv_py
             elif shutil.which("python"):
                 py = "python"
             elif shutil.which("python3"):

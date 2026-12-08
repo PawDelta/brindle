@@ -50,7 +50,6 @@ import shutil
 import ssl
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -58,12 +57,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from brindle import keystore, mac_keychain, spawn
-
-try:
-    import fcntl
-except ImportError:     # Windows: threads are still serialized
-    fcntl = None
+from brindle import filelock, keystore, mac_keychain, private_file, spawn
 
 SERVICE = "brindle-github"
 ITEM_ACCOUNT = "connection"
@@ -194,32 +188,20 @@ def _lock():
     """Alone among brindle's threads and processes in changing what is committed. Never
     taken twice by one thread, and never held across anything that can wait on a person."""
     folder = _dir()
-    mask = os.umask(0o077)
-    try:
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
-    finally:
-        os.umask(mask)
+    private_file.make_dir(folder)
+    fd = os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         with _threads:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+            filelock.acquire(fd)
             yield
     finally:
         os.close(fd)        # which gives the lock back
 
 
 def _write(name: str, text: str) -> None:
-    """``text`` as the small file ``name`` beside the record, whole or not at all."""
-    fd, tmp = tempfile.mkstemp(dir=_dir(), prefix=f".{name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, _dir() / name)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    """``text`` as the small file ``name`` beside the record, whole or not at all, and
+    this user's alone (on Windows an ACL of its own, not the folder's)."""
+    private_file.write_text(_dir() / name, text)
 
 
 def _load() -> dict | None:
@@ -280,15 +262,12 @@ def _staging(generation: str, wait: bool = True):
     makes and publishes (or takes back) its item. ``wait`` off is clearing away looking in:
     it yields False when that connect is still at work, in any thread or process. Taken
     before the lock on what is committed, never the other way round."""
-    if fcntl is None:       # no keychain items where there is no flock
-        yield True
-        return
     folder = _dir()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_file.make_dir(folder)
     fd = os.open(folder / f"{STAGING_PREFIX}{generation}", os.O_RDWR | os.O_CREAT, 0o600)
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            filelock.acquire(fd, blocking=wait)
         except BlockingIOError:
             yield False
             return
@@ -440,7 +419,7 @@ def _daemon(method: str, body: dict | None = None) -> dict:
     token = (lifecycle.read_info() or {}).get("token")
     if not token:
         raise closed
-    conn = holds._UnixConnection(str(lifecycle.socket_path()), CONNECT_SECONDS)
+    conn = holds.daemon_connection(CONNECT_SECONDS)
     try:
         conn.request(method, CONNECTION_PATH, json.dumps(body or {}),
                      {"Content-Type": "application/json", "Authorization": f"Bearer {token}"})

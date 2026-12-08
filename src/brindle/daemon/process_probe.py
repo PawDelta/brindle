@@ -1,4 +1,12 @@
-"""Per-PID process probes for daemon caller authentication."""
+"""Per-PID process probes for daemon caller authentication.
+
+On Windows (``pidctl.WINDOWS``) each probe reads one process through a
+handle held while it reads (:mod:`brindle.daemon.winproc`), so all it says is
+of one process. A process's parent counts only while it still runs and began
+before it: Windows keeps the pid of a parent that exited, and may have given
+it to another process since, so an orphan's walk ends there, as one adopted
+by init does on Unix. Windows keeps a process's environment in its memory,
+which is never read: there every environment reads as empty."""
 
 from __future__ import annotations
 
@@ -10,7 +18,45 @@ import sys
 from functools import cache
 from pathlib import Path
 
+from brindle import pidctl
 from brindle.procs import Proc
+
+
+def _windows():
+    from brindle.daemon import winproc
+
+    if winproc.API is None:
+        raise OSError(errno.ENOSYS, "no Windows process probe here")
+    return winproc, winproc.API
+
+
+def _windows_parent(api, process) -> int:
+    """The parent Windows recorded for ``process`` while it still runs and
+    began no later than ``process``, else 0 (gone, its pid perhaps another
+    process's now, or it can't be opened to tell)."""
+    ppid = process.parent()
+    if ppid <= 0 or ppid == process.pid:
+        return 0
+    try:
+        with api.open(ppid) as parent:
+            return ppid if parent.running() and parent.created() <= process.created() else 0
+    except Exception:  # noqa: BLE001 - a parent that can't be told is no parent
+        return 0
+
+
+def _windows_read(pid: int, *, command: bool) -> tuple[int, bytes, bytes] | None:
+    """:func:`_read` on Windows: (parent, command line, no environment) of
+    one of this user's processes, None when it is gone or another user's."""
+    winproc, api = _windows()
+    try:
+        with api.open(pid) as p:
+            if not p.running() or p.user() != api.me():
+                return None
+            return _windows_parent(api, p), p.command_line().encode() if command else b"", b""
+    except winproc.Gone:
+        return None
+    except PermissionError:     # not even this user's to ask about
+        return None
 
 
 @cache
@@ -74,6 +120,16 @@ def identity(pid: int) -> tuple[int, tuple[int, ...]] | None:
     Anything that can't be read or parsed propagates (unverified)."""
     if pid <= 0:
         return None
+    if pidctl.WINDOWS:
+        winproc, api = _windows()
+        try:
+            with api.open(pid) as p:
+                if not p.running():
+                    return None
+                user = p.user()
+                return _windows_parent(api, p), (user,) if user else ()
+        except winproc.Gone:
+            return None
     try:
         if sys.platform == "darwin":
             found, ppid, uids = _shortinfo(pid)
@@ -90,7 +146,7 @@ def identity(pid: int) -> tuple[int, tuple[int, ...]] | None:
         raise
 
 
-def foreign(pid: int) -> bool | None:
+def foreign(pid: int) -> bool | None:  # posix-only: identity() reads libproc or /proc, so on Windows it is None first
     """Whether process ``pid`` is wholly another user's: none of its
     credentials (effective, real and saved uid, and Linux's filesystem uid)
     is this user's. None when it is gone. The Linux /proc/<pid> entry's own
@@ -98,13 +154,22 @@ def foreign(pid: int) -> bool | None:
     there, so the credentials are read from its status. Anything that can't
     be read or parsed propagates (unverified)."""
     found = identity(pid)
-    return None if found is None else os.getuid() not in found[1]
+    if found is None:
+        return None
+    return (_windows()[1].me() if pidctl.WINDOWS else os.getuid()) not in found[1]
 
 
 def arguments(pid: int) -> list[str] | None:
     """The command line of one of this user's processes, split at the
     kernel's own field boundaries, or None when it is gone, another user's
     or can't be read (nondumpable, hardened)."""
+    if pidctl.WINDOWS:
+        winproc, api = _windows()
+        try:
+            with api.open(pid) as p:
+                return p.arguments() if p.running() and p.user() == api.me() else None
+        except (OSError, winproc.Gone):
+            return None
     try:
         found = _read(pid, environment=False, command=True)
     except OSError:
@@ -121,6 +186,8 @@ def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, by
     probe failures propagate."""
     if pid <= 0:
         return None
+    if pidctl.WINDOWS:
+        return _windows_read(pid, command=command)
     try:
         if sys.platform == "darwin":
             found, ppid, (uid, *_) = _shortinfo(pid)
@@ -128,6 +195,8 @@ def _read(pid: int, *, environment: bool, command: bool) -> tuple[int, bytes, by
                 return None
             args, env = _procargs(pid) if environment or command else (b"", b"")
             return ppid, args if command else b"", env if environment else b""
+        if sys.platform == "win32":     # no /proc: what its missing entry answered (ENOENT), said outright
+            return None
         path = Path("/proc") / str(pid)
         if path.stat().st_uid != os.getuid():
             return None
@@ -179,6 +248,13 @@ def environment(pid: int) -> tuple[int, dict[str, str]] | None:
 def executable(pid: int) -> str | None:
     """The file process ``pid`` runs, as the kernel has it (not its argv,
     which it can set to anything), or None when that can't be read."""
+    if pidctl.WINDOWS:
+        winproc, api = _windows()
+        try:
+            with api.open(pid) as p:
+                return p.image() if p.running() else None
+        except (OSError, winproc.Gone):
+            return None
     try:
         if sys.platform == "darwin":
             lib = _libproc()
@@ -200,7 +276,7 @@ def name(pid: int) -> str | None:
     exe = executable(pid)
     if exe:
         return os.path.basename(exe)
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" or pidctl.WINDOWS:
         return None
     try:
         return (PROC / str(pid) / "comm").read_text().strip() or None
@@ -210,6 +286,13 @@ def name(pid: int) -> str | None:
 
 def birth(pid: int) -> str | None:
     """Return the kernel's process birth stamp, without inspecting its command."""
+    if pidctl.WINDOWS:
+        winproc, api = _windows()
+        try:
+            with api.open(pid) as p:
+                return str(p.created()) if p.running() else None
+        except (OSError, winproc.Gone):
+            return None
     if sys.platform != "darwin":
         from brindle.procs import birth_of
 
@@ -225,6 +308,8 @@ def birth(pid: int) -> str | None:
 
 def children(pid: int) -> list[int]:
     """The pids whose parent is ``pid``, without reading any of their details."""
+    if pidctl.WINDOWS:
+        return _windows()[1].children(pid)
     if sys.platform == "darwin":
         lib = _libproc()
         lib.proc_listchildpids.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]

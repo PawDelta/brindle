@@ -16,10 +16,10 @@ merging with ``brindle merge`` aren't gated: that's their own call.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 import uuid
@@ -28,7 +28,7 @@ from contextlib import ExitStack, contextmanager
 import shutil
 from dataclasses import dataclass, field
 
-from brindle import autopilot, check_scope, git, workspaces
+from brindle import autopilot, check_scope, filelock, git, workspaces
 from brindle.config import RepoConfig
 from brindle.db import DB, Workspace
 
@@ -259,7 +259,7 @@ def _check_slot(limit: int, cancel=None):
                 if any(i < other for other in ahead):
                     continue   # an earlier waiter can take this one
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     continue
                 held = True
@@ -287,20 +287,28 @@ class _Ticket:
 
 def _enqueue(queue, since: float, limit: int) -> _Ticket:
     name = f"{int(since * 1_000_000):020d}-{limit}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    staged = queue / ("." + name)
+    # Windows can't rename an open file, so the ticket is made under its own name
+    # there: until it is locked, being open is what keeps it from being cleared.
+    staged = queue / (name if sys.platform == "win32" else "." + name)
     f = open(staged, "w")
-    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-    os.replace(staged, queue / name)   # in the queue only once locked, so never taken for dead
+    filelock.acquire(f)
+    if staged.name != name:
+        os.replace(staged, queue / name)   # in the queue only once locked, so never taken for dead
     return _Ticket(queue / name, f)
 
 
 def _dequeue(ticket: _Ticket) -> None:
     if ticket.file.closed:
         return
+    if sys.platform == "win32":
+        ticket.file.close()   # an open file can't be unlinked there
     try:
         os.unlink(ticket.path)
     except FileNotFoundError:
         pass
+    except PermissionError:
+        if sys.platform != "win32":
+            raise   # on Windows: another look has it open, and a later one clears it
     ticket.file.close()
 
 
@@ -316,13 +324,18 @@ def _waiting_ahead(queue, mine: str) -> list[int]:
         try:
             with open(queue / name) as f:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                 except BlockingIOError:
                     ahead.append(int(name.split("-")[1]))
                     continue
+                if sys.platform == "win32":
+                    f.close()   # an open file can't be unlinked there
                 os.unlink(queue / name)   # its waiter died without taking it out
         except (FileNotFoundError, ValueError, IndexError):
             continue
+        except PermissionError:
+            if sys.platform != "win32":
+                raise   # on Windows: its waiter (or another look) has it open
     return ahead
 
 
@@ -344,12 +357,12 @@ def _still_ours(path, f) -> bool:
         return False
 
 
-def _open_locked(path, op: int):
-    """Open ``path`` and lock it with ``op`` (waiting), returning the open file."""
+def _open_locked(path, *, shared: bool = False):
+    """Open ``path`` and lock it (waiting), returning the open file."""
     while True:
         f = open(path, "w")
         try:
-            fcntl.flock(f.fileno(), op)
+            filelock.acquire(f, shared=shared)
             if _still_ours(path, f):
                 return f
         except BaseException:
@@ -363,11 +376,11 @@ def marker(kind: str, ws_id: str):
     """Mark something of ``kind`` at work on workspace ``ws_id`` for as long
     as this is held (``marked`` tells). Shared, so two holders don't wait on
     each other, and the lock goes with a holder that dies."""
-    with _open_locked(_marker_file(kind, ws_id), fcntl.LOCK_SH) as f:
+    with _open_locked(_marker_file(kind, ws_id), shared=True) as f:
         try:
             yield
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 def marked(kind: str, ws_id: str) -> bool:
@@ -379,10 +392,10 @@ def marked(kind: str, ws_id: str) -> bool:
         return False
     with f:
         try:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            filelock.acquire(f, blocking=False)
         except BlockingIOError:
             return True
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        filelock.release(f)
         return False
 
 
@@ -541,25 +554,25 @@ def _check_lock(repo_root: str, tree: str, cmd: str, cancel=None):
     lock_path = lock_dir / f"check-{key}.lock"
     with open(lock_path, "w") as f:
         if cancel is None:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            filelock.acquire(f)
         else:
             while True:
                 try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    filelock.acquire(f, blocking=False)
                     break
                 except BlockingIOError:
                     if cancel():
                         raise Abandoned("lock")
                     time.sleep(SLOT_POLL)
         if not _still_ours(lock_path, f):   # cull removed it while we waited: lock the new file
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
             with _check_lock(repo_root, tree, cmd, cancel) as result_file:
                 yield result_file
             return
         try:
             yield lock_dir / f"check-{key}.result"
         finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            filelock.release(f)
 
 
 MAX_FAILURE_CHARS = 4_000

@@ -19,7 +19,7 @@ view can run (`pty_view_status`: ready, or unusable with why).
   whole). tmux's "Pane is dead" on that screen, or the client exiting, is
   the CLI's end. "Show details" is a `PtyTerminal` on the same pane.
 - **No pane to show.** In a browser tab (no shell), on Windows with an
-  engine in WSL that has no `/v1/pty_view` (its `/v1/meta` doesn't say
+  engine (native or in WSL) that has no `/v1/pty_view` (its `/v1/meta` doesn't say
   `pty_view`), with a tmux too old, or for an agent the engine names no
   `window` for, the surface's card says why, with "Check again".
 - **Dead panes.** Nothing streams "no pane" any more: the liveness sweep
@@ -29,7 +29,7 @@ view can run (`pty_view_status`: ready, or unusable with why).
   bytes, exit and error back, then close). The webview has one
   implementation, the shell's `pty_view_*` commands. On macOS and Linux the
   shell runs the tmux client itself; on Windows (`src/pty_bridge.rs`) the
-  engine's daemon in WSL runs it and the shell relays its WebSocket
+  engine's daemon runs it (native, on psmux, or in WSL) and the shell relays its WebSocket
   `/v1/pty_view` (the daemon token first, then `{"server", "target", "cols",
   "rows"}`, then `examples/pty_ws.rs`'s frames) onto the same events. The
   e2e tests reach the same Rust through `examples/pty_ws.rs`.

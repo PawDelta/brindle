@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from brindle.daemon.app import build_app
 from brindle.pro import analysis_docs as ad
 from pro_fixtures import backend, pro_env, signing_key  # noqa: F401
-from test_plans import AUTH, TOKEN, session  # noqa: F401
+from test_plans import AUTH, TOKEN, asked, session  # noqa: F401
 from test_shared_plan_docs import BASE, DESIGN, DOC, TEAM, Library, parts  # noqa: F401
 
 
@@ -94,8 +94,9 @@ def access(parts, backend, monkeypatch):
 
 @pytest.mark.parametrize("target", ["plan", "library"])
 @pytest.mark.variant("the plan and Library reader routes each grant reviewer rights")
-def test_share_panel_reviewer_can_comment_and_sign_off(access, target):
+def test_share_panel_reviewer_can_comment_and_sign_off(db, access, target):
     pid, library, app = access
+    asked(db, pid)                  # out for approval: a reviewer named now is asked at once
     assert app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM}).status_code == 200
     base = f"/v1/plans/{pid}" if target == "plan" else f"/v1/library/designs/{DOC}"
     invited = app.put(f"{base}/reviewers/reviewer", json={"required": True})
@@ -129,8 +130,9 @@ def test_share_viewer_reads_but_cannot_edit_after_role_change(access):
 
 @pytest.mark.parametrize("target", ["plan", "library"])
 @pytest.mark.variant("another editor revokes edit after the old snapshot is read but before the reviewer grant commits")
-def test_reviewer_invite_does_not_restore_an_interleaved_revoked_edit(access, target):
+def test_reviewer_invite_does_not_restore_an_interleaved_revoked_edit(db, access, target):
     pid, library, app = access
+    asked(db, pid)                  # out for approval: a reviewer named now is asked at once
     assert app.post(f"/v1/plans/{pid}/share", json={"scope": TEAM}).status_code == 200
     library.permissions["viewer"] = {"can_edit": True}
     library.actor = "viewer"

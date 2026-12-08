@@ -5,6 +5,7 @@ import io
 import json
 import os
 import stat
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from brindle import cloud_credential as cc
+from brindle import private_file, spawn
 from brindle.pro import auth, credentials, team_policy
 from brindle.pro.auth import TransportError
 from brindle.pro.team_policy import AgentSetup, AwsFederation, AwsSetup, ClaudeSetup
@@ -103,6 +105,21 @@ def mode(path):
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
+def assert_private(path, posix_mode):
+    """0o700 (a folder) or 0o600 (a file); on Windows, where modes say nothing, the ACL names this user alone."""
+    if sys.platform == "win32":
+        if os.path.isdir(path):
+            private_file.check_dir(path)
+            return
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            private_file.check_file(fd)
+        finally:
+            os.close(fd)
+        return
+    assert mode(path) == posix_mode
+
+
 @pytest.mark.parametrize("cloud", [
     pytest.param("aws", marks=pytest.mark.variant("AWS federation exchanges through STS, caches private credentials and refreshes near expiry")),
     "azure",
@@ -122,7 +139,8 @@ def test_each_cloud_gets_what_its_library_reads_and_the_mint_sends_device_header
         assert url == "https://sts.us-west-2.amazonaws.com/"
         assert params["RoleArn"] == ROLE and params["DurationSeconds"] == "900"
         assert params["RoleSessionName"].startswith("brindle-sso") and len(params["RoleSessionName"]) <= 64
-        assert mode(d) == 0o700 and mode(d / cc.AWS_CACHE) == 0o600
+        assert_private(d, 0o700)
+        assert_private(d / cc.AWS_CACHE, 0o600)
         assert cc.aws_identity(ORG) == ("123456789012", "brindle-members-acme")
         assert call(fed, backend, store, "aws", now=fed.at + 300)[1] == out    # 600 of 900 s left: cached
         assert fed.mints == 1 and len(fed.sts_calls) == 1
@@ -135,10 +153,10 @@ def test_each_cloud_gets_what_its_library_reads_and_the_mint_sends_device_header
         assert got == {"version": 1, "success": True, "token_type": cc.GCP_TOKEN_TYPE,
                        "id_token": id_token(fed.at), "expiration_time": int(fed.at) + 600}
         assert json.loads((d / cc.GCP_TOKEN).read_text()) == got        # the executable's output_file
-        assert mode(d / cc.GCP_TOKEN) == 0o600
+        assert_private(d / cc.GCP_TOKEN, 0o600)
     else:
         assert out == "" and (d / cc.AZURE_TOKEN).read_text() == id_token(fed.at)
-        assert mode(d / cc.AZURE_TOKEN) == 0o600
+        assert_private(d / cc.AZURE_TOKEN, 0o600)
     assert rc == 0 and fed.sts_calls == []                              # the library, not brindle, exchanges
 
 
@@ -168,9 +186,13 @@ def test_a_personal_entitlement_mints_through_me_and_an_older_server_gets_a_read
     assert rc == 1 and "doesn't offer federated credentials yet" in err
 
 
-def test_apply_current_personal_federation(fed, backend, store, signing_key, monkeypatch):
+def test_apply_current_personal_federation(fed, backend, store, signing_key, monkeypatch, tmp_path):
     from brindle import company_login
     from brindle.pro.team_policy import CodexSetup, GcpFederation, GcpSetup, OrgPolicy
+
+    # The hook names a brindle of the user's own, not the test runner's interpreter, which
+    # sits where others may change it on some machines (a CI runner's D: drive).
+    monkeypatch.setattr(sys, "argv", [script(tmp_path)])
 
     cur = store.load()
     cur.pop("org_id")
@@ -297,10 +319,24 @@ def script(tmp_path, name="brindle", mode=0o755, directory="bin"):
     d = tmp_path / directory
     d.mkdir(exist_ok=True)
     os.chmod(d, 0o755)
+    if sys.platform == "win32" and "." not in name:     # a program there by its extension
+        name += ".exe"
     p = d / name
     p.write_text("#!/bin/sh\n")
     os.chmod(p, mode)
     return str(p)
+
+
+ICACLS_LIMIT = 30.0
+
+
+def others_may_change(path):
+    """World-writable; on Windows, where modes say nothing, Everyone may modify it."""
+    if sys.platform == "win32":
+        done = spawn.action(["icacls", path, "/grant", "*S-1-1-0:(M)"], timeout=ICACLS_LIMIT)
+        assert done.returncode == 0, done.stdout + done.stderr
+    else:
+        os.chmod(path, 0o777)
 
 
 @pytest.mark.parametrize("how", [
@@ -313,13 +349,16 @@ def test_a_hook_path_that_could_be_swapped_or_misread_is_refused(how, tmp_path):
     if how == "relative":
         exe = "bin/brindle"
     elif how == "world_writable_file":
-        os.chmod(exe, 0o777)
+        others_may_change(exe)
     elif how == "world_writable_dir":
-        os.chmod(os.path.dirname(exe), 0o777)
+        others_may_change(os.path.dirname(exe))
     elif how == "quote":
-        exe = script(tmp_path, directory='b"in')
+        # a character that can't go on a credential command line; Windows names have no ", so its & does
+        exe = script(tmp_path, directory="b&in" if sys.platform == "win32" else 'b"in')
     elif how == "missing":
         exe = str(tmp_path / "gone" / "brindle")
+    elif sys.platform == "win32":     # no execute bit there: an extension no program has
+        exe = script(tmp_path, name="brindle.txt")
     else:
         os.chmod(exe, 0o644)
     with pytest.raises(cc.CredentialError):

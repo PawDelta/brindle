@@ -18,10 +18,11 @@ and starts, in this order, as slots free; the decision is made again under
 from __future__ import annotations
 
 import contextlib
-import fcntl
+import os
 import time
 from collections.abc import Iterator
 
+from brindle import filelock
 from brindle.db import DB, Task
 
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
@@ -30,7 +31,8 @@ WORKER_MODES = ("handoff", "handoff_detached", "assign")
 def limit() -> int:
     """The machine-wide worker limit: the person's ``machine_max_workers``
     (0 means none); unset, the machine's core count, or up to twice that
-    while under half its cores are busy (``spawn._load``)."""
+    while under half its cores are busy (``spawn._load``). With no load
+    average (Windows) the load is unknown, never light: the core count."""
     from brindle import spawn
     from brindle.config import user_settings
 
@@ -38,6 +40,8 @@ def limit() -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     cores = spawn._cores()
+    if not hasattr(os, "getloadavg"):
+        return cores
     return 2 * cores if spawn._load() < cores / 2 else cores
 
 
@@ -76,12 +80,8 @@ def machine_lock() -> Iterator[None]:
 
     locks = brindle_home() / "locks"
     locks.mkdir(parents=True, exist_ok=True)
-    with open(locks / "fair-share.lock", "w") as f:
-        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    with open(locks / "fair-share.lock", "w") as f, filelock.held(f):
+        yield
 
 
 def _runnable(db: DB, t: Task) -> bool:

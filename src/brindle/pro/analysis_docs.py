@@ -414,45 +414,65 @@ def _call(method: str, path: str, body: dict | None = None, *, client=None, stor
     return status, resp if isinstance(resp, dict) else {}
 
 
-FIREWALL_BODY_LIMIT = 8 * 1024   # bytes: pawdelta.com's firewall refused larger request bodies (measured 2026-11-20)
+def _request_bytes(body: dict | None) -> int | None:
+    """The size of ``body`` as :func:`_call` sends it; None without one."""
+    return None if body is None else len(json.dumps(mask_data(body), separators=(",", ":")).encode())
+
+
+# A change the firewall refused, as the plan outboxes name it (plan_outbox, shared_docs.author_delivery).
+FIREWALL = "firewall"
+
+
+def firewall_refused(status: int, resp: dict) -> bool:
+    """Whether a non-200 answer came from the firewall in front of the Library.
+    The Library always names its own refusals, so a 403 without a Library error
+    code was refused before the Library read the request. The firewall lets
+    large bodies through to the brindle API (measured 2026-12-04: the Library
+    itself answers 413), but refuses a body holding HTML or SVG markup."""
+    code = resp.get("error")
+    return status == 403 and not (isinstance(code, str) and code)
 
 
 def why_refused(status: int, resp: dict, body: dict | None = None) -> str:
-    """The reason for a non-200 answer that carries no Library error code. The
-    Library always names its own refusals, so a 403 without one came from the
-    firewall in front of it, before the Library read the request: it says so,
-    and gives the request's size (as :func:`_call` sends it) when that is over
-    the size the firewall lets through."""
-    if status != 403:
+    """The reason for a non-200 answer that carries no Library error code. A
+    firewall's refusal says it was the content, with the HTTP status and the
+    request's size."""
+    if not firewall_refused(status, resp):
         return f"HTTP {status}"
-    size = len(json.dumps(mask_data(body), separators=(",", ":")).encode()) if body is not None else 0
-    why = "pawdelta.com's firewall refused the request before the Library read it"
-    if size > FIREWALL_BODY_LIMIT:
-        return (f"{why}: it was {-(-size // 1024)} KB, over the {FIREWALL_BODY_LIMIT // 1024} KB the firewall "
-                "lets through (HTTP 403)")
-    return f"{why} (HTTP 403)"
+    size = _request_bytes(body)
+    sent = "" if size is None else f", request size {-(-size // 1024)} KB"
+    return ("pawdelta.com's firewall refused the request's content before the Library read it: it refuses "
+            f"HTML or SVG markup in a request (HTTP 403{sent})")
 
 
 class Refused(RuntimeError):
     """The Library answered with a non-200 status. ``status`` and ``code`` let a
     route pass a 4xx on (a stale version stays a 409) instead of calling it a 502."""
 
-    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None):
+    def __init__(self, message: str, status: int, code: str | None = None, reason: str | None = None,
+                 request_bytes: int | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.reason = reason            # the Library's own error_description, when it gave one
+        self.request_bytes = request_bytes
         self.firewall_message: str | None = None
 
+    @property
+    def facts(self) -> dict:
+        """What a route's error keeps of the refusal: nothing the answer or the request held."""
+        return {"status": self.status, "request_bytes": self.request_bytes}
+
     @classmethod
-    def from_response(cls, status: int, resp: dict, body: dict | None = None) -> Refused:
+    def from_response(cls, status: int, resp: dict, body: dict | None = None, message: str | None = None) -> Refused:
         code = resp.get("error")
         code = code if isinstance(code, str) and code else None
         reason = resp.get("error_description")
-        error = cls(code or why_refused(status, resp, body), status, code,
-                    reason if isinstance(reason, str) and reason.strip() else None)
-        if status == 403 and code is None:
-            error.firewall_message = str(error)
+        why = why_refused(status, resp, body)
+        error = cls(message or code or why, status, code,
+                    reason if isinstance(reason, str) and reason.strip() else None, _request_bytes(body))
+        if firewall_refused(status, resp):
+            error.firewall_message = why
         return error
 
 
