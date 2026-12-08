@@ -18,8 +18,12 @@ import re
 import time
 from pathlib import Path
 
-# What cases.covered_by observes: "not interrupted end to end: <step> (<why>); covered by <test>, <test>"
-END_TO_END_GAP = re.compile(r"not interrupted end to end: (.*?); covered by (.*?)(?:; |$)")
+# What cases.covered_by observes: "not shown end to end: <step> (<why>); covered by <test>, <test>"
+# (runs before it said "not interrupted end to end").
+END_TO_END_GAP = re.compile(r"not (?:interrupted|shown) end to end: (.*?); covered by (.*?)(?:; |$)")
+
+
+STORES = {"dynamodb-local": "DynamoDB Local", "memory": "the in-memory store"}   # run.py --store, as the report names it
 
 
 def cell(text: str) -> str:
@@ -86,7 +90,8 @@ def main() -> int:
         for step, tests in END_TO_END_GAP.findall(latest[cid][0]["observed"]):
             gaps.append(f"- **{cid}**: {cell(step)}. Covered by: {', '.join(f'`{t}`' for t in tests.split(', '))}")
     lines += gaps or ["- none"]
-    lines += ["", "Every other step of every case ran against the run's real processes (Library on DynamoDB Local, "
+    stores = " or ".join(sorted({STORES.get(r["store"], r["store"]) for r in runs}))
+    lines += ["", f"Every other step of every case ran against the run's real processes (Library on {stores}, "
               "five brindle daemons, and for the `workers` cases real Claude supervisors and workers)."]
 
     lines += ["", "## What each case observed", ""]

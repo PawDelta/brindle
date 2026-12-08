@@ -592,6 +592,35 @@ def act(who: str, action: str, expect: str = OK, *, holder: str | None = None, *
     return Step(f"{who} presses {label}{_describe(body)} on the board{then}", do)
 
 
+# The sign-in refusals brindle gives for the Library: the Library refused the sign-in (signed_out), or
+# brindle holds none to send (not_entitled, as GET /analysis-docs answers then).
+SIGN_IN_REFUSALS = ("signed_out", "not_entitled")
+
+
+def signed_out_presses(who: str, action: str) -> Step:
+    """``who``, whose sign-ins an admin's deactivation ended, presses ``action``; then reopens brindle (a
+    restart refreshes the sign-in, which the Library refuses, so brindle holds none) and presses it again.
+    Both presses are refused with the sign-in refusal the other Library actions give, never a 500."""
+    def do(ctx: Context) -> str:
+        name = _who(ctx, who)
+        inst = ctx.inst(name)
+        seen = []
+        for n in (1, 2):
+            if n == 2:
+                _stopped(ctx, inst)
+                inst.start()
+            status, got = _press(ctx, name, action, {})
+            code = _code(got)
+            if not (400 <= status < 500 and code in SIGN_IN_REFUSALS):
+                raise Failed(f"{name}'s {action} while signed out{' after reopening brindle' if n == 2 else ''}: "
+                             f"HTTP {status} {_short(got)} (expected a sign-in refusal, "
+                             f"{' or '.join(SIGN_IN_REFUSALS)})")
+            seen.append(f"{status} {code}")
+        return f"{name} {action} while signed out: {seen[0]}; after reopening brindle: {seen[1]}"
+    return Step(f"{who}, signed out by the deactivation, presses {action}, reopens brindle and presses it again: "
+                "each is refused with the sign-in refusal the other Library actions give (never a 500)", do)
+
+
 def race(first: tuple, second: tuple, loser: str) -> Step:
     """Two presses at once, each ``(who, action, body)``: exactly one goes through, the other is
     refused ``loser`` naming the winner. Later steps name them WINNER and LOSER."""
@@ -1172,6 +1201,20 @@ def handover(who: str, into_busy: bool) -> Step:
                 "holds two plans", do)
 
 
+def handover_launch() -> Step:
+    """What the handover steps don't run: the supervisor a real handover starts is Claude, not a shell."""
+    return covered_by(
+        "the new supervisor the handover starts is a real Claude supervisor, given the handover note as its first "
+        "message",
+        "the case calls the real sessions.handover_to, but with the shell provider, so it starts a plain shell: a "
+        "real Claude supervisor reading the note acts on its own, which would make the case's counts of revisions "
+        "and local copies depend on what it chose to do",
+        "tests/test_session_move.py::test_handover_moves_goal_workers_tasks_and_carries_the_note",
+        "tests/test_plan_handover.py::test_after_handover_the_new_supervisor_can_revise_the_plan",
+        "tests/test_plan_handover.py::test_a_live_supervisor_takes_the_session_over_unless_both_have_an_open_plan",
+        lead="not run end to end")
+
+
 def no_inconsistency() -> Step:
     """pawdelta-web's scripts/check_plan_ownership.py over the run's database: every plan every case
     made so far, as the server stores it."""
@@ -1382,9 +1425,10 @@ def build_state(state: str | None, by: str | None = None) -> Step:
     return Step(f"the card's build is {state or 'gone'}" + (f", held by {by}" if by else ""), do)
 
 
-def covered_by(step: str, why: str, *tests: str) -> Step:
-    """A step of the use case the harness cannot interrupt from outside: said in the report, with the
-    deterministic unit tests that stop brindle at exactly that step (each checked to exist)."""
+def covered_by(step: str, why: str, *tests: str, lead: str = "not reachable from outside brindle") -> Step:
+    """A step of the use case the harness cannot interrupt from outside (or, as ``lead`` says, does not
+    run end to end): said in the report, with the deterministic unit tests that cover exactly that step
+    (each checked to exist)."""
     def do(ctx: Context) -> str:
         import re
 
@@ -1399,9 +1443,8 @@ def covered_by(step: str, why: str, *tests: str) -> Step:
                 missing.append(t)
         if missing:
             raise Failed(f"the unit tests named for '{step}' don't exist: {missing}")
-        return f"not interrupted end to end: {step} ({why}); covered by {', '.join(tests)}"
-    return Step(f"(end to end: not reachable from outside brindle: {step}; {why}; the unit tests "
-                f"{', '.join(tests)} stop it there)", do)
+        return f"not shown end to end: {step} ({why}); covered by {', '.join(tests)}"
+    return Step(f"(end to end: {lead}: {step}; {why}; the unit tests {', '.join(tests)} cover it)", do)
 
 
 def ownership_cases() -> list[Case]:
@@ -1689,7 +1732,8 @@ def ownership_cases() -> list[Case]:
          handover("author", into_busy=False),
          supervisor_call("author", REVISE, "publishes a revision from the new supervisor", expect_ok=True),
          revision_reaches_library(),
-         local_copies("author", 1))
+         local_copies("author", 1),
+         handover_launch())
     case(30, "pre-release-lock", "Pre-release approved plan locked until owner's app syncs; admin release unlocks",
          seed(owner_syncs=False),
          act("mate1", "take", "awaiting_owner_sync"),
@@ -1725,6 +1769,7 @@ def ownership_cases() -> list[Case]:
          local_copies("mate1", 0),
          check("the card still names the author as its author",
                lambda ctx: _author_is(ctx, "author")),
+         signed_out_presses("mate1", "take"),
          check("mate1 and mate2 are active members again", lambda ctx: _membership(ctx, EDITORS, "reactivate")),
          cost=WORKERS)
     case(33, "audit", "Audit: one entry per owner or claim change and per refused race",
@@ -1947,7 +1992,8 @@ def ownership_cases() -> list[Case]:
     case(41, "handover-busy", "Handover into a session that already holds its own open plan: the plan is not lost "
                               "and no session holds two (F6)",
          seed(approved=False),
-         handover("author", into_busy=True))
+         handover("author", into_busy=True),
+         handover_launch())
     return c
 
 
@@ -2046,20 +2092,27 @@ def _old_app_write(ctx: Context) -> str:
 
 def _membership(ctx: Context, who, verb: str) -> str:
     """The admin deactivates or reactivates ``who``'s membership. A deactivation is undone when the
-    case ends (reactivating someone already active answers 409 conflict, which the undo accepts)."""
+    case ends (reactivating someone already active answers 409 conflict, which the undo accepts).
+    Deactivation ends the person's sign-ins for the team (pawdelta-web orgs.deactivate_member), so
+    once reactivated they sign in to brindle again, as a person must: a later case starts signed in."""
     org = ctx.run.server.seed["org_id"]
 
     def back(name: str) -> None:
         status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/reactivate", "admin", {})
         if status != 200 and _code(got) != "conflict":
             raise Failed(f"reactivate {name}: HTTP {status} {_short(got)}")
-    for name in ((who,) if isinstance(who, str) else who):
+        if status == 200:
+            ctx.inst(name).sign_in_again()
+    names = (who,) if isinstance(who, str) else who
+    for name in names:
         status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/{verb}", "admin", {})
         if status != 200:
             raise Failed(f"{verb} {name}: HTTP {status} {_short(got)}")
         if verb == "deactivate":
             ctx.undo(f"reactivate {name}", lambda name=name: back(name))
-    return f"{verb}d {who}"
+        else:
+            ctx.inst(name).sign_in_again()
+    return f"{verb}d {who}" + ("" if verb == "deactivate" else f"; {', '.join(names)} signed in to brindle again")
 
 
 def _author_is(ctx: Context, name: str) -> str:
