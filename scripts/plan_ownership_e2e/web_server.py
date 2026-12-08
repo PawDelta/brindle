@@ -333,10 +333,32 @@ def main() -> None:
     tmp.replace(out / "seed.json")
     print(f"local Library up at {api_base} on {store_kind}; team org {team}", flush=True)
 
+    def answer_sign_ins() -> None:
+        """A person signing in again, as one does after an admin's deactivation ended every sign-in of
+        theirs for the team: the harness writes ``sign-in-<tag>.json`` ({"sub"}), and the answer
+        ``signed-in-<tag>.json`` (owner-only) holds three fresh token families for the team org, as the
+        seed issues them: the daemon's, the driver's own (``web``) and a spare."""
+        for req in sorted(out.glob("sign-in-*.json")):
+            try:
+                sub = json.loads(req.read_text())["sub"]
+                answer = {kind: {k: t[k] for k in ("access_token", "refresh_token")}
+                          for kind, t in ((kind, service.issue_tokens(rt, sub, team))
+                                          for kind in ("daemon", "web", "spare"))}
+            except Exception as e:  # noqa: BLE001 - the harness reads the error from the answer
+                answer = {"error": f"{type(e).__name__}: {e}"}
+            done = out / req.name.replace("sign-in-", "signed-in-", 1)
+            part = done.with_suffix(".part")
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(answer, f)
+            part.replace(done)
+            req.unlink(missing_ok=True)
+
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     while not stop.is_set() and thread.is_alive():
+        answer_sign_ins()
         stop.wait(1.0)
     server.should_exit = True
     thread.join(30)

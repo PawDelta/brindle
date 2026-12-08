@@ -96,9 +96,19 @@ class View:
         return got.get("docs", []) if isinstance(got, dict) else got
 
     def record(self, doc_id: str) -> dict:
+        """The record as the app holds it: app/src/api/client.ts ``docDetail`` derives ``shared_with``
+        from the daemon's ``scopes``, less the document's own ``scope``."""
         from urllib.parse import quote
 
-        return self.inst.call("GET", f"/analysis-docs/{quote(doc_id, safe='')}", query={"repo": self.repo})
+        got = self.inst.call("GET", f"/analysis-docs/{quote(doc_id, safe='')}", query={"repo": self.repo})
+        if isinstance(got, dict):
+            home = got.get("scope")
+
+            def same(a, b) -> bool:
+                return isinstance(a, dict) and isinstance(b, dict) and a.get("kind") == b.get("kind") \
+                    and a.get("id") == b.get("id")
+            got["shared_with"] = [s for s in got.get("scopes") or [] if not home or not same(s, home)]
+        return got
 
     def card(self, doc_id: str) -> Card:
         """The board card for ``doc_id`` as this person's app would place it."""

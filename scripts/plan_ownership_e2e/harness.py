@@ -81,11 +81,16 @@ PIN_SITE = (
     "else:\n"
     "    _keys.PINNED_KEYS[{kid!r}] = {key!r}\n")
 
-# Run in an installation's home (its env), for what has no daemon route.
+# Run in an installation's home (its env), for what has no daemon route: a sign-in stored as
+# `brindle account login` stores one (auth.py: save, mark the sign-in replaced, clear the entitlement
+# cache), so a "not logged in" its daemon cached on disk after an earlier sign-in ended is forgotten.
 HELPER = (
     "import json, sys\n"
+    "from brindle.pro import auth, license\n"
     "from brindle.pro.credentials import FileStore\n"
-    "FileStore().save(json.loads(sys.stdin.read()))\n")
+    "FileStore().save(json.loads(sys.stdin.read()))\n"
+    "auth._note_signin()\n"
+    "license.clear_cache()\n")
 
 # The person's checkout registered with brindle (in its env), as opening brindle in the repository does.
 ADOPT = (
@@ -258,6 +263,25 @@ class WebServer:
             raise Failed(f"refreshing {who}'s sign-in to the server: {code} {fresh}")
         web.update(access_token=fresh["access_token"], refresh_token=fresh["refresh_token"])
         return http(method, self.base + path, web["access_token"], body)
+
+    def sign_in_again(self, name: str) -> dict:
+        """A fresh sign-in for ``name`` from the running Library (web_server.py answers it), as the person
+        signs in again once an admin's deactivation ended every sign-in of theirs for the team. The seed's
+        account takes the new driver and spare families; the ``daemon`` family returned is for their
+        installation (``Installation.sign_in_again``)."""
+        acct = self.account(name)
+        tag = uuid.uuid4().hex[:8]
+        req, answer = self.out / f"sign-in-{tag}.json", self.out / f"signed-in-{tag}.json"
+        part = req.with_suffix(".part")
+        part.write_text(json.dumps({"sub": acct["sub"]}))
+        part.replace(req)
+        until(f"the Library to sign {name} in again", answer.exists, 60.0)
+        got = json.loads(answer.read_text())
+        answer.unlink()
+        if "error" in got:
+            raise Failed(f"signing {name} in again: {got['error']}")
+        acct.update(web=got["web"], spare=got["spare"], **got["daemon"])
+        return got["daemon"]
 
     def mail(self) -> list[dict]:
         path = Path(self.seed.get("mail_log") or self.out / "mail.jsonl")
@@ -755,6 +779,17 @@ class Installation:
         acct = self.server.account(self.person.name)
         if self.source is not None:            # a second machine of this person's: its own sign-in
             acct = {**acct, **acct["spare"]}
+        self._sign_in(acct)
+        self.checkout = repo.clone(self.root / "checkout")
+        # brindle opened in the clone, as a teammate who cloned the repository has: a Build looks for the
+        # plan's repository among the checkouts brindle knows (plan_ownership._checkout), else not_cloned.
+        got = subprocess.run([self.python, "-c", ADOPT, str(self.checkout)], env=self.env(), cwd=str(self.home),
+                             capture_output=True, text=True)
+        if got.returncode != 0:
+            raise Failed(f"{self.person.name}: registering the checkout with brindle failed: {got.stderr[-1000:]}")
+
+    def _sign_in(self, acct: dict) -> None:
+        """Store ``acct``'s sign-in in this installation's credentials, as signing in to brindle does."""
         # Its sign-in's token family is what tells its requests apart at the front door (a refresh keeps it).
         self.wire = self.server.door.scope(token_family(acct["access_token"]))
         creds = {"access_token": acct["access_token"], "refresh_token": acct["refresh_token"],
@@ -763,13 +798,12 @@ class Installation:
                              cwd=str(self.home), capture_output=True, text=True)
         if got.returncode != 0:
             raise Failed(f"{self.person.name}: storing credentials failed: {got.stderr[-1000:]}")
-        self.checkout = repo.clone(self.root / "checkout")
-        # brindle opened in the clone, as a teammate who cloned the repository has: a Build looks for the
-        # plan's repository among the checkouts brindle knows (plan_ownership._checkout), else not_cloned.
-        got = subprocess.run([self.python, "-c", ADOPT, str(self.checkout)], env=self.env(), cwd=str(self.home),
-                             capture_output=True, text=True)
-        if got.returncode != 0:
-            raise Failed(f"{self.person.name}: registering the checkout with brindle failed: {got.stderr[-1000:]}")
+
+    def sign_in_again(self) -> None:
+        """The person signs in to brindle again on this machine (after an admin's deactivation signed
+        them out of the team): a fresh sign-in from the Library, stored as ``prepare`` stores the first."""
+        fresh = self.server.sign_in_again(self.person.name)
+        self._sign_in({**self.server.account(self.person.name), **fresh})
 
     def start(self) -> None:
         info = self.home / "daemon.json"

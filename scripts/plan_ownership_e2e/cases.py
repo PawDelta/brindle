@@ -20,7 +20,7 @@ from typing import Callable
 from urllib.parse import quote
 
 from common import Blocked, Failed, pause, until
-from driver import View
+from driver import View, _approved
 from harness import Run
 
 PLAN_WAIT = 15 * 60.0        # the supervisor writing the plan and queuing its split
@@ -438,6 +438,7 @@ def baseline_build(ctx: Context) -> str:
 EVERYONE = ("author", "mate1", "mate2", "commenter", "admin")
 EDITORS = ("mate1", "mate2")
 OK = "ok"
+REFUSED = "refused"              # local(..., REFUSED): a 4xx refusal whatever its code, the taken copy left unchanged
 NONE = "none"                    # local=NONE: no local copy of the plan at all
 CARD = "card"                    # rev=CARD: the revision on the presser's own card
 WINNER, LOSER = "winner", "loser"   # the two sides of the last race
@@ -506,8 +507,10 @@ HANDOVER = (
     "from brindle.db import DB\n"
     "a = json.loads(sys.stdin.read())\n"
     "db = DB()\n"
-    "dest = db.get_workspace(a['dest']) if a.get('dest') else workspaces.create(db, a['repo'], a['branch'])\n"
-    "new = sessions.handover_to(db, a['root'], dest, 'e2e handover', provider='subagent').agent\n"
+    "dest = db.get_workspace(a['dest']) if a.get('dest') else workspaces.create(db, a['repo'], a['branch']).workspace\n"
+    # A handover that starts a supervisor launches it (agents.spawn refuses one on the subagent provider, which
+    # starts nothing): the shell provider launches a plain shell in this installation's own tmux server, no Claude.
+    "new = sessions.handover_to(db, a['root'], dest, 'e2e handover', provider='shell').agent\n"
     "held = [r[0] for r in db.conn.execute('SELECT id FROM plans WHERE root_id=?', (new.id,))]\n"
     "print(json.dumps({'root': new.id, 'workspace': dest.id, 'plans': held}))\n")
 
@@ -587,6 +590,35 @@ def act(who: str, action: str, expect: str = OK, *, holder: str | None = None, *
         ctx.state.setdefault("answers", {})[(who_, action)] = got
         return _judge(ctx, who_, label, status, got, expect, holder)
     return Step(f"{who} presses {label}{_describe(body)} on the board{then}", do)
+
+
+# The sign-in refusals brindle gives for the Library: the Library refused the sign-in (signed_out), or
+# brindle holds none to send (not_entitled, as GET /analysis-docs answers then).
+SIGN_IN_REFUSALS = ("signed_out", "not_entitled")
+
+
+def signed_out_presses(who: str, action: str) -> Step:
+    """``who``, whose sign-ins an admin's deactivation ended, presses ``action``; then reopens brindle (a
+    restart refreshes the sign-in, which the Library refuses, so brindle holds none) and presses it again.
+    Both presses are refused with the sign-in refusal the other Library actions give, never a 500."""
+    def do(ctx: Context) -> str:
+        name = _who(ctx, who)
+        inst = ctx.inst(name)
+        seen = []
+        for n in (1, 2):
+            if n == 2:
+                _stopped(ctx, inst)
+                inst.start()
+            status, got = _press(ctx, name, action, {})
+            code = _code(got)
+            if not (400 <= status < 500 and code in SIGN_IN_REFUSALS):
+                raise Failed(f"{name}'s {action} while signed out{' after reopening brindle' if n == 2 else ''}: "
+                             f"HTTP {status} {_short(got)} (expected a sign-in refusal, "
+                             f"{' or '.join(SIGN_IN_REFUSALS)})")
+            seen.append(f"{status} {code}")
+        return f"{name} {action} while signed out: {seen[0]}; after reopening brindle: {seen[1]}"
+    return Step(f"{who}, signed out by the deactivation, presses {action}, reopens brindle and presses it again: "
+                "each is refused with the sign-in refusal the other Library actions give (never a 500)", do)
 
 
 def race(first: tuple, second: tuple, loser: str) -> Step:
@@ -829,9 +861,22 @@ def local(who: str, verb: str, expect: str = OK) -> Step:
             "sync": ("POST", f"/plans/{copy['id']}/sync", {}),
             "approve": ("POST", f"/plans/{copy['id']}/versions/{version}/approve", {}),
             "build": ("POST", f"/plans/{copy['id']}/versions/{version}/build", {}),
+            "draft": ("POST", f"/plans/{copy['id']}/draft", {}),          # the reader's Revise: a new draft
+            "ask": ("POST", f"/plans/{copy['id']}/versions/ask", None),   # ask for approval of the draft
         }[verb]
+        if verb == "ask":
+            body = {"rev": ctx.inst(name).call("GET", f"/plans/{copy['id']}")["rev"]}
+        versions = "SELECT version, state, approved_at, built_at FROM plan_versions WHERE plan_id=? ORDER BY version"
+        before = ctx.rows(name, versions, (copy["id"],))
         status, got = ctx.inst(name).try_call(method, path, body)
-        return _judge(ctx, name, f"{verb}s their copy", status, got, expect)
+        if expect != REFUSED:
+            return _judge(ctx, name, f"{verb}s their copy", status, got, expect)
+        # The spec (plan state `taken`, section 2) says a taken copy refuses Approve and Build; it names no code.
+        after, now = ctx.copy(name) or {}, ctx.rows(name, versions, (copy["id"],))
+        if not 400 <= status < 500 or after.get("state") != "taken" or now != before:
+            raise Failed(f"{name} {verb}s their taken copy: HTTP {status} {_short(got)}; the copy is now "
+                         f"{after.get('state')!r}; its versions {before} -> {now}")
+        return f"{name} {verb}s their copy: refused (HTTP {status} {_code(got)}); the copy stays taken, unchanged"
     then = "" if expect == OK else f": refused {expect}"
     return Step(f"{who} {verb}s their own copy of the plan in their app{then}", do)
 
@@ -929,7 +974,9 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
     bits.append("the author shares it (org: comment; mate1, mate2: edit) and asks for approval")
     if approved:
         bits.append("approves it" + (f" picking {picks}" if picks else "")
-                    + (" and their app syncs" if owner_syncs else "; their app goes offline before it syncs"))
+                    + (" and their app syncs" if owner_syncs else
+                       " after signing it off in the reader, as an app from before ownership; their app goes "
+                       "offline before ownership's first sync"))
     if approved and owner is None:
         bits.append("then releases it (nobody owns it)")
     elif approved and owner not in (None, "author"):
@@ -952,7 +999,18 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
         ctx.state["version"] = version
         a.call("POST", f"/plans/{plan_id}/sync", {})          # the Library's gate, as the reader's Resend
         if approved:
-            a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {"picks": picks} if picks else {})
+            if not owner_syncs:
+                # Approved before the release (server.md 3.3): the author's sign-off is on the Library, as an
+                # app from before ownership signs in the reader, and the owner's ownership sync never came.
+                remote = ctx.rows("author", "SELECT remote_rev FROM plan_shares WHERE plan_id=?",
+                                  (plan_id,))[0]["remote_rev"]
+                a.call("POST", f"/shared-designs/{quote(ctx.doc, safe='')}/sign-offs",
+                       {"repo": str(a.checkout), "rev": remote})
+            # The person's picks, as the app makes them (client.ts confirmPlan, before Approve): the approve route
+            # reads no body, and its verdict starts from these.
+            for decision, option in (picks or {}).items():
+                a.call("POST", f"/plans/{plan_id}/confirm", {"rev": rev, "decision": decision, "option": option})
+            a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {})
             if not owner_syncs:
                 _stopped(ctx, a)
             else:
@@ -1082,6 +1140,22 @@ def supervisor_call(who: str, code: str, label: str, expect_ok: bool) -> Step:
     return Step(f"{who}'s brindle {label}: {'accepted' if expect_ok else 'refused'}", do)
 
 
+def review_restarted() -> Step:
+    """After a revision, everyone's card reads the plan as not approved (the app's ``approved``, ported as
+    ``driver._approved``): the new revision needs its review and the owner's sign-off again."""
+    # The loop below binds ``name`` before each call, so the lambda reads the person it waits for.
+    def do(ctx: Context) -> str:
+        def unapproved(name: str):
+            record = ctx.view(name).record(ctx.doc)
+            return record if not _approved(record) else None
+        for name in _people(ctx, EVERYONE):
+            record = until(f"{name}'s card to read the revision as not yet approved", lambda: unapproved(name),
+                           QUICK, LOOK)
+        rev = ((record or {}).get("design") or {}).get("rev")
+        return f"everyone's card reads revision {rev} as not yet approved: its review restarted"
+    return Step("everyone's card reads the new revision as not yet approved", do)
+
+
 def revision_reaches_library() -> Step:
     """The Library document's head moves on from where it was just before the revision was sent."""
     def do(ctx: Context) -> str:
@@ -1125,6 +1199,20 @@ def handover(who: str, into_busy: bool) -> Step:
     where = "a session that already holds its own open plan" if into_busy else "a new worktree"
     return Step(f"{who}'s supervisor hands its session over into {where}: the plan goes with it, and no session "
                 "holds two plans", do)
+
+
+def handover_launch() -> Step:
+    """What the handover steps don't run: the supervisor a real handover starts is Claude, not a shell."""
+    return covered_by(
+        "the new supervisor the handover starts is a real Claude supervisor, given the handover note as its first "
+        "message",
+        "the case calls the real sessions.handover_to, but with the shell provider, so it starts a plain shell: a "
+        "real Claude supervisor reading the note acts on its own, which would make the case's counts of revisions "
+        "and local copies depend on what it chose to do",
+        "tests/test_session_move.py::test_handover_moves_goal_workers_tasks_and_carries_the_note",
+        "tests/test_plan_handover.py::test_after_handover_the_new_supervisor_can_revise_the_plan",
+        "tests/test_plan_handover.py::test_a_live_supervisor_takes_the_session_over_unless_both_have_an_open_plan",
+        lead="not run end to end")
 
 
 def no_inconsistency() -> Step:
@@ -1337,9 +1425,10 @@ def build_state(state: str | None, by: str | None = None) -> Step:
     return Step(f"the card's build is {state or 'gone'}" + (f", held by {by}" if by else ""), do)
 
 
-def covered_by(step: str, why: str, *tests: str) -> Step:
-    """A step of the use case the harness cannot interrupt from outside: said in the report, with the
-    deterministic unit tests that stop brindle at exactly that step (each checked to exist)."""
+def covered_by(step: str, why: str, *tests: str, lead: str = "not reachable from outside brindle") -> Step:
+    """A step of the use case the harness cannot interrupt from outside (or, as ``lead`` says, does not
+    run end to end): said in the report, with the deterministic unit tests that cover exactly that step
+    (each checked to exist)."""
     def do(ctx: Context) -> str:
         import re
 
@@ -1354,9 +1443,8 @@ def covered_by(step: str, why: str, *tests: str) -> Step:
                 missing.append(t)
         if missing:
             raise Failed(f"the unit tests named for '{step}' don't exist: {missing}")
-        return f"not interrupted end to end: {step} ({why}); covered by {', '.join(tests)}"
-    return Step(f"(end to end: not reachable from outside brindle: {step}; {why}; the unit tests "
-                f"{', '.join(tests)} stop it there)", do)
+        return f"not shown end to end: {step} ({why}); covered by {', '.join(tests)}"
+    return Step(f"(end to end: {lead}: {step}; {why}; the unit tests {', '.join(tests)} cover it)", do)
 
 
 def ownership_cases() -> list[Case]:
@@ -1412,12 +1500,14 @@ def ownership_cases() -> list[Case]:
          audited("assigned", 1, {"to": "mate1"}))
     case(6, "reassign", "Reassign an unbuilt plan: old and new owner told",
          seed(owner="mate1"),
-         act("author", "assign", to="mate2", expected_owner="mate1"),
-         sees(EVERYONE, owner="mate2", assigned_by="author"),
+         # By an editor who is neither owner: the author's assign of a plan someone else owns is 403 forbidden
+         # (pawdelta-web docs/design/plan-ownership/server.md 5.1, assign, row Auth, column O).
+         act("mate2", "assign", to="commenter", expected_owner="mate1"),
+         sees(EVERYONE, owner="commenter", assigned_by="mate2"),
          sees("mate1", inbox="plan_moved"),
-         sees("mate2", inbox="plan_assigned"),
-         mailed("mate2"),
-         audited("assigned", 1, {"to": "mate2", "from": "mate1"}))
+         sees("commenter", inbox="plan_assigned"),
+         mailed("commenter"),
+         audited("assigned", 1, {"to": "commenter", "from": "mate1"}))
     case(7, "comment-access", "Comment access: no actions offered; each refused if called",
          seed(),
          sees("commenter", column="approved", owner="author", can=()),
@@ -1606,9 +1696,17 @@ def ownership_cases() -> list[Case]:
          act("mate1", "build", rev=CARD),
          sees("mate1", local="approved"),
          audited("build_claimed", 1, {"actor": "mate1"}),
+         # A building plan takes a revision once a new draft is open (plans.propose holds only an open plan;
+         # plans.start_draft pauses the building version): mate1 presses Revise, the builder session writes the
+         # revision into the draft, and mate1 asks for approval of it, which restarts the review.
+         local("mate1", "draft"),
          supervisor_call("mate1", REVISE, "publishes a revision from mate1's builder session", expect_ok=True),
+         local("mate1", "ask"),
          revision_reaches_library(),
-         sees(EVERYONE, column="in-review", owner="mate1"),
+         # The claim stands whatever later revisions do (spec 2.1), so the card stays in Building (the app's
+         # stageOf: a build on the Library is Building); the review that restarts is the revision's approval.
+         sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
+         review_restarted(),
          local_copies("mate1", 1),
          audited("revised", 1, {"actor": "mate1"}), cost=WORKERS)
     case(26, "never-shared", "A never-shared plan behaves as before",
@@ -1619,14 +1717,14 @@ def ownership_cases() -> list[Case]:
          local("author", "sync"),
          sees("author", local="taken", owner="mate1"),
          local("author", "read"),
-         local("author", "approve", "taken"),
-         local("author", "build", "taken"))
+         local("author", "approve", REFUSED),
+         local("author", "build", REFUSED))
     case(28, "author-offline", "Author offline while the plan changes hands: cannot build; `taken` at sync",
          seed(owner=None),
          stop("author"),
          act("mate1", "take"),
          start("author"),
-         local("author", "build", "taken"),
+         local("author", "build", REFUSED),
          local("author", "sync"),
          sees("author", local="taken", owner="mate1", inbox="plan_taken"))
     case(29, "handover", "Handover carries its plan: new supervisor can revise it",
@@ -1634,12 +1732,13 @@ def ownership_cases() -> list[Case]:
          handover("author", into_busy=False),
          supervisor_call("author", REVISE, "publishes a revision from the new supervisor", expect_ok=True),
          revision_reaches_library(),
-         local_copies("author", 1))
+         local_copies("author", 1),
+         handover_launch())
     case(30, "pre-release-lock", "Pre-release approved plan locked until owner's app syncs; admin release unlocks",
          seed(owner_syncs=False),
          act("mate1", "take", "awaiting_owner_sync"),
          act("admin", "admin-release", reason="e2e: the author's app is gone"),
-         sees(EVERYONE, owner=None),
+         sees(("mate1", "mate2", "commenter", "admin"), owner=None),   # the author's brindle is stopped
          act("mate1", "take"),
          start("author"),
          sees("author", owner="mate1"),
@@ -1670,6 +1769,7 @@ def ownership_cases() -> list[Case]:
          local_copies("mate1", 0),
          check("the card still names the author as its author",
                lambda ctx: _author_is(ctx, "author")),
+         signed_out_presses("mate1", "take"),
          check("mate1 and mate2 are active members again", lambda ctx: _membership(ctx, EDITORS, "reactivate")),
          cost=WORKERS)
     case(33, "audit", "Audit: one entry per owner or claim change and per refused race",
@@ -1892,7 +1992,8 @@ def ownership_cases() -> list[Case]:
     case(41, "handover-busy", "Handover into a session that already holds its own open plan: the plan is not lost "
                               "and no session holds two (F6)",
          seed(approved=False),
-         handover("author", into_busy=True))
+         handover("author", into_busy=True),
+         handover_launch())
     return c
 
 
@@ -1965,11 +2066,12 @@ def _never_shared(ctx: Context) -> str:
     rev = a.call("GET", f"/plans/{plan_id}")["rev"]
     version = a.call("POST", f"/plans/{plan_id}/versions/ask", {"rev": rev}).get("version") or 1
     a.call("POST", f"/plans/{plan_id}/versions/{version}/approve", {})
-    state = a.call("GET", f"/plans/{plan_id}").get("state")
+    # Approval is the version's: the plan stays open (its state) until it builds; its phase is its latest version's.
+    phase = a.call("GET", f"/plans/{plan_id}").get("phase")
     shares = ctx.rows("author", "SELECT doc_id FROM plan_shares WHERE plan_id=?", (plan_id,))
-    if state not in ("approved", "building") or any(r["doc_id"] for r in shares):
-        raise Failed(f"a never-shared plan is {state!r} with Library docs {shares}")
-    return f"plan {plan_id} approved locally with no Library document"
+    if phase not in ("approved", "building") or any(r["doc_id"] for r in shares):
+        raise Failed(f"a never-shared plan is at phase {phase!r} with Library docs {shares}")
+    return f"plan {plan_id} approved locally (phase {phase}) with no Library document"
 
 
 def _old_app_write(ctx: Context) -> str:
@@ -1990,20 +2092,27 @@ def _old_app_write(ctx: Context) -> str:
 
 def _membership(ctx: Context, who, verb: str) -> str:
     """The admin deactivates or reactivates ``who``'s membership. A deactivation is undone when the
-    case ends (reactivating someone already active answers 409 conflict, which the undo accepts)."""
+    case ends (reactivating someone already active answers 409 conflict, which the undo accepts).
+    Deactivation ends the person's sign-ins for the team (pawdelta-web orgs.deactivate_member), so
+    once reactivated they sign in to brindle again, as a person must: a later case starts signed in."""
     org = ctx.run.server.seed["org_id"]
 
     def back(name: str) -> None:
         status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/reactivate", "admin", {})
         if status != 200 and _code(got) != "conflict":
             raise Failed(f"reactivate {name}: HTTP {status} {_short(got)}")
-    for name in ((who,) if isinstance(who, str) else who):
+        if status == 200:
+            ctx.inst(name).sign_in_again()
+    names = (who,) if isinstance(who, str) else who
+    for name in names:
         status, got = ctx.run.server.api("POST", f"/orgs/{org}/members/{ctx.sub(name)}/{verb}", "admin", {})
         if status != 200:
             raise Failed(f"{verb} {name}: HTTP {status} {_short(got)}")
         if verb == "deactivate":
             ctx.undo(f"reactivate {name}", lambda name=name: back(name))
-    return f"{verb}d {who}"
+        else:
+            ctx.inst(name).sign_in_again()
+    return f"{verb}d {who}" + ("" if verb == "deactivate" else f"; {', '.join(names)} signed in to brindle again")
 
 
 def _author_is(ctx: Context, name: str) -> str:
