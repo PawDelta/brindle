@@ -1983,8 +1983,10 @@ def test_auto_merge_session_pr_rechecks_forge_and_record(db, session_pr_forge):
 
 
 @pytest.mark.parametrize(("created_at", "author", "adopt", "merges"), [
-    pytest.param("2023-12-31T23:59:59Z", "supervisor", True, False, id="before-session"),
-    pytest.param("2024-01-01T00:00:01Z", "supervisor", True, True, id="during-session"),
+    pytest.param("2023-12-31T23:59:59Z", "supervisor", True, False, id="before-session",
+                 marks=pytest.mark.variant("The reported bug: a PR opened before the session must not merge")),
+    pytest.param("2024-01-01T00:00:01Z", "supervisor", True, True, id="during-session",
+                 marks=pytest.mark.variant("A PR the supervisor opened during the session still merges on green")),
     pytest.param("2024-01-01T00:00:01Z", "collaborator", True, False, id="collaborator",
                  marks=pytest.mark.variant("Switching to a collaborator's GitHub account must not transfer the session")),
     pytest.param("2024-01-01T00:00:00Z", "supervisor", True, False, id="ambiguous-same-second",
@@ -2037,7 +2039,7 @@ def test_auto_merge_rechecks_an_unavailable_pr_author(db, session_pr_forge):
 
 
 @pytest.mark.parametrize("session_pr_forge", [
-    "offline-at-launch",
+    pytest.param("offline-at-launch", marks=pytest.mark.variant("GitHub unreachable at launch must not bind the wrong account")),
     pytest.param("local-git-busy", marks=pytest.mark.variant("Git subprocess admission can fail before host selection")),
     pytest.param("local-config-busy", marks=pytest.mark.variant("gh config can be busy before the viewer lookup")),
 ], indirect=True)
@@ -2065,7 +2067,7 @@ def test_auto_merge_resolves_the_launch_account_after_github_recovers(db, sessio
 
 
 @pytest.mark.parametrize("session_pr_forge", [
-    "upstream",
+    pytest.param("upstream", marks=pytest.mark.variant("SHA search must look in the configured upstream")),
     pytest.param("upstream-diff", marks=pytest.mark.variant("Patch matching must also search the configured upstream")),
     pytest.param("repo-override", marks=pytest.mark.variant("GH_REPO takes precedence over the configured upstream")),
     pytest.param("implicit-host", marks=pytest.mark.variant("A bare GH_REPO can resolve on a different host from origin")),
