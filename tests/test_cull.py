@@ -552,7 +552,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
-    table[11].argv = _cli_argv_from_env(config)
+    table[11].argv = _cli_argv_from_env(json.loads(config))
 
     def panes(server=None):
         snapshot = tmux.PaneSnapshot(server or tmux.current_server())
@@ -596,7 +596,7 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
-    table[11].argv = _cli_argv_from_env(config)
+    table[11].argv = _cli_argv_from_env(json.loads(config))
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", other_server)
     # Its own (default) server would be the user's real tmux: stand in for it
     # and record which server was asked.
@@ -811,10 +811,14 @@ def test_the_daemon_is_never_included():
     t = {1: procs.Proc(1, 0, "init"),
          10: procs.Proc(10, 1, f"/usr/bin/claude daemon run --spawned-by {config}"),
          11: procs.Proc(11, 10, f"claude --mcp-config {config}")}
-    t[11].argv = _cli_argv_from_env(config)
+    env = {**json.loads(config), "BRINDLE_AGENT_ID": CULL_AGENT}
+    t[11].argv = _cli_argv_from_env(env)
+    t[10].argv = ("/usr/bin/claude", *t[11].argv[1:], "daemon", "run", "--spawned-by", t[11].argv[-1])
+    t[10].cmd = " ".join(t[10].argv)
+    assert procs.root_agent(t[10]) == CULL_AGENT
     assert procs.agent_pids([CULL_AGENT], procs=t)[CULL_AGENT] == {11}
 
 
-def _cli_argv_from_env(env_json):
-    config = {"mcpServers": {"brindle": {"env": json.loads(env_json)}}}
+def _cli_argv_from_env(env):
+    config = {"mcpServers": {"brindle": {"env": env}}}
     return "claude", "--mcp-config", json.dumps(config)

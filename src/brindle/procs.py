@@ -159,6 +159,7 @@ def _read_table() -> dict[int, Proc]:
         return out
     from brindle.daemon import process_probe
 
+    # The opencode marker also reaches the npm wrapper's hidden native binary.
     markers = ("--mcp-config", "mcp_servers.brindle.env=", "brindle mcp", "opencode")
     if binary := os.environ.get("BRINDLE_OPENCODE_BIN"):
         markers += (os.path.basename(binary),)
@@ -316,7 +317,7 @@ def _opencode_mcp_env(p: Proc) -> object:
     if exe in {"node", "nodejs", "bun"} and len(p.argv) > 1:
         exe = os.path.basename(p.argv[1])
     custom = os.path.basename(os.environ.get("BRINDLE_OPENCODE_BIN", ""))
-    if not exe or exe not in {"opencode", "opencode.js", "opencode.mjs", custom}:
+    if not exe or exe not in {"opencode", ".opencode", "opencode.js", "opencode.mjs", custom}:
         return {}
     try:
         return json.loads(config)["mcp"]["brindle"]["environment"]

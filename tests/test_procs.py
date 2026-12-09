@@ -79,7 +79,7 @@ class _World:
 
 
 @pytest.mark.parametrize("platform", ["linux", pytest.param("macos", marks=pytest.mark.variant(
-    "macOS must probe an OpenCode CLI even when its command has no inline MCP configuration")),
+    "macOS must probe direct and npm-native OpenCode CLIs with no inline MCP configuration")),
     pytest.param("windows", marks=pytest.mark.variant(
         "Windows must distinguish a quoted prompt from the CLI options and the psmux launcher"))])
 def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypatch, tmp_path, platform,
@@ -128,11 +128,18 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
         listed = procs.windows_table()
         del owned[mcp]  # Windows doesn't expose the MCP server's environment.
     else:
-        opencode = json.dumps({"mcp": {"brindle": {"type": "local", "environment": {
-            "BRINDLE_AGENT_ID": opencode_id, "BRINDLE_HOME": home}}}})
-        rows[5005] = (["/opt/bin/opencode", "--prompt", "Review the branch"], [f"OPENCODE_CONFIG_CONTENT={opencode}"])
-        rows[5006] = (["/bin/sh", "-c", "echo inherited"], [f"OPENCODE_CONFIG_CONTENT={opencode}"])
+        def opencode_config(owner):
+            config = {"mcp": {"brindle": {"type": "local", "environment": {
+                "BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": home}}}}
+            return f"OPENCODE_CONFIG_CONTENT={json.dumps(config)}"
+
+        opencode = opencode_config(opencode_id)
+        rows[5005] = (["/opt/bin/opencode", "--prompt", "Review the branch"], [opencode])
+        rows[5006] = (["/bin/sh", "-c", "echo inherited"], [opencode])
         owned[opencode_id] = {5005}
+        native_id = f"{8:08x}"
+        rows[5007] = (["/opt/lib/node_modules/opencode-ai/bin/.opencode"], [opencode_config(native_id)])
+        owned[native_id] = {5007}
         raw = {pid: tuple(("\0".join(fields) + "\0").encode() for fields in row) for pid, row in rows.items()}
         monkeypatch.setattr(procs, "PROC", tmp_path)
         if platform == "linux":
