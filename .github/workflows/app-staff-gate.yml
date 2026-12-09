@@ -1,0 +1,64 @@
+# A staff build's gate, re-run without a runner waiting for CI.
+#
+# app-release.yml's `staff-gate` looks once, after a main push's staff build:
+# when CI or App is still running for that commit it fails as pending (its
+# "Checks still pending" step ran) and nothing is published. This workflow
+# runs whenever CI, App or App release completes for a commit pushed to main
+# and, through `release_publish.mjs rerun-gate`, re-runs that one job (and
+# with it release-publish, which publishes the kept build) only when:
+#   - the commit is on main;
+#   - the newest CI run (when ci.yml ran) and App run for exactly that commit,
+#     on main, passed (the same check the gate makes, `ciState`);
+#   - the commit's newest App release push run has completed, its Mac build
+#     passed, and its staff-gate failed as pending (never one that refused,
+#     which stays for a person to re-run) before those checks finished.
+# Whichever of the three workflows finishes last starts the run that acts.
+# The re-run gate checks everything again itself before release-publish runs.
+#
+# Security: workflow_run runs this file from the default branch with its
+# token. Nothing from the triggering run's head is checked out or run: the
+# only checkout is the default branch, for release_publish.mjs and the
+# on-main check. The commit (head_sha) is data only: passed through env,
+# checked as 40 hex, used in API queries and `git merge-base`. Runs of a pull
+# request, including a fork's branch named main, never start the job (event
+# and repository). It holds no environment and no secrets, and its token can
+# only read contents and re-run Actions jobs: it cannot publish anything.
+name: App staff gate
+
+on:
+  workflow_run:
+    workflows: [CI, App, App release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-staff-gate-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  rerun-gate:
+    if: >-
+      github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.head_branch == 'main'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write   # re-run the commit's staff-gate job
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # origin/main, to check the commit is on it
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - name: Re-run a pending staff gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: node app/scripts/release_publish.mjs rerun-gate

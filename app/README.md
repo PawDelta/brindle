@@ -594,16 +594,24 @@ A signed build of a commit on `main` gives brindle staff an installable,
 updating app without a tag or version bump. Each push to `main` that touches
 the app runs `app-release.yml`:
 
-1. `staff-gate` (`scripts/release_publish.mjs ci-gate`), which runs beside
-   the build (`staff-identity` gives the build its version at once) and must
-   pass before anything is published, refuses unless the
-   commit is on `origin/main` and the newest `App` (`app.yml`) run for exactly
-   that commit, pushed or dispatched on `main`, completed with success. The
-   `CI` (`ci.yml`) run must also pass when one exists; CI skips app-only
-   pushes. A pull request's
+1. `staff-gate` (`scripts/release_publish.mjs ci-gate`) must pass before
+   anything is published. It runs once the build has finished (the build
+   starts at once: `staff-identity` gives it its version), looks once and
+   never waits. It passes only if the commit is on `origin/main` and the
+   newest `App` (`app.yml`) run for exactly that commit, pushed or dispatched
+   on `main`, completed with success. The `CI` (`ci.yml`) run must also pass
+   when one exists; CI skips app-only pushes. A pull request's
    runs, other branches' and other commits' don't count; a newer failed
    attempt outweighs an older pass. Workflows and runs come from the Actions
-   API by path, all pages.
+   API by path, all pages. If CI or App is still running it fails as
+   pending (its "Checks still pending" step runs). `app-staff-gate.yml`
+   (`release_publish.mjs rerun-gate`) runs whenever CI, App or App release
+   completes for a commit pushed to `main`. It re-runs that commit's
+   `staff-gate` job, and with it `release-publish`, once the commit is on
+   `main`, both checks passed, the App release run has finished with its Mac
+   build kept, and the gate failed as pending before those checks finished.
+   It never re-runs a gate that refused, holds no secrets or environment,
+   checks out only the default branch, and can only re-run jobs.
 2. The `macos` jobs build both architectures with the app's version set to
    `<package.json version>+release.<run number>.<12-hex commit>` (e.g.
    `0.1.0-rc.9+release.42.0123456789ab`): Info.plist's
@@ -657,10 +665,12 @@ their update check, and their updater never reads the release feed. An app
 built before this key existed verifies staff builds with the production key,
 so it refuses them: install one staff build by hand first.
 
-**When the gate refuses.** Once the missing or failed checks have passed,
-rerun the refused `app-release.yml` run; the gate checks the same commit
-again. The gate waits for the App and CI workflow runs started by the main
-push, through `release_publish.mjs ci-gate`.
+**When the gate refuses.** A gate that was only pending (CI or App still
+running when the build finished) is re-run by `app-staff-gate.yml` once they
+pass; nothing to do (an App run that never started publishes nothing). A gate
+that refused (a failed check, or a commit off `main`) is left alone: once
+the failed checks have passed, re-run the refused `app-release.yml` run's failed jobs; the gate
+checks the same commit again and the kept build is published.
 
 The staff role can write only `brindle/downloads/desktop/release/*`.
 Tag publishing uses a different role and environment. There is no fallback
