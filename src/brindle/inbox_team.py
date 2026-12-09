@@ -24,7 +24,7 @@ from sqlite3 import Connection
 
 from brindle import bus
 from brindle.db import DB
-from brindle.service.dto import InboxItemDTO, PersonDTO, SignoffDTO
+from brindle.service.dto import ChatInboxDTO, ChatSenderDTO, InboxItemDTO, PersonDTO, SignoffDTO
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,14 @@ OWNERSHIP = (TAKEN, RELEASED, ASSIGNED, MOVED, ADMIN_RELEASED)
 OWNERSHIP_REASON = {TAKEN: "Took your plan", RELEASED: "Released the plan", ASSIGNED: "Assigned to you",
                     MOVED: "Moved the plan", ADMIN_RELEASED: "An admin released the plan"}
 FEED_KINDS = (REVIEW, SIGNED, COMMENT, CHANGES, SHARED, ACCESS, *OWNERSHIP)
+# Team chat (docs/design/team-chat/spec.md 5.9, card c2): rows that point at no design, each holding the
+# message's organization, conversation, sequence and sender. The server's kind -> the Inbox's.
+CHAT_KINDS = {"mention": "chat_mention", "direct": "chat_direct", "thread_reply": "chat_thread_reply",
+              "question": "chat_question", "answer": "chat_answer", "told": "chat_told",
+              "work_request": "chat_work_request", "permission": "permission"}
+CHAT_REASON = {"mention": "Mentioned you", "direct": "Sent you a message", "thread_reply": "Replied in a thread",
+               "question": "Asked you", "answer": "Answered", "told": "Told your session",
+               "work_request": "Asked for work", "permission": "Asks permission"}
 NEW_KINDS = (PROGRESS, COMMENT, SHARED, ACCESS, *OWNERSHIP)     # Inbox kinds that only exist with the team Inbox
 # Rows that ask nothing of the person: a teammate's action, or an admin's notice
 # (the owner-approved Inbox lists notices under From the team). Every other kind
@@ -59,8 +67,12 @@ _seen: dict[str, list[dict]] = {}      # account sub -> the feed rows as last re
 _read_versions: dict[str, int] = {}   # acknowledgements since a feed request began
 
 
-def group(kind: str, share_role: str | None = None) -> str:
+def group(kind: str, share_role: str | None = None, chat: ChatInboxDTO | None = None) -> str:
     """The Inbox group a row belongs in."""
+    # A chat row waits on the person while its question, work request or permission is open; once it is
+    # answered it is news from the team.
+    if chat is not None:
+        return NEEDS_YOU if chat.waiting else FROM_TEAM
     # The share panel uses Comment to invite feedback. Reviewers have their
     # own waiting row from the review queue, which clears when they act.
     if kind == SHARED and share_role == "comment":
@@ -82,11 +94,56 @@ def _int(raw: object, default: int = 0) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else default
 
 
+_unattributed: set[str] = set()     # chat rows already logged as having no organization
+
+
+def _text(raw: object) -> str | None:
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _chat_row(r: dict) -> dict | None:
+    """A Team chat row: its key, organization and conversation, with the message's sequence, root and
+    sender (the server's ``from``). A row naming no organization is dropped, never taken to be the
+    current one's: a person can belong to more than one."""
+    key, org, conv = _text(r.get("item_key")), _text(r.get("org")), _text(r.get("conv"))
+    if key is None or conv is None:
+        return None
+    if org is None:
+        if key not in _unattributed:
+            _unattributed.add(key)
+            log.warning("brindle: a Team chat Inbox row names no organization; not shown (%s)", key)
+        return None
+    request, session, perm = _text(r.get("request")), _text(r.get("session")), _text(r.get("id"))
+    # Fallback, to remove once every server sends `request`, `session` and `id` (they arrived together):
+    # read them from the key, chat-req:<request> and chat-perm:<session>:<id>.
+    parts = key.split(":")
+    if r["kind"] == "work_request" and request is None and parts[0] == "chat-req" and len(parts) == 2:
+        request = parts[1]
+    if r["kind"] == "permission" and parts[0] == "chat-perm" and len(parts) == 3:
+        session, perm = session or parts[1], perm or parts[2]
+    sender = r.get("from") if isinstance(r.get("from"), dict) else {}
+    seq, root = r.get("seq"), r.get("root")
+    chat = ChatInboxDTO(
+        key=key, org=org, conv=conv, conv_name=_text(r.get("conv_name")),
+        seq=seq if _int(seq, -1) >= 0 else None, root=root if _int(root) > 0 else None,
+        sender=ChatSenderDTO(kind=_text(sender.get("kind")) or "person", sub=_text(sender.get("sub")),
+                             handle=_text(sender.get("handle")), tag=_text(sender.get("tag"))),
+        sender_kind=_text(r.get("sender_kind")) or "person", count=max(_int(r.get("count"), 1), 1),
+        waiting=r.get("waiting") is True, request=request, session=session, id=perm)
+    return {"kind": r["kind"], "key": key, "read": r.get("read") is True, "created_at": _int(r.get("created_at")),
+            "excerpt": _text(r.get("excerpt")) or "", "chat": chat.model_dump()}
+
+
 def _rows(raw: object) -> list[dict]:
-    """The usable feed rows: a known kind, a key and the doc they are about."""
+    """The usable feed rows: a known kind, a key and the doc they are about (a Team chat row: the
+    conversation it is in)."""
     rows = raw.get("items") if isinstance(raw, dict) else None
     out = []
     for r in rows if isinstance(rows, list) else []:
+        if isinstance(r, dict) and r.get("kind") in CHAT_KINDS and r.get("conv") is not None:
+            if (found := _chat_row(r)) is not None:
+                out.append(found)
+            continue
         if not isinstance(r, dict) or r.get("kind") not in FEED_KINDS:
             continue
         doc, key = r.get("doc_id"), r.get("item_key")
@@ -301,6 +358,14 @@ def items(sub: str | None, db: DB | None = None) -> list[InboxItemDTO]:
             signoff=SignoffDTO(rev=newest["rev"], signed=newest["signed"], required=newest["required"],
                                waiting=newest["waiting"]))))
     for r in rows:
+        if "chat" in r:
+            chat = ChatInboxDTO.model_validate(r["chat"])
+            sender = chat.sender
+            out.append((r["created_at"], InboxItemDTO(
+                kind=CHAT_KINDS[r["kind"]], reason=CHAT_REASON[r["kind"]], inbox_group=group(r["kind"], chat=chat),
+                from_person=PersonDTO(sub=sender.sub) if sender and sender.sub else None, item_key=r["key"],
+                read=r["read"], excerpt=r["excerpt"], detail=chat.conv_name, chat=chat)))
+            continue
         if r["kind"] in (SHARED, ACCESS):
             access = r["kind"] == ACCESS
             share_role = r.get("share_role")
@@ -335,3 +400,4 @@ def clear() -> None:
     with _lock:
         _seen.clear()
         _read_versions.clear()
+        _unattributed.clear()

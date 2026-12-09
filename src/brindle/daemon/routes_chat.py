@@ -32,8 +32,11 @@ from brindle.service.dto import (
     ChatPatchConvDTO,
     ChatPendingDTO,
     ChatPostDTO,
+    ChatPrefsDTO,
     ChatPrincipalDTO,
+    ChatReadDTO,
     ChatSendDTO,
+    ChatSetMeDTO,
     ChatStateDTO,
 )
 from brindle.service.errors import ServiceError
@@ -459,16 +462,52 @@ def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
 # -- c2: read markers, preferences, me -----------------------------------------------------------------
 
 
+# A read marker and a preference change show at once (the cache first, then a ``read`` or ``conv``
+# event) and leave through the outbox, in order with the conversation's messages; neither is a message,
+# so neither shows as pending. Changing the profile waits on the server: a taken handle is refused
+# before it is shown.
+
+
+def _queue_quiet(db: DB, org: str, sub: str, link: Any, conv: str, tail: str, payload: dict) -> None:
+    plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (uuid.uuid4().hex, tail, payload))
+    link.wake(conv)
+
+
 def chat_read(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c2", "routes_chat.chat_read")
+    org, sub, link = _account(db)
+    cached = _conv(db, org, params)
+    conv = cached["conv"]
+    read = ChatReadDTO.model_validate(body)
+    if read.root:
+        _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": read.seq, "root": read.root})
+    else:
+        seq = min(read.seq, int(cached["head"]))
+        if chat_cache.set_read(db, org, conv, seq, 0):
+            _queue_quiet(db, org, sub, link, conv, "/read", {"read_seq": seq})
+            _publish(db, org, "read", conv=conv)
+    return _conv_dto(chat_cache.conv_row(db, org, conv))
 
 
 def chat_prefs(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c2", "routes_chat.chat_prefs")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    prefs = ChatPrefsDTO.model_validate(body)
+    change = prefs.model_dump(exclude_none=True)
+    if change:
+        if prefs.muted is not None and chat_cache.set_muted(db, org, conv, prefs.muted):
+            _publish(db, org, "conv", conv=conv)
+        _queue_quiet(db, org, sub, link, conv, "/prefs", change)
+    return _conv_dto(chat_cache.conv_row(db, org, conv))
 
 
 def chat_me(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c2", "routes_chat.chat_me")
+    org, _sub, link = _account(db)
+    change = ChatSetMeDTO.model_validate(body).model_dump(exclude_unset=True)
+    got = _server(link.api.set_me, change).get("me") or {}
+    me = {**(chat_cache.person(db, org, "me") or {}), **got}
+    chat_cache.set_person(db, org, "me", me)
+    _publish(db, org, "state")
+    return ChatMeDTO.model_validate(me).to_json()
 
 
 # -- s2: supervisors' sessions -------------------------------------------------------------------------

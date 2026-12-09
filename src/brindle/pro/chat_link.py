@@ -127,6 +127,13 @@ class ChatApi:
             if body.get("delete"):
                 return self.delete_message(conv, seq, root)
             return self.edit(conv, seq, str(body.get("text") or ""), root)
+        # c2: a read marker ({"read_seq", "root"?}) and preferences ({"muted"?, "follow"?}); a repeat of
+        # either changes nothing more (the marker never moves back).
+        if tail == "/read":
+            return self.set_read(conv, int(body.get("read_seq") or 0), body.get("root"))
+        if tail == "/prefs":
+            # The route takes no key (it refuses fields it does not know).
+            return self.set_prefs(conv, {k: body[k] for k in ("muted", "follow") if k in body})
         raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
@@ -187,13 +194,17 @@ class ChatApi:
 
     # c2
     def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_read")
+        """Move the read marker forward (never back): ``{"read_seq", "mentions"}``."""
+        body: dict = {"read_seq": int(read_seq), **({"root": int(root)} if root else {})}
+        return self._call("PUT", f"/conversations/{conv}/read", body)
 
     def set_prefs(self, conv: str, body: dict) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_prefs")
+        """Mute a conversation, or follow a thread in it: ``{"prefs": {"muted", "follow"?}}``."""
+        return self._call("PUT", f"/conversations/{conv}/prefs", body)
 
     def set_me(self, body: dict) -> dict:
-        raise NotBuilt("c2", "chat_link.ChatApi.set_me")
+        """The person's handle and notification settings: ``{"me": Me}``."""
+        return self._call("PUT", "/me", body)
 
     # s2
     def session_status(self, session: str, body: dict) -> dict:

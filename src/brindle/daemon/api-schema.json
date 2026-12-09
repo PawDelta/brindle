@@ -2583,6 +2583,25 @@
       "title": "ChatFileDTO",
       "type": "object"
     },
+    "ChatFollowDTO": {
+      "properties": {
+        "on": {
+          "title": "On",
+          "type": "boolean"
+        },
+        "root": {
+          "minimum": 1,
+          "title": "Root",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root",
+        "on"
+      ],
+      "title": "ChatFollowDTO",
+      "type": "object"
+    },
     "ChatHitDTO": {
       "$defs": {
         "ChatByDTO": {
@@ -2713,6 +2732,185 @@
         "seq"
       ],
       "title": "ChatHitDTO",
+      "type": "object"
+    },
+    "ChatInboxDTO": {
+      "$defs": {
+        "ChatSenderDTO": {
+          "description": "A chat Inbox row's sender (the server's ``from``; Team chat card c2).",
+          "properties": {
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tag"
+            }
+          },
+          "title": "ChatSenderDTO",
+          "type": "object"
+        }
+      },
+      "description": "A chat Inbox row's own fields (docs/design/team-chat/spec.md 5.9): the server's chat Inbox item,\nits ``from`` as ``sender``. ``waiting``: an open question, work request or permission.",
+      "properties": {
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "conv_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conv Name"
+        },
+        "count": {
+          "default": 1,
+          "title": "Count",
+          "type": "integer"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "org": {
+          "title": "Org",
+          "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
+        },
+        "sender": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatSenderDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sender_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Kind"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seq"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "waiting": {
+          "default": false,
+          "title": "Waiting",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "org",
+        "conv"
+      ],
+      "title": "ChatInboxDTO",
       "type": "object"
     },
     "ChatLibraryLinkDTO": {
@@ -4224,6 +4422,57 @@
       "title": "ChatPostDTO",
       "type": "object"
     },
+    "ChatPrefsDTO": {
+      "$defs": {
+        "ChatFollowDTO": {
+          "properties": {
+            "on": {
+              "title": "On",
+              "type": "boolean"
+            },
+            "root": {
+              "minimum": 1,
+              "title": "Root",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "root",
+            "on"
+          ],
+          "title": "ChatFollowDTO",
+          "type": "object"
+        }
+      },
+      "description": "``PUT /v1/chat/conversations/{conv}/prefs``: mute the conversation, or follow a thread in it.",
+      "properties": {
+        "follow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatFollowDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "muted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Muted"
+        }
+      },
+      "title": "ChatPrefsDTO",
+      "type": "object"
+    },
     "ChatPrincipalDTO": {
       "description": "A row of the picker or of Members. ``member``: whether in the conversation named by\n``conv``; ``owner``: a session's owner handle.",
       "properties": {
@@ -4323,6 +4572,34 @@
         }
       },
       "title": "ChatPrincipalDTO",
+      "type": "object"
+    },
+    "ChatReadDTO": {
+      "description": "``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).",
+      "properties": {
+        "root": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
+        },
+        "seq": {
+          "minimum": 0,
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq"
+      ],
+      "title": "ChatReadDTO",
       "type": "object"
     },
     "ChatResultDTO": {
@@ -4497,6 +4774,119 @@
         "client_id"
       ],
       "title": "ChatSendDTO",
+      "type": "object"
+    },
+    "ChatSenderDTO": {
+      "description": "A chat Inbox row's sender (the server's ``from``; Team chat card c2).",
+      "properties": {
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handle"
+        },
+        "kind": {
+          "default": "person",
+          "title": "Kind",
+          "type": "string"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sub"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tag"
+        }
+      },
+      "title": "ChatSenderDTO",
+      "type": "object"
+    },
+    "ChatSetMeDTO": {
+      "description": "``PUT /v1/chat/me``: the person's handle and notification settings. ``pause_until`` (epoch\nseconds) 0 or null ends a pause.",
+      "properties": {
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handle"
+        },
+        "notify": {
+          "anyOf": [
+            {
+              "enum": [
+                "all",
+                "mentions",
+                "nothing"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notify"
+        },
+        "pause_until": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pause Until"
+        },
+        "told_notify": {
+          "anyOf": [
+            {
+              "enum": [
+                "always",
+                "asked"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Told Notify"
+        }
+      },
+      "title": "ChatSetMeDTO",
       "type": "object"
     },
     "ChatStateDTO": {
@@ -6093,6 +6483,183 @@
     },
     "InboxItemDTO": {
       "$defs": {
+        "ChatInboxDTO": {
+          "description": "A chat Inbox row's own fields (docs/design/team-chat/spec.md 5.9): the server's chat Inbox item,\nits ``from`` as ``sender``. ``waiting``: an open question, work request or permission.",
+          "properties": {
+            "conv": {
+              "title": "Conv",
+              "type": "string"
+            },
+            "conv_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Conv Name"
+            },
+            "count": {
+              "default": 1,
+              "title": "Count",
+              "type": "integer"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Id"
+            },
+            "key": {
+              "title": "Key",
+              "type": "string"
+            },
+            "org": {
+              "title": "Org",
+              "type": "string"
+            },
+            "request": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Request"
+            },
+            "root": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root"
+            },
+            "sender": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatSenderDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "sender_kind": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sender Kind"
+            },
+            "seq": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Seq"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "waiting": {
+              "default": false,
+              "title": "Waiting",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "key",
+            "org",
+            "conv"
+          ],
+          "title": "ChatInboxDTO",
+          "type": "object"
+        },
+        "ChatSenderDTO": {
+          "description": "A chat Inbox row's sender (the server's ``from``; Team chat card c2).",
+          "properties": {
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tag"
+            }
+          },
+          "title": "ChatSenderDTO",
+          "type": "object"
+        },
         "InboxActionDTO": {
           "description": "A route the app can call to act on the item itself.",
           "properties": {
@@ -6562,6 +7129,17 @@
           ],
           "default": null,
           "title": "Agent Id"
+        },
+        "chat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatInboxDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "checks_state": {
           "anyOf": [

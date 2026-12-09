@@ -381,6 +381,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
     if data.get("choices") is None:
         data.pop("choices", None)   # added later: an item without choices keeps the key it always had
+    if data.get("chat") is None:
+        data.pop("chat", None)      # Team chat's rows (c2): every other row keeps the key it always had
     # Added with the team Inbox, so every kind that existed before keeps the key
     # it always had (a dismissal stored then still hides its card). The group and
     # the read state never tell two rows apart, and a team row's read mark must
@@ -538,7 +540,7 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     # A choice visual is where the person answers the session. Fold in its
     # pane or blocked question and the generic card when the agent waits.
     choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
-    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
+    return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
             for i in shown_items if i.kind not in ("question", "waiting") or i.root_id not in choosing]
 
 

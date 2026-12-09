@@ -416,3 +416,44 @@ def test_the_inbox_group_and_a_doc_requests_section_are_independent(db, repo, li
                   " VALUES ('q1', 'r1', 'ad_1', 'Engine plan', 'Storage', 'Check the storage.', 1)")
     [doc] = _inbox(daemon, "doc")
     assert (doc["section"], doc["inbox_group"]) == ("Storage", "needs_you")
+
+
+def _chat_item(key, kind, *, org="o_acme", waiting=False, **fields):
+    """A Team chat row as the server's chat.inbox_item shows it in GET /me/inbox: no design."""
+    return {"item_key": key, "key": key, "kind": kind, "type": kind, "created_at": 50, "org": org,
+            "conv": "c_general", "conv_name": "general", "seq": 4, "root": None,
+            "from": {"kind": "person", "sub": "u_jon", "handle": "jon", "tag": None}, "sender_kind": "person",
+            "excerpt": "@david can you look?", "at": 50, "count": 1, "waiting": waiting,
+            "request": None, "session": None, "id": None, **fields}
+
+
+def test_c2_chat_rows_come_through_the_existing_inbox_feed(db, library, daemon):
+    library.items = [
+        _chat_item("chat:c_general:4", "mention"),
+        _chat_item("chat-req:r_9", "work_request", waiting=True, request="r_9"),
+        _chat_item("chat-perm:s_1:p_2", "permission", waiting=True, session="s_1", id="p_2"),
+        _chat_item("chat:c_general:5", "question", waiting=False, seq=5),   # answered: news, not waiting
+        # A row naming no organization is never taken to be the current one's.
+        _chat_item("chat:c_other:1", "mention", org=None),
+    ]
+    lifecycle._poll_review_queue()
+
+    rows = {i["item_key"]: i for i in _inbox(daemon) if i.get("chat")}
+    assert sorted(rows) == ["chat-perm:s_1:p_2", "chat-req:r_9", "chat:c_general:4", "chat:c_general:5"]
+    mention = rows["chat:c_general:4"]
+    assert (mention["kind"], mention["inbox_group"], mention["read"], mention["excerpt"]) == (
+        "chat_mention", "from_team", False, "@david can you look?")
+    assert {k: mention["chat"][k] for k in ("org", "conv", "seq", "waiting")} == {
+        "org": "o_acme", "conv": "c_general", "seq": 4, "waiting": False}
+    assert mention["chat"]["sender"]["handle"] == "jon"
+    assert (rows["chat-req:r_9"]["kind"], rows["chat-req:r_9"]["inbox_group"], rows["chat-req:r_9"]["chat"]["request"]) == (
+        "chat_work_request", "needs_you", "r_9")
+    perm = rows["chat-perm:s_1:p_2"]
+    assert (perm["kind"], perm["inbox_group"], perm["chat"]["session"], perm["chat"]["id"]) == (
+        "permission", "needs_you", "s_1", "p_2")
+    assert rows["chat:c_general:5"]["inbox_group"] == "from_team"
+
+    # Marked read through the Inbox's own route, in the Library, as any team row is.
+    assert daemon.post("/v1/inbox/read", json={"item_keys": ["chat:c_general:4"]}).json() == {"read": ["chat:c_general:4"]}
+    assert library.asked == [["chat:c_general:4"]]
+    assert next(i for i in _inbox(daemon) if i["item_key"] == "chat:c_general:4")["read"] is True
