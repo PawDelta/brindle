@@ -187,6 +187,35 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
     assert (len(board.sessions), briefs(db, root)) == (1, 1)
 
 
+def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_build(db, board, monkeypatch):
+    held, real, replay = {}, po._start_session, ad._call
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, "_start_session", real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "_start_session", crash_once)
+    with pytest.raises(Crash):
+        po.build_from_board(db, DOC, 3)
+    # The background: the supervisor pass, and the step each sync and ownership answer runs on the block.
+    po.resume_imports(db)
+    po.resume_import(db, DOC, held)
+    # No session started and nothing imported: the card shows the build claimed by this account, not started.
+    assert board.sessions == [] and held["build"]["state"] == "claimed" and held["build"]["by"]["id"] == board.me
+    assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0] == 0
+    # The person presses Build again: the claim the server holds, one session, briefed once.
+    got = po.build_from_board(db, DOC, 3)
+    assert board.sessions == [got["session"]] and briefs(db, got["session"]) == 1
+    origin = json.loads(db.conn.execute("SELECT origin FROM plans WHERE id=?", (got["plan_id"],)).fetchone()[0])
+    assert origin["built_at"] == board.claim
+
+
 def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board):
     got = po.build_from_board(db, DOC, 3)
     pid, root = got["plan_id"], got["session"]

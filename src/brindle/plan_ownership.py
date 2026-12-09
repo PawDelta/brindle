@@ -240,7 +240,8 @@ def admin_release(db, doc_id: str, reason: str, *, expected_owner: str | None = 
     return _reply(block)
 
 
-def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, store=None) -> dict:
+def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, store=None,
+                     new_session: bool = True) -> dict | None:
     """The person's Build on the board, of a plan that did not start on this machine: the local
     checks (no live plan written here links the document, else 409 ``conflict``; the approved
     revision readable; a checkout whose ``repo_key`` is the plan's, else 409 ``not_cloned``;
@@ -252,7 +253,10 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
     and the brief is sent once. Only this account's import of the same revision, still
     approved and in a session not closed, is resumed; any other Build imports afresh.
     ``reply`` (``plans.ApprovalReply``) holds the session's work until the response is
-    written. Answers ``PlanOwnershipReplyDTO``'s fields."""
+    written. Answers ``PlanOwnershipReplyDTO``'s fields. ``new_session=False`` (a background
+    resume, ``resume_import``) never starts a supervisor: with no import and no supervisor made
+    for the document it does nothing and answers None, and the card shows the build claimed,
+    not started, until the person presses Build."""
     from brindle import plans
 
     if type(rev) is not int:
@@ -261,6 +265,8 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
         me, org = _account(client, store)
         pid = _imported(db.conn, doc_id, me, rev)
         view = repo_root = None
+        if pid is None and not new_session and _builder(db, doc_id) is None:
+            return None             # only the person's Build starts a session (a paid agent)
         if pid is None:
             if _written_here(db, doc_id):
                 raise ServiceError(CONFLICT, "This plan was written on this machine: build it from its own page.",
@@ -272,7 +278,11 @@ def build_from_board(db, doc_id: str, rev: int, *, reply=None, client=None, stor
             repo_root = _checkout(db, detail.get("repo_key"), org, client=client, store=store)
         block = _server(BUILD, doc_id, {"rev": rev}, client=client, store=store)
         if pid is None:
-            root = _builder(db, doc_id) or _start_builder(db, doc_id, repo_root)
+            root = _builder(db, doc_id)
+            if root is None:
+                if not new_session:
+                    return None     # its supervisor was closed meanwhile: the person's Build starts one
+                root = _start_builder(db, doc_id, repo_root)
             try:
                 pid = import_plan(db, doc_id, view, block, root_id=root, org_id=org)
             except Exception:
@@ -517,7 +527,8 @@ def _content(view: dict) -> dict:
 
 def _apply(db, doc_id: str, block: dict, *, client=None, store=None) -> None:
     """The block, on the local copy of the plan that links ``doc_id``, if there is one; and an
-    import of a build this account holds resumed (``resume_import``)."""
+    import of a build this account holds resumed if its supervisor was made (``resume_import``,
+    which never starts one)."""
     row = db.conn.execute("SELECT id FROM plans WHERE library_doc_id=? ORDER BY created_at DESC LIMIT 1",
                           (doc_id,)).fetchone()
     if row is not None:
@@ -1398,8 +1409,8 @@ def at_sync(db, plan_id: str, view: dict, *, client=None, store=None) -> None:
     one read before a change applied here) and, for the plan's owner, ``sync_owner`` while the
     plan awaits it, the Library holds no repository key for it, or this machine owes it the
     claim of a build or the sign-off of an approval (``_owed``); and an import of a build this
-    account holds resumed (``resume_import``). Never fails the sync: what fails runs again at
-    the next one."""
+    account holds resumed if its supervisor was made (``resume_import``, which never starts
+    one). Never fails the sync: what fails runs again at the next one."""
     block = view.get("ownership") if isinstance(view, dict) else None
     if not isinstance(block, dict):
         return
@@ -1533,12 +1544,16 @@ def _sign_approval(db, p: dict, doc_id: str, rev: int, *, client=None, store=Non
 
 
 def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> None:
-    """Recovery of a Build from the board that stopped after the server's claim (spec 5.3): a
-    block whose claim (state ``claimed``) is this account's, of a document not written here,
-    with no import of that revision here or a live one whose supervisor has had no brief,
-    resumes it (``build_from_board``, which skips each step done). An import the person
-    closed (its session or the plan) is left closed: only their Build imports afresh. Never
-    raises: the next sync or a Build pressed again tries again."""
+    """Recovery, in the background, of a Build from the board that stopped after the server's
+    claim and after its supervisor was made (spec 5.3): a block whose claim (state ``claimed``)
+    is this account's, of a document not written here, with the supervisor that Build made and
+    no import of that revision here yet, or a live import whose supervisor has had no brief,
+    has the rest done (``build_from_board``, which skips each step done: the import, the
+    brief). It never starts a supervisor (``new_session=False``): a Build stopped before it
+    made one waits for the person to press Build again, the card showing the build claimed,
+    not started. An import the person closed (its session or the plan) is left closed: only
+    their Build imports afresh. Never raises: the next sync or a Build pressed again tries
+    again."""
     build = block.get("build") if isinstance(block, dict) else None
     by = build.get("by") if isinstance(build, dict) else None
     if not isinstance(by, dict) or build.get("state") != "claimed" or type(build.get("rev")) is not int:
@@ -1556,7 +1571,7 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
             (pid, BUILDER_TASK.format(doc_id=doc_id))).fetchone() is None:
         return          # imported and briefed: nothing left to resume
     try:
-        build_from_board(db, doc_id, build["rev"], client=client, store=store)
+        build_from_board(db, doc_id, build["rev"], client=client, store=store, new_session=False)
     except Exception:  # noqa: BLE001 - not cloned here, offline: the card's Build resumes it
         log.info("brindle: couldn't resume the import of Library plan %s", doc_id, exc_info=True)
 
@@ -1564,7 +1579,9 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
 def resume_imports(db, *, client=None, store=None) -> None:
     """The background pass's part of that recovery for a Build that stopped after making its
     supervisor and before its import: each supervisor a Build made that holds no plan
-    (``BUILDER_TASK``) has its document read and its import resumed (``resume_import``)."""
+    (``BUILDER_TASK``) has its document read and its import resumed into it (``resume_import``).
+    No supervisor is started here: a Build that stopped before making one waits for the
+    person's Build."""
     head, _, tail = BUILDER_TASK.partition("{doc_id}")
     for row in db.conn.execute("SELECT DISTINCT a.task FROM agents a WHERE a.parent_id IS NULL AND a.task LIKE ?"
                                " AND a.dismissed_at IS NULL AND NOT EXISTS (SELECT 1 FROM plans p"

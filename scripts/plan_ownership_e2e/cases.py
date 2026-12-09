@@ -1828,7 +1828,8 @@ def ownership_cases() -> list[Case]:
          sees(EVERYONE, column="approved", owner=None),
          sees("mate1", local=NONE),
          # Claim, reply lost: the Library holds the claim and brindle stops before it learns of it. Nothing is
-         # local yet, so (spec 5.3) pressing Build again once it is back resumes it: the repeat, one claim.
+         # local yet, so (spec 5.3) brindle back starts no session by itself: the card stays "claimed, not
+         # started" until mate1 presses Build again, which resumes it: the repeat, one claim.
          fault("mate1", "POST", claim, "drop_reply"),
          press_fails("mate1", "build", rev=CARD),
          build_state("claimed", by="mate1"),
@@ -1836,6 +1837,10 @@ def ownership_cases() -> list[Case]:
          # Armed before the Build resumes, so no progress can land before brindle is stopped below.
          fault("mate1", "PUT", progress, "refuse", count=None),
          start("mate1"),
+         sees("mate1", local=NONE),
+         local_copies("mate1", 0),
+         check("mate1's brindle starts no builder session by itself", lambda ctx: _no_builder(ctx, "mate1")),
+         build_state("claimed", by="mate1"),
          act("mate1", "build", rev=CARD),
          sees(EVERYONE, column="building", owner="mate1", builder="mate1"),
          sees("mate1", local="approved"),
@@ -1851,7 +1856,9 @@ def ownership_cases() -> list[Case]:
                     "session[import_plan]",
                     "tests/test_plan_take.py::test_a_build_stopped_between_steps_resumes_without_a_second_claim_or_"
                     "session[_brief]",
-                    "tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync"),
+                    "tests/test_plan_take.py::test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync",
+                    "tests/test_plan_take.py::test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_"
+                    "press_build"),
          # First message sent, before the first progress: every progress PUT has been refused on the wire
          # since before the Build, so none lands before brindle stops; started again, progress is published.
          check("mate1's builder session has its first message", lambda ctx: _briefed(ctx, "mate1")),
@@ -2008,6 +2015,17 @@ def _tasks_start(ctx: Context, who: str) -> str:
         return rows if len(rows) >= len(SPLIT) and any(r["state"] != "queued" for r in rows) else None
     rows = until(f"{who}'s new supervisor to queue and start the split", started, PLAN_WAIT, LOOK)
     return f"{who}'s session runs {len(rows)} tasks ({sorted(r['state'] for r in rows)})"
+
+
+def _no_builder(ctx: Context, who: str) -> str:
+    """``who``'s brindle has started no supervisor for the document: no Build made one (its task names
+    the document until it is briefed) and no local plan holds one."""
+    from brindle.plan_ownership import BUILDER_TASK
+
+    made = ctx.rows(who, "SELECT id FROM agents WHERE task=?", (BUILDER_TASK.format(doc_id=ctx.doc),))
+    if made:
+        raise Failed(f"{who}'s brindle started a builder supervisor with nobody pressing Build: {made}")
+    return f"{who}: no builder supervisor started"
 
 
 def _briefed(ctx: Context, who: str) -> str:
