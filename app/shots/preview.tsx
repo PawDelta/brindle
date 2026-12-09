@@ -408,7 +408,7 @@ if (scene === "chat-queued") {
 // The supervisor on a hosted model through brindle's own runner, drawn rather than in a pane.
 if (scene.startsWith("session-native-")) {
   const sup = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
-  Object.assign(sup, { provider: "native", surface: "native", model_display: "Claude Sonnet 4.5", route: "Bedrock us-west-2", tokens_total: 0 });
+  Object.assign(sup, { provider: "native", surface: "native", model_display: scene === "session-native-demo" ? "Claude Sonnet 5.5" : "Claude Sonnet 4.5", route: "Bedrock us-west-2", tokens_total: 0 });
 }
 // The demo's worker arrives mid-run: its workspace is out of the snapshot until window.demo.startWorker().
 const demoWorker = scene === "session-native-demo" ? daemon.data.workspaces.find((w) => w.id === "pawdelta/desktop-ux-revamp")! : null;
@@ -552,6 +552,10 @@ if (scene === "session-native-demo") {
         for (const s of demoSockets) s.push(events, text ? stream(text, DEMO[n - 1].seq, upTo) : []);
         const last = DEMO[demoFed - 1];
         setStatus(last && last.type !== "turn_end" ? "processing" : "idle");
+        // The token count climbs with the run (about 650 a step, and a little more for each streamed reply).
+        const lead = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+        lead.tokens_total = demoFed * 650 + Math.round(upTo * 1.4);
+        void sync.refresh();
       },
       /* The worker's workspace joins the snapshot, as the lead's assign does. */
       async startWorker() {
