@@ -111,7 +111,9 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
     pytest.param([{"id": "schema", "title": "Audit log"}, {"id": "ui", "title": "UI"}], ["queued", "queued"], [],
                  id="id-reused"),
     pytest.param([{"id": "tables", "title": "Schema"}, {"id": "ui", "title": "UI"}], ["merged", "queued"],
-                 ["tables"], id="renamed"),
+                 ["tables"], id="renamed", marks=pytest.mark.variant(
+                     "merged work under a new id must still show merged: a match that also required the same id "
+                     "passes id-reused and fails here; fails on base")),
 ])
 def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, session, monkeypatch, split, states,
                                                                          done):
