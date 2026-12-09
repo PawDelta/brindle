@@ -17,8 +17,13 @@ Sample: the six slowest Windows files (`test_daemon_actions`, `test_sessions`, `
 
 ## Measured
 
-PENDING-VM marks a Windows number that was not measured yet: the person needed the VM back part-way
-through the Windows run (4 of 12 files had finished; the run was stopped and its processes ended).
+In one line: the same 12 files cost **5.0x the wall time and 5.5x the CPU** on the Windows VM as on the
+Mac (1,022 s against 204 s of file time; 904 against 163 CPU seconds), the same ratio CI shows. About
+**60% of that gap is starting processes** (git, Git's `sh.exe`, psmux), 8% is SQLite flushing its log
+to disk on every commit, a few percent each are template copies, pytest's temp cleanup and per-process
+start-up, and the rest (about a quarter) is Python itself running slower. One process per file is
+**not** the main cause: on the VM, one process per file and one xdist run with the same two workers
+took the same wall and CPU time within 2%.
 
 ### Machines and how far each can stand for CI
 
@@ -26,104 +31,134 @@ through the Windows run (4 of 12 files had finished; the run was stopped and its
 |---|---|---|---|
 | CPU | Apple silicon, 18 cores | 4 vCPUs of the same Mac (UTM), Windows 11 ARM64 | x64, 4 vCPUs |
 | Python | 3.13 arm64, native | 3.12 **x86_64 under emulation** (Prism) | 3.12 x64, native |
-| git | Apple's git through the tests' launcher (no xcrun shim) | Git for Windows **ARM64** (`clangarm64`), started through `Git\cmd\git.exe` | Git for Windows x64 (`mingw64`), through `Git\cmd\git.exe` |
+| git | Apple's git, its real binary | Git for Windows **ARM64** (`clangarm64`), started through `Git\cmd\git.exe` | Git for Windows x64 (`mingw64`), through `Git\cmd\git.exe` |
 | multiplexer | tmux | psmux 3.4.0 | psmux 3.4.0 |
-| antivirus | none in the path of these files | Defender real-time **on**, no exclusions (MsMpEng was the VM's top CPU user) | Defender as the image ships it (not checked here) |
-| load during the runs | **heavy and drifting**: load average 7 to 34 from other agents' work | the person's own brindle session and another worker's tests ran beside mine at times | dedicated |
+| antivirus | none in the path of these files | Defender real-time **on**, no exclusions | Defender as the image ships it (not checked here) |
+| load during the runs | **heavy and drifting**: load average 9 to 34 from other agents' work | the person's own work beside mine: 64–82% of the 4 cores busy in all, 1.1–2.2 cores of it not mine | dedicated |
+
+Load is recorded beside each measurement below. The two machines also share hardware (the VM runs on
+the Mac), so no Mac measurement ran while a VM measurement did.
 
 - Absolute Windows times on the VM cannot stand for CI: every Python instruction is emulated, while
-  git and psmux run natively. Python-bound phases (imports, collection, pytest's own bookkeeping,
-  brindle's code in test bodies) are slowed more than process-bound ones.
+  git and psmux run natively. Python-bound work (imports, collection, pytest's bookkeeping, brindle's
+  code in test bodies) is slowed by the emulation on top of being on Windows; process starts and disk
+  flushes are not. So the VM overstates the Python-bound causes (per-process start-up, "the rest") and
+  is a fair proxy for the process and disk ones.
 - Ratios between two ways of running the same files on the same machine (one process per file against
   shared workers, with against without bytecode) carry over better: both sides pay the same emulation.
-  They still lean towards overstating whatever is Python-bound.
 - Counts carry over exactly: how many processes a file starts, of which programs, how many folders it
-  copies and removes. Those are properties of the tests, not the machine.
-- The Mac numbers are inflated by its load (wall/CPU ratios near 0.5 on the git-heavy files); its
-  per-phase *shares* and counts are what this write-up leans on, not its seconds.
+  copies and removes, how many SQLite statements it runs. They are properties of the tests.
+- The Mac's seconds drift with its load (the same per-file run took 380 s at load 23–27 and 204 s at
+  load 13–22); the Mac figures used for ratios below are from the lightest-load run.
 
 ### The person's question first: one process per file against shared workers
 
 (a) one pytest process per file, two at a time, as the test-windows job runs; (b) one pytest run over the
 same 12 files under xdist with two workers. Wall and CPU of everything each side started (on Windows a
-Job Object counts every descendant; on the Mac the reaped children's rusage).
+Job Object counts every descendant; on the Mac the reaped children's rusage). Repeats alternate which
+side runs first.
 
-| run | Mac (a) per file | Mac (b) one xdist run | VM (a) | VM (b) |
-|---|---|---|---|---|
-| repeat 1 (a first) | 99 s wall, 156 s CPU, load 7→12 | 129 s wall, 186 s CPU, load 12→22 | PENDING-VM | PENDING-VM |
-| repeat 2 (b first) | 257 s wall, 257 s CPU, load 30→23 | 180 s wall, 224 s CPU, load 22→30 | PENDING-VM | PENDING-VM |
-| repeat 3 (a first) | 398 s wall, 306 s CPU, load 23→34 | 256 s wall, 263 s CPU, load 34→19 | | |
-
-On the Mac this is **noise-dominated and inconclusive**: whichever side ran under the lighter load won,
-and CPU itself rose with load (the same 12 files took 156 to 306 CPU seconds). What can be said without
-the noise is what each side pays per process, measured inside each process (next table): that part is
-what shared workers save, and it is a bounded share of the total.
-
-Import and collection, per pytest process (from the per-file run; seconds):
-
-| file | Mac: start + conftest + collection | VM: start + conftest + collection | VM: first test's setup (session fixtures) |
+| | (a) one process per file | (b) one xdist run, `-n 2` | load (a) / (b) |
 |---|---|---|---|
-| test_peer (smoke run, Mac idle) | 0.10 + 0.21 + 0.04 = 0.35 | 0.43 + 0.73 + 0.22 = 1.38 | 3.09 |
-| test_conflict_resolve (smoke run) | 0.10 + 0.21 + 1.14 = 1.45 | 0.43 + 0.73 + 5.54 = 6.70 | 2.11 |
-| the other ten | 0.1–0.4 + 0.1–0.5 + 0.05–3.4 | PENDING-VM | PENDING-VM |
+| VM, repeat 1 (a first) | 474.7 s wall, 806 s CPU | 476.0 s wall, 794 s CPU | 80% busy, 1.5 cores not mine / 82%, 1.6 |
+| VM, repeat 2 (b first) | 788.5 s wall, 1,090 s CPU (**noisy**) | 492.0 s wall, 806 s CPU | 83%, 1.9 / 81%, 1.6 |
+| Mac, repeat 1 (a first) | 214 s wall, 230 s CPU | 96 s wall, 154 s CPU | load average 27→17 / 17→9 |
+| Mac, repeat 2 (b first) | 208 s wall, 245 s CPU | 99 s wall, 156 s CPU | 11→15 / 9→11 |
+| Mac, earlier session | 99 / 257 / 398 s wall | 129 / 180 / 256 s wall | whichever side had the lighter load won |
 
-Note on what shared workers do and don't save: under xdist **every worker collects every file**, so
-collection (the test modules' own imports) is paid once per worker, not once per file; what is saved per
-file is interpreter start, the conftest import (brindle itself), the session fixtures (the `repo`
-template's git runs, the claude stub), pytest's temp-folder cleanup at the end (below) and the exit.
+- **On the VM the two are the same** when their load matched (repeat 1: within 0.3% wall, 1.5% CPU).
+  In repeat 2 the person's work picked up during the per-file side: every file was slower, the small
+  ones 3–8x (`test_peer` 2.7 s → 21.7 s), so that row is load, not mode.
+- **On the Mac shared workers looked twice as fast** in this session, but the same per-file run with the
+  profiler took 103 s wall and 163 s CPU at load 13–22, the same as the xdist side here, and an earlier
+  session reversed the result. The Mac cannot settle it at the load it was under.
+- Why the VM shows no gain on this sample: shared workers save each extra process's interpreter start,
+  conftest import, session fixtures, temp cleanup and exit, but **every xdist worker collects every
+  file**, and on the VM collection is the largest of those (15 s of the 12 files' 31 s of start-up).
+  Twelve processes against two workers that each collect all twelve files come out even.
 
-Bytecode (`pytest --collect-only` of `test_conflict_resolve`, 7 runs each, medians):
+What a pytest process costs before and after its tests (seconds; from the per-file run):
+
+| | Mac | VM |
+|---|---|---|
+| interpreter start, conftest import (brindle), pytest start-up | 0.14–0.38 | 0.45–1.26 |
+| collection (the test modules' imports) | 0.03–1.74 | 0.13–3.25 |
+| first test's setup (session fixtures: `repo` template, claude stub) | 0.14–0.72 | 0.61–3.69 |
+| removing older runs' temp trees at session end | 0–1.0 | 0–4.8 |
+| exit | 0.1–1.2 | 0.1–2.4 |
+| all of it, typical small file | about 1 s | about 3 s |
+
+Over the whole suite (443 files) that is about 443 × 2 s ≈ 15 min more compute on the VM than on the Mac,
+about a tenth of CI's 129 min; on x64 CI, where Python is not emulated, less. That is the most shared
+workers can save, minus the collection each extra worker repeats.
+
+Bytecode (`pytest --collect-only` of `test_conflict_resolve`, 5 runs each, medians):
 
 | | no .pyc for src, tests, site-packages | with .pyc | cost of compiling |
 |---|---|---|---|
-| Mac | 3.71 s wall, 2.58 s CPU | 1.06 s wall, 1.04 s CPU | 1.5 s CPU per process |
+| Mac | 1.86 s wall, 1.81 s CPU (earlier, loaded: 3.71 / 2.58) | 0.84 s wall, 0.81 s CPU | 1.0 s CPU per process |
 | VM | 4.16 s wall, 4.00 s CPU | 1.99 s wall, 1.81 s CPU | 2.2 s CPU per process |
 
-(VM load during the bytecode runs: 60% of its 4 cores busy, about 1.5 cores of it outside these runs:
-the person was using the VM. The ratio, about 2x on both machines, is the number to take.)
+(VM load during the bytecode runs: 60% of its 4 cores busy, about 1.5 cores of it not mine. The ratio,
+about 2x on both machines, is the number to take.)
 
 The first process that imports a module writes its .pyc (src/brindle is installed editable, the venv's
 site-packages are writable, pytest caches its rewritten test modules too), so on CI every process after
 the first finds them. Compiling is paid by the first two processes on each runner, not by 443: about
-12 runners × 2 × 1.5 s, well under a minute in all. `uv sync --compile-bytecode` would save only that.
-The import cost that remains with .pyc present (executing brindle's modules, about 1 s CPU per process
-on the Mac) is only removed by not starting a new interpreter per file.
+12 runners × 2 × 2 s, under a minute in all. `uv sync --compile-bytecode` would save only that. The
+import cost that remains with .pyc present (executing brindle's modules: 1.8 s CPU for this collection
+on the VM) is only removed by not starting a new interpreter per file, and is mostly emulation on the VM.
 
 ### Per phase, Mac against Windows
 
-The 12-file run, two files at a time. Seconds summed over the files.
+The 12-file run, two files at a time, under the profiler. Seconds summed over the files. Mac: load
+average 13→22 (its lightest run). VM: 74% of the cores busy, 1.2 cores of it not mine. The VM's first
+run of the same files (load 71%, 1.1 cores not mine) took 891 s wall and 795 s CPU: the run-to-run
+spread on the VM is about 15%.
 
-| phase | Mac (12 files, loaded) | VM (4 slow files finished) | VM smoke (test_peer + test_conflict_resolve) | Mac smoke (same 2) |
-|---|---|---|---|---|
-| process start to pytest loading the plugin | 2.7 | PENDING-VM | 0.85 | 0.19 |
-| conftest import and pytest start-up | 2.6 | PENDING-VM | 1.47 | 0.42 |
-| collection | 13.8 | PENDING-VM | 5.76 | 1.18 |
-| setup (fixtures) | 116.8 | PENDING-VM | 5.68 | 1.11 |
-| call (test bodies) | 373.1 | PENDING-VM | 7.62 | 1.71 |
-| teardown | 5.6 | PENDING-VM | 0.03 | 0.02 |
-| session end (session fixtures, temp cleanup) | 12.9 | PENDING-VM | 0.01 | 3.97 |
-| exit | 8.4 | PENDING-VM | 1.06 | 0.38 |
-| file wall | 537.9 | 1305 (daemon_actions 560, pipeline 395, sessions 185, active_ping 165) | 22.5 | 9.0 |
-| Mac wall for those 4 files | | 429 (184, 97, 76, 72): **3.0x** | | **2.5x** |
-
-### What the files do: process launches and temporary folders (Mac counts; the same on Windows)
-
-Over the 12 files (Mac run):
-
-| | launches | seconds starting them | seconds until reaped |
+| phase | Mac | VM | VM / Mac |
 |---|---|---|---|
-| git | 7,317 (6,387 in test bodies, 930 in fixtures) | 45.8 | 214.8 (40% of the files' wall) |
-| tmux / psmux | 1,916 (1,832 in test bodies) | 14.0 | 29.6 |
-| python (brindle children) and other | 86 | 0.4 | 1.9 |
-| `shutil.copytree` (the `repo` and workspace templates) | 1,128 | | 31.2 |
-| pytest removing older runs' temp trees at session end | 10 | | 12.6 |
-| `tmp_path` made | 959 | | 0.7 |
+| process start to pytest loading the plugin | 1.3 | 4.7 | 3.6 |
+| conftest import and pytest start-up | 1.1 | 3.4 | 3.1 |
+| collection | 3.9 | 15.3 | 3.9 |
+| setup (fixtures) | 39.0 | 167.1 | 4.3 |
+| call (test bodies) | 147.4 | 795.5 | 5.4 |
+| teardown | 2.3 | 14.5 | 6.3 |
+| between tests | 0.4 | 0.8 | |
+| session end (session fixtures, temp cleanup) | 4.1 | 13.5 | 3.3 |
+| exit | 4.4 | 7.5 | 1.7 |
+| **file wall** | **203.9** | **1,022.1** | **5.0** |
+| file CPU (every process the file started) | 163.4 | 903.5 | 5.5 |
+| OS processes the files started | | 20,952 | |
 
-Per launch, measured in the same smoke run on each machine: git 44 ms on the VM against 17 ms on the Mac;
-psmux 20 ms against tmux 5 ms; `sh` (brindle runs a repo's checks through it) 285 ms on the VM, one
-start took 1.5 s. On Windows one `subprocess.Popen` became 3.1 OS processes on average (256 processes in
-the Job Object for 82 launches in `test_conflict_resolve`): `Git\cmd\git.exe` starts the real git, the
-venv's `python.exe` starts the base interpreter, and console programs get a `conhost.exe`.
+Per file (wall seconds, Mac / VM): daemon_actions 56.6 / 311.1, disk_cleanup 46.9 / 178.8, sessions
+21.1 / 179.3, pipeline 22.7 / 143.7, permission_providers 22.5 / 92.5, active_ping 21.5 / 86.5; the six
+small files 0.7–3.5 / 2.0–9.2.
+
+### Where the time goes: launches, SQLite, folders
+
+Over the 12 files, same two runs. "Seconds" for a launch is from `Popen` until the process was reaped
+(what the test waited for); for SQLite, inside brindle's `execute`/`executemany`/`executescript`/`commit`.
+
+| | count | Mac seconds | VM seconds | VM per item | Mac per item | VM − Mac |
+|---|---|---|---|---|---|---|
+| git | 7,306 Mac / 6,798 VM | 88.7 | 396.1 | 58 ms | 12 ms | **+307 s** |
+| `sh` lines (conftest `sh()`; Git's `sh.exe` then git on Windows) | 513 | (in git) ≈6 | 115.7 | 210 ms | 12 ms | **+109 s** |
+| tmux / psmux | 1,921 / 2,470 | 10.8 | 103.7 | 42 ms | 5.6 ms | **+93 s** |
+| SQLite statements | 115,989 / 114,490 | 19.0 | 81.7 | 0.71 ms | 0.16 ms | **+63 s** |
+| `shutil.copytree` (the `repo` and workspace templates) | 1,128 / 1,102 | 11.5 | 33.3 | 30 ms | 10 ms | +22 s |
+| pytest removing older runs' temp trees | 11 / 12 | 4.1 | 13.1 | | | +9 s |
+| per-process start, conftest, collection, exit | 12 | 10.7 | 30.9 | | | +20 s |
+| everything else (Python running brindle and the tests) | | | | | | ≈ +195 s |
+| **all** | | **203.9** | **1,022.1** | | | **+818 s** |
+
+(On the Mac `sh()` runs the git line through `/bin/sh` and was counted as git; the VM counts 513 fewer
+gits and 513 `sh` launches. Launch seconds are wall time the test waited, so they also include the
+Python-side work of `communicate`, which on Windows runs two reader threads per call.)
+
+On Windows one `subprocess.Popen` became 3.1 OS processes on average (20,952 in the Job Objects for
+about 9,800 launches): `Git\cmd\git.exe` starts the real git, the venv's `python.exe` starts the base
+interpreter, and console programs get a `conhost.exe`.
 
 ### Single operations (`micro`, medians of 20; milliseconds)
 
@@ -133,30 +168,49 @@ venv's `python.exe` starts the base interpreter, and console programs get a `con
 | `python -c "import pytest"` | 124 | 258 | 2.1 |
 | `python -c "import brindle.cli"` | 211 | 401 | 1.9 |
 | `uv run --no-sync python -c pass` | 38 | 92 | 2.4 |
-| `git --version` as tests start it (Mac: the real binary; VM: `Git\cmd\git.exe`) | 21.0* | 38.0 | 1.8 |
+| `git --version` as tests start it (VM: through `Git\cmd\git.exe`) | 14.0–21.0 | 38.0 | 1.8–2.7 |
 | `git --version`, VM: git's own binary, no `Git\cmd` launcher | | 25.4 | |
-| `git init` in a fresh folder | 25.9 | 51.6 | 2.0 |
-| `git status` (20-file repo) | 22.6 | 37.9 | 1.7 |
-| `tmux -V` / `psmux -V` | 6.4 | 17.5 | 2.7 |
-| copy a small git repo (46 files) | 11.8 | 17.0 | 1.4 |
-| remove that copy as pytest does (chmod read-only files) | 4.9 | 2.6 | 0.5 |
-| 1,000 small files written and removed | 184 | 154 | 0.8 |
+| `git init` in a fresh folder | 24.3–25.9 | 51.6 | 2.0 |
+| `git status` (20-file repo) | 14.9–22.6 | 37.9 | 1.7–2.5 |
+| `tmux -V` / `psmux -V` | 5.6–6.4 | 17.5 | 2.7–3.1 |
+| copy a small git repo (46 files) | 11.8–13.7 | 17.0 | 1.2–1.4 |
+| remove that copy as pytest does (chmod read-only files) | 4.4–4.9 | 2.6 | 0.6 |
+| 1,000 small files written and removed | 163–184 | 154 | 0.9 |
+| SQLite, WAL, one insert per transaction, `synchronous=FULL` (brindle's setting: SQLite's default) | 0.07 | 2.16 | **30** |
+| the same, `synchronous=NORMAL` | 0.01 | 0.03 | 3 |
 
-\* the Mac's `/usr/bin/git` shim; the tests bypass it with the real binary (about the same per run here).
-The Mac was heavily loaded during these, the VM moderately (the person's own work), so take ratios to
-the nearest half.
+Two Mac runs (loaded, load average about 26) give the Mac ranges; the VM column is its first, quieter
+run (its second, under the person's heavier work, was 1.5–4x slower on every line, SQLite's ratio
+FULL : NORMAL stayed about 70 : 1).
 
-What this says: **file operations are not where Windows loses** (making and removing files on the VM is
-as fast as on the Mac, Defender included). **Starting a process is**: 1.7–2.7x per start, and `Git\cmd`'s
-launcher adds half again to every git run (38 against 25 ms).
+What this says: **making and removing files is not where Windows loses** in isolation (the same speed on
+both, Defender included). **Starting a process is** (2–3x per start, and `Git\cmd`'s launcher adds half
+again to every git run: 38 against 25 ms), and so is **every SQLite commit**, which with
+`synchronous=FULL` flushes the log to disk: nearly free on macOS, about 2 ms on Windows.
 
-### Who launches git (Mac run with call-site attribution; counts are the same on Windows)
+### The cProfile of `test_pipeline`, Mac against VM
+
+| | Mac (29 s profiled) | VM (413 s profiled; 144 s unprofiled) |
+|---|---|---|
+| under `brindle.git.run_env` (1,593 / 1,688 calls) | 17.4 s | 207.0 s |
+| `workspaces.create` (47 calls: git worktree add and its hooks) | 10.4 s | 142.8 s |
+| creating processes (`fork_exec` / `_winapi.CreateProcess`, about 1,830 / 1,945) | 3.2 s (1.7 ms each) | 19.3 s (9.9 ms each) |
+| SQLite `execute` (12,697 calls) | 1.4 s | 42.1 s |
+| `sh()` in tests (64 lines) | | 51.9 s |
+| reader threads for `communicate` (1,943 started on Windows) | none (one `poll` loop) | 7.5 s starting them |
+| brindle's Windows file-permission code (`private_file._windows_*`) | none | about 8 s |
+| `nt.mkdir` / `posix.mkdir` (2,850 calls) | 0.2 s | 6.4 s |
+
+The profiler inflates Python-level time several times over under emulation; the C-level lines
+(process creation, SQLite, mkdir) are not inflated and show the same story as the run.
+
+### Who launches git
 
 `profile_suite_time.py sites <run.json>` names, for every launch, the innermost test-side frame (fixture,
 helper or test body, past conftest's Popen guard and `sh()`) and the innermost brindle frame (past
-`brindle.spawn` and `git.run`/`out`/`ok`). Of 7,317 git launches in the sample, 930 are in fixture setup
-and 6,387 in test bodies; 513 go through conftest's `sh()` (a shell line: on Windows `sh.exe` from Git
-for Windows plus the git it runs, about 285 ms a line on the VM).
+`brindle.spawn` and `git.run`/`out`/`ok`). Counts below are from the Mac run; the VM's attribution
+gives the same sites within a few percent. Of 7,317 git launches in the sample, 930 are in fixture
+setup and 6,387 in test bodies; 513 go through conftest's `sh()`.
 
 In fixtures (930):
 
@@ -186,19 +240,14 @@ In test bodies (6,387), by the brindle function that ran git:
 | 276 | `gates.head` | |
 | 695 | directly from tests (`sh()` lines, test helpers) | 443 of them `sh()` lines in test_daemon_actions / test_disk_cleanup / test_pipeline helpers (`_commit`, `_worktree`, `_reported`) |
 
-Most of these are the product doing what the tests test, so they stay unless the product caches. Two
-proposals that need no product change: replace `sh("git ...")` in test helpers with a direct git run
-(saves the `sh.exe` start on Windows for 513 launches in the sample), and build the commit/worktree
-layouts those helpers make once per process with `restore_or_build`. One product proposal (out of scope
-here, worth it on every platform): memoize `main_repo_root`, `toplevel` and `missing_identity` per path
-for the life of a call into brindle; about 1,200 of the 6,387 (19%) are those three.
+Most of these are the product doing what the tests test, so they stay unless the product caches.
 
 ### pytest's temp-folder cleanup, quantified
 
 Each pytest process makes `<temp>/pytest-of-<user>/pytest-N` and, when it ends, removes every older
 `pytest-N` but the newest three (`_pytest.tmpdir`, keep = 3, run from `pytest_sessionfinish`). With one
 process per file, every file's tree is deleted again by a later process, inside the timed run. What the
-sample's files leave (Mac run 4):
+sample's files leave:
 
 | file | entries (files + folders) left in its pytest-N |
 |---|---|
@@ -211,64 +260,86 @@ sample's files leave (Mac run 4):
 | the six small files | 120 to 716 each |
 | all 12 | 70,375 |
 
-Deleting them cost 11.8 s on the Mac (9 deletions, 0.17 ms an entry, under heavy load). On Windows the
-same entries cost PENDING-VM (micro: removal of a repo copy as pytest does it, per entry); git's object
-files are read-only, so on Windows each of them takes pytest's error path (fail, chmod, delete again).
-Of a `repo` copy's 93 entries, 32 are git's sample hooks, `description` and `info/exclude`.
+Deleting them cost 13.1 s on the VM (0.19 ms an entry; git's read-only object files take pytest's error
+path: fail, chmod, delete again) and 4.1 s on the Mac at light load (32 s at heavy load). That is 1.3%
+of the VM's file time; over the suite, about 1.7 min of CI's 129. Of a `repo` copy's 93 entries, 32
+are git's sample hooks, `description` and `info/exclude`.
 
 Setting that avoids it: give each pytest process its own `--basetemp` (for example
 `--basetemp=%RUNNER_TEMP%\pt\<n>`). pytest then removes only that folder if it already exists, keeps no
 numbered folders and cleans nothing of other runs; an ephemeral runner needs no cleanup. Shared workers
-also avoid most of it (one tree per run, removed by the next run). Building the template repos with
-`git init --template=` (no sample hooks) cuts a third of every repo copy's entries, both made and
-removed. Expected saving: all of the session-end deletion, PENDING-VM in minutes per CI run.
-
-The cProfile of `test_pipeline` on the Mac (44 s): 26.4 s under `brindle.git.run_env` (1,593 calls),
-23.3 s waiting in `subprocess.communicate`, 15.6 s in `workspaces.create` (git worktree add and its
-hooks), 3.8 s in `fork_exec` itself, 1.6 s in sqlite. The Windows profile: PENDING-VM.
+also avoid most of it (one tree per run, removed by the next run). (`tmp_path_retention_count = 0` would
+delete more, not less.)
 
 ### Ranked causes
 
-Shares are of the gap between Windows (about 129 min of file time) and what the same work costs on
-Linux/macOS. PENDING-VM marks a share that still rests on the two-file smoke run and the four finished
-files rather than the full sample.
+Shares are of the gap measured on the sample (818 s of the VM's 1,022 s; see "Where the time goes"),
+largest first. Savings are on the VM's figures for the sample and, scaled by the same share, for CI's
+gap (129 min of Windows file time against about a fifth of that elsewhere: about 103 min); on x64 CI
+the process and disk savings should hold, the Python-bound ones shrink.
 
-1. **Process launches, mostly git (about half the gap, PENDING-VM).** The tests start a git process
-   every few milliseconds of test time (about 600 per slow file; 7,317 in the sample), and psmux on top.
-   Each launch costs 2.5–3x the Mac's on the VM and turns into about three OS processes; every new
-   executable image and every file it opens passes Defender's real-time scan. This sits mostly in the
-   call phase (61 min on CI) and the `repo`/workspace fixtures in setup.
-   - Fix: call git's binary directly (`Git\mingw64\bin\git.exe`, found once from `git --exec-path`)
-     instead of the `Git\cmd` launcher, for brindle and for the tests: halves the processes per git run.
-     Expected saving: PENDING-VM (micro: launcher vs binary).
-   - Fix: CI only: put the checkout, `%TEMP%` and the venv under a Defender exclusion
-     (`Add-MpPreference -ExclusionPath` on the runner) or Dev Drive. Expected saving: PENDING-VM.
-   - Fix: cut the git runs the tests make that are not what they test (see "Who launches git"):
-     `adopt_root` rows inserted directly in four fixtures (about 700 launches, 10% of the sample's),
-     test helpers' `sh("git ...")` lines run as git directly (513 `sh.exe` starts), helper-built commit
-     and worktree layouts copied with `restore_or_build`. Expected saving: 10–17% of the git launches,
-     PENDING-VM in minutes.
-2. **Per-process fixed cost (a fifth to a quarter of the gap, PENDING-VM).** Interpreter start, the
-   conftest import (brindle), the session fixtures and exit: 1.4 s + about 3 s on the VM against 0.35 s
-   + 0.7 s on the Mac per file, paid 443 times. Bytecode is not the issue (written by the first process).
-   - Fix: shared workers (the other worker's branch): pays this once per worker instead of once per file.
-     Expected saving: (fixed cost − collection) × (443 − workers). On the VM's figures about 4 s × 440 ≈
-     30 min of compute; on x64 CI less (emulation inflates it), PENDING-VM.
-3. **pytest's temp-folder cleanup at session end (PENDING-VM, small but per process).** Each pytest
-   process keeps the three newest `pytest-N` folders and removes the older ones' whole trees when it
-   ends: one process per file means every file's tree (repos, worktrees) is deleted again by a later
-   process, inside the timed run: 70,375 entries for the 12 sample files, 11.8 s on the Mac. On NTFS
-   with Defender, and read-only git objects, deletion is slower.
-   - Fix: give each process its own `--basetemp` under the runner's temp folder (details in "pytest's
-     temp-folder cleanup, quantified"). (`tmp_path_retention_count = 0` would delete more, not less.)
-     Expected saving: the whole cleanup, PENDING-VM.
-4. **Copying templates (`shutil.copytree`).** 1,128 copies, 31 s on the Mac; 2.3x slower per copy on
-   the VM in the smoke run. Fix: fewer files in the template (no hooks samples: `git init --template=`)
-   and copy only what a test changes. Expected saving: PENDING-VM.
+1. **git launches: 38% of the gap (+307 s).** 6,800 git runs in the sample at 58 ms each on the VM
+   against 12 ms on the Mac; each is three OS processes (`Git\cmd\git.exe`, the real git, `conhost`).
+   - Fix A: run git's own binary (`Git\mingw64\bin\git.exe` or `clangarm64`, found once from
+     `git --exec-path`) instead of the `Git\cmd` launcher, in brindle and in the tests. Micro: 38 → 25 ms,
+     one process fewer per run. Expected saving: 6,800 × 13 ms ≈ 90 s, 11% of the gap (≈ 11 min of CI).
+   - Fix B: in tests, insert the root workspace row instead of `workspaces.adopt_root` in four fixtures
+     (`world`, `root`, `lead`, `boss`): about 700 git runs, ≈ 40 s, 5% (≈ 5 min of CI).
+   - Fix C (product, every platform): memoize `main_repo_root`, `toplevel` and `missing_identity` per
+     path within one call into brindle: about 1,200 runs (19% of the test-body git runs), ≈ 70 s, 8%.
+2. **Git's `sh.exe` for test shell lines: 13% (+109 s).** conftest's `sh()` runs each line through
+   `sh.exe -c` on Windows: 210 ms a line on the VM, of which the git it runs is about 58 ms.
+   - Fix: run the git commands of `sh("git ...")` lines as git directly (a helper that splits on `&&`),
+     and build the commit/worktree layouts the helpers make (`_commit`, `_worktree`, `_reported`, `lead`)
+     once per process with `git_snapshots.restore_or_build`. Expected saving: 513 × ~150 ms ≈ 75 s, 9%
+     (≈ 9 min of CI).
+3. **psmux launches: 11% (+93 s).** 2,470 runs at 42 ms against tmux's 5.6 ms, mostly
+   `test_sessions` (1,934).
+   - Fix: send psmux commands in one launch where a test or brindle issues several in a row (tmux-style
+     `;` sequences, if psmux keeps tmux's syntax for them), or stub psmux in tests that check only the
+     command line. Expected saving: about half the launches, ≈ 45 s, 5% (≈ 5 min of CI).
+4. **SQLite commits flush to disk: 8% (+63 s).** 114,000 statements; brindle's database runs in WAL mode
+   with SQLite's default `synchronous=FULL` and autocommit, so every write flushes the log:
+   0.07 ms on the Mac, 2.2 ms on the VM. Each test also creates a fresh database (`executescript` of the
+   schema), the 48 s of SQLite in setup on the VM.
+   - Fix (product): `PRAGMA synchronous=NORMAL` with WAL, SQLite's recommended pairing: no corruption
+     risk, only the last commits can be lost on a power cut. Or, tests only: a conftest fixture that sets
+     it on brindle's connections. Micro: 2.16 → 0.03 ms per commit. Expected saving: most of the 63 s,
+     7% (≈ 7 min of CI). A schema snapshot copied per test (like `repo`) would also cut the setup part.
+5. **Per-process fixed cost: 2.5% of the sample's gap (+20 s), about a tenth over the full suite.**
+   About 3 s per process on the VM against 1 s on the Mac (interpreter start through the venv launcher,
+   brindle's import, collection, session fixtures, exit). The sample has 12 processes; the suite has 443,
+   so this weighs more there: about 443 × 2 s ≈ 15 min of the VM's compute.
+   - Fix: shared workers (the other worker's branch). Measured on the VM sample: no gain, because each
+     worker collects every file; over the suite the saving is about (interpreter start + conftest +
+     session fixtures + cleanup + exit) × (443 − workers) − collection × (workers − 1): ≈ 2 s × 440 ≈
+     15 min on the VM, less on x64 CI. Bytecode is already cached after the first process: not a fix.
+6. **Template copies: 3% (+22 s).** 1,100 `copytree` calls at 30 ms against 10 ms.
+   - Fix: build the template repos with `git init --template=` (no sample hooks: a third of each copy's
+     entries) so fewer files are copied, scanned and removed. Expected saving: about a third, ≈ 7 s, 1%.
+7. **pytest's temp cleanup: 1% (+9 s).** See above. Fix: a per-process `--basetemp`. Expected saving:
+   all of it, ≈ 13 s on the VM, ≈ 1.7 min of CI.
+8. **Everything else: about 24% (≈ +195 s).** Python running brindle and the tests: on the VM inflated
+   by emulation, so on x64 CI this share should be much smaller. Within it the profile shows brindle's
+   Windows file-permission code (about 8 s in `test_pipeline` alone), two reader threads per
+   `communicate` call, and slower `mkdir` and file copies inside repos than the micro shows in an empty
+   temp folder (likely Defender scanning git folders). Fix: CI only, put the checkout, `%TEMP%` and the
+   venv under a Defender exclusion (`Add-MpPreference -ExclusionPath`) or a Dev Drive; not measured
+   (the VM's system settings were out of bounds), expected to cut into causes 1–4 and 6 as well.
+
+Fixes 1A, 1B, 2, 3, 4 and 7 together: about 40% of the gap on the sample, roughly 40 min of CI compute.
 
 ## Inferred, not measured
 
-- How the VM's Defender compares with the runner's: not checked on a runner.
-- That the CI runner's per-launch costs are between the Mac's and the VM's: the VM's git and psmux are
-  native ARM64, only Python is emulated, so the VM's launch costs are a fair proxy; its Python-bound
-  phases are not.
+- That the CI runner's per-launch and per-commit costs are close to the VM's: the VM's git and psmux are
+  native ARM64 and its disk flushes are real, so these are a fair proxy; its Python-bound phases are not
+  (emulated), so causes 5 and 8 are overstated here.
+- That the 5.0x on the VM matching CI's 5x is partly coincidence: the VM adds emulation to Python, CI
+  runs native x64 on slower cores than this Mac's.
+- How the runner's Defender and disk compare with the VM's: not checked on a runner. A Defender
+  exclusion's saving was not measured.
+- The CI-minute savings scale the sample's shares to 129 min; the sample is weighted to the slowest
+  files, which are the launch-heavy ones, so launch-related savings may be smaller over the whole suite
+  and the per-process one larger (it is computed for the suite separately).
+- The Mac-side modes comparison: noise-dominated at the Mac's load; the VM's matched-load repeat is the
+  result.
