@@ -771,7 +771,11 @@ def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_loo
     assert not orphans[0].exists() and entered.is_dir()
 
 
-@pytest.mark.parametrize("holder", ["process", "rename-refused"])
+@pytest.mark.parametrize("holder", [
+    "process",
+    pytest.param("rename-refused", marks=pytest.mark.variant(
+        "no listed process is in the entry: only Windows refusing the rename keeps it")),
+])
 def test_trash_empties_past_an_unreadable_process_and_keeps_an_entry_in_use(brindle_home, as_windows, monkeypatch,
                                                                              holder):
     """A real Windows machine: 28 trash entries, 9.9 GB, never emptied, every
