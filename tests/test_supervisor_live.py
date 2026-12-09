@@ -81,20 +81,51 @@ def _bases(db, pid):
     return [r["id"] for r in db.conn.execute("SELECT id FROM plan_draft_bases WHERE plan_id=? ORDER BY rowid", (pid,))]
 
 
-@pytest.mark.parametrize("edit", [
-    {"op": "rewrite", "id": "summary", "markdown": "Hosts."},
-    {"op": "remove", "id": "nope"},
-], ids=["an op that isn't one", "a section the draft doesn't have"])
-def test_a_refused_edit_hands_over_no_new_base_of_the_draft(db, session, sent_back, edit):
+@pytest.mark.parametrize("edit, code, meanwhile", [
+    ({"op": "rewrite", "id": "summary", "markdown": "Hosts."}, "invalid", False),
+    pytest.param({"op": "remove", "id": "nope"}, "invalid", False, marks=pytest.mark.variant(
+        "a refusal that needs the draft read: a hand-over before the ids are checked would keep a base")),
+    pytest.param({"op": "lede", "markdown": "x" * plans.MAX_MARKDOWN}, "too_big", False, marks=pytest.mark.variant(
+        "a refusal only propose makes, after the draft is read: a hand-over before it would keep a base")),
+    pytest.param({"op": "replace", "id": "summary", "markdown": HOSTS[0]["markdown"]}, "stale", True,
+                 marks=pytest.mark.variant("a refusal inside the write itself: a base written with it must not stay")),
+], ids=["an op that isn't one", "a section the draft doesn't have", "a plan grown too big",
+        "a draft someone changes as it lands"])
+def test_a_refused_edit_hands_over_no_new_base_of_the_draft(db, session, sent_back, monkeypatch, edit, code,
+                                                            meanwhile):
+    from brindle import plan_docs
+
     pid, _, _, base = sent_back
-    assert _bases(db, pid) == [base]
+    while len(_bases(db, pid)) < plan_docs.MAX_BASES:    # as many as are kept: one more would push the first out
+        plans.read_draft(db, session[0], pid)
+    held = _bases(db, pid)
+    assert held[0] == base
+    if meanwhile:
+        replica, rebase = DraftReplica.open(db, DOC), plan_rebase.rebase
+
+        def concurrent_edit(before, local, remote):
+            result = rebase(before, local, remote)
+            replica.insert("summary", 0, "Teammate: ")
+            return result
+
+        monkeypatch.setattr(plan_rebase, "rebase", concurrent_edit)
 
     with pytest.raises(ServiceError) as refused:
         plans.edit(db, session[0], pid, [edit])
 
-    assert refused.value.code == "invalid"
-    assert _bases(db, pid) == [base]             # the base the supervisor holds is never pushed out
+    assert refused.value.code == code
+    assert _bases(db, pid) == held               # the base the supervisor holds is never pushed out
     assert plans.get(db, pid)["state"] == "redirected"
+
+
+@pytest.mark.variant("the live draft's write publishes the title too: the same kept title as a solo plan's")
+def test_an_edit_that_clears_a_live_drafts_lede_keeps_the_plans_title(db, session, sent_back):
+    pid = sent_back[0]
+    title = visuals.get(db, pid)["title"]
+
+    plans.edit(db, session[0], pid, [{"op": "lede", "markdown": ""}])
+
+    assert visuals.get(db, pid)["title"] == title
 
 
 def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, session, sent_back):
@@ -108,6 +139,7 @@ def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, se
 
     assert "decisions" not in p["draft_write"]["not_applied"]
     assert plans.get(db, pid)["decisions"] == held
+    assert _bases(db, pid) == [sent_back[3]]     # an edit reads and writes in one call: it keeps no base
 
 
 @pytest.mark.parametrize("sections, after", [

@@ -976,7 +976,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     ``r<N>`` :func:`read_draft` gave), or else from the supervisor's own last
     revision, and is refused (``stale``) if the person edited it since.
     ``keep`` (:func:`edit`): a revision's ``decisions``, ``split`` or ``ask``
-    left None stays the plan's own, and isn't counted as a change."""
+    left None stays the plan's own, and isn't counted as a change; with no
+    ``title`` the plan keeps the one it has. ``base`` may then be the live
+    draft as this call looked at it (plan_docs.look), which stores no base."""
     from brindle import inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -1049,12 +1051,15 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     if len(markdown.encode("utf-8")) > MAX_MARKDOWN:
         raise ServiceError("too_big", f"a plan may be at most {MAX_MARKDOWN // 1024} KB of markdown", 400)
     given = [name for name, raw in (("decisions", decisions), ("split", split), ("ask", ask)) if raw]
+    kept_title = None
     if keep and plan_id is not None:
         # What the caller left out is the plan's own, put through the same rules as any revision's
         # (a decision whose section went is re-anchored) but never named as the supervisor's change.
         held = plan_docs.revision(db, plan_id)
         decisions, split, ask = (held[name] if raw is None else raw for name, raw in (
             ("decisions", decisions), ("split", split), ("ask", ask)))
+        # The title the plan shows now (its visual's: a live draft's write renames only that).
+        kept_title = plan_docs._current_visual_title(db, plan_id, held["rev"]) or held["title"]
     decisions, split = _decisions(decisions, {s["id"] for s in parts}), _split(split)
     if any(d["section"] == plan_docs.OPEN_QUESTIONS for d in decisions) and not any(
             s["id"] == plan_docs.OPEN_QUESTIONS for s in parts):
@@ -1064,7 +1069,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
                           "kind": "markdown", "markdown": "None.", "caption": None}]
         markdown = plan_docs.render(lede, parts)
     ask = visuals._text(ask, "ask", visuals.MAX_NOTE)
-    title = visuals._text(title, "title", visuals.MAX_TITLE) or _title(markdown) or "Plan"
+    title = visuals._text(title, "title", visuals.MAX_TITLE) or kept_title or _title(markdown) or "Plan"
     visuals._refuse_secrets([
         ("the plan", markdown), ("the title", title), ("the ask", ask),
         *((f"decision {d['id']}", "\n".join([d["title"], d["challenge"] or "",
@@ -1251,7 +1256,8 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = 
     propose takes it (lede, sections with their ids, decisions, split, ask)
     and ``base``, which the revision names: the draft's (plan_docs.hand_over),
     or ``r<N>``, the revision read. ``hand_over=False`` only looks: nothing is
-    written, and a live draft's ``base`` is None (no revision can name it)."""
+    written, and a live draft's ``base`` is its text as looked at
+    (plan_docs.look), good for a write in the same call (:func:`edit`)."""
     from brindle import plan_docs
 
     visuals.require_enabled()
@@ -1268,7 +1274,7 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = 
     elif hand_over:
         base, cur = plan_docs.hand_over(db, p, replica)
     else:
-        base, cur = None, plan_docs.current(db, p, replica)
+        base, cur = plan_docs.look(db, p, replica)
     return {"plan_id": p["id"], "rev": p["rev"], "base": base, "lede": cur["lede"], "ask": cur["ask"],
             "sections": [{k: s[k] for k in ("id", "title", "kind", "markdown", "caption")} for s in cur["sections"]],
             "decisions": cur["decisions"], "split": cur["split"]}
@@ -1331,28 +1337,22 @@ def edit(db: DB, caller: Agent | None, plan_id: str, edits: Any, decisions: Any 
     (section ``id``; the fields given replace its own), ``add`` (a new section
     ``id`` with a title, placed after section ``after``, else last), ``remove``
     (section ``id``) or ``lede`` (``markdown``, the text before the sections;
-    an empty string clears it, and the title then follows propose's rule).
-    ``replace``, ``add`` and ``remove`` need the section's ``id``, a string,
-    and ``lede`` its ``markdown``. A section id that isn't there (or, for
-    ``add``, already is) refuses the whole edit. ``decisions``, ``split`` and
-    ``ask`` replace the plan's when given, and are kept when not (never
-    counted as the supervisor's change).
+    an empty string clears it). ``replace``, ``add`` and ``remove`` need the
+    section's ``id``, a string, and ``lede`` its ``markdown``. A section id
+    that isn't there (or, for ``add``, already is) refuses the whole edit.
+    ``decisions``, ``split`` and ``ask`` replace the plan's when given, and
+    are kept when not (never counted as the supervisor's change). The title
+    is kept too, unless ``title`` gives a new one or a ``lede`` edit leaves
+    the lede with a ``#`` heading, which is then the title.
 
-    An edit list refused for its shape, its ids or its sections
-    (plan_docs.parse_sections) writes nothing: it is checked against a look
-    at the plan, and only then is a live draft handed over (its base kept).
-    What propose alone refuses (a size, a secret, a plan decided or changed
-    meanwhile) is refused after that hand-over."""
-    from brindle import plan_docs
-
+    The plan is read and written in this one call, so a live draft is only
+    looked at (plan_docs.look), never handed over: an edit, refused or not,
+    leaves the bases :func:`read_draft` handed the supervisor as they were."""
     _check_edits(edits)
     cur = read_draft(db, caller, plan_id, hand_over=False)
     lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
-    plan_docs.parse_sections(sections)
-    if cur["base"] is None:
-        # A live draft: hand it over now the edits stand, and apply them to the text handed over.
-        cur = read_draft(db, caller, plan_id)
-        lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
+    if not title and any(e["op"] == "lede" for e in edits):
+        title = _title(lede)
     return propose(db, caller, lede, decisions, split, title, plan_id, ask or None,
                    sections=sections, base=cur["base"], keep=True)
 

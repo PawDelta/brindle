@@ -716,6 +716,28 @@ def test_an_edit_missing_what_its_op_needs_is_refused_and_the_plan_stays(db, ses
     assert (plan_docs.revision(db, pid), visuals.get(db, pid)["title"]) == before
 
 
+@pytest.mark.parametrize("lede, title, edit, renamed", [
+    pytest.param("# Org presets", None, {"op": "lede", "markdown": ""}, "Org presets", marks=pytest.mark.variant(
+        "clearing the lede took away the heading the title came from, and the plan was renamed")),
+    pytest.param("One page.", "Presets plan", {"op": "replace", "id": "goals", "markdown": "Presets for every org."},
+                 "Presets plan", marks=pytest.mark.variant(
+                     "a title passed, not written as a heading, was lost on an edit that never touched the lede")),
+    pytest.param("# Org presets", "Presets plan", {"op": "lede", "markdown": "# Team presets"}, "Team presets",
+                 marks=pytest.mark.variant("keeping the title must not stop a new lede heading renaming the plan")),
+], ids=["its lede is cleared", "its title was passed, not a heading", "its lede gets a new heading"])
+def test_an_edit_keeps_the_plans_title_unless_it_gives_one(db, session, lede, title, edit, renamed):
+    from brindle import plan_docs, visuals
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    pid = plans.propose(db, boss, lede, title=title,
+                        sections=[{"id": "goals", "title": "Goals", "markdown": "Presets per org."}])["id"]
+
+    plans.edit(db, boss, pid, [edit])
+
+    assert (visuals.get(db, pid)["title"], plan_docs.revision(db, pid)["title"]) == (renamed, renamed)
+
+
 def asked(db, pid, client=None, store=None):
     """The person asks for approval of the plan's draft, if one is open: a draft is quiet (no
     gate, no reviewer asked) until they do, and the reviewers named on it are asked now (through
