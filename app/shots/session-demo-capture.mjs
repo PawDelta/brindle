@@ -32,9 +32,11 @@ const dir = mkdtempSync(resolve(out, `${theme}-session-frames-`));
 /* Geometry: the page is 1300x600 CSS px at 1.2x (1560x720); the clip drops the left 280 px, mostly sidebar,
    leaving 1280x720 of which the top CAPTION px are the caption bar and the rest is the app. */
 const SCALE = 1.2;
-const VIEW = { width: 1300, height: 600 };
-const CROP_X = 280 / SCALE;
-const CAPTION = 72;
+const VIEW = args.includes("--plain") ? { width: 1300, height: 820 } : { width: 1300, height: 600 };
+/* --plain: the whole app, sidebar included, with no caption bar and no outlines (a small GIF for a post). */
+const PLAIN = args.includes("--plain");
+const CROP_X = PLAIN ? 0 : 280 / SCALE;
+const CAPTION = PLAIN ? 0 : 72;
 /* The beats: a caption and the event (1-based, see sessionDemo.ts) each runs up to. */
 const BEATS = [
   { text: "Ask brindle to fix a failing test", upTo: 1 },
@@ -77,10 +79,11 @@ try {
       #cap .bar i { flex: 1; background: #1b2a24; }
       #cap .bar i.on { background: #3ddc97; }
       #sidebar-dim { transition: opacity .4s; }
+      ${PLAIN ? "#cap { display: none; }" : ""}
       [data-hl] { outline: 2px solid #3ddc97; outline-offset: 3px; border-radius: 10px; box-shadow: 0 0 0 7px rgba(61,220,151,.14); transition: box-shadow .3s; }
     `,
   });
-  await page.evaluate(([n]) => {
+  await page.evaluate(([n, plain]) => {
     const cap = document.createElement("div");
     cap.id = "cap";
     cap.innerHTML = `<span class="n"></span><span class="t"></span><div class="bar">${"<i></i>".repeat(n)}</div>`;
@@ -88,14 +91,14 @@ try {
     // The sidebar: the widest ancestor of a sidebar row that is still narrower than the main column.
     let el = document.elementFromPoint(100, 300);
     while (el && el.parentElement && el.parentElement.getBoundingClientRect().width < 400) el = el.parentElement;
-    if (el) { el.id = "sidebar-dim"; el.style.opacity = "0.4"; }
-  }, [BEATS.length]);
+    if (el && !plain) { el.id = "sidebar-dim"; el.style.opacity = "0.4"; }
+  }, [BEATS.length, PLAIN]);
 
   const list = [];
   let n = 0;
   let total = 0;
   const settle = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  const clip = { x: CROP_X, y: 0, width: 1280 / SCALE, height: VIEW.height };
+  const clip = PLAIN ? { x: 0, y: 0, width: VIEW.width, height: VIEW.height } : { x: CROP_X, y: 0, width: 1280 / SCALE, height: VIEW.height };
   /* One frame, shown for `seconds`. */
   const snap = async (seconds) => {
     await page.evaluate((x) => {
@@ -117,7 +120,7 @@ try {
 
   /* Outline what just arrived: the newest step, or the newest paragraph of a reply. */
   const highlight = (kind) =>
-    page.evaluate((kind) => {
+    PLAIN ? Promise.resolve() : page.evaluate((kind) => {
       document.querySelectorAll("[data-hl]").forEach((e) => e.removeAttribute("data-hl"));
       const turn = [...document.querySelectorAll('[data-testid="turn"]')].pop();
       if (!turn) return;
@@ -178,7 +181,7 @@ try {
     await snap(ev.type === "tool_call" ? 0.8 : ev.type === "assistant" ? 1.0 : 0.6);
   }
   // The closing summary: outline the sentence that names the worker.
-  await page.evaluate(() => {
+  if (!PLAIN) await page.evaluate(() => {
     document.querySelectorAll("[data-hl]").forEach((e) => e.removeAttribute("data-hl"));
     const p = [...document.querySelectorAll('[data-testid="turn"] p')].find((e) => /^Fixed\./.test(e.textContent));
     if (p) p.setAttribute("data-hl", "");
@@ -191,9 +194,9 @@ try {
   console.log(`${n} frames, ${total.toFixed(1)} s`);
 
   const frames = resolve(dir, "frames.txt");
-  const gif = resolve(out, "drawn-session-x.gif");
-  const mp4 = resolve(out, "drawn-session-x.mp4");
-  const size = "scale=1280:720:flags=lanczos";
+  const gif = resolve(out, PLAIN ? "drawn-session-plain.gif" : "drawn-session-x.gif");
+  const mp4 = resolve(out, PLAIN ? "drawn-session-plain.mp4" : "drawn-session-x.mp4");
+  const size = PLAIN ? "scale=1040:-2:flags=lanczos" : "scale=1280:720:flags=lanczos";
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", frames, "-vf", `fps=30,${size},format=yuv420p`, "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart", mp4]);
   // The GIF comes from the mp4 (constant frame rate) in two passes: a single split-and-palettegen graph over
   // the frame list buffered too few frames and dropped the clip's first 14 s.
