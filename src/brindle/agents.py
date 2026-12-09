@@ -1973,11 +1973,13 @@ class _SharedChecks:
     reused by every launch of that recovery: sessions and their workers
     coming back side by side mostly sign in as the same account. One check
     under way is waited for, not run again beside it; one that raised is
-    left unrecorded, so the next launch runs it afresh."""
+    left unrecorded, so the next launch runs it afresh. The warm-ups started
+    within it (warm_launch_profiles) are kept, to be waited for at its end."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._results: dict[tuple, tuple] = {}     # key: (its lock, [its result once known])
+        self.warmers: list[threading.Thread] = []
 
     def get(self, key: tuple, check, *, span: str | None = None):
         with self._lock:
@@ -2021,10 +2023,16 @@ def _shared_profile_input(span: str, key: tuple, prepare):
     return _shared_checks.get().get((span, *key), compute, span=span)
 
 
+WARM_WAIT = 120.0   # seconds the end of shared_launch_checks waits for its warm-ups (one that hangs)
+
+
 @contextmanager
 def shared_launch_checks():
     """Within it, launches share their model checks and preflights (_SharedChecks):
-    a daemon start's recovery, whose threads each run in a copy of this context."""
+    a daemon start's recovery, whose threads each run in a copy of this context.
+    It ends once the warm-ups started within it have (WARM_WAIT at most): one
+    left running reads the environment, BRINDLE_HOME included, only when it
+    gets there, and so wrote into whatever home came next."""
     from brindle.pro import team_policy
 
     checks = _SharedChecks()
@@ -2033,7 +2041,20 @@ def shared_launch_checks():
         with team_policy.share_cached_policy_reads(checks.get):
             yield
     finally:
-        _shared_checks.reset(token)
+        try:
+            _wait_for_warmers(checks.warmers)
+        finally:
+            _shared_checks.reset(token)
+
+
+def _wait_for_warmers(warmers: list[threading.Thread]) -> None:
+    """Wait for ``warmers``, WARM_WAIT seconds in all at most: what hangs
+    mustn't keep a recovery up for good."""
+    deadline = time.monotonic() + WARM_WAIT
+    for thread in warmers:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    if hung := [t.name for t in warmers if t.is_alive()]:
+        log.warning("brindle: launch warm-ups still running after %gs: %s", WARM_WAIT, ", ".join(hung))
 
 
 def _shared(key, check):
@@ -2118,7 +2139,8 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     Each step runs in its own thread with a copy of this context, alongside
     the sessions' key loads. A launch takes the prepared result or waits
     for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
-    launch tries again. Its threads, unjoined."""
+    launch tries again. Its threads, which shared_launch_checks waits for at
+    its end."""
     from brindle import provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
@@ -2155,8 +2177,11 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     threads = [threading.Thread(target=copy_context().run, args=(warm, repo_root, step),
                                 name=f"brindle-warm-{n}", daemon=True)
                for n, (repo_root, step) in enumerate(steps)]
+    shared = _shared_checks.get()
     for thread in threads:
         thread.start()
+        if shared is not None:
+            shared.warmers.append(thread)
     return threads
 
 

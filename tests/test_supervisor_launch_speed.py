@@ -1,3 +1,4 @@
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -100,6 +101,32 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
 
     assert selected == ["sonnet-4-6", "haiku", "sonnet", "sonnet", "sonnet-4-6"]
     assert clock() == 2 * 7.786
+
+
+def test_recovery_checks_end_only_once_their_warm_ups_have(db, supervisor_recovery, monkeypatch):
+    # A warm-up left running past its recovery reads BRINDLE_HOME only when it gets there:
+    # on a Windows runner one created the next test's fresh home (test_updates' FileExistsError).
+    _, panes, *_ = supervisor_recovery
+    awaited = threading.Event()     # someone waits for the warm-up's thread
+    warmed = []
+
+    class Awaited(threading.Thread):
+        def join(self, *args, **kwargs):
+            awaited.set()
+            return super().join(*args, **kwargs)
+
+    def managed(repo_root):
+        awaited.wait()      # finishes only if the recovery's end waits for it
+        warmed.append(repo_root)
+
+    monkeypatch.setattr(agents, "threading", SimpleNamespace(**{**vars(threading), "Thread": Awaited}))
+    monkeypatch.setattr(agents, "_shared_managed", managed)
+    try:
+        with agents.shared_launch_checks():
+            warmers = agents.warm_launch_profiles(db, [panes[0].id])
+        assert warmed and not any(thread.is_alive() for thread in warmers)
+    finally:
+        awaited.set()
 
 
 def test_recovery_shares_policy_reads_and_sees_policy_edits(db, supervisor_recovery, monkeypatch):
