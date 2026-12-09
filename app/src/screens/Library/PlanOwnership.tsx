@@ -43,11 +43,14 @@ export type Refusal = { action: Action; code: string; holder: string | null; wor
 /* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
 const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* What a release or an assign that stopped workers did with them: the workers whose uncommitted edits
-   were committed on their branch (`saved`) or went to the trash (`trashed`), and the worktrees it left
-   in place (`left`). Null when all three are empty. */
-export type StoppedWork = { saved: string[]; trashed: string[]; left: string[] };
+   were committed on their branch (`saved`) or went to the trash (`trashed`, with `entries`: the trash
+   entry each one's went to, by worker, where the daemon named one), and the worktrees it left in place
+   (`left`). Null when all three are empty. */
+export type StoppedWork = { saved: string[]; trashed: string[]; entries: Record<string, string>; left: string[] };
 const stoppedWork = (r: PlanOwnershipReplyDTO): StoppedWork | null => {
-  const w = { saved: r.work_saved ?? [], trashed: r.work_trashed ?? [], left: r.worktrees_left ?? [] };
+  const entries: Record<string, string> = {};
+  for (const e of r.work_trashed_entries ?? []) if (e.worker && e.entry) entries[e.worker] = e.entry;
+  const w = { saved: r.work_saved ?? [], trashed: r.work_trashed ?? [], entries, left: r.worktrees_left ?? [] };
   return w.saved.length || w.trashed.length || w.left.length ? w : null;
 };
 /* A card's request: the action out (its buttons disabled), the last refusal, said on the card, and
@@ -334,9 +337,13 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
   }, [busy, refused]);
 
   // A worker by its task's title, by its id only where no title is known.
+  const titleOf = (id: string) => tasks?.find((t) => t.id === id)?.title || id;
   const named = (ids: string[]) => ids.map((id, i) => (
-    <Fragment key={id}>{i > 0 && ", "}<span data-worker={id}>{tasks?.find((t) => t.id === id)?.title || id}</span></Fragment>
+    <Fragment key={id}>{i > 0 && ", "}<span data-worker={id}>{titleOf(id)}</span></Fragment>
   ));
+  // The trashed workers whose trash entry the daemon named, and those it couldn't (an older daemon).
+  const restorable = stopped ? stopped.trashed.filter((id) => stopped.entries[id]) : [];
+  const unnamed = stopped ? stopped.trashed.filter((id) => !stopped.entries[id]) : [];
   const can = ownership.can ?? {};
   const state = ownershipState(ownership);
   const mine = isMine(ownership, viewer);
@@ -434,10 +441,17 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           {stopped.trashed.length > 0 && (
             <>
               <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
-              {/* brindle keeps trashed worktrees: the CLI lists them and puts one back. */}
-              <span data-field="trash-restore" className="text-ink-3">
-                To get them back, find them with <code>brindle trash list</code>, then run <code>brindle trash restore &lt;id&gt;</code>.
-              </span>
+              {/* brindle keeps trashed worktrees: the CLI puts one back by its entry, named here where the daemon said it. */}
+              {restorable.map((id) => (
+                <span key={id} data-field="trash-restore-command" data-worker={id} className="text-ink-3">
+                  To get {titleOf(id)} back, run <code data-entry={stopped.entries[id]} className="break-all">brindle trash restore {stopped.entries[id]}</code>.
+                </span>
+              ))}
+              {unnamed.length > 0 && (
+                <span data-field="trash-restore" data-workers={unnamed.join(" ")} className="text-ink-3">
+                  To get them back, find them with <code>brindle trash list</code>, then run <code>brindle trash restore &lt;id&gt;</code>.
+                </span>
+              )}
             </>
           )}
           {stopped.left.length > 0 && (

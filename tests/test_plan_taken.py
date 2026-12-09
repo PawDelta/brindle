@@ -298,8 +298,6 @@ def test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_when_repe
 @pytest.mark.parametrize("commit", [pytest.param("saved", marks=pytest.mark.variant(
     "one release, no repeat: an edit to a tracked file is saved beside an untracked one, and the reply names the "
     "worker in work_saved (the repeated release's test has only an untracked file and no reply)")),
-    pytest.param("refused", marks=pytest.mark.variant(
-    "a commit hook refuses the work-in-progress commit: the edits go to the trash and the release still goes")),
     pytest.param("late", marks=pytest.mark.variant(
         "the worktree is clean while the worker still runs and it writes as it is stopped: the release must stop "
         "it before reading, not remove the workspace unforced and be refused 409 kept")),
@@ -312,10 +310,6 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
-    if commit == "refused":         # in the hooks folder the worker's worktree uses
-        hook = Path(ws.path) / sh("git rev-parse --git-path hooks", Path(ws.path)) / "pre-commit"
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
     if commit == "late":            # a live worker that writes its edit while it is being stopped
         monkeypatch.setattr(agents, "is_alive", lambda a: a.id == "a_schema")
         monkeypatch.setattr(agents, "_stop", lambda db_, a: (Path(ws.path) / "wip.txt").write_text("half done\n"))
@@ -330,9 +324,6 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
     assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
     assert db.get_workspace(ws.id) is None
-    if commit == "refused":
-        assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
-        return
     assert (got["work_saved"], got["work_trashed"]) == (["schema"], [])
     assert sh(f"git log -1 --format=%B {ws.branch}", checkout).startswith(po.WIP_SUBJECT)
     if commit == "goals":
@@ -341,6 +332,29 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     assert sh(f"git show {ws.branch}:wip.txt", checkout) == "half done"
     if commit == "saved":
         assert sh(f"git show {ws.branch}:schema.txt", checkout) == "schema, edited"
+
+
+def test_a_release_whose_wip_commit_is_refused_names_the_trash_entry_that_brings_the_edits_back(
+        db, session, library, checkout):
+    """A commit hook refuses the work-in-progress commit: the edits go to the trash with the worktree
+    and the release still goes; the reply names the worker's trash entry, which restores them."""
+    from brindle import trash
+
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    hook = Path(ws.path) / sh("git rev-parse --git-path hooks", Path(ws.path)) / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")      # in the hooks folder the worker's worktree uses
+    hook.chmod(0o755)
+    (Path(ws.path) / "wip.txt").write_text("half done\n")
+    got = po.release(db, "doc", stop_workers=True)
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+    assert db.get_workspace(ws.id) is None and not Path(ws.path).exists()
+    assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
+    [named] = got["work_trashed_entries"]
+    assert named["worker"] == "schema"
+    assert trash.restore(named["entry"]) == ws.path
+    assert (Path(ws.path) / "wip.txt").read_text() == "half done\n"
 
 
 @pytest.mark.parametrize("report", [pytest.param("sent", marks=pytest.mark.variant(
