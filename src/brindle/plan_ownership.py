@@ -129,19 +129,26 @@ def request(action: str, doc_id: str, body: dict[str, Any] | None = None) -> dic
 
 
 class Refused(ServiceError):
-    """A refusal the server answered with (``refusal``): the request reached it and it changed
-    nothing. Not a failure before an answer (the network, the sign-in), after which the same
+    """A definite refusal the server answered with (``refusal``: a 4xx, not 408 or 429): the request
+    reached it and it changed nothing. Not a failure before an answer (the network, the sign-in) nor
+    a server or gateway error (5xx, 408, 429), which may come after the write landed: then the same
     request is sent again (spec 5.3)."""
+
+
+# Statuses that answer nothing about the write: it may have landed, so it is sent again.
+UNSETTLED = (408, 429)
 
 
 def refusal(status: int, resp: dict[str, Any]) -> ServiceError:
     """The server's refusal of an ownership write as the daemon's error to the app:
     the same status and code, its text as the message, and the extra fields its code
-    carries (``REFUSAL_EXTRA``), so the loser of a race is shown who won."""
+    carries (``REFUSAL_EXTRA``), so the loser of a race is shown who won. ``Refused`` only
+    when it is definite (a 4xx other than ``UNSETTLED``)."""
     code = resp.get("error") if isinstance(resp.get("error"), str) and resp.get("error") else "http"
     text = resp.get("error_description")
     extra = {k: resp[k] for k in REFUSAL_EXTRA.get(code, ()) if k in resp}
-    return Refused(code, text if isinstance(text, str) and text.strip() else f"HTTP {status}", status, **extra)
+    kind = Refused if 400 <= status < 500 and status not in UNSETTLED else ServiceError
+    return kind(code, text if isinstance(text, str) and text.strip() else f"HTTP {status}", status, **extra)
 
 
 # -- stored shapes --------------------------------------------------------------------------
@@ -1116,28 +1123,34 @@ def _refuse_known(review: dict, action: str, body: dict, members: Collection[str
                            404)
 
 
-def _handed_back(db, p: dict, action: str, stopped: list[dict], edits: dict[str, list[str]],
-                 refused: ServiceError) -> None:
-    """A release or assign the server refused after ``stopped`` were stopped for it: the build stays
-    here, so their tasks are no longer handed on (``handed_on`` cleared: the card, the reader and the
-    next progress the sync sends read them stopped, not queued), and the session's supervisor is told
-    once, in the transaction that clears them, which workers were stopped and where their work is."""
+def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: ServiceError) -> None:
+    """A release or assign the server refused (``Refused``): the build stays here, so each worker
+    stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
+    that never reached the server and was sent again) is no longer handed on (the card, the reader and
+    the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
+    once, in the transaction that clears them, which workers were stopped and on which branches."""
     from brindle import agents, bus, plans
 
     kept = _kept(db, p["id"])
-    named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
-             for w in stopped]
-    text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} was refused by the Library "
-            f"({refused.code}), so the build is still yours. These workers were stopped for it and are not "
-            f"running: {', '.join(named)}. Their work is saved on their branches.")
-    if edits[TRASHED]:
-        text += f" Uncommitted edits of {', '.join(edits[TRASHED])} couldn't be committed and went to the trash."
-    text += " Restart them with assign, or release again once the refusal is dealt with."
+    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
+        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
+    stopped = [w for w in _work(db, p)
+               if w["task"] is not None and w["state"] == "cancelled" and handed.get(w["id"]) == w["task"].id]
     root, queued = p["root_id"], None
     with db.tx() as c:
-        cleared = sum(c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
-                                "handed_on=?", (p["id"], w["id"], w["task"].id)).rowcount for w in stopped)
+        cleared = [w for w in stopped if c.execute(
+            "UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
+            (p["id"], w["id"], w["task"].id)).rowcount]
         if cleared:
+            named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
+                     for w in cleared]
+            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} was refused by the "
+                    f"Library ({refused.code}), so the build is still yours. These workers were stopped for it and "
+                    f"are not running: {', '.join(named)}. What they committed is on their branches.")
+            trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
+            if trashed:
+                text += f" Uncommitted edits of {', '.join(trashed)} couldn't be committed and went to the trash."
+            text += " Restart them with assign, or release again once the refusal is dealt with."
             queued = plans._queue_message(c, root, text)
     if queued is None:
         return
@@ -1229,8 +1242,7 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
         _report_first(db, plan_id, bool(running), client=client, store=store)
         block = _server(action, row["doc_id"], body, client=client, store=store)
     except Refused as e:
-        if running:
-            _handed_back(db, p, action, running, edits, e)
+        _handed_back(db, p, action, edits, e)
         raise
     apply_ownership(db, plan_id, block)
     return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED], "worktrees_left": left}

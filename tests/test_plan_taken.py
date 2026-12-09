@@ -444,34 +444,46 @@ def test_a_build_given_up_that_the_server_would_refuse_is_refused_before_any_wor
     assert got.status_code == 200 and library[-1][1] == "assign" and db.get_workspace(ws.id) is None
 
 
-@pytest.mark.parametrize("answer", ["refused", pytest.param("unreachable", marks=pytest.mark.variant(
-    "the Library never answered: the stopped task stays handed on and nobody is told, since the assign is sent "
-    "again (spec 5.3)"))])
+@pytest.mark.parametrize("answers", [
+    ["refused"],
+    pytest.param(["unreachable"], marks=pytest.mark.variant(
+        "the Library never answered: the stopped task stays handed on and nobody is told, since the assign is sent "
+        "again (spec 5.3)")),
+    pytest.param(["gateway error"], marks=pytest.mark.variant(
+        "a 504 from a gateway says nothing about the write, which may have landed: kept handed on, nobody told")),
+    pytest.param(["unreachable", "refused"], marks=pytest.mark.variant(
+        "the assign sent again after it never reached the server, which then refuses it: the repeat stops nothing "
+        "itself, yet the task stopped by the first press is handed back and the supervisor told")),
+])
 def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells_the_supervisor(
-        db, session, library, checkout, monkeypatch, answer):
+        db, session, library, checkout, monkeypatch, answers):
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
-    replay = ad._call
+    replay, left = ad._call, list(answers)
 
     def assign_fails(method, path, body=None, **kw):
         if not path.endswith("/assign"):
             return replay(method, path, body, **kw)
+        answer = left.pop(0)
         if answer == "unreachable":
             raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
+        if answer == "gateway error":
+            return 504, {}
         reply = json.loads((FIXTURES / "assign.not_found.json").read_text())
         return reply["status"], reply["body"]
     monkeypatch.setattr(ad, "_call", assign_fails)
     inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
     before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
-    with pytest.raises(ServiceError) as e:
-        po.assign(db, "doc", "u_gone", stop_workers=True, expected_owner="me")
+    for _ in answers:
+        with pytest.raises(ServiceError) as e:
+            po.assign(db, "doc", "u_gone", stop_workers=True, expected_owner="me")
     assert db.get_workspace(ws.id) is None and sh(f"git branch --list {ws.branch}", checkout)
     p = plans._row(db, pid)
     states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
     told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
     assert p["state"] != po.TAKEN
-    if answer == "unreachable":
+    if answers[-1] != "refused":
         assert e.value.code != po.NOT_FOUND and states == ["queued"] and told == []
         return
     assert e.value.code == po.NOT_FOUND         # passed on unchanged
