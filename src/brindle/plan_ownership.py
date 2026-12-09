@@ -1573,9 +1573,10 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
     brief). It never starts a supervisor (``new_session=False``): a Build stopped before it
     made one waits for the person to press Build again, the card showing the build claimed,
     not started. An import of that revision this account made and the person closed (its
-    session or the plan) is left closed: only their Build imports afresh. A copy it released
-    (``taken``) or another account's import doesn't count. Never raises: the next sync or a Build pressed again tries
-    again."""
+    session or the plan) is left closed: its supervisor is dismissed or holds that plan, so
+    ``build_from_board`` never finds it (``_builder``), and only a Build pressed since, whose
+    supervisor holds nothing yet, is finished. Never raises: the next sync or a Build pressed
+    again tries again."""
     build = block.get("build") if isinstance(block, dict) else None
     by = build.get("by") if isinstance(build, dict) else None
     if not isinstance(by, dict) or build.get("state") != "claimed" or type(build.get("rev")) is not int:
@@ -1584,12 +1585,6 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
     if me is None or by.get("id") != me or _written_here(db, doc_id):
         return
     pid = _imported(db.conn, doc_id, me, build["rev"])
-    if pid is None and db.conn.execute(
-            "SELECT 1 FROM plans p JOIN plan_shares s ON s.plan_id=p.id JOIN agents a ON a.id=p.root_id"
-            " WHERE json_extract(p.origin, '$.doc_id')=? AND json_extract(p.origin, '$.rev')=? AND s.owner=?"
-            " AND p.state<>? AND (p.state IN ('closed','cancelled') OR a.dismissed_at IS NOT NULL)",
-            (doc_id, build["rev"], me, TAKEN)).fetchone() is not None:
-        return          # this account imported it, then closed it (its session or the plan): only a Build starts afresh
     if pid is not None and db.conn.execute(
             "SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=? AND a.task=?",
             (pid, BUILDER_TASK.format(doc_id=doc_id))).fetchone() is None:
