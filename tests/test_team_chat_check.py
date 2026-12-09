@@ -108,6 +108,37 @@ def test_a_phase_fails_while_anything_of_its_cards_is_left_and_passes_once_built
     assert (code, lines) == ((0, []) if failure is None else (1, [failure]))
 
 
+TITLE = "c1 a reply opens in the thread panel"
+ENTRY = f"app/src/x.test.tsx::{TITLE}"
+
+
+def _vitest_runner(cmd, cwd, env):
+    """vitest as the checker runs it: its JSON report, written where `--outputFile` says, passes TITLE."""
+    out = next(a.split("=", 1)[1] for a in cmd if a.startswith("--outputFile="))
+    Path(out).write_text('{"testResults": [{"assertionResults": [{"title": "%s", "status": "passed"}]}]}' % TITLE)
+    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+@pytest.mark.parametrize("source, failure", [
+    pytest.param(f'describe("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', None,
+                 marks=pytest.mark.variant("a present, unmarked test with spaces in its title read as a missing command")),
+    ('describe("Chat", () => {\n  it("c1 another title", () => {});\n});\n', f"c1, test missing, {ENTRY}"),
+    pytest.param(f'teamChat("c1")("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', f"c1, test marked, {ENTRY}",
+                 marks=pytest.mark.variant("a test still carrying its card's marker reported missing instead of marked")),
+])
+def test_a_vitest_entry_whose_title_has_spaces_is_checked_as_a_test(tmp_path, monkeypatch, capsys, source, failure):
+    (tmp_path / "app/src").mkdir(parents=True)
+    (tmp_path / "app/src/x.test.tsx").write_text(source)
+    monkeypatch.setattr(check, "CARDS", {"c1": {"phase": "2", "files": ["app/src/x.test.tsx"], "test": ENTRY, "also": []}})
+    code = check.main(["--phase", "2"], root=tmp_path, runner=_vitest_runner)
+    lines = capsys.readouterr().out.splitlines()[:-1]
+    assert (code, lines) == ((0, []) if failure is None else (1, [failure]))
+
+
+def test_an_entry_with_arguments_and_no_test_name_is_still_a_command():
+    assert check.kind("scripts/team_chat_e2e.py --card f3") == "command"
+
+
 def test_final_fails_while_a_stub_module_or_a_marker_is_left(tmp_path, monkeypatch, capsys):
     (tmp_path / "src/brindle").mkdir(parents=True)
     (tmp_path / "tests").mkdir()

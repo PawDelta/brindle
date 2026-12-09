@@ -1,10 +1,25 @@
 /* A channel or direct conversation: header, messages, composer and the thread panel
-   (Team chat card c1; docs/design/team-chat/spec.md, section 5.8). */
+   (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10, UC-13, UC-15, UC-35).
+   Its messages come from the daemon's cache and update by event (useChat.ts): a message that arrives
+   shows without a reload, once. A thread opens in the rail beside it (or under it, in a narrow window). */
 
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
 import type { Route } from "../../routes";
+import type { ChatConvDTO, ChatHitDTO } from "../../store/chat";
+import { useAppState, useStore } from "../../store/useStore";
+import { Composer, useDraftText } from "../Session/Chat/Composer";
+import { useRailWidth } from "../Session/Visuals/ReviewRail";
+import { ChannelHeader, convTitle } from "./ChannelHeader";
+import { ConflictNote, conflictOf } from "./conflict";
+import { Members } from "./Members";
+import { MessageList } from "./MessageList";
+import { MessageRow } from "./MessageRow";
+import { PendingRow, useChatSend } from "./Pending";
+import { ReplyBox } from "./ReplyBox";
+import { SearchBar } from "./SearchBar";
+import { ThreadPanel } from "./ThreadPanel";
+import { ChatScope, useChatWindow } from "./useChat";
 
 export interface ChannelViewProps {
   client: DaemonClient;
@@ -14,6 +29,118 @@ export interface ChannelViewProps {
   navigate(route: Route): void;
 }
 
-export function ChannelView(_props: ChannelViewProps): ReactElement {
-  throw new NotBuilt("c1", "ChannelView");
+export function ChannelView(props: ChannelViewProps): ReactElement {
+  return <ChatScope client={props.client}><Channel key={props.conv} {...props} /></ChatScope>;
+}
+
+function Channel({ client, conv, thread, at, navigate }: ChannelViewProps): ReactElement {
+  const row = useAppState((s) => s.chat.convs[conv]);
+  const chat = useAppState((s) => s.chat.on);
+  const whyOff = useAppState((s) => s.chat.whyOff);
+  const { setHost, folded } = useRailWidth();
+
+  if (!row) {
+    const state = chat ? "missing" : whyOff ? "off" : "loading";
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center p-8 text-[13.5px] text-ink-3" data-testid="channel-view" data-state={state} role="status">
+        {state === "missing" ? "This conversation isn't one you can open." : state === "off" ? "Team chat is off." : "Opening…"}
+      </div>
+    );
+  }
+  return (
+    <div ref={setHost} className={`flex min-h-0 min-w-0 flex-1 ${folded ? "flex-col" : "flex-row"}`} data-testid="channel-view" data-state="open">
+      <Open client={client} row={row} thread={thread} at={at} navigate={navigate} folded={folded} />
+    </div>
+  );
+}
+
+function Open({ client, row, thread, at, navigate, folded }: { client: DaemonClient; row: ChatConvDTO; thread?: number; at?: number; navigate(route: Route): void; folded: boolean }) {
+  const store = useStore();
+  const conv = row.conv;
+  const me = useAppState((s) => s.chat.me?.sub ?? "");
+  const hold = useChatWindow(client, conv);
+  const w = hold.window;
+  const [text, setText] = useDraftText(`chat:${conv}`);
+  const send = useChatSend(client, conv);
+  const [members, setMembers] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
+  // The thread open beside the channel, and the message brought into view; the route's when it changes.
+  const [root, setRoot] = useState(thread);
+  const [target, setTarget] = useState(at);
+  const [route, setRoute] = useState({ thread, at });
+  if (route.thread !== thread || route.at !== at) {
+    setRoute({ thread, at });
+    setRoot(thread);
+    setTarget(at);
+  }
+
+  const openThread = (seq: number) => {
+    setRoot(seq);
+    navigate({ screen: "chat", conv, thread: seq });
+  };
+  const closeThread = () => {
+    setRoot(undefined);
+    navigate({ screen: "chat", conv });
+  };
+  const rename = async (name: string) => {
+    setConflict(null);
+    try {
+      const next = await client.chatPatch(conv, { name, ...(row.version != null ? { if_version: row.version } : {}) });
+      store.dispatch({ type: "chat_conv", conv, row: { ...row, ...next } });
+    } catch (e) {
+      const now = conflictOf(e);
+      if (now) {
+        setConflict({ was: row, now });
+        store.dispatch({ type: "chat_conv", conv, row: { ...row, ...now } });
+      }
+      throw e;
+    }
+  };
+  const openHit = (hit: ChatHitDTO) => {
+    if (!hit.conv || hit.conv !== conv) {
+      if (hit.conv) navigate({ screen: "chat", conv: hit.conv, ...(hit.root ? { thread: hit.root } : {}), ...(hit.seq ? { at: hit.seq } : {}) });
+      return;
+    }
+    if (hit.root) openThread(hit.root);
+    else setTarget(hit.seq);
+  };
+  const title = convTitle(row);
+
+  return (
+    <>
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={row.type === "channel" ? `#${title}` : title}>
+        <ChannelHeader conv={row} onMembers={() => setMembers(true)} onSearch={() => setSearching((now) => !now)}
+          onRename={row.type === "channel" ? rename : undefined}
+          note={conflict && <div className="mt-1"><ConflictNote was={conflict.was} now={conflict.now} /></div>} />
+        {searching && <SearchBar client={client} conv={conv} onOpen={openHit} />}
+        {hold.failed && <p role="alert" data-state="failed" className="px-5 py-1.5 text-[12.5px] text-sap">Couldn't read this conversation just now.</p>}
+        <MessageList
+          label="Messages"
+          messages={w?.messages ?? []}
+          pending={w?.pending ?? []}
+          more={w?.more ?? false}
+          onOlder={hold.older}
+          readSeq={row.read_seq ?? 0}
+          onEnd={() => {}}
+          at={target}
+          renderRow={(m) => (
+            <MessageRow message={m} me={me} client={client} navigate={navigate}
+              onReply={() => openThread(m.seq)}
+              onEdit={(t) => client.chatEdit(conv, m.seq, t)}
+              onDelete={() => client.chatDelete(conv, m.seq)}
+              footer={m.replies ? <ReplyBox count={m.replies} last={m.last_reply_at ? { seq: 0, at: m.last_reply_at } : undefined} onOpen={() => openThread(m.seq)} /> : null} />
+          )}
+          renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
+          empty={w && !w.stale && <p className="px-5 py-6 text-[13px] text-ink-3" data-state="empty">No messages yet. Say hello.</p>}
+        />
+        <div className="shrink-0 px-4 pb-4">
+          <Composer value={text} onText={setText} onSend={send} placeholder={`Message ${row.type === "channel" ? "#" : ""}${title}`}
+            draftKey={`chat:${conv}`} attach={false} busy={row.state === "archived"} />
+        </div>
+      </section>
+      {root !== undefined && <ThreadPanel key={root} client={client} conv={conv} root={root} onClose={closeThread} folded={folded} />}
+      {members && <Members client={client} conv={row} onClose={() => setMembers(false)} />}
+    </>
+  );
 }

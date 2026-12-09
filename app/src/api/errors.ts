@@ -42,6 +42,9 @@ export class DaemonError extends Error {
   workers?: string[];
   /* Set on a plan ownership 409 "conflict" whose request named an owner who no longer has the plan: its block now. */
   ownership?: PlanOwnershipDTO;
+  /* Set on a Team chat 409 "conflict" (a rename or links that lost to another member's change): the
+     conversation as it is now, a ChatConvDTO (routes_chat._change). */
+  conversation?: Record<string, unknown>;
 
   constructor(code: string, message: string, status: number, conflict?: SessionConflict, preflight?: PreflightDTO, reasons?: string[]) {
     super(message);

@@ -85,6 +85,9 @@ export type Route =
      "usage" (the sidebar's usage reading) the Usage tab. `org`: an org a brindle://org link
      named (lib/deeplink.ts), to switch to when that's safe or else offer. */
   | { screen: "account"; section?: "usage"; ask?: number; org?: string }
+  /* Team chat (c1): a channel or a direct conversation; `thread`, a thread open beside it (its root's
+     seq); `at`, a message to bring into view (a search hit). */
+  | { screen: "chat"; conv: string; thread?: number; at?: number }
   | ({
       screen: "session";
       agent?: string;

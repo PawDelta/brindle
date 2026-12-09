@@ -289,6 +289,7 @@ export interface ChatState {
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
   gen: number;                               // bumped on sign-out, org switch and chat off
   opened: number;                            // windows opened so far: each new window's `opened`
+  reread: number;                            // bumped when GET /v1/chat should be read again (Chat/useChat.ts)
 }
 
 /* `chat_open` makes an empty window (or keeps the one already open, and the reads in flight for it);
@@ -306,7 +307,7 @@ export type ChatAction =
 
 export const initialChat: ChatState = {
   on: false, whyOff: null, link: "offline", org: null, me: null, settings: null,
-  convs: {}, order: [], open: {}, threads: {}, gen: 0, opened: 0,
+  convs: {}, order: [], open: {}, threads: {}, gen: 0, opened: 0, reread: 0,
 };
 
 const CHAT_ACTIONS = new Set(["chat_state", "chat_conv", "chat_open", "chat_page", "chat_close", "chat_pending",
@@ -472,12 +473,14 @@ export function reduceChat(state: ChatState, action: ChatAction | { type: string
 }
 
 /* The bus: a chat.changed for a conversation with a window marks it stale (the screen then reads
-   what is past its newest row); a gap in the stream (resnapshot) marks every window stale. */
+   what is past its newest row); a gap in the stream (resnapshot) marks every window stale. Either asks
+   for the conversation rows again (`reread`), except an outbox row's change, which no row shows. */
 function applyStream(state: ChatState, m: StreamMessage): ChatState {
-  if (m.type === "resnapshot") return m.reason === "reads_free" ? state : markStale(state, null, 0);
+  if (m.type === "resnapshot") return m.reason === "reads_free" ? state : { ...markStale(state, null, 0), reread: state.reread + 1 };
   if (m.type !== "event") return state;
   const e = chatChanged(m);
-  if (!e || !e.conv || (state.org !== null && e.org !== state.org)) return state;
-  if (e.what !== "message" && e.what !== "pending") return state;
-  return markStale(state, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
+  if (!e || (state.org !== null && e.org !== state.org)) return state;
+  const reread = e.what === "pending" ? state : { ...state, reread: state.reread + 1 };
+  if (!e.conv || (e.what !== "message" && e.what !== "pending")) return reread;
+  return markStale(reread, e.conv, e.what === "message" && !e.root ? e.seq ?? 0 : 0);
 }

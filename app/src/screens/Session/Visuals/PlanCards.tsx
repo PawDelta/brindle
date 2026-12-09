@@ -5,6 +5,7 @@
 import type { Plan } from "../../../api/client";
 import type { PlanDecisionDTO, PlanWorkerDTO } from "../../../api/schema";
 import { BrindleAvatar } from "../../../components/BrindleAvatar";
+import { initials } from "../../../components/PersonAvatar";
 import { alert, chip, pill } from "../../../components/ui";
 import { createContext, useContext, useSyncExternalStore } from "react";
 import { StoreContext } from "../../../store/useStore";
@@ -43,13 +44,8 @@ export const displayName = (person?: { first_name?: string | null; last_name?: s
   || person?.display_name?.trim() || person?.name?.trim() || person?.email?.trim() || "";
 
 /* First and last name, or the email's first letter. Unknown account IDs get no initials. */
-export const initials = (who: string) => {
-  const name = who.trim();
-  if (!name || (/\d/.test(name) && !name.includes("@"))) return "?";
-  if (name.includes("@")) return /^\p{L}/u.test(name) ? name[0].toUpperCase() : "?";
-  const words = name.split(/\s+/).filter(Boolean);
-  return (words.length > 1 ? `${words[0][0]}${words.at(-1)![0]}` : words[0][0]).toUpperCase();
-};
+/* A name's initials: PersonAvatar's, the app's one rule (re-exported for the share panel). */
+export { initials };
 
 const noSubscribe = () => () => {};
 /* The signed-in account; a reader rendered without the app's store (a test, a preview) has none. */

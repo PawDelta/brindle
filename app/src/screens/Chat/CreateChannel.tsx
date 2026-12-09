@@ -1,10 +1,15 @@
-/* Create a channel, optionally suggested from a repository (Team chat card c1;
-   docs/design/team-chat/spec.md, section 5.8). */
+/* A new channel or direct conversation, from the sidebar (Team chat card c1; docs/design/team-chat/spec.md,
+   section 5.8; UC-11, UC-35, UC-70): a channel's name, open or private (when the organization allows
+   private channels), and its first members; a direct conversation is its people. From a suggested
+   channel, its name is filled in and the project is linked once it exists. Creating waits on the server:
+   there is nothing to show until it exists. */
 
-import type { ReactElement } from "react";
+import { useCallback, useState, type ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
-import type { ChatConvDTO } from "../../store/chat";
+import { PrincipalPicker } from "../../components/PrincipalPicker";
+import { Sheet } from "../../components/Sheet";
+import { field, main, quiet } from "../../components/ui";
+import type { ChatConvDTO, Who } from "../../store/chat";
 
 export interface CreateChannelProps {
   client: DaemonClient;
@@ -12,8 +17,78 @@ export interface CreateChannelProps {
   onClose(): void;
   canPrivate: boolean;
   suggested?: { name: string; repo: string };
+  /* A direct conversation in place of a channel. */
+  direct?: boolean;
 }
 
-export function CreateChannel(_props: CreateChannelProps): ReactElement {
-  throw new NotBuilt("c1", "CreateChannel");
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/* A channel name as the server keeps it: lower case, words joined by dashes. */
+export const channelName = (text: string) => text.trim().toLowerCase().replace(/^#/, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+
+export function CreateChannel({ client, onCreated, onClose, canPrivate, suggested, direct = false }: CreateChannelProps): ReactElement {
+  const [name, setName] = useState(suggested?.name ?? "");
+  const [visibility, setVisibility] = useState<"open" | "private">("open");
+  const [members, setMembers] = useState<Who[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback((q: string) => client.chatPeople(q).then((got) => got.people), [client]);
+  const clean = channelName(name);
+  const ready = direct ? members.length > 0 : clean.length > 0;
+
+  const create = async () => {
+    if (!ready || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let conv = await client.chatCreate(direct ? { type: "dm", members } : { type: "channel", name: clean, visibility, members });
+      if (suggested) {
+        try {
+          conv = { ...conv, ...await client.chatLinks(conv.conv, [suggested.repo], conv.version ?? undefined) };
+        } catch {
+          // The channel exists; its project can be linked from Members.
+        }
+      }
+      onCreated(conv);
+    } catch (e) {
+      setError(said(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet label={direct ? "New message" : "Create a channel"} title={direct ? "New message" : "Create a channel"} onClose={onClose} testId="create-channel" fixed
+      footer={<div className="flex justify-end gap-2">
+        <button type="button" className={quiet} onClick={onClose}>Cancel</button>
+        <button type="button" className={main} disabled={!ready || busy} onClick={() => void create()}>{direct ? "Start" : "Create"}</button>
+      </div>}>
+      <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        {!direct && (
+          <label className="grid gap-1 text-[13px] text-ink-2">
+            Name
+            <input className={field} value={name} autoFocus placeholder="e.g. search" onChange={(e) => setName(e.target.value)} />
+            {name && clean !== name.trim() && <span className="font-mono text-[12px] text-ink-3">#{clean}</span>}
+          </label>
+        )}
+        {!direct && (
+          <fieldset className="grid gap-1.5">
+            <legend className="mb-1 text-[13px] text-ink-2">Who can read it</legend>
+            <label className="flex items-center gap-2 text-[13px] text-ink">
+              <input type="radio" name="visibility" checked={visibility === "open"} onChange={() => setVisibility("open")} />
+              Open: everyone in the organization can find and join it
+            </label>
+            {canPrivate && (
+              <label className="flex items-center gap-2 text-[13px] text-ink">
+                <input type="radio" name="visibility" checked={visibility === "private"} onChange={() => setVisibility("private")} />
+                Private: only its members
+              </label>
+            )}
+          </fieldset>
+        )}
+        {suggested && <p className="text-[12.5px] text-ink-3">Links {suggested.repo} to the channel once it exists.</p>}
+        <PrincipalPicker label={direct ? "People" : "Members"} value={members} onChange={setMembers} load={load} kinds={direct ? ["person"] : ["person", "team"]} />
+        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      </form>
+    </Sheet>
+  );
 }

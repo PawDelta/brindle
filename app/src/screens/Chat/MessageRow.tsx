@@ -1,25 +1,154 @@
-/* One message. It dispatches on the message's kind; a kind it does not know renders as plain text
-   with its sender. Later cards add one case each (Team chat card c1; docs/design/team-chat/spec.md,
-   sections 3.1 and 5.8). */
+/* One message in a channel, a direct conversation or a thread (Team chat card c1; docs/design/team-chat/
+   spec.md, sections 2 and 5.8): who wrote it, when, and what it says in the session view's type scale
+   (`Prose`); brindle's own messages sit on the shared report card. It dispatches on the message's kind:
+   later cards add a case each (a Library card, a rule suggestion, a work request) with their markup in
+   their own files; a kind this app does not know renders as plain text with its sender.
+   Your own message can be edited in place or deleted, with the confirm in place; a reply count opens the
+   thread (ReplyBox). */
 
-import type { ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
+import { PersonAvatar, type PersonAvatarProps } from "../../components/PersonAvatar";
+import { button, field, main, quiet } from "../../components/ui";
 import type { Route } from "../../routes";
-import type { ChatPostDTO, ChatNotice } from "../../store/chat";
+import type { ChatNotice, ChatPostDTO } from "../../store/chat";
+import { ageOf } from "../Inbox/queue";
+import { Prose } from "../Session/Native/Prose";
+import { ReportCard } from "../Session/Native/ReportCard";
 
 export interface MessageRowProps {
   message: ChatPostDTO;
   me: string;
   compact?: boolean;
   onReply?(): void;
-  onEdit?(text: string): void;
-  onDelete?(): void;
+  onEdit?(text: string): unknown;
+  onDelete?(): unknown;
   onNotice?(notice: ChatNotice): void;
   client: DaemonClient;
   navigate(route: Route): void;
+  /* Under the message: its reply box. */
+  footer?: ReactNode;
 }
 
-export function MessageRow(_props: MessageRowProps): ReactElement {
-  throw new NotBuilt("c1", "MessageRow");
+/* The kinds a person's or a supervisor's message has (server.md's `Message.kind`); none means "message". */
+const SAID = new Set(["message", "update", "question", "answer"]);
+const AVATAR_KINDS = new Set<string>(["person", "supervisor", "agent", "slack", "brindle"]);
+
+/* What a sender is called: their name, else @handle, else a supervisor session's tag. */
+export function byName(m: Pick<ChatPostDTO, "by" | "session">): string {
+  const by = m.by;
+  if (!by) return "Someone";
+  if (by.kind === "brindle") return "brindle";
+  return by.name || (by.handle ? `@${by.handle}` : "") || m.session?.tag || by.sub || "Someone";
+}
+
+const avatarKind = (kind?: string): PersonAvatarProps["kind"] =>
+  kind && AVATAR_KINDS.has(kind) ? (kind as PersonAvatarProps["kind"]) : "person";
+
+export const when = (at?: number) => (at ? ageOf(Date.now() - at * 1000) : "");
+
+export function MessageRow({ message, me, compact = false, onReply, onEdit, onDelete, onNotice, footer }: MessageRowProps): ReactElement {
+  const kind = message.kind ?? "message";
+  const name = byName(message);
+  const mine = message.mine || (!!me && message.by?.sub === me);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const act = (work: () => unknown, done: () => void) => {
+    setBusy(true);
+    setError(null);
+    Promise.resolve().then(work).then(done, (e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  };
+
+  const head = (
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <b className="text-[13.5px] font-semibold text-ink">{name}</b>
+      {message.by && !AVATAR_KINDS.has(message.by.kind) && <span className="text-xs text-ink-3" data-by-kind="other">{message.by.kind}</span>}
+      {message.at && <time className="font-mono text-[11.5px] text-ink-3" dateTime={new Date(message.at * 1000).toISOString()}>{when(message.at)}</time>}
+      {message.edited_at && !message.deleted && <span className="text-[11.5px] text-ink-3" data-state="edited">(edited)</span>}
+      {message.via && <span className="text-[11.5px] text-ink-3">via {message.via}</span>}
+    </div>
+  );
+
+  let body: ReactNode;
+  if (message.deleted) {
+    body = <p className="text-[13.5px] italic text-ink-3" data-state="deleted">Message deleted</p>;
+  } else if (editing !== null) {
+    body = (
+      <form className="mt-1 grid gap-2" data-state="editing" onSubmit={(e) => {
+        e.preventDefault();
+        const text = editing.trim();
+        if (!text || !onEdit) return;
+        act(() => onEdit(text), () => setEditing(null));
+      }}>
+        <textarea className={`${field} min-h-16`} aria-label="Edit message" value={editing} autoFocus
+          onChange={(e) => setEditing(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEditing(null); } }} />
+        <div className="flex gap-2">
+          <button type="submit" className={main} disabled={busy || !editing.trim()}>Save</button>
+          <button type="button" className={quiet} onClick={() => setEditing(null)}>Cancel</button>
+        </div>
+      </form>
+    );
+  } else if (!SAID.has(kind)) {
+    body = <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink" data-kind="unknown">{message.text ?? ""}</p>;
+  } else {
+    body = <Prose text={message.text ?? ""} />;
+  }
+
+  const actions = !message.deleted && editing === null && (
+    <div className="flex flex-wrap items-center gap-1 text-xs">
+      {onReply && !message.root && !message.replies && <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={onReply}>Reply</button>}
+      {mine && onEdit && SAID.has(kind) && <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={() => setEditing(message.text ?? "")}>Edit</button>}
+      {mine && onDelete && (confirming ? (
+        <span className="inline-flex items-center gap-1" data-state="confirm-delete">
+          <span className="text-ink-2">Delete this message?</span>
+          <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(onDelete, () => setConfirming(false))}>Delete</button>
+          <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={() => setConfirming(false)}>Keep</button>
+        </span>
+      ) : <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} onClick={() => setConfirming(true)}>Delete</button>)}
+    </div>
+  );
+
+  const notices = (message.notices ?? []).length > 0 && onNotice && (
+    <ul className="mt-1 grid gap-1">
+      {message.notices!.map((n, i) => (
+        <li key={i} role="status" data-notice={n.type} className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+          <span>{n.type === "owner_not_member" ? `@${n.owner?.handle ?? "the owner"} isn't in this conversation.` : `@${n.handle ?? n.session ?? "someone"} isn't in this conversation.`}</span>
+          {n.offer && <button type="button" className={`${button} px-2 py-0.5 text-xs`} onClick={() => onNotice(n)}>Add</button>}
+        </li>
+      ))}
+    </ul>
+  );
+
+  if (message.by?.kind === "brindle" && !message.deleted) {
+    return (
+      <div className="px-4 py-1.5" data-testid="message-row" data-seq={message.seq} data-kind={kind} id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
+        <ReportCard title="brindle" from={message.at && <time className="font-mono text-[11.5px] text-ink-3">{when(message.at)}</time>}>
+          {body}
+          {footer}
+        </ReportCard>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`group flex gap-3 px-4 ${compact ? "py-1" : "py-2"} hover:bg-[color-mix(in_srgb,var(--surface-2)_45%,transparent)]`}
+      data-testid="message-row" data-seq={message.seq} data-kind={SAID.has(kind) ? kind : "unknown"} data-mine={mine || undefined}
+      id={`msg-${message.root ? `${message.root}-` : ""}${message.seq}`}>
+      <div className="pt-0.5"><PersonAvatar name={message.by?.name || message.by?.handle || name} sub={message.by?.sub} kind={avatarKind(message.by?.kind)} /></div>
+      <div className="min-w-0 flex-1">
+        {head}
+        {message.session?.tag && message.by?.kind === "supervisor" && <div className="font-mono text-[11.5px] text-ink-3">{message.session.tag}{message.session.goal ? ` · ${message.session.goal}` : ""}</div>}
+        {body}
+        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {notices}
+        {footer}
+        <div className={`h-5 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 ${confirming ? "" : "opacity-0"}`}>{actions}</div>
+      </div>
+    </div>
+  );
 }

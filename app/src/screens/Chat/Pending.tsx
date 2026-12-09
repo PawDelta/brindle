@@ -1,0 +1,62 @@
+/* What a channel and a thread share for sending: the send itself, which the daemon queues in its outbox
+   and answers with the pending row, and that row as it shows until its message arrives, with Send again
+   and Discard once the server refused it (Team chat card c1; docs/design/team-chat/spec.md, section 5.6). */
+
+import { useState, type ReactElement } from "react";
+import type { DaemonClient } from "../../api/client";
+import { button, quiet } from "../../components/ui";
+import type { ChatPendingDTO } from "../../store/chat";
+import { useStore } from "../../store/useStore";
+import type { ComposerSend } from "../Session/Chat/Composer";
+
+/* A send's idempotency key: the daemon's outbox sends it once, and its message carries it back. */
+export function newClientId(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/* A composer's send, posted to `conv` (or, with `root`, its thread); its pending row goes in the window. */
+export function useChatSend(client: DaemonClient, conv: string, root?: number) {
+  const store = useStore();
+  return async ({ text, mentions, here }: ComposerSend) => {
+    const pending = await client.chatPost(conv, { text, client_id: newClientId(), ...(root ? { root } : {}),
+      ...(mentions.length ? { mentions } : {}), ...(here ? { here } : {}) });
+    store.dispatch({ type: "chat_pending", pending: { ...pending, conv: pending.conv ?? conv, root: pending.root ?? root ?? null } });
+  };
+}
+
+/* One message on its way: dimmed while it waits; refused, the reason, Send again and Discard. */
+export function PendingRow({ client, pending, me }: { client: DaemonClient; pending: ChatPendingDTO; me: string }): ReactElement {
+  const store = useStore();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refused = pending.state === "refused";
+  const act = (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    work().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+  return (
+    <div className={`flex gap-3 px-4 py-2 ${refused ? "" : "opacity-[var(--dim)]"}`} data-mine={me ? true : undefined}>
+      <span className="size-6 flex-none" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink">{pending.text}</p>
+        {refused ? (
+          <div role="alert" data-state="refused" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-sap">
+            <span>Not sent{pending.code ? ` (${pending.code})` : ""}.</span>
+            <button type="button" className={`${button} px-2 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
+              const again = await client.chatSendAgain(pending.client_id);
+              store.dispatch({ type: "chat_pending", pending: { ...pending, ...again } });
+            })}>Send again</button>
+            <button type="button" className={`${quiet} px-1.5 py-0.5 text-xs`} disabled={busy} onClick={() => act(async () => {
+              await client.chatDiscard(pending.client_id);
+              store.dispatch({ type: "chat_pending", pending, gone: true });
+            })}>Discard</button>
+          </div>
+        ) : <p className="text-[11.5px] text-ink-3" data-state="waiting">Sending…</p>}
+        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      </div>
+    </div>
+  );
+}

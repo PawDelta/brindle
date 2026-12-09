@@ -1935,6 +1935,13 @@ export { DaemonError };
 
 type Query = Record<string, string | number | null | undefined>;
 
+/* A bus event as DaemonClient.onBus hands it over: its kind and payload (a "resnapshot" kind for a gap
+   in the stream, with its reason). */
+export interface BusNote {
+  kind: string;
+  payload: Record<string, unknown>;
+}
+
 function chatConvPath(conv: string): string {
   return `/chat/conversations/${encodeURIComponent(conv)}`;
 }
@@ -1949,6 +1956,7 @@ export class DaemonClient {
   private inboxAcknowledgements = 0;
   /* Sessions this client started whose terminal hasn't attached yet (sessionAttached): when each was asked for. */
   private readonly starting = new Map<string, number>();
+  private readonly busListeners = new Set<(event: BusNote) => void>();
   /* Sync reads begun before an action settled cannot restore its old card.
      Ordinary stream traffic leaves this generation alone. */
   get inboxGeneration(): number {
@@ -2314,6 +2322,17 @@ export class DaemonClient {
 
   chatSendAgain(clientId: string) {
     return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {});
+  }
+
+  /* The bus events this client's sync hears (store/sync.ts hands each one over), for a chat screen shown
+     without the app's store: it keeps a store of its own and listens here (Chat/useChat.ts). */
+  onBus(listener: (event: BusNote) => void): () => void {
+    this.busListeners.add(listener);
+    return () => void this.busListeners.delete(listener);
+  }
+
+  emitBus(event: BusNote): void {
+    for (const listener of [...this.busListeners]) listener(event);
   }
 
   async attach(id: string, file: Attachment) {
@@ -3716,6 +3735,8 @@ export class DaemonClient {
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
+      const conversation = (err as { conversation?: unknown } | undefined)?.conversation;
+      if (conversation && typeof conversation === "object") failure.conversation = conversation as Record<string, unknown>;
       throw failure;
     }
     const route = new URL(url).pathname;
