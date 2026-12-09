@@ -1605,17 +1605,19 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
-def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> None:
+def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
     supervisor says it's answered."""
     note = question.strip()[:500]
-    now = time.time()
-    db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
-                        question=note if ask else None, nudged_time=now,
-                        question_asked_by=asked_by if ask and asked_by != root_id else None)
-    bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
+                            question=note if ask else None, nudged_time=time.time(),
+                            question_asked_by=asked_by if ask and asked_by != root_id else None)
+        occurrence = inbox_question(db, root_id) if ask else None
+        bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
+    return f"{root_id}:{occurrence[0]}" if occurrence else None
 
 
 def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = None,
@@ -1745,12 +1747,13 @@ def answered(db: DB, root_id: str) -> None:
 
 
 def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
-                   asked_only: bool = False) -> tuple[str, str | None] | None:
+                   asked_only: bool = False, asked_before: float | None = None) -> tuple[str, str | None] | None:
     """The request ID and worker who asked, optionally matching the question's words."""
     from brindle.sessions import HANDED_AWAY
 
     row = db.conn.execute(
-        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, asker.asked_by FROM autopilot ap "
+        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.nudged_time, asker.asked_by "
+        "FROM autopilot ap "
         "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
         "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
         "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
@@ -1761,6 +1764,18 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
         return None
     if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
         return None
+    if asked_before is not None:
+        asked_at = row["nudged_time"]
+        if asked_at is not None and asked_at < 0:
+            # After a reminder, the timestamp records the reminder. Recover the original ask from the event.
+            event = db.conn.execute(
+                "SELECT ts, json_extract(payload, '$.question') AS question, json_extract(payload, '$.ask') AS ask "
+                "FROM events WHERE agent_id=? AND kind='autopilot.need_user' ORDER BY id DESC LIMIT 1",
+                (root_id,),
+            ).fetchone()
+            asked_at = event["ts"] if event and event["ask"] and event["question"] == row["question"] else None
+        if row["question"] != row["note"] or asked_at is None or asked_at > asked_before:
+            return None
     return str(row["generation"]), row["asked_by"]
 
 

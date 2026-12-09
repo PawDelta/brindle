@@ -689,8 +689,9 @@ def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], di
         visual_kind = "plan" if v["kind"] == "plan" else "visual"
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
-        if visual_kind == "visual" and (occurrence := v.get("question_occurrence")) is not None:
-            questions[v["id"]] = occurrence
+        binding = visuals.inbox_question_binding(db, v)
+        if binding:
+            questions[v["id"]] = binding[0]
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,

@@ -373,8 +373,8 @@ def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db,
 
     _, boss, worker = session
     db.add_autopilot(boss.id)
-    autopilot.need_user(db, boss.id, "Which flow?", ask=True)
-    v = visuals.publish(db, worker, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS)
+    ref = autopilot.need_user(db, boss.id, "Which flow?", ask=True)
+    v = visuals.publish(db, worker, "Release flow", "<p>flow</p>", "Which flow?", OPTIONS, question_ref=ref)
 
     def kinds():
         return [i.kind for i in inbox.items(db, None, panes={}) if i.root_id == boss.id]

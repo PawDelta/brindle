@@ -28,8 +28,12 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
     pytest.param("visual_new_question", marks=pytest.mark.variant("an older visual must leave a replacement question visible and open")),
+    pytest.param("visual_unrelated", marks=pytest.mark.variant("an independent visual must leave a question that predates it open")),
+    pytest.param("visual_legacy", marks=pytest.mark.variant("a persisted visual without a binding still answers an exact match")),
+    pytest.param("visual_legacy_revised", marks=pytest.mark.variant("a revision must retain the legacy binding even if it rephrases the question")),
+    pytest.param("visual_legacy_newer", marks=pytest.mark.variant("the legacy exact match must ignore a later identical question")),
 ])
-def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, kind):
+def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, distinct_clock, kind):
     ws = workspaces.create(db, str(repo), "feat/inbox-answer").workspace
     agent = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%boss", None, time.time())
     db.add_agent(agent)
@@ -60,11 +64,20 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, ki
         return [item for item in inbox.items(database, str(repo), panes=panes, snapshot_rows=snapshot)
                 if item.agent_id == agent.id and item.kind in ("question", "waiting", "visual")]
 
+    ref = None
     if kind in ("worker_question", "worker_pane_failure"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
         mcp_server.need_user(QUESTION)
+    elif kind == "visual":
+        monkeypatch.setenv("BRINDLE_AGENT_ID", agent.id)
+        reply = mcp_server.need_user(QUESTION)
+        [question_card] = cards()
+        ref = f"{agent.id}:{question_card.request_id}"
+        assert ref in reply
+    elif kind == "visual_unrelated":
+        autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
     else:
-        autopilot.need_user(db, agent.id, QUESTION, ask=True)
+        ref = autopilot.need_user(db, agent.id, QUESTION, ask=True)
     if kind == "menu":
         db.set_status(agent.id, "waiting")
         screen = [MENU]
@@ -80,20 +93,49 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, ki
         agents.screen_status(db, db.get_agent(agent.id), samples=1)
         assert cards(snapshot=snapshot) == []
     else:
-        if kind in ("visual", "visual_new_question"):
+        if kind.startswith("visual"):
             monkeypatch.setenv("BRINDLE_VISUALS", "1")
             monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
-            visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", "Pick a cache backend",
-                                     [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}])
-            [card] = cards()
+            options = [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}]
+            visual_question = QUESTION if kind.startswith("visual_legacy") else "Pick a cache backend"
+            if kind == "visual":
+                monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
+                mcp_server.publish_visual("Cache", "<p>Choose a database.</p>", visual_question, options,
+                                          question_ref=ref)
+                [published] = cards()
+                visual = visuals.get(db, published.visual_id)
+            else:
+                link = {"question_ref": ref} if kind == "visual_new_question" else {}
+                visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options, **link)
+            if kind.startswith("visual_legacy"):
+                db.conn.execute("DELETE FROM inbox_visual_questions WHERE visual_id=?", (visual["id"],))
+                if kind == "visual_legacy_revised":
+                    db.update_autopilot(agent.id, nudged_time=-time.time())
+                assert [item.kind for item in cards()] == ["visual"]
+            if kind == "visual_legacy_revised":
+                visual = visuals.publish(db, worker, "Cache", "<p>Choose one.</p>", "Pick a cache backend", options,
+                                         visual_id=visual["id"])
             if kind == "visual_new_question":
                 autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
-                [replacement] = [item for item in cards() if item.kind == "question"]
+                with pytest.raises(ServiceError) as exc:
+                    visuals.publish(db, worker, "Cache", "<p>Choose one.</p>", visual_question, options,
+                                    visual_id=visual["id"], question_ref=ref)
+                assert exc.value.http_status == 409
+            if kind == "visual_legacy_newer":
+                autopilot.answered(db, agent.id)
+                autopilot.need_user(db, agent.id, QUESTION, ask=True)
+            if kind in ("visual_unrelated", "visual_new_question", "visual_legacy_newer"):
+                questions = [item for item in cards() if item.kind == "question"]
+                assert len(questions) == 1
+                [replacement] = questions
+                [card] = [item for item in cards() if item.kind == "visual"]
+            else:
+                [card] = cards()
             routes_visuals.answer(db, {"id": card.visual_id}, {"rev": visual["rev"], "option": "sqlite"})
             assert {recipient for recipient, message in delivered if "sqlite" in message} == {agent.id, worker.id}
             if kind == "visual":
                 assert during_delivery == [["visual"], ["visual"]]
-            if kind == "visual_new_question":
+            if kind in ("visual_unrelated", "visual_new_question", "visual_legacy_newer"):
                 assert cards() == [replacement]
                 return
         else:
