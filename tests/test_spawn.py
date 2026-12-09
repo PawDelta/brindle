@@ -405,10 +405,10 @@ def _an_edit_whose_client_leaves_as_it_commits_keeps_the_commit(repo, monkeypatc
     assert (repo / "app.py").read_bytes() == b"new\n"
 
 
-def _windows_process_list() -> str:
-    """What procs.windows_table reads from PowerShell: this process, and the
-    agent's pane launcher (5001, whose launch file is in this brindle home)
-    with the tree that outlived its window."""
+def _windows_process_list() -> tuple[int, dict[int, tuple[int, int, str]]]:
+    """What procs.windows_table reads natively (pidctl.windows_processes): this
+    process, and the agent's pane launcher (5001, whose launch file is in this
+    brindle home) with the tree that outlived its window."""
     import base64
 
     from brindle.config import brindle_home
@@ -417,15 +417,14 @@ def _windows_process_list() -> str:
     launcher = f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} a1 0123456789ab {spec}"
     rows = [(os.getpid(), 0, "python -m pytest", 1), (5001, 1, launcher, 10),
             (5002, 5001, "node dev-server", 11), (5003, 5002, "python -m pytest", 12)]
-    return json.dumps([{"ProcessId": pid, "ParentProcessId": ppid, "CommandLine": cmd, "Began": began}
-                       for pid, ppid, cmd, began in rows])
+    return 100, {pid: (ppid, began, cmd) for pid, ppid, cmd, began in rows}
 
 
 class _FakePs:
-    """The ``ps`` child procs.table starts through spawn.read (PowerShell's
-    process list on Windows): the agent's pane (5001) and the tree that
-    outlived its window, listed only after a first poll interval (spawn.read
-    keeps waiting)."""
+    """The ``ps`` child procs.table starts through spawn.read (none on Windows,
+    which lists natively): the agent's pane (5001) and the tree that outlived
+    its window, listed only after a first poll interval (spawn.read keeps
+    waiting)."""
     started: list[list[str]] = []
     pid, returncode = 0, 0
 
@@ -437,8 +436,6 @@ class _FakePs:
         if not self.polled:
             self.polled = True
             raise subprocess.TimeoutExpired("ps", timeout)
-        if sys.platform == "win32":
-            return _windows_process_list(), ""
         return "5001 1 cat\n5002 5001 node dev-server\n5003 5002 python -m pytest\n", ""
 
 
@@ -467,6 +464,7 @@ def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, rep
     monkeypatch.setattr(procs, "PROC", tmp_path / "no-proc")    # ps, not /proc, on Linux too
     monkeypatch.setattr(subprocess, "Popen", _FakePs)
     _FakePs.started = []
+    monkeypatch.setattr(procs.pidctl, "windows_processes", _windows_process_list)
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: terminated.update(pids) or len(pids))
     # Windows ends the processes listed, those still the ones that began then.
     monkeypatch.setattr(procs.pidctl, "windows_end",
@@ -475,8 +473,8 @@ def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, rep
     with spawn.deadline(30):
         agents.pause_worker(db, db.get_agent("a1"))
     assert closed == ["%7"]
-    # Admitted through spawn.read: ps twice (the commands, then the environments), or Windows' one list.
-    assert [argv[0] for argv in _FakePs.started] == (["powershell"] if sys.platform == "win32" else ["ps", "ps"])
+    # Admitted through spawn.read: ps twice (the commands, then the environments); Windows starts none.
+    assert [argv[0] for argv in _FakePs.started] == ([] if sys.platform == "win32" else ["ps", "ps"])
     assert terminated == {5001, 5002, 5003}
     assert all(s.ended_at is not None for s in db.native_subagents("a1"))
     assert db.get_agent("a1").status == "paused"
