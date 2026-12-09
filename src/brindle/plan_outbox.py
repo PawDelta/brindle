@@ -278,6 +278,39 @@ def chat_rows(db, owner, doc):
              "code": r["code"], "body": json.loads(r["payload"])} for r in rows]
 
 
+def queue_chat(db, owner, doc, item, *, kind="chat"):
+    """``item`` (``client_id``, ``tail``, ``body``) written to the outbox and nothing sent: a local
+    route answers at once and the chat link sends it (``deliver_chat``). One row per idempotency
+    key, so a double click is one row. Whether a row was written."""
+    client_id, tail, body = item
+    return db.conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind) VALUES(?,?,?,?,?,?) "
+                           "ON CONFLICT(owner,doc,client_id) DO NOTHING",
+                           (owner, doc, client_id, tail, json.dumps(mask_data(body)), kind)).rowcount > 0
+
+
+def chat_row(db, owner, prefix, client_id):
+    """The chat row with ``client_id`` among the docs under ``prefix`` (``<org>/``), or None."""
+    row = db.conn.execute("SELECT * FROM plan_outbox WHERE owner=? AND kind!='plan' AND client_id=? "
+                          "AND substr(doc, 1, ?)=? ORDER BY seq DESC LIMIT 1",
+                          (owner, client_id, len(prefix), prefix)).fetchone()
+    if row is None:
+        return None
+    return {"doc": row["doc"], "kind": row["kind"], "client_id": row["client_id"], "tail": row["tail"],
+            "state": row["state"], "code": row["code"], "body": json.loads(row["payload"])}
+
+
+def discard_chat(db, owner, doc, client_id):
+    """The person discards a refused row: it is never sent. Whether one was removed."""
+    return db.conn.execute("DELETE FROM plan_outbox WHERE owner=? AND doc=? AND client_id=? AND kind!='plan' "
+                           "AND state='refused'", (owner, doc, client_id)).rowcount > 0
+
+
+def resend_chat(db, owner, doc, client_id):
+    """The person sends a refused row again: it waits its turn, with the same key. Whether one moved."""
+    return db.conn.execute("UPDATE plan_outbox SET state='waiting', code=NULL WHERE owner=? AND doc=? AND "
+                           "client_id=? AND kind!='plan' AND state='refused'", (owner, doc, client_id)).rowcount > 0
+
+
 def chat_docs_waiting(db, owner, prefix):
     """The docs under ``prefix`` (``<org>/``) with a waiting chat row, oldest first."""
     rows = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind!='plan' AND state='waiting' "
@@ -307,10 +340,7 @@ def deliver_chat(db, owner, doc, send, *, item=None, kind="chat"):
     "busy": seconds to wait before the next pass, or None}``."""
     conn = db.conn
     if item:
-        client_id, tail, body = item
-        conn.execute("INSERT INTO plan_outbox(owner,doc,client_id,tail,payload,kind) VALUES(?,?,?,?,?,?) "
-                     "ON CONFLICT(owner,doc,client_id) DO NOTHING",
-                     (owner, doc, client_id, tail, json.dumps(mask_data(body)), kind))
+        queue_chat(db, owner, doc, item, kind=kind)
     busy = None
     with _locks[hash((db.path, owner, doc)) % len(_locks)]:
         files = {r["client_id"]: (r["state"], json.loads(r["payload"]).get("id")) for r in conn.execute(

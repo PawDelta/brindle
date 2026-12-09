@@ -41,6 +41,7 @@ class FakeApi:
         self.types: dict[str, str] = {}             # a conversation's type, "channel" if not named
         self.person: list[dict] = []                # the person log
         self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
+        self.current: dict[tuple[str, int], dict] = {}   # a message as it stands now, after an edit
 
     def device_id(self) -> str:
         return "d" * 32
@@ -67,6 +68,11 @@ class FakeApi:
         events = [e for e in self.log.get(conv, []) if e["seq"] > after]
         return {"events": events[:limit], "head": len(self.log.get(conv, [])), "floor": 0,
                 "more": len(events) > limit}
+
+    def around(self, conv: str, seq: int, n: int = 10) -> dict:
+        self.calls.append(("around", conv, seq))
+        found = self.current.get((conv, seq)) or next((e for e in self.log.get(conv, []) if e["seq"] == seq), None)
+        return {"messages": [found] if found else []}
 
 
 class FakeConnection:
@@ -169,6 +175,19 @@ def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     assert cached(db, "c_late") == []
     assert chat_cache.conv_row(db, ORG, "c_refused") is None
     assert cached(db, "c_refused") == []
+
+
+def test_c1_an_edit_event_reads_its_message_again_and_the_cache_takes_the_new_text():
+    # The server's edit event names the message and carries no text; the row changed in place there.
+    edit = {"t": "edit", "seq": 2, "at": 1765238402, "by": {"kind": "person", "sub": "usr_maya"}, "target": 1}
+    api = FakeApi(convs={"c_general": [message("c_general", 1, "teh cache is warm"), edit]})
+    api.current[("c_general", 1)] = message("c_general", 1, "the cache is warm", edited_at=1765238402)
+    db = DB()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert chat_cache.messages(db, ORG, "c_general")[0]["message"]["text"] == "the cache is warm"
+    assert [c for c in api.calls if c[0] == "around"] == [("around", "c_general", 1)]
 
 
 @pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")

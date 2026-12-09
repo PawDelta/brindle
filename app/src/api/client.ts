@@ -12,6 +12,17 @@ import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
+  ChatConvDTO,
+  ChatHitDTO,
+  ChatMemberDTO,
+  ChatPageDTO,
+  ChatPendingDTO,
+  ChatPrincipalDTO,
+  ChatSendDTO,
+  ChatStateDTO,
+  Who,
+} from "../store/chat";
+import type {
   AccountDTO,
   AgentDTO,
   AllowAllPlanDTO,
@@ -1924,6 +1935,10 @@ export { DaemonError };
 
 type Query = Record<string, string | number | null | undefined>;
 
+function chatConvPath(conv: string): string {
+  return `/chat/conversations/${encodeURIComponent(conv)}`;
+}
+
 export class DaemonClient {
   // Before any reads on this connection, including sync's first snapshot.
   readonly createdAt = Date.now() / 1000;
@@ -2226,6 +2241,79 @@ export class DaemonClient {
 
   chatSendNow(id: string, messageId: string) {
     return this.post<ChatResultDTO>(`/agents/${encodeURIComponent(id)}/chat/queue/${encodeURIComponent(messageId)}/send-now`, {});
+  }
+
+  /* Team chat (routes_chat.py; docs/design/team-chat/spec.md 5.6). Reads answer from the daemon's
+     cache; a send, edit or delete is queued in its outbox and answered 202 with the pending row; the
+     rest wait on the server. A refusal carries the server's code (DaemonError). */
+  chatState() {
+    return this.get<ChatStateDTO>("/chat");
+  }
+
+  /* A window of a conversation: the newest `limit`, or those before or after a seq. */
+  chatMessages(conv: string, query: { before?: number; after?: number; limit?: number } = {}) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/messages`, query);
+  }
+
+  /* A thread, filled from the server on open; `stale` when the server could not be asked. */
+  chatThread(conv: string, root: number, query: { before?: number; after?: number; limit?: number } = {}) {
+    return this.get<ChatPageDTO>(`${chatConvPath(conv)}/threads/${root}`, query);
+  }
+
+  chatPost(conv: string, send: ChatSendDTO) {
+    return this.post<ChatPendingDTO>(`${chatConvPath(conv)}/messages`, send);
+  }
+
+  chatEdit(conv: string, seq: number, text: string, root?: number) {
+    return this.patch<ChatPendingDTO>(`${chatConvPath(conv)}/messages/${seq}`, { text, ...(root ? { root } : {}) });
+  }
+
+  chatDelete(conv: string, seq: number, root?: number) {
+    return this.request<ChatPendingDTO>(this.url(`${chatConvPath(conv)}/messages/${seq}`, { root }), { method: "DELETE" });
+  }
+
+  chatCreate(body: { type: "channel" | "dm"; name?: string; visibility?: "open" | "private"; members?: Who[] }) {
+    return this.post<ChatConvDTO>("/chat/conversations", body);
+  }
+
+  /* `if_version`: the version the app was showing (ChatConvDTO.version); a 409 conflict carries the
+     conversation as it is now (`conversation`). */
+  chatPatch(conv: string, change: { name?: string; topic?: string; state?: "active" | "archived"; if_version?: number }) {
+    return this.patch<ChatConvDTO>(chatConvPath(conv), change);
+  }
+
+  chatMembers(conv: string) {
+    return this.get<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`);
+  }
+
+  chatAddMembers(conv: string, add: Who[], notifySeq?: number) {
+    return this.post<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members`,
+      { add, ...(notifySeq ? { notify_seq: notifySeq } : {}) });
+  }
+
+  chatRemoveMember(conv: string, sub: string) {
+    return this.delete<{ members: ChatMemberDTO[] }>(`${chatConvPath(conv)}/members/${encodeURIComponent(sub)}`, {});
+  }
+
+  chatLinks(conv: string, repos: string[], ifVersion?: number) {
+    return this.put<ChatConvDTO>(`${chatConvPath(conv)}/links`, { repos, ...(ifVersion ? { if_version: ifVersion } : {}) });
+  }
+
+  chatPeople(q: string, conv?: string) {
+    return this.get<{ people: ChatPrincipalDTO[] }>("/chat/people", { q, conv });
+  }
+
+  /* Search on this device's cache alone (`source: "device"`). */
+  chatSearch(q: string, query: { conv?: string; sender?: string; limit?: number } = {}) {
+    return this.get<{ hits: ChatHitDTO[]; source: "device" }>("/chat/search", { q, ...query });
+  }
+
+  chatDiscard(clientId: string) {
+    return this.delete<{ removed: boolean }>(`/chat/outbox/${encodeURIComponent(clientId)}`, {});
+  }
+
+  chatSendAgain(clientId: string) {
+    return this.post<ChatPendingDTO>(`/chat/outbox/${encodeURIComponent(clientId)}/send`, {});
   }
 
   async attach(id: string, file: Attachment) {

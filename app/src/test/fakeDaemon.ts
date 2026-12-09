@@ -44,6 +44,8 @@ import type {
   CloudOptionsDTO,
 } from "../api/schema";
 import { LOGIN_PROVIDERS } from "../api/client";
+import type { ChatConvDTO, ChatMemberDTO, ChatPageDTO, ChatPendingDTO, ChatPostDTO, ChatPrincipalDTO, ChatStateDTO } from "../store/chat";
+import { threadKey } from "../store/chat";
 import { hunksOf, parseDiff } from "../screens/Branch/parseDiff";
 import type { DocFormat, DocFormatView } from "../api/client";
 import type { AccountInfo, ConnectionReady, Cost, DebugEntry, ProviderConnection, DebugState, Diff, DoctorCheck, KbHit, KbSource, KeyInfo, KindExtras, Meta, NativeLead, PreflightItem, ProfileDetail, ProviderInstalled, Repo, RoutingPut, RoutingScope, RulePackInfo, Usage, UserSettings } from "../api/client";
@@ -211,6 +213,19 @@ export interface DaemonData {
      (permission_grants.groups). A decision takes its requests out of these
      and out of `inbox` (the hold's answer). */
   asks: AskGroupDTO[];
+  /* Team chat (GET /v1/chat and the routes under it, routes_chat.py): the daemon's cache as the app
+     reads it. None: signed out of brindle Pro, so Team chat is off. */
+  chat?: FakeChat;
+}
+
+/* The daemon's Team chat cache and outbox, as routes_chat.py answers from them. */
+export interface FakeChat {
+  state: ChatStateDTO;                          // its conversations are the ones the person is in
+  messages: Record<string, ChatPostDTO[]>;      // by conv, ascending by seq
+  threads: Record<string, ChatPostDTO[]>;       // by `${conv}:${root}`, ascending by thread_seq
+  pending: ChatPendingDTO[];                    // the outbox's rows not yet in the cache
+  members: Record<string, ChatMemberDTO[]>;     // by conv
+  people: ChatPrincipalDTO[];                   // the picker's rows
 }
 
 /* permissions.PRESETS, a few rules each (the engine's are longer): the
@@ -3048,6 +3063,7 @@ export class FakeDaemon {
     if (method === "POST" && /^\/sessions(\/|$)/.test(path)) return this.write(path, (body ?? {}) as Record<string, unknown>);
     const chat = this.chat(method, path, body);
     if (chat) return chat;
+    if (path === "/chat" || path.startsWith("/chat/")) return this.teamChat(method, path, query, (body ?? {}) as Record<string, unknown>);
     if (path === "/github/connection") {
       const fields = (body ?? {}) as Record<string, unknown>;
       if (method === "POST" && this.holdGithub) return new Promise<Response>((resolve) => (this.releaseGithub = () => resolve(this.githubConnection(method, fields))));
@@ -3375,6 +3391,138 @@ export class FakeDaemon {
   private then(next: () => void): void {
     if (this.holdJobs) this.heldJobs.push(next);
     else setTimeout(next, 0);
+  }
+
+  /* A message the daemon's chat link has just cached (from the server, or this device's own send coming
+     back carrying its key): in the conversation (or with `root`, its thread), the outbox row it carries
+     dropped, and the thin chat.changed the daemon publishes. */
+  chatArrive(conv: string, message: ChatPostDTO): BusEvent {
+    const chat = this.data.chat;
+    if (!chat) throw new Error("chatArrive needs data.chat");
+    const key = message.root ? threadKey(conv, message.root) : conv;
+    const table = message.root ? chat.threads : chat.messages;
+    table[key] = [...(table[key] ?? []).filter((m) => m.seq !== message.seq), message].sort((a, b) => a.seq - b.seq);
+    if (message.client_id) chat.pending = chat.pending.filter((p) => p.client_id !== message.client_id);
+    const row = chat.state.conversations?.find((c) => c.conv === conv);
+    if (row && !message.root) row.head = Math.max(row.head ?? 0, message.seq);
+    return this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "message", conv, seq: message.seq,
+      ...(message.root ? { root: message.root } : {}) } });
+  }
+
+  /* Team chat's routes (routes_chat.py, c1): reads from `data.chat`, writes into its outbox. */
+  private teamChat(method: string, path: string, query: Record<string, string>, body: Record<string, unknown>): Response {
+    const chat = this.data.chat;
+    if (path === "/chat" && method === "GET") return json(chat?.state ?? { on: false, why_off: "signed_out", link: "offline" });
+    if (!chat || !chat.state.on) return error("chat_off", "Team chat needs a brindle Pro account signed in", 403);
+    const convs = chat.state.conversations ?? (chat.state.conversations = []);
+    const page = (rows: ChatPostDTO[], conv: string, root: number | null, head: number): ChatPageDTO => {
+      const before = Number(query.before) || Infinity;
+      const after = Number(query.after) || 0;
+      const limit = Number(query.limit) || 50;
+      const window = rows.filter((m) => m.seq < before && m.seq > after);
+      const shown = after ? window.slice(0, limit) : window.slice(-limit);
+      return { messages: shown, more: (shown[0]?.seq ?? Infinity) > (rows[0]?.seq ?? Infinity),
+        pending: chat.pending.filter((p) => p.conv === conv && (p.root ?? null) === root),
+        have: head, head, floor: 0, stale: false };
+    };
+    const queued = (pending: ChatPendingDTO) => {
+      if (!chat.pending.some((p) => p.client_id === pending.client_id)) chat.pending.push(pending);
+      this.publish("chat.changed", { payload: { org: chat.state.org ?? "", what: "pending", conv: pending.conv,
+        client_id: pending.client_id } });
+      return json(chat.pending.find((p) => p.client_id === pending.client_id), 202);
+    };
+    const asConv = (c: ChatConvDTO) => json(c);
+
+    if (path === "/chat/conversations" && method === "POST") {
+      const conv = `c_${(body.name as string | undefined) ?? `dm${convs.length + 1}`}`;
+      const row: ChatConvDTO = { conv, type: body.type === "dm" ? "dm" : "channel", name: (body.name as string) ?? "",
+        visibility: (body.visibility as "open" | "private") ?? "open", state: "active", head: 0, read_seq: 0, version: 1, links: [] };
+      convs.push(row);
+      chat.messages[conv] = [];
+      return asConv(row);
+    }
+    if (path === "/chat/people" && method === "GET") {
+      const q = (query.q ?? "").toLowerCase();
+      return json({ people: chat.people.filter((p) => `${p.handle ?? ""} ${p.name ?? ""}`.toLowerCase().includes(q)) });
+    }
+    if (path === "/chat/search" && method === "GET") {
+      // The cache alone: what was synced, never the outbox.
+      const words = (query.q ?? "").toLowerCase().match(/\w+/g) ?? [];
+      const hits = Object.entries(chat.messages).flatMap(([conv, rows]) => rows
+        .filter((m) => (!query.conv || query.conv === conv) && words.some((w) => (m.text ?? "").toLowerCase().includes(w)))
+        .map((m) => ({ conv, seq: m.seq, root: null, snippet: m.text ?? "", at: m.at, by: m.by })));
+      return json({ hits, source: "device" });
+    }
+    const outbox = path.match(/^\/chat\/outbox\/([^/]+)(\/send)?$/);
+    if (outbox) {
+      const row = chat.pending.find((p) => p.client_id === outbox[1]);
+      if (!row) return error("not_found", "no such message waiting to be sent", 404);
+      if (method === "DELETE" && !outbox[2]) {
+        if (row.state !== "refused") return error("conflict", "only a message the server refused can be discarded", 409);
+        chat.pending = chat.pending.filter((p) => p !== row);
+        return json({ removed: true });
+      }
+      if (method === "POST" && outbox[2]) {
+        Object.assign(row, { state: "waiting", code: null });
+        return json(row, 202);
+      }
+    }
+
+    const m = path.match(/^\/chat\/conversations\/([^/]+)(?:\/(messages|threads|members|links)(?:\/([^/]+))?)?$/);
+    if (!m) return error("not_found", `no route ${path}`, 404);
+    const [, conv, part, item] = m;
+    const row = convs.find((c) => c.conv === conv && !c.ended_at);
+    if (!row) return error("not_a_member", "you are not in this conversation", 403);
+    if (!part && method === "PATCH") {
+      // A versioned change: the version the app was showing, else the current one.
+      if (body.if_version !== undefined && body.if_version !== row.version) {
+        return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
+      }
+      for (const k of ["name", "topic", "state"] as const) if (body[k] !== undefined) Object.assign(row, { [k]: body[k] });
+      row.version = (row.version ?? 1) + 1;
+      return asConv(row);
+    }
+    if (part === "messages" && !item && method === "GET") return json(page(chat.messages[conv] ?? [], conv, null, row.head ?? 0));
+    if (part === "threads" && item && method === "GET") {
+      const replies = chat.threads[threadKey(conv, Number(item))] ?? [];
+      return json(page(replies, conv, Number(item), replies[replies.length - 1]?.seq ?? 0));
+    }
+    if (part === "messages" && !item && method === "POST") {
+      return queued({ client_id: body.client_id as string, conv, root: (body.root as number) || null,
+        text: body.text as string, state: "waiting", code: null });
+    }
+    if (part === "messages" && item && (method === "PATCH" || method === "DELETE")) {
+      return queued({ client_id: `edit-${conv}-${item}-${this.nextId}`, conv, root: null,
+        text: method === "PATCH" ? (body.text as string) : "", state: "waiting", code: null });
+    }
+    if (part === "members") {
+      const list = chat.members[conv] ?? (chat.members[conv] = []);
+      if (method === "GET" && !item) return json({ members: list });
+      if (method === "POST" && !item) {
+        for (const w of (body.add as { kind: string; id: string }[]) ?? []) {
+          if (!list.some((p) => p.sub === w.id)) list.push({ kind: "person", sub: w.id, member: true,
+            ...chat.people.find((p) => p.sub === w.id), });
+        }
+        return json({ members: list });
+      }
+      if (method === "DELETE" && item) {
+        chat.members[conv] = list.filter((p) => p.sub !== item);
+        if (item === chat.state.me?.sub) {
+          row.ended_at = Date.now() / 1000;
+          return json({ members: [] });
+        }
+        return json({ members: chat.members[conv] });
+      }
+    }
+    if (part === "links" && method === "PUT") {
+      if (body.if_version !== undefined && body.if_version !== row.version) {
+        return json({ error: { code: "conflict", message: "the conversation changed; read it again", conversation: row } }, 409);
+      }
+      row.links = ((body.repos as string[]) ?? []).map((r) => ({ address: r.replace(/^.*\//, "github.com/acme/"), repo_root: r }));
+      row.version = (row.version ?? 1) + 1;
+      return asConv(row);
+    }
+    return error("not_found", `no route ${method} ${path}`, 404);
   }
 
   /* What the session's message box delivered, per agent, in order. */
