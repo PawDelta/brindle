@@ -82,10 +82,9 @@ def for_branch(db: DB, ws: Workspace) -> Gate | None:
 
 def untracked(ws: Workspace) -> str | None:
     """Why the milestone gate can't check ``ws`` as it would merge: files
-    beside the commit (the gates refuse tracked changes; these are untracked
-    and not ignored) that the check would see and the merge wouldn't carry."""
-    # Ignored files aren't listed: every repo check runs with them too (they hold the setup, .venv and the like).
-    files = git.dirty_files(ws.path)
+    beside the commit that the check would see and the merge wouldn't carry.
+    The worktree's setup files are part of the check environment."""
+    files = workspaces.check_dirty_files(ws)
     if not files:
         return None
     shown = ", ".join(files[:8]) + (" ..." if len(files) > 8 else "")
@@ -138,11 +137,11 @@ def _parts_left(db: DB, root: str, title: str, task_id: str) -> bool:
 def _run(db: DB, ws: Workspace, cfg: RepoConfig, gate: Gate) -> Outcome:
     # The merge gates refuse tracked changes; an untracked file (a fixture
     # left lying there, a check's output) doesn't merge, but the check sees it.
-    clean = not git.dirty_files(ws.path)
+    clean = not workspaces.check_dirty_files(ws)
     tree = git.out(["rev-parse", "HEAD^{tree}"], ws.path) if clean else None
     ok, out = gates.run_checked(db, ws, gate.milestone.check_cmd, workspaces.workspace_env(ws, cfg),
                                 cfg.check_timeout, full=True)
-    if tree is not None and (git.dirty_files(ws.path) or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
+    if tree is not None and (workspaces.check_dirty_files(ws) or git.out(["rev-parse", "HEAD^{tree}"], ws.path) != tree):
         tree = None
     return Outcome(ok, out, tree)
 
@@ -160,7 +159,7 @@ def early(db: DB, ws: Workspace, gate: Gate) -> Early | None:
             or (db.check_duration(ws.repo_root, gate.milestone.check_cmd) or 0) <= SLOW_SECONDS):
         return None
     try:
-        if git.dirty_files(ws.path):
+        if workspaces.check_dirty_files(ws):
             return None
         head, base = gates.head(ws), _base_sha(ws)
         if not git.ok(["merge-base", "--is-ancestor", base, head], ws.path):

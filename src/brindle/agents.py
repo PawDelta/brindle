@@ -4844,8 +4844,12 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     # The report goes through the outbox (db.report_outbox): received, then
     # accepted into agents.result, then delivered. Each step is one
     # transaction, and a repeat call resumes at the step the last one reached.
-    row = _receive_report(db, agent.id, ws, result)
+    from brindle import pipeline
+
+    row = _receive_report(db, agent, ws, result)
     if row["state"] in ("delivered", "superseded"):
+        if ws and (previous := pipeline.previous_report_checks(db, agent, ws, row["head"])):
+            return previous
         return "result already recorded"
     first = bool(row["is_first"])
     if row["state"] in ("received", "rejected"):
@@ -4870,11 +4874,17 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     return _handle_report(db, agent, ws, row["payload"], first, forward, removed, outbox_id=row["id"])
 
 
-def _receive_report(db: DB, agent_id: str, ws: Workspace | None, result: str):
+def _receive_report(db: DB, agent: Agent, ws: Workspace | None, result: str):
+    from brindle import pipeline
+
     payload = mask(result)
     digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
-    row = db.outbox_receive(agent_id, digest, payload)   # before any git or document work
-    return db.outbox_bind(row["id"], _branch_head(ws) if ws else "")
+    row = db.outbox_receive(agent.id, digest, payload)   # before any git or document work
+    head = _branch_head(ws) if ws else ""
+    inputs = None
+    if ws and head and ws.kind == "worktree" and agent.mode in pipeline.PIPED_MODES and agent.parent_id:
+        inputs = pipeline.report_check_inputs(ws)
+    return db.outbox_bind(row["id"], head, check_inputs=inputs)
 
 
 def _holds_for(db: DB, agent: Agent) -> bool:
@@ -4976,10 +4986,14 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
     if ws and agent.mode in ("handoff", "handoff_detached", "assign"):
         if first:
             pipeline.note_reported(db, ws, agent)
-        warm_checks(ws)
-        if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
+        took = (pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id, warm=True)
+                if forward else False)
+        if isinstance(took, str):
+            return took
+        if took:
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
+        warm_checks(ws)
         if forward:
             try:
                 no_commits = not git.ahead_behind(ws.path, workspaces.require_base(ws))[1]
@@ -6042,9 +6056,13 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
         sha = gates.head(ws)
-        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
-        if existing:
-            return existing
+        # A new opt-in report has missed result reuse. The existing reviewer
+        # can still review the commit after this report's check gate passes.
+        report_checks = cfg.rereport_skips_checks and report is not None
+        if not report_checks:
+            existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+            if existing:
+                return existing
         # The helper is bound to the report that queued it, so a late one
         # can't review a report the branch has since left.
         if report is None:
@@ -6071,9 +6089,11 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         # one claim per slot, even when the leading profile changes.
         request_id = uuid.uuid4().hex
         claim = _review_request_file(ws.id, request_key)
-        pending = claim.with_suffix("." + request_id)
-        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
-        pending.replace(claim)
+        inputs = pipeline.report_check_inputs(ws, cfg, clean_only=True) if report_checks else None
+        _write_review_request(claim, request_id, sha, str(time.time()),
+                              "" if report is None else repr(report), inputs)
+        if report_checks and report is not None:
+            pipeline.record_report_check_request(db, ws, report, request_key)
         _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
 
@@ -6112,7 +6132,17 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None) -> bool:
+def _write_review_request(path, request_id: str, sha: str, queued_at: str, report: str, inputs: str | None) -> None:
+    pending = path.with_suffix("." + request_id)
+    try:
+        pending.write_text("\n".join((request_id, sha, queued_at, report, inputs or "")))
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None,
+                    *, inputs: str | None = None) -> bool:
     """Reuse this commit's queued or running helper for the report ``report``
     (see ``_report_current``), but allow a dead one to be replaced. A helper
     queued for an earlier report is not reused: it retires itself, so the new
@@ -6126,6 +6156,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str, report: float
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
     return (commit == sha and queued_for == report
+            and (inputs is None or (len(bound) > 1 and bound[1] == inputs))
             and (starting or gates.marked("review-request", request_id)))
 
 
@@ -6191,13 +6222,30 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.
         since = report if report is not None else pipeline.review_claim(db, ws)
+        report_checks = cfg.rereport_skips_checks and report is not None
         for _attempt in range(MOVED_RETRIES + 1):
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
-            if existing:
-                return None
+            if not report_checks:
+                existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile
+                            else _live_reviewer(db, ws, sha, profile))
+                if existing:
+                    return None
+            definition = pipeline.report_check_definition(ws, cfg) if report_checks else None
+            inputs = pipeline.report_check_inputs(ws, clean_only=True, definition=definition) if definition else None
+            if report_checks and request_id is not None:
+                # A helper can adopt new check inputs after it queued. Publish
+                # the active attempt without extending the original launch grace.
+                with review_dispatch_lock(ws.id):
+                    if not _report_current(db, ws, report) or not _review_requested(ws.id, request_key, request_id):
+                        return None
+                    if gates.head(ws) != sha:
+                        continue
+                    claim = _review_request_file(ws.id, request_key)
+                    _, _, queued_at, queued_report, *_ = claim.read_text().split("\n")
+                    _write_review_request(claim, request_id, sha, queued_at, queued_report, inputs)
+            cache = {"cache_scope": definition or uuid.uuid4().hex} if report_checks else {}
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6205,7 +6253,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     summary = gates.check_summary(
                         db, ws, cfg, cancel=lambda sha=sha: gates.head(ws) != sha
                         or not _review_requested(ws.id, request_key, request_id)
-                        or not _report_current(db, ws, report))
+                        or not _report_current(db, ws, report), **cache)
             except gates.Abandoned:
                 summary = None
             except Exception as e:  # noqa: BLE001 - checks that never finished are a failed gate
@@ -6226,6 +6274,11 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
+                if report_checks and definition != pipeline.report_check_definition(ws):
+                    cfg = workspaces.config_for(db, ws)
+                    continue
+                if summary and inputs and since is not None and not gates.summary_timed_out(summary):
+                    pipeline.remember_report_checks(db, ws, sha, since, inputs, summary)
                 if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None

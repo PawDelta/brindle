@@ -3,6 +3,8 @@ its last duration is reported, and stale or redundant runs give up."""
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -87,6 +89,55 @@ def test_at_most_limit_runs_hold_a_slot_at_once(brindle_home, monkeypatch, limit
 
     in_threads(4, run)
     assert meter.peak == limit
+
+
+@pytest.mark.parametrize("second_scope", [
+    "setup B",
+    pytest.param(None, marks=pytest.mark.variant("an ordinary gate waits for an opted-in report check")),
+])
+def test_check_cache_scopes_share_the_command_lock(db, session, monkeypatch, second_scope):
+    _, ws = session
+    first_running = threading.Event()
+    release_first = threading.Event()
+    first_finished = threading.Event()
+    second_started_before_finish = []
+    monkeypatch.setattr(gates, "SLOT_POLL", 0)
+
+    def run_command(db, ws, cmd, env, *args, **kwargs):
+        if env["RUN"] == "first":
+            first_running.set()
+            assert release_first.wait(4)
+            return False, "first failed"
+        second_started_before_finish.append(not first_finished.is_set())
+        return True, "second passed"
+
+    monkeypatch.setattr(gates, "_run_queued", run_command)
+
+    def first_check():
+        local = DB(db.path)
+        try:
+            return gates.run_checked(local, ws, "suite", {"RUN": "first"}, 10, full=True, cache_scope="setup A")
+        finally:
+            local.conn.close()
+            first_finished.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(copy_context().run, first_check)
+
+        def wait_for_holder():
+            release_first.set()
+            assert first.result(4) == (False, "first failed")
+            return False
+
+        try:
+            assert first_running.wait(4)
+            second = gates.run_checked(db, ws, "suite", {"RUN": "second"}, 10, full=True,
+                                       cache_scope=second_scope, cancel=wait_for_holder)
+        finally:
+            release_first.set()
+
+    assert second == (True, "second passed")
+    assert second_started_before_finish == [False]
 
 
 @pytest.mark.variant("#186 starvation race: unlike slot-limit/shared-queue tests, a reported review must precede later arrivals")

@@ -1068,7 +1068,7 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
                 continue   # it starts nothing: this sweep picks the branch up after the resume
             try:
                 head = gates.head(ws)
-                cfg = load_repo_config(ws.repo_root)
+                cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
                 wait = agents.expected_check_wait(db, ws, cfg) or 0.0
             except (git.GitError, ValueError):
                 continue

@@ -53,13 +53,14 @@ result directly, as before.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from brindle import (
     agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
@@ -68,11 +69,14 @@ from brindle import (
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
 from brindle.db import DB, Agent, Review, Workspace
+from brindle.redact import mask
 
 log = logging.getLogger(__name__)
 
 PIPED_MODES = ("assign", "handoff_detached")
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
+REPORT_CHECKS = "pipeline-report-checks"
+REPORT_CHECK_REQUESTS = "pipeline-report-check-requests"
 
 
 def enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
@@ -546,22 +550,112 @@ def _report_only(worker: Agent, ws: Workspace) -> bool:
     return not git.dirty_files(ws.path, tracked_only=True)
 
 
-def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None) -> bool:
-    """Start the review of a reported branch. Returns whether the pipeline
-    took the report (so the caller doesn't forward it to the supervisor)."""
+def report_check_definition(ws: Workspace, cfg: RepoConfig | None = None) -> str | None:
+    """Identify the configured commands, their scope, and worktree setup."""
+    try:
+        cfg = cfg or load_repo_config(ws.repo_root, branch=ws.base_branch)
+        base = git.out(["merge-base", ws.base_branch, "HEAD"], ws.path) if ws.base_branch else None
+        setup = workspaces.check_setup_version(ws)
+    except (git.GitError, OSError, ValueError):
+        return None
+    definition = json.dumps([cfg.checks, cfg.check_timeout, cfg.scoped_checks, cfg.scoped_checks_max_files,
+                             cfg.scoped_checks_max_tests, cfg.setup, cfg.services, setup, base], sort_keys=True)
+    return hashlib.sha256(definition.encode()).hexdigest()
+
+
+def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None, *, clean_only: bool = False,
+                        definition: str | None = None) -> str | None:
+    """Bind the configured checks to the current checkout state."""
+    if definition is None:
+        try:
+            cfg = cfg or load_repo_config(ws.repo_root, branch=ws.base_branch)
+        except ValueError:
+            return None
+        if not cfg.pipeline or not cfg.checks or not cfg.rereport_skips_checks:
+            return None
+        definition = report_check_definition(ws, cfg)
+    if definition is None:
+        return None
+    try:
+        dirty = git.dirty_files(ws.path)
+        if dirty and clean_only:
+            return None
+        untracked = {}
+        diffs = []
+        if dirty:
+            untracked = {name: workspaces.check_file_fingerprint(Path(ws.path) / name)
+                         for name in git.untracked_files(ws.path)}
+            diff = ["diff", "--binary", "--no-ext-diff", "--no-textconv"]
+            diffs = [git.run([*diff, *args, "--"], ws.path).stdout for args in (["--cached", "HEAD"], [])]
+    except (git.GitError, OSError, ValueError):
+        return None
+    inputs = json.dumps([definition, dirty, untracked, diffs], sort_keys=True)
+    state = "dirty" if dirty else "clean"
+    return f"{hashlib.sha256(inputs.encode()).hexdigest()}.{state}"
+
+
+def remember_report_checks(db: DB, ws: Workspace, sha: str, since: float, inputs: str, summary: str) -> None:
+    worker = piped_worker(db, ws)
+    if (worker is not None and worker.pipeline == "reviewing" and worker.reviewing_since == since
+            and inputs == report_check_inputs(ws, clean_only=True) and gates.head(ws) == sha):
+        db.set_mark(worker.id, REPORT_CHECKS, f"{sha}\n{inputs}\n{mask(summary)}")
+
+
+def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
+                           *, inputs: str | None = None) -> str | None:
+    cached = db.mark(worker.id, REPORT_CHECKS)
+    if not sha or not cached:
+        return None
+    checked_sha, _, checked = cached.partition("\n")
+    checked_inputs, _, summary = checked.partition("\n")
+    if checked_sha == sha and checked_inputs == (inputs or report_check_inputs(ws, clean_only=True)):
+        return f"Checks already ran for this commit.\n\n{summary}"
+    return None
+
+
+def _report_check_requests(db: DB, worker: Agent, report: float) -> list[str]:
+    claim, _, keys = (db.mark(worker.id, REPORT_CHECK_REQUESTS) or "").partition("\n")
+    return keys.split("\n") if claim == repr(report) else []
+
+
+def record_report_check_request(db: DB, ws: Workspace, report: float, request_key: str) -> None:
+    """Record the actual helper keys while holding the review dispatch lock."""
+    worker = piped_worker(db, ws)
+    if worker is None or worker.reviewing_since != report:
+        return
+    keys = set(_report_check_requests(db, worker, report)) | {request_key}
+    db.set_mark(worker.id, REPORT_CHECK_REQUESTS, "\n".join([repr(report), *sorted(keys)]))
+
+
+def _report_checks_in_flight(db: DB, ws: Workspace, worker: Agent, sha: str, inputs: str) -> bool:
+    report = review_claim(db, ws)
+    if report is None:
+        return False
+    return any(agents._review_pending(ws.id, key, sha, report, inputs=inputs)
+               for key in _report_check_requests(db, worker, report))
+
+
+def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None,
+              *, warm: bool = False) -> bool | str:
+    """Start a branch review or return the check result from its prior report."""
     with agents.review_dispatch_lock(ws.id):
         if outbox_id is None:
-            row = agents._receive_report(db, worker.id, ws, result)
+            row = agents._receive_report(db, worker, ws, result)
             db.outbox_accept(row["id"], worker.id, row["payload"])
             outbox_id = row["id"]
-        return _on_report(db, worker, ws, result, outbox_id)
+        return _on_report(db, worker, ws, result, outbox_id, warm=warm)
 
 
-def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int) -> bool:
+def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int,
+               *, warm: bool = False) -> bool | str:
     row = db.outbox_get(outbox_id)
     if row["state"] in ("delivered", "superseded"):
+        if previous := previous_report_checks(db, worker, ws, row["head"]):
+            return previous
         return bool(row["delivery"] and row["delivery"].startswith("review "))
     if row["fallback"] is not None:
+        if warm:
+            agents.warm_checks(ws)
         _report_fallback(db, worker, ws, result, row)
         return True
     try:
@@ -575,8 +669,11 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False
     if _report_only(worker, ws):
         return False   # nothing to review or merge: the report goes straight to the supervisor
-    review = gates.verdict(db, ws.id, gates.head(ws))
+    sha = gates.head(ws)
+    review = gates.verdict(db, ws.id, sha)
     if review is not None and not review.approved:
+        if warm and not cfg.rereport_skips_checks:
+            agents.warm_checks(ws)
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
         # when the worker reports again with a different explanation.
@@ -614,11 +711,23 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
             _escalate(db, ws, worker)
             agents._notify_supervisor(db, parent)
         return True
+    if cfg.rereport_skips_checks and cfg.checks and sha == row["head"]:
+        inputs = report_check_inputs(ws, cfg, clean_only=True)
+        if inputs and (previous := previous_report_checks(db, worker, ws, sha, inputs=inputs)):
+            db.outbox_deliver(outbox_id, nothing=True)
+            return previous
+        if inputs and _report_checks_in_flight(db, ws, worker, sha, inputs):
+            db.outbox_deliver(outbox_id, nothing=True)
+            return f"Checks are already running for {ws.branch} at {sha[:8]}."
+    if warm and not cfg.rereport_skips_checks:
+        agents.warm_checks(ws)
     # Before the check run starts: it reads this report's claim (see review_claim).
     report = time.time()
     claim = dict(pipeline="reviewing", reviewing_since=report, merge_failed=None)
     if not db.outbox_deliver(outbox_id, agent_fields=claim):
         return True   # this report was handled already: its claim and review stand
+    if db.mark(worker.id, REPORT_CHECKS):
+        db.set_mark(worker.id, REPORT_CHECKS, None)
     if worker.reviewing_since is None and report > worker.created_at:
         with db.tx() as c:
             bus.record_stage(c, time.strftime("%Y-%m-%d", time.gmtime(report)), ws.repo_root,
@@ -813,17 +922,15 @@ def still_claimed(db: DB, ws: Workspace, since: float | None) -> bool:
 
 
 def on_moved_during_checks(db: DB, ws: Workspace) -> None:
-    """A reported branch kept getting new commits, with no new report, while
-    its checks ran (#168): hand it to the supervisor rather than leave it in
-    review with nobody reviewing it."""
+    """The report's check inputs changed repeatedly while its checks ran."""
     worker = piped_worker(db, ws)
     if worker is None:
         return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
     _tell(db, worker.parent_id,
-          f"[brindle pipeline] `{ws.branch}` kept getting new commits while its checks ran, with "
-          "no new report, so it hasn't been reviewed. This needs you: once it settles, "
+          f"[brindle pipeline] Check inputs kept changing for `{ws.branch}`. "
+          "This needs you: once it settles, "
           f"request_review(\"{ws.id}\"), then merge_workspace(\"{ws.id}\").", worker.id)
 
 

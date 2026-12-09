@@ -1354,6 +1354,17 @@ def unlanded_pr_commits(path: str | Path, target: str, head: str,
             (line.partition("\0") for line in log.split("\n") if line)]
 
 
+def worktree_git_dir(path: str | Path) -> Path:
+    try:
+        return _git_dirs(path, require_file_refs=False)[0]
+    except _Unreadable:
+        return Path(out(["rev-parse", "--absolute-git-dir"], path))
+
+
+def untracked_files(path: str | Path) -> set[str]:
+    return set(paths(["ls-files", "--others", "--exclude-standard"], path))
+
+
 def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"

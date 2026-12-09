@@ -389,7 +389,8 @@ CREATE INDEX IF NOT EXISTS open_items_supervisor ON open_items(supervisor_id);
 -- transaction), or rejected (agents.result never touched), or superseded (by a
 -- newer delivered report, or folded into canonical_id). Every transition is a
 -- compare-and-set on the state; rows are never deleted. A report is (agent, summary digest, branch head once
--- read): the same summary at a new head is a new report.
+-- read): the same summary at a new head is a new report. Reports that opt into
+-- reusing checks also bind their check inputs into the digest.
 CREATE TABLE IF NOT EXISTS report_outbox (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent_id TEXT NOT NULL,
@@ -3789,23 +3790,35 @@ class DB:
                 row = c.execute("SELECT * FROM report_outbox WHERE id=?", (cur.lastrowid,)).fetchone()
             return row
 
-    def outbox_bind(self, row_id: int, head: str):
+    def outbox_bind(self, row_id: int, head: str, *, check_inputs: str | None = None):
         """Bind ``head`` to a received report. If the same summary was already
         reported at that head, this row is folded into that one (superseded,
         canonical_id set; never deleted) and that one is returned. A row some
-        other call already bound or folded gives the row it stands for."""
+        other call already bound or folded gives the row it stands for.
+        An opt-in report also distinguishes changes to the check inputs at
+        the same commit, so identical text can request a fresh delivery."""
         with self.tx() as c:
             row = c.execute("SELECT * FROM report_outbox WHERE id=?", (row_id,)).fetchone()
             if row["head"] is not None or row["state"] == "superseded":
                 return self._outbox_follow(c, row)
+            digest = row["digest"]
+            if check_inputs is not None:
+                latest = c.execute(
+                    "SELECT digest FROM report_outbox WHERE agent_id=? AND head=? AND canonical_id IS NULL"
+                    " AND state!='superseded' ORDER BY id DESC LIMIT 1", (row["agent_id"], head),
+                ).fetchone()
+                suffix = latest["digest"].partition(":")[2] if latest else ""
+                if suffix.partition(":")[0] != check_inputs:
+                    suffix = f"{check_inputs}:{row_id}"
+                digest = f"{digest}:{suffix}"
             same = c.execute("SELECT * FROM report_outbox WHERE agent_id=? AND digest=? AND head=?",
-                             (row["agent_id"], row["digest"], head)).fetchone()
+                             (row["agent_id"], digest, head)).fetchone()
             if same is not None:
                 c.execute("UPDATE report_outbox SET state='superseded', canonical_id=?, updated_at=?"
                           " WHERE id=? AND head IS NULL AND state IN ('received','rejected','accepted')",
                           (same["id"], time.time(), row_id))
                 return self._outbox_follow(c, same)
-            c.execute("UPDATE report_outbox SET head=? WHERE id=? AND head IS NULL", (head, row_id))
+            c.execute("UPDATE report_outbox SET head=?, digest=? WHERE id=? AND head IS NULL", (head, digest, row_id))
             return c.execute("SELECT * FROM report_outbox WHERE id=?", (row_id,)).fetchone()
 
     def outbox_reject(self, row_id: int) -> bool:

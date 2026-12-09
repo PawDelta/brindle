@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import filecmp
 import glob
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -31,7 +33,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
+from brindle import build_caches, disk, filelock, git, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -110,6 +112,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         if found:
             bases.insert(0, found)
     env = workspace_env(ws, cfg)
+    before = _setup_snapshot(ws.path) if cfg.setup else None
     log: list[str] = []
     for cmd in cfg.setup:
         cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
@@ -119,8 +122,101 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         result = run_commands([cmd], ws.path, env)
         log.append(result.log)
         if not result.ok:
+            _remember_setup_files(ws.path, before, succeeded=False)
             return SetupResult(False, "\n".join(log).strip())
+    _remember_setup_files(ws.path, before)
     return SetupResult(True, "\n".join(log).strip())
+
+
+def _setup_snapshot(path: str) -> tuple[set[str], dict[str, str]] | None:
+    try:
+        untracked = git.untracked_files(path)
+        known = _read_setup_files(git.worktree_git_dir(path) / "brindle-setup-files")
+        outputs = {name: fingerprint for name in untracked & known.keys()
+                   if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None}
+        return untracked, outputs
+    except git.GitError:
+        return None
+
+
+def _read_setup_files(manifest: Path) -> dict[str, str]:
+    try:
+        files = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return files if isinstance(files, dict) else {}
+
+
+def check_file_fingerprint(path: Path) -> str | None:
+    """Fingerprint a regular file or a symlink without following the link."""
+    try:
+        before = path.lstat()
+        if stat.S_ISLNK(before.st_mode):
+            digest = hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+        elif stat.S_ISREG(before.st_mode):
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as file:
+                if not os.path.samestat(before, os.fstat(file.fileno())):
+                    return None
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+        else:
+            return None
+        after = path.lstat()
+        if (os.path.samestat(before, after) and before.st_mode == after.st_mode
+                and before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+                and before.st_ctime_ns == after.st_ctime_ns):
+            return f"{before.st_mode}:{digest}"
+    except OSError:
+        pass
+    return None
+
+
+def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | None, *, succeeded: bool = True) -> None:
+    if before is None:
+        return
+    try:
+        changed = {}
+        if succeeded:
+            previous, outputs = before
+            untracked = git.untracked_files(path)
+            candidates = (untracked - previous) | (untracked & outputs.keys())
+            changed = {name: fingerprint for name in candidates
+                       if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None
+                       and fingerprint != outputs.get(name)}
+        manifest = git.worktree_git_dir(path) / "brindle-setup-files"
+        with manifest.with_suffix(".lock").open("a+b") as lock, filelock.held(lock):
+            files = _read_setup_files(manifest) | changed
+            with tempfile.NamedTemporaryFile(dir=manifest.parent, delete=False) as temporary:
+                tmp = Path(temporary.name)
+            try:
+                tmp.write_text(json.dumps(files, sort_keys=True), encoding="utf-8")
+                tmp.replace(manifest)
+            finally:
+                tmp.unlink(missing_ok=True)
+    except (git.GitError, OSError, UnicodeError):
+        log.debug("couldn't record files created by setup in %s", path, exc_info=True)
+
+
+def check_setup_version(ws: Workspace) -> tuple[int, int] | None:
+    """Identify the last setup run, including runs that only touch ignored files."""
+    try:
+        stamp = (git.worktree_git_dir(ws.path) / "brindle-setup-files").stat()
+        return stamp.st_mtime_ns, stamp.st_ino
+    except FileNotFoundError:
+        return None
+
+
+def check_dirty_files(ws: Workspace) -> list[str]:
+    """Files outside the commit and verified setup that a check would see."""
+    setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
+    if not setup:
+        return git.dirty_files(ws.path)
+    dirty = git.dirty_files(ws.path, tracked_only=True)
+    for name in sorted(git.untracked_files(ws.path)):
+        fingerprint = setup.get(name)
+        if not fingerprint or fingerprint != check_file_fingerprint(Path(ws.path) / name):
+            dirty.append(name)
+    return dirty
 
 
 @contextmanager
@@ -317,7 +413,10 @@ def setup_admitted(commands: list[str], cwd: str, env: dict[str, str], repo_root
     why = None if anyway or not commands else disk.low_disk(repo_root)
     if why is not None:
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
-    return run_commands(commands, cwd, env)
+    before = _setup_snapshot(cwd) if commands else None
+    result = run_commands(commands, cwd, env)
+    _remember_setup_files(cwd, before, succeeded=result.ok)
+    return result
 
 
 def live_workers(db: DB, ws: Workspace) -> list:
