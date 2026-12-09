@@ -247,7 +247,9 @@ def _held_open(monkeypatch, path):
 
 
 @pytest.mark.parametrize("max_bytes", [
-    pytest.param(events.DELTA_MAX_BYTES, id="emptied-when-the-reply-lands"),
+    pytest.param(events.DELTA_MAX_BYTES, id="emptied-when-the-reply-lands", marks=pytest.mark.variant(
+        "the held sidecar emptied when the reply lands, not cut on size: the turn must still finish; the other row "
+        "reaches the same lines through the size cut")),
     pytest.param(300, id="cut-to-its-newest-half"),
 ])
 def test_a_turn_goes_on_while_its_streamed_text_is_held_open(tmp_path, monkeypatch, max_bytes):
