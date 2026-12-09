@@ -2206,7 +2206,7 @@ def merge(db: DB, caller: Agent | None, ws: Workspace, squash: bool = False,
     if text.startswith("Merged"):
         from brindle import usage_events
 
-        usage_events.count("branch_merged", ws.repo_root)
+        usage_events.count("branch_merged", ws.repo_root, db=db, agent_id=caller.id if caller else None)
     if drift and text.startswith("Merged"):
         text += f" Warning: {drift}."
     return text
