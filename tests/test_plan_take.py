@@ -247,10 +247,19 @@ def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_bui
     assert origin["built_at"] == board.claim
 
 
-def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board):
+@pytest.mark.parametrize("closes", [
+    pytest.param("session"),
+    pytest.param("plan", marks=pytest.mark.variant(
+        "the plan closed with its session still live: that supervisor holds a plan, so no resume may import into "
+        "it again; the session row covers a dismissed supervisor")),
+])
+def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board, closes):
     got = po.build_from_board(db, DOC, 3)
     pid, root = got["plan_id"], got["session"]
-    db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    if closes == "session":
+        db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    else:
+        db.conn.execute("UPDATE plans SET state=? WHERE id=?", (plans.CLOSED, pid))
     po.at_sync(db, pid, {"rev": 3, "ownership": got["ownership"]})       # the claim is still this account's
     po.resume_imports(db)
     assert board.sessions == [root]
@@ -267,9 +276,9 @@ def closed_session(db, first):
 
 @pytest.mark.parametrize("first_by, since", [
     pytest.param("u_priya", released, marks=pytest.mark.variant(
-        "this account's own released (taken) copy of the revision: the closed check's state clause")),
+        "this account's own released (taken) copy of the revision must not stop the later Build's resume")),
     pytest.param("u_jon", closed_session, marks=pytest.mark.variant(
-        "another account's import of the revision, closed: the closed check's owner clause")),
+        "another account's import of the revision, closed, must not stop the later Build's resume")),
 ])
 def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, first_by, since):
     board.me = first_by
@@ -297,6 +306,46 @@ def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, mo
     pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
     assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
     assert pid[0] != first["plan_id"]
+
+
+def closed_plan(db, first):
+    db.conn.execute("UPDATE plans SET state=? WHERE id=?", (plans.CLOSED, first["plan_id"]))
+
+
+@pytest.mark.parametrize("since", [
+    pytest.param(closed_plan, id="plan", marks=pytest.mark.variant(
+        "regression: an earlier import of the revision this account closed stopped the resume of a later Build; the "
+        "fix deletes that check, so no line is left that only this row reaches")),
+    pytest.param(closed_session, id="session", marks=pytest.mark.variant(
+        "this account's earlier import closed by dismissing its session, not by closing the plan: the other half "
+        "of the old closed-import check")),
+])
+def test_a_closed_import_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, since):
+    first = po.build_from_board(db, DOC, 3)      # this account's import of revision 3, then closed by the person
+    since(db, first)
+    held, real, replay = {}, po.import_plan, ad._call
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, "import_plan", real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "import_plan", crash_once)
+    with pytest.raises(Crash):                    # Build pressed again on revision 3: its supervisor made, no import
+        po.build_from_board(db, DOC, 3)
+    later = board.sessions[-1]
+    po.resume_imports(db)
+    # Resumed into the supervisor that Build made, briefed once; the closed import stays closed, no session started.
+    pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
+    assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
+    assert pid[0] != first["plan_id"]
+    po.resume_imports(db)                        # nothing left to resume: nothing done twice
+    assert (len(board.sessions), briefs(db, later)) == (2, 1)
 
 
 def closed(db, board, pid, root):
