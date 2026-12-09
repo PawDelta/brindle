@@ -963,7 +963,7 @@ def background_reads_end_with_the_test(request, monkeypatch):
     from brindle.daemon import session_review as review
 
     if "real_github_lookups" not in request.fixturenames:
-        monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd: None)
+        monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: None)
         monkeypatch.setattr(workspaces, "pull_request_checks", lambda url, cwd: None)
     for name in ("_pr_cache", "_pr_flights", "_head_cache", "_head_roots"):
         monkeypatch.setattr(review, name, {})
