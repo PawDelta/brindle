@@ -1554,7 +1554,8 @@ def test_goal_phase(db, root, monkeypatch, passed, checking, ready, pr, merged, 
                         " VALUES ('boss', 'feat', 'https://x/pr/1', 1, ?)", (2 if merged else None,))
     monkeypatch.setattr(session_review.status_cache, "read_head", lambda path: "head1")
     monkeypatch.setattr(session_review, "open_pr_for_head",
-                        lambda sha, cwd, root_id=None: {"url": "https://x/pr/1", "headRefName": "feat"} if pr == "gh" else None)
+                        lambda db, sha, cwd, root_id: {"url": "https://x/pr/1", "headRefName": "feat"} if pr == "gh" else None)
+    monkeypatch.setattr(session_review, "_add_adopted_pr_footer", lambda *args: None)
     monkeypatch.setattr(session_review, "session",
                         lambda db, root_id: (None, SimpleNamespace(repo_root="r", path="r", branch="feat", base_branch=None)))
     monkeypatch.setattr(session_review, "reasons", lambda db, root, ws: [] if ready else ["not yet"])
