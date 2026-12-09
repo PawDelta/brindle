@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import filecmp
 import glob
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -125,34 +127,67 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
     return SetupResult(True, "\n".join(log).strip())
 
 
-def _setup_snapshot(path: str) -> set[str] | None:
+def _setup_snapshot(path: str) -> tuple[set[str], dict[str, str]] | None:
     try:
-        return git.untracked_files(path)
+        untracked = git.untracked_files(path)
+        known = _read_setup_files(git.worktree_git_dir(path) / "brindle-setup-files")
+        outputs = {name: fingerprint for name in untracked & known.keys()
+                   if (fingerprint := _setup_file_fingerprint(Path(path) / name)) is not None}
+        return untracked, outputs
     except git.GitError:
         return None
 
 
-def _read_setup_files(manifest: Path) -> frozenset[str]:
+def _read_setup_files(manifest: Path) -> dict[str, str]:
     try:
-        return frozenset(manifest.read_text(encoding="utf-8").split("\n"))
-    except (OSError, UnicodeError):
-        return frozenset()
+        files = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return files if isinstance(files, dict) else {}
 
 
-def _remember_setup_files(path: str, before: set[str] | None) -> None:
+def _setup_file_fingerprint(path: Path) -> str | None:
+    try:
+        before = path.lstat()
+        if stat.S_ISLNK(before.st_mode):
+            digest = hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+        elif stat.S_ISREG(before.st_mode):
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as file:
+                if not os.path.samestat(before, os.fstat(file.fileno())):
+                    return None
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+        else:
+            return None
+        after = path.lstat()
+        if (os.path.samestat(before, after) and before.st_mode == after.st_mode
+                and before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+                and before.st_ctime_ns == after.st_ctime_ns):
+            return f"{before.st_mode}:{digest}"
+    except OSError:
+        pass
+    return None
+
+
+def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | None) -> None:
     if before is None:
         return
     try:
-        added = git.untracked_files(path) - before
-        if not added:
+        previous, outputs = before
+        untracked = git.untracked_files(path)
+        candidates = (untracked - previous) | (untracked & outputs.keys())
+        changed = {name: fingerprint for name in candidates
+                   if (fingerprint := _setup_file_fingerprint(Path(path) / name)) is not None
+                   and fingerprint != outputs.get(name)}
+        if not changed:
             return
         manifest = git.worktree_git_dir(path) / "brindle-setup-files"
-        with filelock.locked(manifest.with_suffix(".lock")):
-            files = _read_setup_files(manifest) | added
+        with manifest.with_suffix(".lock").open("a+b") as lock, filelock.held(lock):
+            files = _read_setup_files(manifest) | changed
             with tempfile.NamedTemporaryFile(dir=manifest.parent, delete=False) as temporary:
                 tmp = Path(temporary.name)
             try:
-                tmp.write_text("\n".join(sorted(files)), encoding="utf-8")
+                tmp.write_text(json.dumps(files, sort_keys=True), encoding="utf-8")
                 tmp.replace(manifest)
             finally:
                 tmp.unlink(missing_ok=True)
@@ -163,7 +198,11 @@ def _remember_setup_files(path: str, before: set[str] | None) -> None:
 def check_dirty_files(ws: Workspace) -> list[str]:
     """Files outside the checked commit, allowing this worktree's setup files."""
     setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
-    return git.dirty_files(ws.path, ignore_untracked=setup)
+    if not setup:
+        return git.dirty_files(ws.path)
+    untracked = [name for name in sorted(git.untracked_files(ws.path))
+                 if name not in setup or setup[name] != _setup_file_fingerprint(Path(ws.path) / name)]
+    return git.dirty_files(ws.path, tracked_only=True) + untracked
 
 
 @contextmanager

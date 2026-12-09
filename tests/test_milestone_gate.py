@@ -161,6 +161,13 @@ def test_setup_files_allow_milestone_merge_but_later_untracked_files_block_it(db
     assert db.merged_sha(ws.id) is None and runs(log) == 0
 
     scratch.unlink()
+    output = Path(ws.path) / "generated" / "env.txt"
+    output.write_text("replacement")
+    pipeline.merge(db, db.get_agent("boss"), ws)
+    assert db.merged_sha(ws.id) is None and runs(log) == 0
+
+    regenerate = py("from pathlib import Path; Path('generated/env.txt').write_text('new setup output')")
+    assert workspaces.run_setup_commands(ws, RepoConfig(setup=[regenerate]), anyway=True).ok
     pipeline.merge(db, db.get_agent("boss"), ws)
     assert db.merged_sha(ws.id) is not None and runs(log) == 1
 

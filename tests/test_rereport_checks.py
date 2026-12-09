@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -91,3 +92,65 @@ def test_rereport_preserves_queued_checks_and_reuses_their_pass(db, reported_bra
     assert "PASS `suite`" in reply
     assert helpers == [] and check_runs == [gates.head(ws)]
     assert len([agent for agent in db.list_agents(ws.id) if agent.mode == "review"]) == 1
+
+
+def test_rereport_identical_text_with_tracked_edits_goes_to_supervisor(db, reported_branch, monkeypatch):
+    create, helpers, run_helpers = reported_branch
+    ws = create(True)
+    monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: (True, ""))
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    (Path(ws.path) / "feature.py").write_text("x = 2\n")
+    agents.report_result(db, "worker", "done")
+
+    assert db.get_agent("worker").pipeline is None
+    assert helpers == []
+
+
+def test_rereport_does_not_reuse_checks_run_with_untracked_inputs(db, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    extra = Path(ws.path) / "fixture.txt"
+    extra.touch()
+    runs = []
+
+    def check(*args, **kwargs):
+        runs.append(extra.exists())
+        return False, "check failed"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    extra.unlink()
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    assert runs == [True, False]
+
+
+def test_rereport_identical_text_runs_changed_check_config(db, repo, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    commands = []
+
+    def check(db, ws, cmd, *args, **kwargs):
+        commands.append(cmd)
+        return False, "check failed"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    settings = repo / ".brindle" / "config.json"
+    cfg = json.loads(settings.read_text())
+    settings.write_text(json.dumps({**cfg, "checks": ["finish-line"]}))
+    git.run(["commit", "-qam", "change checks"], repo)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    settings.write_text(json.dumps(cfg))
+    git.run(["commit", "-qam", "restore original checks"], repo)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    assert commands == ["suite", "finish-line", "suite"]

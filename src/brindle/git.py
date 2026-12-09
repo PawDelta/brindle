@@ -1362,16 +1362,10 @@ def worktree_git_dir(path: str | Path) -> Path:
 
 
 def untracked_files(path: str | Path) -> set[str]:
-    return {line[3:] for line in _status_lines(path, tracked_only=False) if line.startswith("?? ")}
+    return set(paths(["ls-files", "--others", "--exclude-standard"], path))
 
 
-def dirty_files(path: str | Path, tracked_only: bool = False, *,
-                ignore_untracked: frozenset[str] = frozenset()) -> list[str]:
-    return [line[3:] for line in _status_lines(path, tracked_only) if line and not _bookkeeping(line)
-            and (not line.startswith("?? ") or line[3:] not in ignore_untracked)]
-
-
-def _status_lines(path: str | Path, tracked_only: bool) -> list[str]:
+def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"
     # arrives as "M app.py", and the three-character slice then eats the first
@@ -1379,7 +1373,7 @@ def _status_lines(path: str | Path, tracked_only: bool) -> list[str]:
     # which is why this survived.
     untracked = "no" if tracked_only else "all"
     proc = run(["status", "--porcelain", f"--untracked-files={untracked}"], path)
-    return proc.stdout.split("\n")
+    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)]
 
 
 # Autopilot moves a hand-written .brindle/goals.md to the session's own

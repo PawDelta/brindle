@@ -4846,7 +4846,7 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     # transaction, and a repeat call resumes at the step the last one reached.
     from brindle import pipeline
 
-    row = _receive_report(db, agent.id, ws, result)
+    row = _receive_report(db, agent, ws, result)
     if row["state"] in ("delivered", "superseded"):
         if ws and (previous := pipeline.previous_report_checks(db, agent, ws, row["head"])):
             return previous
@@ -4874,11 +4874,17 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     return _handle_report(db, agent, ws, row["payload"], first, forward, removed, outbox_id=row["id"])
 
 
-def _receive_report(db: DB, agent_id: str, ws: Workspace | None, result: str):
+def _receive_report(db: DB, agent: Agent, ws: Workspace | None, result: str):
+    from brindle import pipeline
+
     payload = mask(result)
     digest = hashlib.sha256(payload.encode()).hexdigest()[:16]
-    row = db.outbox_receive(agent_id, digest, payload)   # before any git or document work
-    return db.outbox_bind(row["id"], _branch_head(ws) if ws else "")
+    row = db.outbox_receive(agent.id, digest, payload)   # before any git or document work
+    head = _branch_head(ws) if ws else ""
+    inputs = None
+    if ws and head and ws.kind == "worktree" and agent.mode in pipeline.PIPED_MODES and agent.parent_id:
+        inputs = pipeline.report_check_inputs(ws)
+    return db.outbox_bind(row["id"], head, check_inputs=inputs)
 
 
 def _holds_for(db: DB, agent: Agent) -> bool:
@@ -6206,6 +6212,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
             if existing:
                 return None
+            inputs = (pipeline.report_check_inputs(ws, cfg)
+                      if cfg.rereport_skips_checks and since is not None else None)
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6234,6 +6242,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
+                if summary and text and inputs and since is not None and not gates.summary_timed_out(summary):
+                    pipeline.remember_report_checks(db, ws, sha, since, inputs, text)
                 if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None
@@ -6244,8 +6254,6 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                               "failure; no review was started. Request the review "
                                               "again once the machine is quieter.")
                     return None
-                if text and cfg.rereport_skips_checks and since is not None:
-                    pipeline.remember_passing_checks(db, ws, sha, since, text)
                 piped = caller or pipeline.piped_worker(db, ws)
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
