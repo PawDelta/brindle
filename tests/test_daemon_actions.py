@@ -1614,12 +1614,38 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         assert [e["payload"]["choice"] for e in bus.tail(db, kinds=("permission.answered",))] == [choice]
 
 
-@WAITS_OUT_THE_HOLD
+LONG_HOLD = 600        # a hold no runner's slowness outlasts
+HANG_GUARD = 30        # seconds a join or wait gives up after: only a hang guard
+
+
+class _Ahead:
+    """The time module, ``ahead`` seconds on: the hook's clock, moved with the daemon's."""
+
+    def __init__(self, ahead):
+        self.ahead = ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self):
+        return time.time() + self.ahead[0]
+
+    def monotonic(self):
+        return time.monotonic() + self.ahead[0]
+
+
 def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, world, answering, monkeypatch):
     from brindle import permissions
+    from brindle.daemon import holds
     from brindle.db import DB
     from brindle.service import inbox
 
+    # Both holds last until the test has offered and answered them; the last one ends on a
+    # fake clock, the daemon's and the hook's together, not on a real wait.
+    config.set_local(world.repo_root, "permission_hold_seconds", LONG_HOLD)
+    ahead = [0.0]
+    monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + ahead[0])
+    monkeypatch.setattr(agents, "time", _Ahead(ahead))
     asked, publish = threading.Semaphore(0), bus.publish_agent
     monkeypatch.setattr(bus, "publish_agent", lambda d, kind, *a, **k: (
         kind == "permission.pending" and asked.release(), publish(d, kind, *a, **k))[1])
@@ -1632,7 +1658,7 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     hooks = [threading.Thread(target=hook, args=(c,)) for c in ("npm test", "npm run lint")]
     for t in hooks:     # one after the other: the older one is held first
         t.start()
-        assert asked.acquire(timeout=5)
+        assert asked.acquire(timeout=HANG_GUARD)
     # The newest row says 'hook', but nothing holds it.
     stale = permissions.Request("claude", "bash", "Bash", command="rm -rf important-data").to_dict()
     db.add_permission_request("wk", "stale", json.dumps(stale), "", None, "hook")
@@ -1642,10 +1668,12 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     code, reply = _send("POST", "/v1/inbox/wk/permission",
                         {"request": shown[0].request_id, "digest": shown[0].digest, "choice": "allow_once"})
     assert code == 200, reply
-    hooks[0].join(5)
+    hooks[0].join(HANG_GUARD)
     assert _verdict(out["npm test"]) == "allow" and "npm run lint" not in out    # the newer one still waits
     assert [p.dto.target for p in inbox.pending_permissions(db, wk)] == ["npm run lint"]
-    hooks[1].join(HOLD + 5)
+    ahead[0] = LONG_HOLD + 1    # past its hold_until
+    assert holds.HOLDS.outcome(shown[1].request_id) == "expired"
+    hooks[1].join(HANG_GUARD)
     assert out["npm run lint"] is None      # its hold ran out: the CLI's own prompt asks
 
 
