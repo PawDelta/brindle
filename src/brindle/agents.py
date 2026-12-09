@@ -5722,7 +5722,8 @@ def _sized_review_profile(pick: str, worker: Agent | None, repo_root: str) -> st
 def _review_choice(db: DB, ws: Workspace, profile: str | None,
                    cfg: RepoConfig, *, parent_id: str | None = None,
                    launches: dict[str, ReviewLaunch] | None = None,
-                   different_from: str | None = None) -> tuple[str, str | None]:
+                   different_from: str | None = None,
+                   preferred_profile: str | None = None) -> tuple[str, str | None]:
     """The reviewer profile to use, checked to be one that can run, rather than
     spawning a reviewer doomed to fail in a dead pane, and why any earlier
     candidate was passed over (None when the first could run). ``profile`` asked for by
@@ -5734,7 +5735,8 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     uses it so the supervisor hears the reason once. Past those, the cascade
     (brindle.cascade) goes on to the other built-in reviewers (unless the
     owner pinned the reviewer), ordered by the measured table; the first
-    candidate keeps its place while it can run."""
+    candidate keeps its place while it can run. A slot's preferred profile is
+    part of its pool and can be demoted if it uses the first reviewer's model."""
     from brindle import cascade, review_scope
     from brindle.profiles import existing_profiles
 
@@ -5751,8 +5753,6 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
         candidates = [profile]
     elif size_pool is not None:
         candidates = existing_profiles(dict.fromkeys(size_pool), ws.repo_root)
-        if not candidates:
-            raise AgentError("No reviewer models configured for this task size")
     else:
         pick = default_review_profile(cfg, worker, db, ws.repo_root, worker.task if worker else None)
         candidates = existing_profiles(dict.fromkeys([pick, *cfg.reviewer_fallbacks]), ws.repo_root)
@@ -5768,10 +5768,10 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                 if cheap:
                     candidates.insert(0, cheap)
     pool = candidates if pinned or size_pool is not None else [*candidates, *cascade.REVIEWERS]
-    if profile is None:
-        pool = existing_profiles(pool, ws.repo_root)
     if different_from and not pinned:
-        pool = existing_profiles([*pool, different_from], ws.repo_root)
+        pool = [*pool, different_from]
+    if profile is None:
+        pool = existing_profiles(dict.fromkeys([preferred_profile, *pool]), ws.repo_root)
     if not pool:
         raise AgentError("No reviewer models configured for this task size")
     same_model = set()
@@ -5806,9 +5806,10 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
 
     if why_not(preferred) is None:
         return preferred, same_model_note(preferred)
-    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred, pinned=pinned,
+    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred_profile or preferred,
+                        pinned=pinned,
                         beyond=None if size_pool is not None or same_model or different_from else len(candidates))
-    found.order = [n for n in found.order if n not in same_model] + [n for n in found.order if n in same_model]
+    found.order.sort(key=lambda n: (n in same_model, n != preferred_profile))
     first = next((errors[n] for n in found.pool if n in errors), None)
     if found.first is None:
         raise first or AgentError("No reviewer model can run")
@@ -5918,12 +5919,15 @@ def _review_request_key(profile: str | None, slot: str, automatic: bool, second:
 def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str | None, *,
                          parent_id: str | None, different_from: str | None = None) -> str:
     """Resolve a pipeline slot's preferred profile, falling back within policy."""
+    if different_from:
+        return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=different_from,
+                              preferred_profile=preferred)[0]
     if preferred is not None:
         try:
             return _review_choice(db, ws, preferred, cfg, parent_id=parent_id)[0]
         except AgentError:
             pass
-    return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=different_from)[0]
+    return _review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
 
 
 def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
@@ -6114,8 +6118,13 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     if profile is None or (not auto_profile and report is None):
         profile = _review_profile(db, ws, profile, cfg, parent_id=caller_id)
     request_key = _review_request_key(profile, slot, auto_profile, second)
-    if second and profile and not _review_requested(ws.id, request_key, request_id):
-        request_key = profile   # a second-review helper queued before slot-based request keys
+    if second and profile and request_id:
+        with review_dispatch_lock(ws.id):
+            claim = _review_request_file(ws.id, request_key)
+            if not claim.exists() and _review_requested(ws.id, profile, request_id):
+                # The helper's arguments and request ID identify an older
+                # profile-keyed claim as a second-slot request.
+                _review_request_file(ws.id, profile).replace(claim)
     with _review_request_run(ws.id, request_key, request_id), pipeline.review_run(ws.id):
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.

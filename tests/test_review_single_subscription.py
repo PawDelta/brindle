@@ -41,17 +41,20 @@ def test_small_review_prefers_an_available_different_claude_model(db, branch, mo
     assert load_profile(reviewer.profile, ws.repo_root).model != load_profile("dev.claude-sonnet").model
 
 
-@pytest.mark.parametrize("alternative", [
-    True,
-    pytest.param(False, marks=pytest.mark.variant("after checks, both slots can run concurrently on the same profile")),
+@pytest.mark.parametrize("preferred,checks", [
+    ("review.gpt", False),
+    pytest.param("review.gpt", True, marks=pytest.mark.variant(
+        "a queued primary on the same profile must not hide a dead second reviewer")),
+    pytest.param("review.claude-sonnet.high", False, marks=pytest.mark.variant(
+        "different effort profiles for the same model should give way to a different model")),
 ])
-def test_second_review_fills_its_slot_when_codex_is_unavailable(db, repo, branch, alternative, monkeypatch):
-    ws, started, available, _ = branch
-    config(repo, second_review={"heavy": "review.gpt"}, review_sizing=False,
-           review_profile="reviewer", checks=[] if alternative else ["checks"],
-           routing_locked={"reviewer": not alternative})
+def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, preferred, checks, monkeypatch):
+    ws, started, available, dead = branch
+    config(repo, second_review={"heavy": preferred}, review_sizing=False,
+           review_profile="reviewer", checks=["checks"] if checks else [],
+           routing_locked={"reviewer": checks})
     queued = []
-    if not alternative:
+    if checks:
         monkeypatch.setattr(agents, "_detach", queued.append)
         monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS `checks`")
         monkeypatch.setattr(cli, "_helper_db", lambda: db)
@@ -60,16 +63,26 @@ def test_second_review_fills_its_slot_when_codex_is_unavailable(db, repo, branch
     boss, worker = db.get_agent("boss"), db.get_agent("writer")
     for _ in range(2):
         pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
-    if not alternative:
+    if checks:
         available.remove("codex")
-        for argv in reversed(queued):
-            result = CliRunner().invoke(cli.app, argv[argv.index("_review-after-checks"):])
-            assert result.exit_code == 0, result.output
-    assert len(started) == 2
-    first, second = sorted(started, key=lambda a: db.review_slot(a.id))
+        primary_helper, second_helper = queued
+        # A queued helper from before second requests had slot-based keys.
+        second_key = agents._review_request_key(None, preferred, False, True)
+        agents._review_request_file(ws.id, second_key).replace(agents._review_request_file(ws.id, preferred))
+        result = CliRunner().invoke(cli.app, second_helper[second_helper.index("_review-after-checks"):])
+        assert result.exit_code == 0, result.output
+        [stopped] = started
+        dead.add(stopped.id)
+        monkeypatch.setattr(launch_health, "last_error", lambda a: "Error: connection refused")
+        assert pipeline.on_reviewer_dead(db, stopped, ws)
+        assert len(started) == 2
+        result = CliRunner().invoke(cli.app, primary_helper[primary_helper.index("_review-after-checks"):])
+        assert result.exit_code == 0, result.output
+    assert len(started) == (3 if checks else 2)
+    first, second = sorted((a for a in started if a.id not in dead), key=lambda a: db.review_slot(a.id))
     assert all(a.provider == "claude" for a in started)
-    assert (load_profile(first.profile).model != load_profile(second.profile).model) is alternative
-    if not alternative:
+    assert (load_profile(first.profile).model == load_profile(second.profile).model) is checks
+    if checks:
         assert first.profile == second.profile
     sha = gates.head(ws)
     db.add_review(ws.id, sha, first.id, True, "approved")

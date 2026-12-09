@@ -705,8 +705,7 @@ def _start_report_review(db: DB, cfg: RepoConfig, parent: Agent, worker: Agent, 
         if second:
             preferred = agents.default_review_profile(cfg, worker, db, ws.repo_root, worker.task, parent_id=parent_id)
             first = agents._review_slot_profile(db, ws, cfg, preferred, parent_id=parent_id)
-            preferred_second = None if agents._same_profile(second, first, ws.repo_root) else second
-            second_reviewer = agents._review_slot_profile(db, ws, cfg, preferred_second, parent_id=parent_id,
+            second_reviewer = agents._review_slot_profile(db, ws, cfg, second, parent_id=parent_id,
                                                          different_from=first)
         focus = FAST_PATH_REVIEW if fast_path(db, cfg, worker) else None
         started = agents.start_review(db, parent, ws, first, focus, cfg, slot="", report=report)
@@ -1080,15 +1079,14 @@ def on_reviewer_dead(db: DB, reviewer: Agent, ws: Workspace) -> bool:
                and not a.unreported_noted for a in others):
             db.update_agent(reviewer.id, status="done")
             return True
-        profiles = {reviewer.profile, *(a.profile for a in others)}
         if slot:
-            profiles.add(agents._review_request_key(reviewer.profile, _slot(slot, ws.repo_root), False, True))
-        if slot in (None, ""):
-            profiles.add("")
-        if slot is None:
-            profiles.update(profile_names(ws.repo_root))
+            request_keys = {agents._review_request_key(None, _slot(slot, ws.repo_root), False, True)}
+        else:
+            request_keys = {"", reviewer.profile, *(a.profile for a in others)}
+            if slot is None:
+                request_keys.update(profile_names(ws.repo_root))
         report = review_claim(db, ws)
-        if any(agents._review_pending(ws.id, profile, sha, report) for profile in profiles):
+        if any(agents._review_pending(ws.id, key, sha, report) for key in request_keys):
             db.update_agent(reviewer.id, status="done")
             return True
         # An explicit dispatcher may have claimed a slot before creating its row.
