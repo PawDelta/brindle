@@ -41,10 +41,9 @@ safeguards 5-7).
   the repo. The report, which may be committed, shows every address built from
   it as `<PLAN_E2E_EMAIL>+pe2e-<person>` and your home folder as `~`. The run
   dir (outside the repo, removed at the end) holds the real addresses. When
-  it is unset, the run uses `pe2e@example.com` (RFC 2606's reserved domain):
-  accounts, invites and the server's recorded mail work the same, and the
-  cases' email checks read that record, but no message reaches an inbox for
-  you to confirm.
+  it is unset, which is the default to keep, the run uses `pe2e@example.com`
+  (RFC 2606's reserved domain): accounts, invites and email work the same, and
+  every message is delivered to the run's own Mailpit, never to an inbox.
 - **A signed-in Claude Code** in brindle's Claude config home
   (`~/Library/Application Support/brindle/config/claude`, or set
   `PLAN_E2E_CLAUDE_CONFIG_HOME` to another signed-in one). The supervisor and
@@ -52,10 +51,13 @@ safeguards 5-7).
   `dev.claude-haiku` workers and a `review.claude-sonnet.low` reviewer.
 - **A global git identity** (`git config --global user.name/user.email`).
   brindle's session preflight needs one, and the test repo's commits use it.
+- **Mailpit** (`brew install mailpit`), or Docker to run `axllent/mailpit`:
+  each run's local mail server (see "Email").
 - **Optional, for real email**: `BRINDLE_SMTP_PASSWORD` (and
   `BRINDLE_SMTP_USER` / `BRINDLE_SMTP_LOGIN` if they differ from the server's
-  defaults). This is the Google Workspace app password the deployed Library
-  reads from SSM. If these are set, they are passed through to the local server.
+  defaults), with `run.py --real-smtp`. This is the Google Workspace app
+  password the deployed Library reads from SSM. Without the flag they are not
+  passed to the local server: Mailpit is used.
 
 ## Running
 
@@ -72,8 +74,8 @@ uv run python scripts/plan_ownership_e2e/run.py --all --report ~/pe2e-report.md
   and workers. The `uc01`..`uc41` cases are the 41 use cases of
   `docs/design/plan-ownership/spec.md` section 6. Each checks what every
   participant sees: board column, owner and builder, the card's actions,
-  the Inbox (the server's feed and the app's), the email the server
-  recorded, the org audit log and the machine's local copy. Whatever a step
+  the Inbox (the server's feed and the app's), the email the run's Mailpit
+  received, the org audit log and the machine's local copy. Whatever a step
   changes outside its plan (a daemon stopped, a checkout moved aside, a
   membership deactivated, a fault armed) is put back when the case ends,
   passed or failed.
@@ -119,8 +121,9 @@ them:
 - **FAIL (passed on the memory store: not valid)**: see `--store`.
 - **PASS (remove the expected-fail mark)**: the expected gap is closed.
 
-The report also lists every email the server tried to send, with the Gmail
-search that finds it. It ends with the clean-up check. `run.py` exits 0 only
+The report also lists every email the server tried to send and where it went
+(the run's Mailpit, or with `--real-smtp` the Gmail search that finds it). It
+ends with the clean-up check. `run.py` exits 0 only
 if every case is PASS or FAIL (expected today) and nothing was left behind.
 
 The throwaway test repo's `.brindle/config.json` (`harness.TEST_FILES`)
@@ -172,7 +175,8 @@ run dir, the harness:
 
 - stops each daemon by its process group;
 - kills each installation's private tmux server (`tmux -L pe2e-<run>-<person>`);
-- stops the server and DynamoDB Local;
+- stops the server, DynamoDB Local and Mailpit (and removes its container, if
+  it ran in docker);
 - removes Claude Code's transcripts for the run's folders
   (`<claude home>/projects/<escaped run path>*`);
 - removes their entries in `<claude home>/.claude.json`, through brindle's own
@@ -256,14 +260,58 @@ accepts `+` in email attributes, but the harness doesn't verify that.
 
 ## Email
 
-The local server sends mail the way the deployed one does: Google Workspace
-SMTP, which is off unless `BRINDLE_SMTP_PASSWORD` is set. The harness records
-every send attempt in `mail.jsonl` in the run dir. Each entry has the
-recipient, the subject, whether it was sent, and whether SMTP was configured.
-The report lists each attempt with the Gmail search that finds it, for example
+Each run starts its own **Mailpit**, a local fake mail server, and every
+email the local Library sends is delivered to it. No secret is needed and
+nothing leaves the machine.
+
+- The harness starts Mailpit on two free loopback ports (SMTP, and HTTP for
+  its API and web page) with its messages in the run dir, and stops it at the
+  end. It uses the `mailpit` program when it is on PATH (`brew install
+  mailpit`), else `docker run axllent/mailpit` with both ports published on
+  127.0.0.1 (docker is looked for on PATH, then in `~/.docker/bin`,
+  `/Applications/Docker.app/Contents/Resources/bin`, `/usr/local/bin` and
+  `/opt/homebrew/bin`). With neither, the run is blocked and says so. Runs in
+  parallel each get their own instance (the container is named after the run).
+- The Library gets `BRINDLE_SMTP_HOST=127.0.0.1` and `BRINDLE_SMTP_PORT`:
+  pawdelta-web's `mail.py` then sends plain SMTP to that loopback port, with no
+  login. Any other host sends nothing.
+- The cases' email checks read what Mailpit received, from
+  `GET /api/v1/messages`: the recipient's address, the exact subject, and the
+  count (`uc03`, `uc04`, `uc06`, `uc22`: one "A plan was assigned to you on
+  brindle"; `uc34`: still one after each action is sent twice; `uc01`, `uc05`,
+  `uc09`, `uc10`, `uc14`: none about the plan; `plus-address`: one invite at
+  each plus-address).
+- The harness also records every send attempt in `mail.jsonl` in the run dir
+  (recipient, subject, whether it went, and where to). The report lists each
+  attempt from it.
+
+**Real Workspace SMTP instead**: `run.py --real-smtp` with
+`BRINDLE_SMTP_PASSWORD` (and `BRINDLE_SMTP_USER` / `BRINDLE_SMTP_LOGIN` if they
+differ from the server's defaults) in the environment. That is the Google
+Workspace app password the deployed Library reads from SSM. The two are
+exclusive: without the flag Mailpit is used even when those variables are set,
+and they are not passed to the server. With it, no Mailpit starts, the email
+checks read `mail.jsonl` (no inbox can be read), and the report gives the Gmail
+search for each message, for example
 `to:<PLAN_E2E_EMAIL>+pe2e-mate1 subject:"You're invited to join ..." after:2026/12/07`.
-Put your base address's local part and host back in before searching:
-`to:you+pe2e-mate1@example.com ...`.
-Without the app password, the report says "not sent: BRINDLE_SMTP_PASSWORD
-unset". The deployed Library reads that password from SSM, so supply it to
-send real mail.
+Put your base address's local part and host back in before searching.
+
+**What Mailpit does not verify**: delivery through the production mail
+provider (Google Workspace SMTP, its login and TLS) and arrival in a real
+inbox.
+
+### Running Mailpit by hand
+
+To look at the mail yourself, or to try the server's mail outside a run:
+
+```
+mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025
+# or: docker run --rm -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 axllent/mailpit
+```
+
+Open <http://127.0.0.1:8025> to read every message it caught, or ask its API:
+`curl -s http://127.0.0.1:8025/api/v1/messages`. A pawdelta-web server started
+with `BRINDLE_SMTP_HOST=127.0.0.1 BRINDLE_SMTP_PORT=1025` sends there. A
+harness run's own Mailpit is up while the run is: its web address is in the
+run dir's `logs/mailpit.log` ("accessible via http://..."). It stops, with
+everything else, when the run ends, `--keep` or not.

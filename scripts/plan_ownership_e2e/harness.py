@@ -157,6 +157,111 @@ class DynamoLocal:
         self.proc = None
 
 
+# -- the run's mail server (Mailpit) --------------------------------------------------------------
+
+
+MAILPIT_IMAGE = "axllent/mailpit"
+# Where Docker Desktop and Homebrew put the docker program, which is often not on an agent's PATH.
+DOCKER_FOLDERS = (Path.home() / ".docker" / "bin", Path("/Applications/Docker.app/Contents/Resources/bin"),
+                  Path("/usr/local/bin"), Path("/opt/homebrew/bin"))
+
+
+def find_docker() -> Path | None:
+    """The docker program: on PATH, else in one of the usual install folders."""
+    found = shutil.which("docker")
+    if found:
+        return Path(found)
+    return next((folder / "docker" for folder in DOCKER_FOLDERS if os.access(folder / "docker", os.X_OK)), None)
+
+
+class Mailpit:
+    """A local fake mail server for this run alone: Mailpit, on two free loopback ports (SMTP and its
+    HTTP API and web page), its messages in the run dir. The ``mailpit`` program when it is on PATH,
+    else ``docker run axllent/mailpit`` with both ports published on loopback, else Blocked. Every
+    Library of the run sends to it (``BRINDLE_SMTP_HOST``/``BRINDLE_SMTP_PORT``: plain SMTP, no login),
+    and the cases read what it received from ``GET /api/v1/messages``."""
+
+    def __init__(self, run: Path, tag: str) -> None:
+        self.dir = run / "mailpit"
+        self.log = run / "logs" / "mailpit.log"
+        self.smtp_port = free_port()
+        self.http_port = free_port()
+        self.container = f"pe2e-mailpit-{tag}"      # a run's own name: parallel runs never share one
+        self.kind = ""                               # "mailpit" or "docker", once started
+        self.docker: Path | None = None
+        self.env: dict = {}
+        self.proc: subprocess.Popen | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://{LOCAL}:{self.http_port}"
+
+    def start(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        flags = ["--max", "0", "--disable-version-check", "--smtp-disable-rdns"]   # keep every message; no network
+        exe = shutil.which("mailpit")
+        env = clean_env()
+        if exe:
+            self.kind = "mailpit"
+            cmd = [exe, "--smtp", f"{LOCAL}:{self.smtp_port}", "--listen", f"{LOCAL}:{self.http_port}",
+                   "--database", str(self.dir / "mailpit.db"), *flags]
+        else:
+            self.docker = find_docker()
+            if self.docker is None:
+                raise Blocked("no local mail server: install Mailpit (`brew install mailpit`, or see "
+                              "https://mailpit.axllent.org/docs/install/) or Docker, whose `docker run "
+                              f"{MAILPIT_IMAGE}` the harness falls back to")
+            self.kind = "docker"
+            # Its own folder first on PATH: Docker Desktop's credential helper lives beside it.
+            env["PATH"] = os.pathsep.join([str(self.docker.parent), env.get("PATH", "")])
+            cmd = [str(self.docker), "run", "--rm", "--name", self.container,
+                   "-p", f"{LOCAL}:{self.smtp_port}:1025", "-p", f"{LOCAL}:{self.http_port}:8025",
+                   MAILPIT_IMAGE, *flags]
+        self.env = env
+        self.proc = subprocess.Popen(cmd, cwd=str(self.dir), env=env, stdout=open(self.log, "w"),
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+
+        def up():
+            if self.proc.poll() is not None:
+                raise Blocked(f"Mailpit ({self.kind}) exited ({self.proc.returncode}); see {self.log}")
+            if not (listening(self.smtp_port) and listening(self.http_port)):
+                return None
+            status, got = http("GET", f"{self.url}/api/v1/info", within=5.0)
+            return status == 200 and isinstance(got, dict)
+        # docker may pull the image first
+        until("Mailpit to listen", up, STARTUP + (180.0 if self.kind == "docker" else 0.0))
+
+    def messages(self) -> list[dict]:
+        """Every message it has received, newest first (the API's summaries: ID, To, Subject, ...)."""
+        out: list[dict] = []
+        while True:
+            status, got = http("GET", f"{self.url}/api/v1/messages?start={len(out)}&limit=500")
+            if status != 200 or not isinstance(got, dict):
+                raise Failed(f"Mailpit's message list: HTTP {status} {str(got)[:300]}")
+            page = got.get("messages") or []
+            out += page
+            if not page or len(out) >= int(got.get("messages_count") or got.get("total") or 0):
+                return out
+
+    def stop(self) -> None:
+        _stop_group(self.proc)
+        self.proc = None
+        if self.kind == "docker" and self.docker is not None:
+            subprocess.run([str(self.docker), "rm", "-f", self.container], env=self.env, capture_output=True)
+
+    def container_running(self) -> bool:
+        if self.kind != "docker" or self.docker is None:
+            return False
+        got = subprocess.run([str(self.docker), "ps", "-q", "--filter", f"name=^{self.container}$"],
+                             env=self.env, capture_output=True, text=True)
+        return bool(got.stdout.strip())
+
+
+def recipients(message: dict) -> list[str]:
+    """The addresses a Mailpit message summary was sent to (To, Cc and Bcc), lower-cased."""
+    return [(a.get("Address") or "").lower() for key in ("To", "Cc", "Bcc") for a in message.get(key) or []]
+
+
 # -- the local Library (pawdelta-web) -------------------------------------------------------------
 
 
@@ -173,9 +278,10 @@ class WebServer:
     ``ownership="off"`` starts one as a server from before plan ownership."""
 
     def __init__(self, run: Path, web: Path, people: list[Person], dynamo: DynamoLocal | None,
-                 name: str = "library", ownership: str = "on") -> None:
+                 name: str = "library", ownership: str = "on", mailpit: Mailpit | None = None) -> None:
         self.run, self.web, self.people, self.dynamo = run, web, people, dynamo
         self.name, self.ownership = name, ownership
+        self.mailpit = mailpit            # the run's mail server; None: Workspace SMTP with the person's credentials
         self.out = run / name
         self.log = run / "logs" / f"{name}.log"
         self.port = free_port()           # the public port: the front door, which the issuer names
@@ -219,10 +325,14 @@ class WebServer:
         cmd = self._launcher() + ["--port", str(self.port), "--listen-port", str(self.inner), "--people", people,
                                   "--ownership", self.ownership]
         cmd += self._store_args()
-        env = clean_env()
-        for k in ("BRINDLE_SMTP_PASSWORD", "BRINDLE_SMTP_USER", "BRINDLE_SMTP_LOGIN"):
-            if os.environ.get(k):
-                env[k] = os.environ[k]          # real email, when the person supplies Workspace SMTP credentials
+        env = clean_env()                       # no BRINDLE_* from the shell: no SMTP credentials unless passed below
+        if self.mailpit is not None:
+            # The run's Mailpit: plain SMTP to loopback, no login (pawdelta-web mail.py's test-only path).
+            env.update(BRINDLE_SMTP_HOST=LOCAL, BRINDLE_SMTP_PORT=str(self.mailpit.smtp_port))
+        else:
+            for k in ("BRINDLE_SMTP_PASSWORD", "BRINDLE_SMTP_USER", "BRINDLE_SMTP_LOGIN"):
+                if os.environ.get(k):
+                    env[k] = os.environ[k]      # real email (run.py --real-smtp): Workspace SMTP credentials
         self.proc = subprocess.Popen(cmd, cwd=str(self.run), env=env, stdout=open(self.log, "w"),
                                      stderr=subprocess.STDOUT, start_new_session=True)
         seed = self.out / "seed.json"
@@ -936,12 +1046,15 @@ def tmux_sockets(tag: str) -> list[str]:
 class Run:
     """The run directory and everything started in it; ``close`` stops and removes all of it."""
 
-    def __init__(self, base: Path | None, web: Path, people: list[Person], store: str, keep: bool = False) -> None:
+    def __init__(self, base: Path | None, web: Path, people: list[Person], store: str, keep: bool = False,
+                 real_smtp: bool = False) -> None:
         self.tag = uuid.uuid4().hex[:8]
         parent = base or cache_dir() / "runs"
         # Short: each installation's Unix socket lives at <dir>/people/<name>/home/daemon.sock (SOCKET_PATH_MAX).
         self.dir = (parent / f"run-{self.tag}").resolve()
         self.web, self.people, self.store_kind, self.keep = web, people, store, keep
+        self.real_smtp = real_smtp        # Workspace SMTP with the person's credentials instead of the run's Mailpit
+        self.mailpit: Mailpit | None = None
         self.dynamo: DynamoLocal | None = None
         self.server: WebServer | None = None
         self.repo: TestRepo | None = None
@@ -954,7 +1067,8 @@ class Run:
         """Another Library in this run (started once, stopped at close): ``ownership="off"`` is a server
         from before plan ownership. Its accounts, org and store are its own."""
         if name not in self.libraries:
-            lib = WebServer(self.dir, self.web, self.people, self.dynamo, name=name, ownership=ownership)
+            lib = WebServer(self.dir, self.web, self.people, self.dynamo, name=name, ownership=ownership,
+                            mailpit=self.mailpit)
             self.libraries[name] = lib
             lib.start()
         return self.libraries[name]
@@ -994,10 +1108,16 @@ class Run:
         (self.dir / "logs").mkdir(parents=True)
         # Whose run this is, so cleanup.py with no arguments leaves a run in progress alone.
         (self.dir / OWNER).write_text(f"{os.getpid()}\n")
+        if self.real_smtp:
+            if not os.environ.get("BRINDLE_SMTP_PASSWORD"):
+                raise Blocked("--real-smtp needs BRINDLE_SMTP_PASSWORD (the Workspace app password) in the environment")
+        else:
+            self.mailpit = Mailpit(self.dir, self.tag)
+            self.mailpit.start()
         if self.store_kind == "dynamodb-local":
             self.dynamo = DynamoLocal(self.dir)
             self.dynamo.start()
-        self.server = WebServer(self.dir, self.web, self.people, self.dynamo)
+        self.server = WebServer(self.dir, self.web, self.people, self.dynamo, mailpit=self.mailpit)
         self.server.start()
         self.repo = TestRepo(self.dir)
         self.repo.create()
@@ -1022,6 +1142,8 @@ class Run:
             self.server.stop()
         if self.dynamo:
             self.dynamo.stop()
+        if self.mailpit:
+            self.mailpit.stop()
         _drain(self.dir)
         self._forget_in_claude_home()
         if not self.keep:
@@ -1088,6 +1210,12 @@ class Run:
                     pass
         for sock in tmux_sockets(run.tag):
             subprocess.run(["tmux", "-L", sock, "kill-server"], env=clean_env(), capture_output=True)
+        # A Mailpit run through docker: its container is named after the run (the mailpit program names the
+        # run dir on its command line, so _drain stops it).
+        docker = find_docker() if (run_dir / "logs" / "mailpit.log").exists() else None
+        if docker is not None:
+            env = {**clean_env(), "PATH": os.pathsep.join([str(docker.parent), os.environ.get("PATH", "")])}
+            subprocess.run([str(docker), "rm", "-f", f"pe2e-mailpit-{run.tag}"], env=env, capture_output=True)
         _drain(run_dir)
         run._forget_in_claude_home()          # after Claude Code has exited, so it can't write them again
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -1100,6 +1228,9 @@ class Run:
             left.append(f"run dir {self.dir}")
         # Every private tmux server of the run still up; a stopped server's leftover socket file is removed.
         left += [f"tmux server -L {s} still running" for s in tmux_sockets(self.tag)]
+        mailpit = getattr(self, "mailpit", None)
+        if mailpit is not None and mailpit.container_running():
+            left.append(f"Mailpit container {mailpit.container} still running")
         mine = _own_chain()
         got = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True)
         for line in got.stdout.splitlines():
