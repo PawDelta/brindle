@@ -11,7 +11,8 @@ states only this module records:
   ERROR_SPAN_SECONDS with no success between; out for ERROR_OUT_SECONDS.
 - ``closing``: a live window reads CLOSING_PERCENT or more and resets more
   than CLOSING_MIN_RESET_SECONDS away. ``closing`` reads this alone,
-  unmasked by a rate limit, for brindle.checkpoint.
+  unmasked by a rate limit, for brindle.checkpoint. ``check`` still allows
+  work during this warning.
 
 Those live in ``provider_health.json`` beside ``quota.json``, keyed by
 subscription identity (``subscription_usage.cache_key``) and written
@@ -287,4 +288,5 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
                 else Health(NOT_INSTALLED, None, why)
-    return limit(provider, model, now=now, repo_root=repo_root, env=env)
+    health = limit(provider, model, now=now, repo_root=repo_root, env=env)
+    return _OK if health.state == CLOSING else health
