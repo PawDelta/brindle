@@ -144,14 +144,18 @@ def running() -> dict | None:
     return info if info and _is_daemon(info["pid"]) else None
 
 
-CONNECT_LIMIT = 2.0     # seconds a look at a recorded daemon's listener may take (_refuses)
+# Seconds a look at a recorded daemon's listener may take (_refuses): well past the
+# second or so Windows takes to report a refused loopback connection (it sends the SYN
+# again after each reset), so a refusal there is never cut short and read as no answer.
+CONNECT_LIMIT = 5.0
 
 
 def _refuses(info: dict) -> bool:
     """Whether every listener ``info`` names refuses a connection now: nothing
-    listens there. A daemon slow to answer still takes connections (its
-    backlog does), and one that can't be reached for any other reason (no
-    answer in time, no socket file) can't be told apart: neither counts."""
+    listens there. A daemon slow to answer still takes connections into its
+    backlog (only a hung one with its queue full would refuse), and one that
+    can't be reached for any other reason (no answer in time, no socket
+    file) can't be told apart: neither counts."""
     listeners = []
     if info.get("socket") and not peer.TCP_ONLY:
         listeners.append((socket.AF_UNIX, str(info["socket"])))
@@ -175,9 +179,13 @@ def _refuses(info: dict) -> bool:
 def _stopped_listening(info: dict) -> bool:
     """Whether the running daemon ``info`` names has stopped serving: its
     record says its sockets listened (Server.startup; one still starting
-    doesn't), it isn't on its way out (say_pausing: it closed its listener to
-    pause its sessions), and every listener it named refuses now."""
-    return info.get("listening") is True and not _says_pausing(info["pid"]) and _refuses(info)
+    doesn't), every listener it named refuses now, and it doesn't say it is
+    pausing (say_pausing: an app's daemon closes its listener to pause its
+    sessions). Pausing is read after the refusal: a daemon says so before it
+    closes its listener, so one that began its pause meanwhile is seen. A
+    plain ``brindle daemon`` (no --idle-exit) says nothing on its way out: one
+    found in the second it drains is ended, with nothing of it lost."""
+    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"])
 
 
 def _end_stopped(info: dict) -> bool:

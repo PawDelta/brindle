@@ -213,17 +213,18 @@ pub fn running_in(home: &Path, began_of: BeganOf) -> Option<DaemonInfo> {
 }
 
 /// Whether `info`'s daemon, still the one that runs in `home`, has stopped
-/// serving: it said its port listened, it isn't pausing on its way out (it
-/// closes its listener to pause its sessions), and its port refuses
-/// connections now (`refuses`). On Windows asyncio closed a daemon's listener
+/// serving: it said its port listened, its port refuses connections now
+/// (`refuses`), and it isn't pausing on its way out (it closes its listener
+/// to pause its sessions). Pausing is read after the refusal: a daemon says
+/// so before it closes its listener, so one that began its pause meanwhile is seen. On Windows asyncio closed a daemon's listener
 /// for good when an accept failed, and the daemon ran on: its port refused
 /// every app ("the brindle daemon is unreachable") until the person ended it.
 /// A daemon slow to answer still takes connections: it never refuses.
 fn stopped_listening(home: &Path, info: &DaemonInfo, began_of: BeganOf, refuses: &dyn Fn(&DaemonInfo) -> bool) -> bool {
     recorded_in(home, began_of).is_some_and(|(now, recorded)| {
         recorded.listening && now.port == info.port && now.token == info.token
-    }) && !pausing(home, info.pid)
-        && refuses(info)
+    }) && refuses(info)
+        && !pausing(home, info.pid)
 }
 
 /// Whether `info`'s port refuses a connection now: nothing listens there. Not
