@@ -456,6 +456,12 @@ def test_a_build_given_up_that_the_server_would_refuse_is_refused_before_any_wor
     pytest.param(["unreachable", "refused"], id="unreachable then refused", marks=pytest.mark.variant(
         "sent again after it never reached the server, which then refuses it: the repeat stops nothing itself, yet "
         "the task stopped by the first press is handed back and the supervisor told")),
+    pytest.param(["unreachable", "refused here"], id="unreachable then refused here", marks=pytest.mark.variant(
+        "the repeat is refused on this machine (not a member), so nothing is sent: a hand-back wired only to the "
+        "server's answer leaves the first press's task shown queued")),
+    pytest.param(["not entitled"], id="not entitled", marks=pytest.mark.variant(
+        "the entitlement lapsed after the stop: a 402 raised here, not the server's Refused, is still a definite "
+        "answer")),
 ])
 def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells_the_supervisor(
         db, session, library, checkout, monkeypatch, answers):
@@ -472,23 +478,26 @@ def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells
             raise auth.TransportError("no route", network=auth.NETWORK_OFFLINE)
         if answer == "gateway error":
             return 504, {}
+        if answer == "not entitled":
+            raise ad.NotEntitled("The Library is unavailable on your current plan.")
         reply = json.loads((FIXTURES / "assign.not_found.json").read_text())
         return reply["status"], reply["body"]
     monkeypatch.setattr(ad, "_call", assign_fails)
     inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
     before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
-    for _ in answers:
+    for answer in answers:
+        members = {"me"} if answer == "refused here" else None
         with pytest.raises(ServiceError) as e:
-            po.assign(db, "doc", "u_gone", stop_workers=True, expected_owner="me")
+            po.assign(db, "doc", "u_gone", stop_workers=True, expected_owner="me", members=members)
     assert db.get_workspace(ws.id) is None and sh(f"git branch --list {ws.branch}", checkout)
     p = plans._row(db, pid)
     states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
     told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
     assert p["state"] != po.TAKEN
-    if answers[-1] != "refused":
+    if answers[-1] in ("unreachable", "gateway error"):
         assert e.value.code != po.NOT_FOUND and states == ["queued"] and told == []
         return
-    assert e.value.code == po.NOT_FOUND         # passed on unchanged
+    assert e.value.code == ("not_entitled" if answers[-1] == "not entitled" else po.NOT_FOUND)   # passed on unchanged
     assert states == ["cancelled"]              # stopped here, not queued for a next builder
     assert len(told) == 1 and ws.branch in told[0]
 
