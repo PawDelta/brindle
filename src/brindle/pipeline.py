@@ -1948,9 +1948,9 @@ def fable_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
     return not any(env.get(k) not in (None, "", "0", "false") for k in CLOUD_ENV)
 
 
-def heavy_retry_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
-    """Whether a failed heavy task of ``worker``'s may get its one retry on
-    ``ESCALATION_PROFILE``: always when ``heavy_sol_first`` started it on Sol
+def heavy_escalation_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
+    """Whether a failed heavy task of ``worker``'s may get its one second
+    attempt on ``ESCALATION_PROFILE``: always when ``heavy_sol_first`` started it on Sol
     (Opus after Sol fails is that setting's promise), else as ``fable_enabled``."""
     from brindle import cascade
 
@@ -1977,10 +1977,10 @@ def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: 
     """A heavy task's worker failed (it cannot resume fixing the review's
     findings, or the checks fail): start ``ESCALATION_PROFILE`` on the same
     branch, once, instead of handing the branch to a person. False when the
-    task isn't heavy, the retry isn't enabled (``heavy_retry_enabled``), this
-    was already the retry, or no worker could start; the caller then
-    escalates as before."""
-    if canonical(worker.profile) == ESCALATION_PROFILE or not heavy_retry_enabled(cfg, worker, ws):
+    task isn't heavy, a second attempt isn't enabled (``heavy_escalation_enabled``),
+    this was already the second attempt, or no worker could start; the caller
+    then escalates as before."""
+    if canonical(worker.profile) == ESCALATION_PROFILE or not heavy_escalation_enabled(cfg, worker, ws):
         return False
     if why.startswith(f"Not merged. {gates.CHECKS_TIMED_OUT}"):
         return False   # checks that timed out say nothing about the code: nothing to fix

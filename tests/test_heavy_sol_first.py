@@ -32,7 +32,7 @@ def test_heavy_routes_to_sol_only_with_the_setting(db, repo, boss, monkeypatch, 
 def test_a_failed_sol_heavy_task_restarts_once_on_opus(db, repo, heavy, monkeypatch, sol_first,  # noqa: F811
                                                        retried):
     ws, retries, configure = heavy
-    # Fable escalation off: only heavy_sol_first can start the retry.
+    # Fable escalation off: only heavy_sol_first can start a second attempt.
     configure(heavy_sol_first=sol_first, fable_escalation=False)
     db.update_agent("w1", profile="dev.gpt")
     monkeypatch.setattr(pipeline, "merge", lambda *a, **kw: "Not merged. check `pytest` failed: 2 failed")
@@ -43,13 +43,14 @@ def test_a_failed_sol_heavy_task_restarts_once_on_opus(db, repo, heavy, monkeypa
     if not sol_first:
         assert db.get_agent("w1").merge_failed
         return
-    # The Opus retry fails too: it goes to the supervisor, no third worker,
+    # The Opus attempt fails too: it goes to the supervisor, no third worker,
     # even with Fable escalation on.
     configure(heavy_sol_first=True, fable_escalation=True)
-    db.add_task(Task("t2", str(repo), "retry1", "boss", ws.id, "dev.claude-opus", "do the hard thing",
+    opus = next(a.id for a in db.list_agents(ws.id) if a.profile == pipeline.ESCALATION_PROFILE)
+    db.add_task(Task("t2", str(repo), opus, "boss", ws.id, "dev.claude-opus", "do the hard thing",
                      "assign", 1, None, None, None, None, "started", time.time(), weight="heavy"))
-    db.update_agent("retry1", pipeline="ready")
-    monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: False)   # it exited: nothing else stops a retry
-    pipeline._finish_locked(db, db.get_agent("retry1"), ws, None)
+    db.update_agent(opus, pipeline="ready")
+    monkeypatch.setattr(agents, "is_alive", lambda agent, panes=None: False)   # it exited: nothing else holds it back
+    pipeline._finish_locked(db, db.get_agent(opus), ws, None)
     assert len(retries) == 1
-    assert db.get_agent("retry1").merge_failed
+    assert db.get_agent(opus).merge_failed

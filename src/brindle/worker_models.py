@@ -38,8 +38,8 @@ TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
 }
 
 # The repo setting ``heavy_sol_first``: a heavy task starts on GPT Sol, and a
-# failed one is retried once on the head of the heavy list above
-# (brindle.cascade.heavy_lead, brindle.pipeline._retry_on_heavy).
+# failed one gets one second attempt on the head of the heavy list above
+# (brindle.cascade.heavy_lead, brindle.pipeline.heavy_escalation_enabled).
 HEAVY_SOL_FIRST = "dev.gpt"
 
 
