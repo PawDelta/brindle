@@ -633,17 +633,20 @@ class ReviewLaunch:
     config_home: str | None
 
 
-def _count_usage(agent: Agent, mode: str, repo_root: str) -> None:
+def _count_usage(db: DB, agent: Agent, mode: str, repo_root: str) -> None:
     """The opt-in usage counts (brindle.usage_events): a session started (a
     supervisor of its own), a worker (handoff or assign), a reviewer."""
     from brindle import usage_events
 
     if mode == "interactive" and agent.parent_id is None and agent.profile == SUPERVISOR:
-        usage_events.count("session_started", repo_root)
+        event = "session_started"
     elif mode in ("handoff", "assign"):
-        usage_events.count("worker_started", repo_root)
+        event = "worker_started"
     elif mode == "review":
-        usage_events.count("review_run", repo_root)
+        event = "review_run"
+    else:
+        return
+    usage_events.count(event, repo_root, db=db, agent_id=agent.id)
 
 
 def spawn(
@@ -786,7 +789,7 @@ def spawn(
         from brindle.native import supervisor as native_supervisor
 
         native_supervisor.record_choice(db, agent_id, route)
-    _count_usage(agent, mode, ws.repo_root)
+    _count_usage(db, agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions
 
@@ -5927,7 +5930,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     which has its own reviewer beside the commit's review. ``slot`` overrides
     the claim identity: the pipeline uses "" for its primary review even
     when it selected a concrete profile."""
-    from brindle import gates, pipeline
+    from brindle import active_ping, gates, pipeline
     from brindle.config import load_repo_config
     from brindle.providers import brindle_invocation
 
@@ -5962,6 +5965,8 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         if automatic:
             profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
         argv = [*brindle_invocation(), "_review-after-checks", ws.id, "--review-slot", slot]
+        if active_ping.launch_surface() == "app":
+            argv += ["--app-launch"]
         if parent_id:
             argv += ["--caller", parent_id]
         if profile:
