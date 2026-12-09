@@ -120,20 +120,26 @@ function measure(el: HTMLElement | null): Box | null {
 /* The card beside its control: to the right when there's room (the sidebar's
    controls), else under it (or over it, near the bottom); centred over a
    control wider than half the window (the session view), or with none. */
-function cardPlace(box: Box | null): CSSProperties {
+function cardPlace(box: Box | null, width: number, height: number) {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const clampX = (x: number) => Math.max(GAP, Math.min(x, w - CARD_W - GAP));
-  const clampY = (y: number) => Math.max(GAP, Math.min(y, h - 200));
+  const clampX = (x: number) => Math.max(GAP, Math.min(x, w - width - GAP));
+  const clampY = (y: number) => Math.max(GAP, Math.min(y, h - height - GAP));
   if (!box || box.width > w / 2) {
     const cx = box ? box.left + box.width / 2 : w / 2;
     const cy = box ? box.top + box.height / 2 : h / 2;
-    return { left: clampX(cx - CARD_W / 2), top: clampY(cy - 80) };
+    return { left: clampX(cx - width / 2), top: clampY(cy - height / 2) };
   }
-  if (box.left + box.width + GAP + CARD_W <= w) return { left: box.left + box.width + GAP, top: clampY(box.top) };
+  const right = box.left + box.width + GAP;
+  if (right + width + GAP <= w) return { left: right, top: clampY(box.top) };
   const below = box.top + box.height + GAP;
-  return { left: clampX(box.left), top: below + 180 <= h ? below : clampY(box.top - GAP - 180) };
+  return { left: clampX(box.left), top: below + height + GAP <= h ? below : clampY(box.top - GAP - height) };
 }
+
+const cardSize: CSSProperties = {
+  width: `min(${CARD_W}px, calc(100% - ${GAP * 2}px))`,
+  maxHeight: `calc(100% - ${GAP * 2}px)`,
+};
 
 export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
   autoStart?: boolean;
@@ -148,7 +154,8 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
   useLayoutEffect(() => {
     onOpenChange?.(isOpen);
   }, [isOpen, onOpenChange]);
-  const [box, setBox] = useState<Box | null>(null);
+  const [layout, setLayout] = useState<({ box: Box | null } & ReturnType<typeof cardPlace>) | null>(null);
+  const card = useRef<HTMLElement>(null);
   const next = useRef<HTMLButtonElement>(null);
   const navigated = useRef<typeof cursor>(null);
 
@@ -175,7 +182,8 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
   // Follow the control: it can mount late (the composer once the projects load), move, resize, or
   // scroll with any scrolling ancestor (a scroll doesn't bubble: the capture phase sees every one).
   useLayoutEffect(() => {
-    if (step === null) return;
+    const section = card.current;
+    if (step === null || !section) return;
     const current = STEPS[step];
     let shown: HTMLElement | null = null;
     const update = () => {
@@ -185,10 +193,13 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
         shown = el;
         el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       }
-      setBox((old) => {
-        const now = measure(el);
-        const same = old === now || (old && now && old.top === now.top && old.left === now.left && old.width === now.width && old.height === now.height);
-        return same ? old : now;
+      const box = measure(el);
+      const { width, height } = section.getBoundingClientRect();
+      const position = cardPlace(box, width, height);
+      setLayout((old) => {
+        const before = old?.box;
+        const sameBox = before === box || (before && box && before.top === box.top && before.left === box.left && before.width === box.width && before.height === box.height);
+        return sameBox && old?.top === position.top && old.left === position.left ? old : { box, ...position };
       });
     };
     update();
@@ -196,10 +207,14 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
     window.addEventListener("scroll", update, true);
     const watch = new MutationObserver(update);
     watch.observe(document.body, { childList: true, subtree: true });
+    // Wrapping and font changes can resize the card without moving its target.
+    const cardResize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    cardResize?.observe(section);
     return () => {
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
       watch.disconnect();
+      cardResize?.disconnect();
     };
   }, [step, cursor]);
 
@@ -214,6 +229,7 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
   }, [step, close]);
 
   if (step === null) return null;
+  const { box, left, top } = layout ?? { box: null, left: GAP, top: GAP };
   const current = STEPS[step];
   const last = step === STEPS.length - 1;
   return (
@@ -229,11 +245,12 @@ export function Walkthrough({ autoStart = false, onStep, onOpenChange }: {
         <div aria-hidden className="absolute inset-0 bg-black/40" />
       )}
       <section
+        ref={card}
         role="dialog"
         aria-label="Walkthrough"
         aria-describedby="walkthrough-body"
-        className={`${panel} pointer-events-auto absolute flex flex-col gap-s1 p-s2 shadow-lg`}
-        style={{ ...cardPlace(box), width: CARD_W }}
+        className={`${panel} pointer-events-auto absolute flex flex-col gap-s1 overflow-y-auto p-s2 shadow-lg`}
+        style={{ ...cardSize, left, top }}
       >
         <div className="text-xs text-ink-3">
           {step + 1} of {STEPS.length}

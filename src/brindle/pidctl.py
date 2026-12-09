@@ -104,6 +104,15 @@ def _kernel32():
     k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Thread32First.argtypes = k.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.OpenThread.restype = wintypes.HANDLE
+    k.ResumeThread.argtypes = [wintypes.HANDLE]
+    k.ResumeThread.restype = wintypes.DWORD
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     return k
 
 
@@ -290,6 +299,82 @@ def _windows_kill_tree(pid: int) -> None:
         ended, refused = held.end(tree, lambda: _join_tree(tree, _windows_parents(k), held.born))
         if not ended:
             raise refused or ProcessLookupError(errno.ESRCH, f"process {pid} has exited")
+
+
+CREATE_SUSPENDED = 0x4        # CreateProcess: start with the main thread held, for windows_job
+_SET_QUOTA, _RESUME = 0x0100, 0x0002          # OpenProcess (to join a job) and OpenThread rights
+_SNAP_THREADS = 0x4
+_EXTENDED_LIMITS, _KILL_ON_JOB_CLOSE = 9, 0x2000
+
+
+def windows_job(pid: int) -> Callable[[], None]:
+    """Windows' stand-in for a process group: put ``pid``, started with
+    CREATE_SUSPENDED so that it has started nothing yet, in a job object of its
+    own, then let it run. Returns the call (make it once) that ends it and all
+    it started, which ``kill_tree`` can't promise there: one whose parent has
+    gone stays in the job. The system ends them too if this process dies first."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):      # JOBOBJECT_BASIC_LIMIT_INFORMATION
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+                    ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("processes", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):   # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+    k = _kernel32()
+    job = k.CreateJobObjectW(None, None)
+    if not job:
+        raise _windows_error(pid)
+    try:
+        limits = Extended(basic=Basic(flags=_KILL_ON_JOB_CLOSE))
+        if not k.SetInformationJobObject(job, _EXTENDED_LIMITS, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise _windows_error(pid)
+        process = k.OpenProcess(_SET_QUOTA | _TERMINATE, False, pid)
+        if not process:
+            raise _windows_error(pid)
+        try:
+            if not k.AssignProcessToJobObject(job, process):
+                raise _windows_error(pid)
+        finally:
+            k.CloseHandle(process)
+        _windows_resume(k, pid)
+    except BaseException:
+        k.CloseHandle(job)
+        raise
+    return lambda: k.CloseHandle(job)
+
+
+def _windows_resume(k, pid: int) -> None:
+    """Let the threads of ``pid``, started suspended, run."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):      # THREADENTRY32
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("tid", wintypes.DWORD),
+                    ("pid", wintypes.DWORD), ("priority", wintypes.LONG), ("delta", wintypes.LONG),
+                    ("flags", wintypes.DWORD)]
+
+    snapshot = k.CreateToolhelp32Snapshot(_SNAP_THREADS, 0)
+    if snapshot == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
+        raise _windows_error(pid)
+    resumed = False
+    try:
+        entry = Entry(dwSize=ctypes.sizeof(Entry))
+        more = k.Thread32First(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.pid == pid and (thread := k.OpenThread(_RESUME, False, entry.tid)):
+                try:
+                    resumed = k.ResumeThread(thread) != 0xFFFFFFFF or resumed
+                finally:
+                    k.CloseHandle(thread)
+            more = k.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snapshot)
+    if not resumed:
+        raise OSError(errno.EIO, f"process {pid} could not be resumed")
 
 
 def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,

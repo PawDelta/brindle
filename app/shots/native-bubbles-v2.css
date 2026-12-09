@@ -1,0 +1,231 @@
+/* Dev only, render prototypes (native-conversation.html?f=story&bubbles=pill|chat|named): three ways to
+   draw brindle's messages in a worker's chat as bubbles instead of quiet one-line rows. Each restyles
+   the real WorkerNote (Native/Conversation.tsx: a <details> whose summary holds a dot, "brindle", the
+   few words and "· N lines", over a <p> with the whole text); nothing is added to what the component
+   draws. All three stay neutral (the app keeps colour for state) and smaller and greyer than the
+   worker's own words.
+
+     pill   one soft chip: the braid, the words, "N lines". Opens in place into a soft card.
+     chat   a chat bubble on the left, the person's bubble mirrored, with brindle's avatar beside it.
+     named  today's "● brindle" kept as it is, and only the words in a soft pill after it. */
+
+/* ---- shared ---- */
+
+[class*="bubbles-"] [data-testid="brindle-line"] {
+  --bubble: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  --braid: url("../src/assets/brindle-mark.svg");
+  color: var(--ink-2);
+}
+
+/* An open Task says "Task" where its first sentence was: the whole text follows right under it. */
+[class*="bubbles-"] [data-testid="brindle-line"][data-state="task"][open] > summary > span:nth-child(3) {
+  flex: none;
+  font-size: 0;
+  line-height: 0;
+}
+
+[class*="bubbles-"] [data-testid="brindle-line"][data-state="task"][open] > summary > span:nth-child(3)::before {
+  content: "Task";
+  font-size: var(--label, 12.5px);
+  line-height: 20px;
+}
+
+/* ---- pill ---- */
+
+.bubbles-pill [data-testid="brindle-line"] {
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border-radius: 15px;
+  background: var(--bubble);
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.bubbles-pill [data-testid="brindle-line"] > summary {
+  gap: 7px;
+  padding: 5px 13px 5px 11px;
+  border-radius: 15px;
+}
+
+/* The row's dot becomes the braid, in one quiet ink; it says "brindle", so the word goes. */
+.bubbles-pill [data-testid="brindle-line"] > summary > span:nth-child(1) {
+  width: 15px;
+  height: 10.5px;
+  border-radius: 0;
+  background: var(--ink-3);
+  mask: var(--braid) center / contain no-repeat;
+}
+
+.bubbles-pill [data-testid="brindle-line"] > summary > span:nth-child(2) {
+  display: none;
+}
+
+.bubbles-pill [data-testid="brindle-line"] > summary > span:nth-child(4) {
+  margin-left: -1px;
+}
+
+/* Open, the pill grows in place into a card: the same fill, the text under the braid's line. */
+.bubbles-pill [data-testid="brindle-line"][open] {
+  width: auto;
+  border-radius: 12px;
+}
+
+.bubbles-pill [data-testid="brindle-line"] > p {
+  margin: 0;
+  padding: 1px 16px 11px 33px;
+  background: none;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* ---- chat ---- */
+
+.bubbles-chat [data-testid="brindle-line"] {
+  --label: 12px;
+  position: relative;
+  width: fit-content;
+  max-width: 88%;
+  padding: 7px 14px 8px;
+  border-radius: 10px;
+  background: var(--bubble);
+  font-size: 13.5px;
+  line-height: 21px;
+}
+
+.bubbles-chat [data-testid="brindle-line"] > summary {
+  display: block;
+}
+
+/* The dot becomes brindle's avatar (BrindleAvatar's ring and braid), beside the bubble, in the margin. */
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(1) {
+  position: absolute;
+  left: -30px;
+  top: 8px;
+  width: 20px;
+  height: 20px;
+  background: var(--canvas);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(1)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ink-2);
+  mask: var(--braid) center / 13px auto no-repeat;
+}
+
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(2) {
+  display: none;
+}
+
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(3) {
+  white-space: normal;
+  overflow: visible;
+}
+
+/* "· 7 lines" and a chevron, as a folded step has: this one opens. */
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(4) {
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.bubbles-chat [data-testid="brindle-line"] > summary > span:nth-child(4)::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin: 0 1px 2px 8px;
+  border-right: 1.2px solid currentColor;
+  border-bottom: 1.2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.bubbles-chat [data-testid="brindle-line"][open] > summary > span:nth-child(4)::after {
+  margin-bottom: 3px;
+  transform: rotate(45deg);
+}
+
+/* Open, the bubble holds the whole text under a small "Task · 7 lines". */
+.bubbles-chat [data-testid="brindle-line"][open] {
+  max-width: 100%;
+  padding-bottom: 11px;
+}
+
+.bubbles-chat [data-testid="brindle-line"][open] > summary {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.bubbles-chat [data-testid="brindle-line"][open] > summary > span:nth-child(4) {
+  margin-left: 5px;
+}
+
+.bubbles-chat [data-testid="brindle-line"] > p {
+  margin: 3px 0 0;
+  padding: 0;
+  background: none;
+  font-size: 13.5px;
+  line-height: 21px;
+}
+
+/* ---- named ---- */
+
+.bubbles-named [data-testid="brindle-line"] {
+  padding: 0 4px;
+  font-size: 12.5px;
+  line-height: 20px;
+}
+
+.bubbles-named [data-testid="brindle-line"] > summary {
+  gap: 0;
+}
+
+.bubbles-named [data-testid="brindle-line"] > summary > span:nth-child(2) {
+  margin: 0 9px 0 6px;
+}
+
+/* The words, and "· N lines" where there is one, share one pill. */
+.bubbles-named [data-testid="brindle-line"] > summary > span:nth-child(3) {
+  padding: 4px 12px;
+  border-radius: 14px;
+  background: var(--bubble);
+}
+
+.bubbles-named [data-testid="brindle-line"] > summary > span:nth-child(3):not(:last-child) {
+  padding-right: 5px;
+  border-radius: 14px 0 0 14px;
+}
+
+.bubbles-named [data-testid="brindle-line"] > summary > span:nth-child(4) {
+  padding: 4px 12px 4px 0;
+  border-radius: 0 14px 14px 0;
+  background: var(--bubble);
+}
+
+/* Open, the pill is a tab on the card that holds the whole text, under the words' own left edge. */
+.bubbles-named [data-testid="brindle-line"][open] > summary > span:nth-child(3) {
+  border-radius: 10px 0 0 0;
+  padding-bottom: 2px;
+}
+
+.bubbles-named [data-testid="brindle-line"][open] > summary > span:nth-child(3):last-child {
+  border-radius: 10px 10px 0 0;
+}
+
+.bubbles-named [data-testid="brindle-line"][open] > summary > span:nth-child(4) {
+  border-radius: 0 10px 0 0;
+  padding-bottom: 2px;
+}
+
+.bubbles-named [data-testid="brindle-line"] > p {
+  margin: 0 0 0 62px;
+  padding: 7px 14px 10px 12px;
+  border-radius: 0 10px 10px 10px;
+  background: var(--bubble);
+  font-size: 13px;
+  line-height: 20px;
+}

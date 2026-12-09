@@ -1,7 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderDOM, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
-import { afterEach, expect, it, vi } from "vitest";
+import type { ReactElement } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DaemonError, type DocRevisionComparison, type Plan, type SharedDesign, type VisualDTO } from "../../../api/client";
+import { createAppStore } from "../../../store/store";
+import { inTestStore } from "../../../test/harness";
 import { COMMENTS_HIDDEN_KEY } from "./DocBar";
 import { Annotated, MarginNote } from "./PlanDesignDoc";
 import { PlanReader } from "./PlanReader";
@@ -9,7 +12,20 @@ import { SharedDesignReader } from "./SharedDesignReader";
 import type { PlanDocClient, PlansClient, SharedDesignClient, VisualsClient } from "./client";
 import { atPhase, versionReply, versionSteps } from "../../../test/planSteps";
 
+// Drafts survive unmounts within an app window. Give each test its own window's store.
+let store: ReturnType<typeof createAppStore>;
+beforeEach(() => { store = createAppStore(); });
 afterEach(cleanup);
+const render = (ui: ReactElement) => renderDOM(inTestStore(ui, store));
+
+async function openContextSuggestion() {
+  await act(async () => {
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
+    await import("./DocEditor");
+  });
+  const box = screen.getByLabelText("Suggestion to Context");
+  return EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+}
 
 /* mermaid draws in the browser; here it returns a fixed drawing. On a source it can't parse it works as
    mermaid does: its temporary container is left in the page body, and an error drawing is added to it
@@ -623,9 +639,7 @@ it("with comments hidden, a comment started from a highlight is scrolled to, and
 
     // A suggestion typed on the page, then the comments hidden: the bar's Send still sends it.
     highlight();
-    fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
-    const box = await screen.findByLabelText("Suggestion to Context");
-    const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+    const editor = await openContextSuggestion();
     await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
     fireEvent.click(screen.getByTestId("plan-comments-button"));
     expect(screen.getByTestId("plan-page").dataset.comments).toBe("hidden");
@@ -813,9 +827,7 @@ it("a suggestion typed before opening a past revision isn't sent from that revis
   window.getSelection()!.removeAllRanges();
   window.getSelection()!.addRange(range);
   fireEvent.mouseUp(doc);
-  fireEvent.click(within(screen.getByRole("toolbar", { name: "For the highlighted text" })).getByRole("button", { name: "Suggest edit" }));
-  const box = await screen.findByLabelText("Suggestion to Context");
-  const editor = EditorView.findFromDOM(box.closest<HTMLElement>(".cm-editor")!)!;
+  const editor = await openContextSuggestion();
   await act(async () => editor.dispatch(editor.state.replaceSelection("Admins")));
 
   fireEvent.click(screen.getByTestId("plan-rev").closest("button")!);

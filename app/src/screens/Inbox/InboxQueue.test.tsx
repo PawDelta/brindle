@@ -1,12 +1,16 @@
 import { connectDaemon, inTestContext } from "../../test/harness";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../../api/client";
 import { scopesFor } from "../../api/permissions";
 import type { AskGroupDTO, InboxItemDTO, SessionDTO, SharedDesignDTO } from "../../api/schema";
+import { Sidebar } from "../../components/Sidebar";
+import type { AppStore } from "../../store/store";
+import { UsageProvider } from "../../store/usage";
 import { FakeDaemon } from "../../test/fakeDaemon";
 import { REPO, permission, question, root, worker } from "../../test/fixtures";
 import { InboxScreen } from "./InboxScreen";
+import { watchInbox } from "./notify";
 import { resetTriage } from "./queue";
 
 afterEach(() => {
@@ -32,15 +36,23 @@ const comment = (thread: number, sub: string, key: string): InboxItemDTO => ({
 });
 
 /* The Inbox as everyone sees it by default: the inbox_queue_v2 switch on. */
-function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient) {
+function mount(inbox: InboxItemDTO[], data: ConstructorParameters<typeof FakeDaemon>[0] = {}, wrap?: (daemon: FakeDaemon, client: DaemonClient) => DaemonClient, inboxSession?: string) {
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], sessions: [session], workspaces: [root, worker], inbox, ...data });
   const { client, store, sync } = connectDaemon(daemon, wrap ? wrap(daemon, daemon.client()) : daemon.client());
   const onOpen = vi.fn();
   const onNavigate = vi.fn();
   const openUrl = vi.fn(async () => {});
-  const view = () => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} />, { client, store }, { daemon: true, sessions: true }));
-  view();
-  return { daemon, client, sync, view, onOpen, onNavigate, openUrl };
+  const view = (session?: string) => render(inTestContext(<InboxScreen client={client} refresh={sync.refresh} onOpen={onOpen} onNavigate={onNavigate} openUrl={openUrl} session={session} />, { client, store }, { daemon: true, sessions: true }));
+  const { unmount } = view(inboxSession);
+  return { daemon, client, store, sync, view, unmount, onOpen, onNavigate, openUrl };
+}
+
+function mountSidebar(client: DaemonClient, store: AppStore) {
+  render(inTestContext(
+    <UsageProvider client={client}>
+      <Sidebar route={{ screen: "inbox" }} navigate={vi.fn()} />
+    </UsageProvider>, { client, store }, { daemon: true, sessions: true, providers: true },
+  ));
 }
 
 const row = (kind: string) => document.querySelector<HTMLElement>(`[data-testid="inbox-row"][data-kind="${kind}"]`)!;
@@ -53,6 +65,22 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("settles worker onboarding through the existing consent card", async () => {
+    const consent = { id: "claude.onboarding", kind: "consent", provider: "claude", title: "Security notes", detail: "Confirm before starting the worker" } as const;
+    const item = { kind: "setup", reason: consent.title, root_id: session.id, preflight: consent };
+    const { client } = mount([item], { preflight: { claude: [{ ...consent, label: consent.title, done: false }] } }, (_, client) => {
+      client.inbox = async () => (await client.preflight("claude")).ok ? [] : [item];
+      return client;
+    });
+
+    const setup = within(await opened("setup"));
+    expect(setup.queryByTestId("row-done")).toBeNull();
+    const card = setup.getByTestId("preflight");
+    fireEvent.click(within(card).getByRole("checkbox"));
+    await waitFor(() => expect(row("setup")).toBeNull());
+    expect((await client.preflight("claude")).ok).toBe(true);
+  });
+
   it("switches to the team from an empty Inbox", async () => {
     const personal = { id: "org_personal", name: "Personal", plan: "free", personal: true, current: true, role: "owner" };
     const team = { id: "org_acme", name: "Acme Robotics", plan: "team", personal: false, current: false, role: "member" };
@@ -233,7 +261,9 @@ describe("the Inbox queue", () => {
   });
 
   it("opens a thread row inline with the Library's thread and posts a reply to that thread", async () => {
-    const { client } = mount([comment(11, "u_chen", "c:11")]);
+    const item = comment(11, "u_chen", "c:11");
+    const { client, daemon, store, sync } = mount([item]);
+    mountSidebar(client, store);
     const design = {
       id: "ad_7", rev: 3,
       threads: [{ id: 11, rev: 3, kind: "comment", status: "open", at: 0, author: "Chen Wei", text: "Count retries against the limit?", anchor: { kind: "text", quote: "Retry up to 5 times" },
@@ -241,12 +271,25 @@ describe("the Inbox queue", () => {
     } as unknown as SharedDesignDTO;
     vi.spyOn(client, "sharedDesign").mockResolvedValue(design);
     const write = vi.spyOn(client, "writeSharedDesign").mockResolvedValue(design);
+    vi.spyOn(client, "markInboxRead").mockRejectedValue(new Error("Library refused the read mark"));
+    await screen.findByTestId("inbox-news");
     fireEvent.click(within(await screen.findByTestId("inbox-team")).getByTestId("row-summary"));
     const body = await within(row("shared_doc_comment")).findByTestId("thread-form");
     expect(within(body).getAllByTestId("thread-msg")).toHaveLength(2);
     fireEvent.change(within(body).getByTestId("reply-box"), { target: { value: "A separate cap." } });
     fireEvent.click(within(body).getByTestId("reply-send"));
     await waitFor(() => expect(write).toHaveBeenCalledWith("ad_7", "comments", { rev: 3, parent: 11, text: "A separate cap.", repo: REPO }));
+    await waitFor(() => expect(row("shared_doc_comment")).toBeNull());
+    expect(screen.queryByTestId("inbox-news")).toBeNull();
+
+    await act(async () => sync.refresh());
+    expect(row("shared_doc_comment")).toBeNull();
+    expect(screen.queryByTestId("inbox-news")).toBeNull();
+
+    daemon.data.inbox = [{ ...item, excerpt: "What if the cap is per project?" }];
+    await act(async () => sync.refresh());
+    expect(row("shared_doc_comment")).toBeTruthy();
+    expect(screen.getByTestId("inbox-news")).toBeTruthy();
   });
 
   it("shows the brindle identity on a supervisor-authored plan thread", async () => {
@@ -265,13 +308,24 @@ describe("the Inbox queue", () => {
   });
 
   it("Done (E) clears the open row and keeps it under Done today", async () => {
-    const { daemon, view } = mount([asked, review]);
+    const { client, daemon, store, sync, view } = mount([asked, review]);
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
     await waitFor(() => expect(row("question").dataset.open).toBe("true"));
+    await act(async () => sync.idle());
+    let finishRead!: (items: InboxItemDTO[]) => void;
+    const pendingRead = new Promise<InboxItemDTO[]>((resolve) => { finishRead = resolve; });
+    vi.spyOn(client, "inbox").mockReturnValue(pendingRead);
     fireEvent.keyDown(window, { key: "j" });
     expect(row("review_requested").dataset.open).toBe("true");
     fireEvent.keyDown(window, { key: "e" });
     await waitFor(() => expect(posts(daemon, "/inbox/ad_2/dismiss")).toHaveLength(1));
     await waitFor(() => expect(row("review_requested")).toBeNull());
+    expect(counts).toEqual([2, 1]);
+    await act(async () => {
+      finishRead(daemon.data.inbox);
+      await sync.idle();
+    });
     // Leaving the Inbox and coming back: the line is under Done today.
     cleanup();
     view();
@@ -337,7 +391,7 @@ describe("the Inbox queue", () => {
       mount([progress]);
       await waitFor(() => expect(row("signoff_progress")).toBeTruthy());
       fireEvent.click(within(row("signoff_progress")).getByTestId("row-later"));
-      fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);   // In an hour
+      fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
       expect(row("signoff_progress")).toBeNull();
       await act(async () => {
         vi.advanceTimersByTime(61 * 60 * 1000);
@@ -346,6 +400,59 @@ describe("the Inbox queue", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("setting rows aside clears Inbox alerts until they return, even after leaving the Inbox", async () => {
+    const { client, store, sync, unmount, view } = mount([asked, progress]);
+    mountSidebar(client, store);
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
+    await waitFor(() => expect(screen.getByTestId("inbox-badge").textContent).toBe("1"));
+    expect(screen.getByTestId("inbox-news")).toBeTruthy();
+    expect(counts).toEqual([1]);
+
+    vi.useFakeTimers();
+    try {
+      for (const kind of ["question", "signoff_progress"]) {
+        fireEvent.click(within(row(kind)).getByTestId("row-later"));
+        fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+        expect(row(kind)).toBeNull();
+      }
+      expect(screen.queryByTestId("inbox-badge")).toBeNull();
+      expect(screen.queryByTestId("inbox-news")).toBeNull();
+      expect(counts).toEqual([1, 0]);
+
+      unmount();
+      sync.stop();
+      act(() => vi.advanceTimersByTime(60 * 60 * 1000 - 1));
+      expect(counts).toEqual([1, 0]);
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByTestId("inbox-badge").textContent).toBe("1");
+      expect(screen.getByTestId("inbox-news")).toBeTruthy();
+      expect(counts).toEqual([1, 0, 1]);
+      view();
+      expect(row("question")).toBeTruthy();
+      expect(row("signoff_progress")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers only the review selected in a session when the full Inbox groups that teammate's requests", async () => {
+    const other = { ...review, root_id: "sup2", doc: "ad_3", item_key: "review:ad_3" };
+    const { store, unmount, view } = mount([{ ...review, root_id: "sup1" }, other], {}, undefined, "sup1");
+    const counts: number[] = [];
+    onTestFinished(watchInbox(store, { notify: () => {}, count: (n) => counts.push(n) }));
+
+    fireEvent.click(within(await opened("review_requested")).getByTestId("row-later"));
+    fireEvent.click(within(screen.getByTestId("later-menu")).getAllByRole("menuitem")[0]);
+    expect(row("review_requested")).toBeNull();
+    unmount();
+
+    view();
+    const active = await opened("review_requested");
+    expect(active.dataset.key).toBe("review_requested:ad_3:");
+    expect(counts).toEqual([1]);
   });
 
   it.each(["row", "all"])("Done on a team row the Library refuses keeps its error until marked read: %s", async (scope) => {

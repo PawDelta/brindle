@@ -4,7 +4,11 @@
    open a folder or clone). Otherwise one composer: what brindle should work
    on, a toolbar under it with the project chip (its menu: the projects with
    their running and paused counts, then Open a folder… and Clone a
-   repository…), the CLI chip (the signed-in CLIs, then Sign in to more…),
+   repository…), the Session runs on chip (In its own terminal: the
+   signed-in CLIs; In brindle: the models brindle runs itself on a key, a
+   cloud account or a local model, started with provider "native"; each
+   row says what pays; then Add a model or a CLI…; with nothing set up,
+   Finish setting up stands in the composer's place),
    Options (session name and branch, opening inside the composer) and
    Send ⌘↵ (SendButton); the practice run's row at the foot. With a session
    already running (or paused) in the repo, Send starts on a new branch in
@@ -20,7 +24,7 @@
    project menu after. */
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { DaemonError, LOGIN_PROVIDERS, type DaemonClient, type Note, type PreflightDTO, type Repo, type StartSession } from "../../api/client";
+import { DaemonError, type DaemonClient, type NativeLead, type Note, type PreflightDTO, type Repo, type StartSession } from "../../api/client";
 import type { PickFolder } from "../../api/open";
 import type { SessionDTO } from "../../api/schema";
 import { ChipMenu, SEPARATOR } from "../../components/ChipMenu";
@@ -70,6 +74,13 @@ function rememberPick(p: string) {
     /* kept for this launch only */
   }
 }
+
+/* A model picked to run in brindle, as the pick is kept: "native:<profile>:<model>". */
+const NATIVE = "native:";
+const leadKey = (l: NativeLead) => `${NATIVE}${l.profile ?? ""}:${l.model}`;
+/* What pays for a session in each CLI's own terminal. */
+const PAYS: Record<string, string> = { claude: "Claude subscription", codex: "ChatGPT plan", antigravity: "Google account", opencode: "OpenCode account" };
+const paid = (pays: string, last: boolean) => (last ? `${pays} · last used` : pays);
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -169,7 +180,12 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   const [lookups, setLookups] = useState(0);
   // Null while this repo's list loads, and if it couldn't be read: nothing starts then.
   const usable = got?.repo === repo ? got.usable : null;
-  const lookupFailed = got?.repo === repo && got.usable === null;
+  // The models a lead can run on in brindle's own loop (a key, a cloud account, a local model), read as the CLIs are.
+  const [gotLeads, setGotLeads] = useState<{ repo: string; leads: NativeLead[] | null; default: string | null } | null>(null);
+  const leads = gotLeads?.repo === repo ? gotLeads.leads : null;
+  const leadsFailed = gotLeads?.repo === repo && gotLeads.leads === null;
+  // Only the CLIs' answer, or (with no CLI to fall back on) the models', is worth stopping for.
+  const lookupFailed = (got?.repo === repo && got.usable === null) || (leadsFailed && usable?.length === 0);
   const [busy, setBusy] = useState(false);
   // A start under way, from the click until its session opens (or it ends without one):
   // said at once, as a status line, so a slow start never looks like a frozen screen.
@@ -203,24 +219,41 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
     // longer holds. A changed answer for this repo keeps the list on screen until the new one.
     const again = asked.current?.repo === repo && asked.current.lookups === lookups;
     asked.current = { repo, lookups };
-    if (!again) setGot(null);
+    if (!again) {
+      setGot(null);
+      setGotLeads(null);
+    }
     client
       .usableProviders(repo)
       .then((r) => live && setGot({ repo, usable: r.usable }))
       .catch(() => live && setGot({ repo, usable: null }));
+    client
+      .nativeLeads(repo)
+      .then((r) => live && setGotLeads({ repo, leads: r.leads, default: r.default }))
+      // An engine without the listing has no models to offer: the CLIs alone, as before.
+      .catch((e: unknown) => live && setGotLeads({ repo, leads: e instanceof DaemonError && e.status === 404 ? [] : null, default: null }));
     return () => {
       live = false;
     };
   }, [client, repo, lookups, usableChanged]);
 
-  // Several usable: the person's pick (none yet on a first session); one: that one, named; none: setup.
+  // Several CLIs usable: the person's pick (none yet on a first session); one: that one, named;
+  // none: a model in brindle, the remembered one, else the engine's default; nothing at all: setup.
   const many = usable !== null && usable.length > 1;
   const chosenCli = many && usable.includes(provider) ? provider : "";
-  const needsPick = many && !chosenCli;
-  const pickCli = (p: string) => {
+  const offered = leads ?? [];
+  const pickedLead = offered.find((l) => leadKey(l) === provider);
+  const lead = pickedLead ?? (usable?.length === 0 && !leadsFailed ? (offered.find((l) => l.model === gotLeads?.default) ?? offered[0]) : undefined);
+  // Known enough to start: the CLIs, and the models unless a CLI is picked (or the one CLI is, with no model remembered).
+  const settled = usable !== null && (leads !== null || leadsFailed || !!chosenCli || (usable.length === 1 && !provider.startsWith(NATIVE)));
+  const needsPick = settled && many && !chosenCli && !pickedLead;
+  const pick = (p: string) => {
     setProvider(p);
     rememberPick(p);
   };
+  // The CLI a start runs on (none when it runs in brindle): the one usable, or the person's pick among several.
+  const cli = lead ? "" : usable?.length === 1 ? usable[0] : chosenCli;
+  const ready = settled && !needsPick && (!!cli || !!lead);
 
   /* A start with a session already here (running or paused) never asks.
      Send's way ("n") asks for a new branch in its own worktree outright; a
@@ -303,14 +336,15 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
 
   const send = async (how: SendHow) => {
     // The same guard as Send's: ⌘↵ in the prompt and the chevron's menu come here too.
-    if (busy || !repo || usable === null || needsPick) return;
+    if (busy || !repo || !ready) return;
     const ok = await start(
       {
         autopilot: true,
         prompt: prompt.trim() || undefined,
         // Pause it and start here means this checkout: a Branch given in Options would start elsewhere.
         branch: how === "p" ? undefined : branch.trim() || undefined,
-        provider: chosenCli || undefined,
+        // In brindle: the lead runs in brindle's own loop, on the picked model.
+        ...(lead ? { provider: "native", model: lead.model, ...(lead.profile ? { profile: lead.profile } : {}) } : { provider: chosenCli || undefined }),
         name: sessionName.trim() || undefined,
       },
       how,
@@ -362,25 +396,24 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         ? `${sessionLabel(inRepo[0])} is paused here`
         : `${pausedCount} paused sessions here`
   }`;
-  if (usable?.length === 0) {
+  // Nothing set up: no CLI signed in and no model brindle can run.
+  if (usable?.length === 0 && leads?.length === 0) {
     return (
-      <section className={`${card} flex flex-col gap-s2 px-s2 py-s3`} aria-label="Finish setting up">
-        <h1 className={title}>Finish setting up</h1>
-        <p className={`${lede} max-w-prose`}>
-          brindle runs your sessions on a coding CLI. Sign in to one (Claude Code, Codex, Antigravity or OpenCode) and you can start.
+      <section className="mt-s3 flex flex-col gap-s2 border-t border-line pt-s3" aria-label="Finish setting up">
+        <h2 className="text-[17px] font-semibold">Finish setting up</h2>
+        <p className={`${lede} max-w-prose leading-[21px]`}>
+          brindle runs your sessions on a model. Sign in to a coding CLI, or give brindle an API key, a cloud account or a local model to run itself.
         </p>
         <div>
           <button type="button" className={main} onClick={onSignIn}>
-            Sign in to a CLI
+            Set up a model
           </button>
         </div>
       </section>
     );
   }
   const here = repos.find((r) => r.repo_root === repo);
-  // The CLI a start runs on: the one usable, or the person's pick among several.
-  const cli = usable?.length === 1 ? usable[0] : chosenCli;
-  const missing = usable ? LOGIN_PROVIDERS.filter((p) => !usable.includes(p)) : [];
+  const choice = lead ? lead.label : cli ? providerName(cli) : "";
   const rest = (
     <>
       {lookupFailed && (
@@ -397,7 +430,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           <p className={lede}>You're signed in to {usable.length === 2 ? "two" : usable.length}. brindle remembers the one you pick; change it here any time.</p>
           <div className="flex gap-s1 pt-1">
             {usable.map((p) => (
-              <button key={p} type="button" className={button} onClick={() => pickCli(p)}>
+              <button key={p} type="button" className={button} onClick={() => pick(p)}>
                 {providerName(p)}
               </button>
             ))}
@@ -423,9 +456,9 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
   );
   return (
     <>
-    <form aria-label="Start a session" onSubmit={submit} className={`mt-s3 flex flex-col rounded-md border border-line-strong bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))]`}>
+    <form aria-label="Start a session" onSubmit={submit} className={`mt-s3 flex flex-col rounded-[10px] border border-line bg-[color-mix(in_srgb,var(--surface-2)_70%,var(--canvas))] shadow-[0_1px_2px_rgba(0,0,0,0.04),0_8px_24px_-12px_rgba(0,0,0,0.16)]`}>
       <textarea
-        className="field-sizing-content max-h-[50vh] min-h-[130px] w-full resize-none rounded-t-md bg-transparent px-4 py-3.5 text-[14.5px] leading-[1.55] text-ink placeholder:text-ink-3 focus:outline-none"
+        className="field-sizing-content max-h-[50vh] min-h-[118px] w-full resize-none rounded-t-[10px] bg-transparent px-4 py-3.5 text-[15px] leading-[24px] text-ink placeholder:text-ink-3 focus:outline-none"
         aria-label="What should brindle work on?"
         placeholder="What should brindle work on? Describe the task…"
         value={prompt}
@@ -439,7 +472,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
       <div className="flex items-start gap-2 border-t border-line px-3 py-2.5" role="toolbar" aria-label="Session settings">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span data-walkthrough="project-picker" className="inline-flex">
-          <ChipMenu
+          <ChipMenu soft
             label="Project"
             value={here?.name ?? ""}
             chip={<><FolderIcon />{here?.name}</>}
@@ -457,19 +490,28 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
             ]}
           />
         </span>
-        <ChipMenu
-          label="Supervisor CLI"
-          value={usable === null ? "Checking…" : cli ? providerName(cli) : "Pick a CLI"}
-          chip={usable === null ? <span className="text-ink-3">Checking…</span> : cli ? <><Dot tone="done" className="!size-1.5" />{providerName(cli)}</> : <span className="text-sap">Pick a CLI</span>}
+        <ChipMenu soft
+          label="Session runs on"
+          value={!settled ? "Checking…" : choice || "Pick a CLI"}
+          chip={
+            !settled ? <span className="text-ink-3">Checking…</span>
+            : choice ? <><Dot tone="done" className="!size-1.5" />{choice}{lead && <span className="text-ink-3">· in brindle</span>}</>
+            : <span className="text-sap">Pick a CLI</span>
+          }
           tone={needsPick ? "ask" : undefined}
-          disabled={usable === null}
-          heading="Supervisor runs on"
-          width={330}
+          disabled={!settled}
+          heading="Session runs on"
+          width={390}
           items={[
-            ...(usable ?? []).map((p) => ({ key: p, label: providerName(p), checked: p === cli, detail: p === provider ? "signed in · last used" : "signed in", onSelect: () => pickCli(p) })),
-            ...(missing.length > 0 ? [SEPARATOR, { key: "more", label: "Sign in to more…", icon: <PlusIcon />, detail: missing.map(providerName).join(", "), onSelect: onSignIn }] : []),
+            ...(usable?.length ? [{ group: "In its own terminal" }] : []),
+            ...(usable ?? []).map((p) => ({ key: p, label: providerName(p), checked: p === cli, detail: paid(PAYS[p] ?? "signed in", p === provider), onSelect: () => pick(p) })),
+            ...(usable?.length && offered.length ? [SEPARATOR] : []),
+            ...(offered.length ? [{ group: "In brindle" }] : []),
+            ...offered.map((l) => ({ key: leadKey(l), label: l.label, checked: l === lead, detail: paid(l.pays, leadKey(l) === provider), onSelect: () => pick(leadKey(l)) })),
+            SEPARATOR,
+            { key: "add", label: "Add a model or a CLI…", icon: <PlusIcon />, detail: "keys, cloud, local, CLIs", onSelect: onSignIn },
           ]}
-          footer="Workers and reviewers follow your profiles."
+          footer={offered.length ? "In brindle, brindle runs the agent and draws its conversation; the key is billed by the token. Workers and reviewers follow your profiles." : "Workers and reviewers follow your profiles."}
         />
         <button type="button" className={`${quiet} ${options ? "bg-ink/6 text-ink" : ""}`} aria-expanded={options} onClick={() => setOptions((o) => !o)}>
           <SlidersIcon />
@@ -482,7 +524,7 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
           project={here?.name ?? ""}
           sessions={inRepo}
           busy={busy && !identity}
-          disabled={busy || !repo || usable === null || needsPick}
+          disabled={busy || !repo || !ready}
           onSend={(how) => void send(how)}
           onOpen={(s) => onOpen(s.id, repo)}
           onResume={(s) => void resume(s)}
@@ -536,8 +578,8 @@ function Composer({ client, repos, sessions, reload, refresh, onOpen, onStarted,
         onUseInstead={(other) => {
           // Only a CLI the current repo's lookup says can run.
           if (!usable?.includes(other)) return;
-          if (many) setProvider(other);
-          void start({ ...preflight.fields, provider: other }, preflight.how);
+          if (many || lead) setProvider(other);
+          void start({ ...preflight.fields, provider: other, model: undefined, profile: undefined }, preflight.how);
         }}
         usable={usable ?? []}
         launchLabel="Start"

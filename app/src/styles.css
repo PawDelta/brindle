@@ -51,6 +51,9 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --s-1: 8px; --s-2: 16px; --s-3: 24px; --s-4: 32px; --s-5: 40px; --s-6: 48px; --s-8: 64px; --s-10: 80px; --s-12: 96px;
   --r-sm: 2px; --r: 4px; --r-lg: 4px;
+  /* The drawn session view's scale (design native-view-r3): 6 for controls and wells inside a card,
+     10 for cards. A well sits 4px inside its card, so 10 - 4 = 6 keeps the corners concentric. */
+  --r-ctl: 6px; --r-card: 10px;
   color-scheme: dark;
 }
 
@@ -158,6 +161,9 @@
   --radius-sm: var(--r-sm);
   --radius-md: var(--r);
   --radius-lg: var(--r-lg);
+  /* rounded-ctl 6px, rounded-card 10px: the drawn session view's controls and cards. */
+  --radius-ctl: var(--r-ctl);
+  --radius-card: var(--r-card);
   --ease-site: var(--ease);
 }
 
@@ -232,6 +238,8 @@ body {
     transition: background-color 120ms var(--ease), border-color 120ms var(--ease), color 120ms var(--ease), opacity 160ms var(--ease);
   }
   .btn.text-xs { min-height: 24px; }
+  /* In the drawn session view a button sits in a 10px card, so it takes the 6px control radius. */
+  .native-view .btn { border-radius: var(--r-ctl); }
   .btn:focus-visible { outline: 2px solid var(--branch); outline-offset: 2px; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 

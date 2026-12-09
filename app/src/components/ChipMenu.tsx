@@ -24,16 +24,38 @@ export interface ChipMenuItem {
 /* A rule between the choices and the actions. */
 export const SEPARATOR = "separator" as const;
 
-export const CHIP = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[var(--r)] border px-2.5 text-[13px] text-ink bg-ink/5 hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50";
+/* A group's name over the choices that follow it (New session's "In its own terminal", "In brindle"). */
+export interface ChipMenuGroup {
+  group: string;
+}
+
+type Entry = ChipMenuItem | ChipMenuGroup | typeof SEPARATOR;
+const isGroup = (item: Entry): item is ChipMenuGroup => item !== SEPARATOR && "group" in item;
+
+const CHIP_BASE = "inline-flex h-7 items-center gap-1.5 whitespace-nowrap border px-2.5 text-[13px] text-ink bg-ink/5 hover:bg-ink/8 focus-visible:outline-2 focus-visible:outline-branch disabled:opacity-50";
+/* The corners, footer leading and a row's states: the app's own, or "soft" (New session's composer: 6px chips
+   and rows, a 10px menu; the picked row keeps its tint, and keyboard focus is a branch ring on any row). */
+const SHAPES = {
+  app: {
+    chip: "rounded-[var(--r)]", menu: "rounded-[var(--r)]", row: "rounded-[var(--r)]", footer: "",
+    item: (checked?: boolean) => `hover:bg-ink/6 focus-visible:bg-ink/6 ${checked ? "bg-branch-soft" : ""}`,
+  },
+  soft: {
+    chip: "rounded-[6px]", menu: "rounded-[10px]", row: "rounded-[6px]", footer: "leading-[17px]",
+    item: (checked?: boolean) =>
+      `focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-branch ${checked ? "bg-branch-soft" : "hover:bg-ink/6 focus-visible:bg-ink/6"}`,
+  },
+};
+export const CHIP = `${CHIP_BASE} ${SHAPES.app.chip}`;
 
 /* A choice whose label is text is kept when it holds the query, ignoring case;
    actions, rules and choices with no text label always stay. */
-function matches(item: ChipMenuItem | typeof SEPARATOR, query: string) {
-  if (!query || item === SEPARATOR || item.checked === undefined || typeof item.label !== "string") return true;
+function matches(item: Entry, query: string) {
+  if (!query || item === SEPARATOR || isGroup(item) || item.checked === undefined || typeof item.label !== "string") return true;
   return item.label.toLowerCase().includes(query.toLowerCase());
 }
 
-export function ChipMenu({ label, value, chip, heading, items, footer, width = 320, disabled = false, tone, searchable = false }: {
+export function ChipMenu({ label, value, chip, heading, items, footer, width = 320, disabled = false, tone, searchable = false, soft = false }: {
   /* The menu's accessible name; the chip's is "<label>: <value>". */
   label: string;
   value: string;
@@ -41,7 +63,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   chip: ReactNode;
   /* A small heading over the items. */
   heading?: string;
-  items: (ChipMenuItem | typeof SEPARATOR)[];
+  items: Entry[];
   footer?: ReactNode;
   width?: number;
   disabled?: boolean;
@@ -49,7 +71,10 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
   tone?: "ask";
   /* A search box at the menu's top that filters the choices as you type. */
   searchable?: boolean;
+  /* New session's softer corners (see SHAPES). */
+  soft?: boolean;
 }) {
+  const shape = SHAPES[soft ? "soft" : "app"];
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const box = useRef<HTMLSpanElement>(null);
@@ -114,7 +139,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
       <button
         ref={button}
         type="button"
-        className={`${CHIP} ${open ? "border-branch" : tone === "ask" ? "border-sap/50" : "border-transparent"}`}
+        className={`${CHIP_BASE} ${shape.chip} ${open ? "border-branch" : tone === "ask" ? "border-sap/50" : "border-transparent"}`}
         aria-label={`${label}: ${value}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -139,12 +164,12 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           id={id}
           role="menu"
           aria-label={label}
-          className="absolute left-0 top-[calc(100%+8px)] z-20 flex flex-col rounded-[var(--r)] border border-line-strong bg-surface-2 p-1.5 shadow-xl"
+          className={`absolute left-0 top-[calc(100%+8px)] z-20 flex flex-col ${shape.menu} border border-line-strong bg-surface-2 p-1.5 shadow-xl`}
           style={{ width }}
           onKeyDown={keys}
         >
           {searchable && (
-            <label className="mb-1 flex items-center gap-2 rounded-[var(--r)] border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-branch">
+            <label className={`mb-1 flex items-center gap-2 ${shape.row} border border-line px-2.5 py-[5px] text-ink-3 focus-within:border-branch`}>
               <SearchIcon />
               <input
                 ref={search}
@@ -161,13 +186,17 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
           {items.filter((item) => matches(item, query)).map((item, i) =>
             item === SEPARATOR ? (
               <div key={`sep-${i}`} role="separator" className="mx-1 my-1.5 h-px bg-line" />
+            ) : isGroup(item) ? (
+              <div key={`group-${item.group}`} className="px-2.5 pb-0.5 pt-2 text-[11.5px] font-medium text-ink-2">
+                {item.group}
+              </div>
             ) : (
               <button
                 key={item.key}
                 type="button"
                 role={item.checked === undefined ? "menuitem" : "menuitemradio"}
                 aria-checked={item.checked}
-                className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[var(--r)] px-2.5 py-[7px] text-left text-[13px] text-ink outline-none hover:bg-ink/6 focus-visible:bg-ink/6 ${item.checked ? "bg-branch-soft" : ""}`}
+                className={`flex w-full items-center gap-2.5 whitespace-nowrap ${shape.row} px-2.5 py-[7px] text-left text-[13px] text-ink outline-none ${shape.item(item.checked)}`}
                 onClick={() => {
                   close();
                   item.onSelect();
@@ -181,7 +210,7 @@ export function ChipMenu({ label, value, chip, heading, items, footer, width = 3
               </button>
             ),
           )}
-          {footer && <div className="px-2.5 pb-1 pt-1.5 text-[11.5px] text-ink-3">{footer}</div>}
+          {footer && <div className={`px-2.5 pb-1 pt-1.5 text-[11.5px] ${shape.footer} text-ink-3`}>{footer}</div>}
         </div>
       )}
     </span>
