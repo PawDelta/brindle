@@ -32,6 +32,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
     pytest.param("visual_legacy", marks=pytest.mark.variant("a persisted visual without a binding still answers an exact match")),
     pytest.param("visual_legacy_revised", marks=pytest.mark.variant("a revision must retain the legacy binding even if it rephrases the question")),
     pytest.param("visual_legacy_pruned", marks=pytest.mark.variant("an already-pruned legacy ask can be proven older by its reminder")),
+    pytest.param("visual_legacy_delayed_reminder", marks=pytest.mark.variant("an already-pruned ask with an ambiguous reminder stays open")),
     pytest.param("visual_legacy_prune_transition", marks=pytest.mark.variant("pruning must retain the original ask time from an old event")),
     pytest.param("visual_legacy_newer", marks=pytest.mark.variant("the legacy exact match must ignore a later identical question")),
 ])
@@ -78,8 +79,9 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
         assert ref in reply
     elif kind == "visual_unrelated":
         autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
-    elif kind in ("visual_legacy_pruned", "visual_legacy_prune_transition"):
-        db.update_autopilot(agent.id, state="blocked", note=QUESTION, question=QUESTION, nudged_time=time.time())
+    elif kind in ("visual_legacy_pruned", "visual_legacy_delayed_reminder", "visual_legacy_prune_transition"):
+        legacy_asked_at = time.time()
+        db.update_autopilot(agent.id, state="blocked", note=QUESTION, question=QUESTION, nudged_time=legacy_asked_at)
         bus.publish_agent(db, "autopilot.need_user", agent.id, question=QUESTION, ask=True)
     else:
         ref = autopilot.need_user(db, agent.id, QUESTION, ask=True)
@@ -99,6 +101,8 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
         assert cards(snapshot=snapshot) == []
     else:
         if kind.startswith("visual"):
+            retains_question = kind in ("visual_unrelated", "visual_new_question", "visual_legacy_newer",
+                                        "visual_legacy_delayed_reminder")
             monkeypatch.setenv("BRINDLE_VISUALS", "1")
             monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
             options = [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}]
@@ -111,23 +115,28 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 visual = visuals.get(db, published.visual_id)
             else:
                 link = {"question_ref": ref} if kind == "visual_new_question" else {}
-                visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options, **link)
+                with monkeypatch.context() as clock:
+                    if kind == "visual_legacy_delayed_reminder":
+                        clock.setattr(time, "time", lambda: legacy_asked_at + 5 * 60)
+                    visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", visual_question, options, **link)
             if kind.startswith("visual_legacy"):
                 db.conn.execute("DELETE FROM inbox_visual_questions WHERE visual_id=?", (visual["id"],))
                 if kind == "visual_legacy_revised":
                     reminder_at = visual["updated_at"] + 2 * autopilot.QUESTION_REMINDER_DELAY
                     assert bus.prune(db, now=reminder_at + bus.RETENTION_SECONDS) > 0
                     db.update_autopilot(agent.id, nudged_time=-reminder_at)
-                if kind == "visual_legacy_pruned":
-                    # The old log is gone. Only a reminder with a provable ordering remains.
-                    reminder_at = visual["updated_at"] + autopilot.QUESTION_REMINDER_DELAY
+                if kind in ("visual_legacy_pruned", "visual_legacy_delayed_reminder"):
+                    # Only the reminder time survives from the old engine.
+                    reminder_at = (legacy_asked_at + 3 * 60 * 60 if kind == "visual_legacy_delayed_reminder"
+                                   else visual["updated_at"] + autopilot.QUESTION_REMINDER_DELAY)
                     assert bus.prune(db, now=reminder_at + bus.RETENTION_SECONDS) > 0
                     db.conn.execute("UPDATE autopilot SET nudged_time=? WHERE root_id=?", (-reminder_at, agent.id))
                 if kind == "visual_legacy_prune_transition":
                     reminder_at = visual["updated_at"] + 2 * autopilot.QUESTION_REMINDER_DELAY
                     db.conn.execute("UPDATE autopilot SET nudged_time=? WHERE root_id=?", (-reminder_at, agent.id))
                     assert bus.prune(db, now=reminder_at + bus.RETENTION_SECONDS) > 0
-                assert [item.kind for item in cards()] == ["visual"]
+                if kind != "visual_legacy_delayed_reminder":
+                    assert [item.kind for item in cards()] == ["visual"]
             if kind == "visual_legacy_revised":
                 visual = visuals.publish(db, worker, "Cache", "<p>Choose one.</p>", "Pick a cache backend", options,
                                          visual_id=visual["id"])
@@ -144,7 +153,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
                 reminder_at = asked_at + autopilot.QUESTION_REMINDER_DELAY
                 bus.prune(db, now=reminder_at + bus.RETENTION_SECONDS)
                 db.conn.execute("UPDATE autopilot SET nudged_time=? WHERE root_id=?", (-reminder_at, agent.id))
-            if kind in ("visual_unrelated", "visual_new_question", "visual_legacy_newer"):
+            if retains_question:
                 questions = [item for item in cards() if item.kind == "question"]
                 assert len(questions) == 1
                 [replacement] = questions
@@ -155,7 +164,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, di
             assert {recipient for recipient, message in delivered if "sqlite" in message} == {agent.id, worker.id}
             if kind == "visual":
                 assert during_delivery == [["visual"], ["visual"]]
-            if kind in ("visual_unrelated", "visual_new_question", "visual_legacy_newer"):
+            if retains_question:
                 assert cards() == [replacement]
                 return
         else:
