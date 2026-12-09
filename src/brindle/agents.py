@@ -6055,14 +6055,15 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
-        sha = gates.head(ws)
-        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
-        if existing:
-            return existing
         # The helper is bound to the report that queued it, so a late one
         # can't review a report the branch has since left.
         if report is None:
             report = pipeline.review_claim(db, ws)
+        sha = gates.head(ws)
+        if pipeline.live_reviewer_checks_current(db, ws, sha, cfg, report):
+            existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+            if existing:
+                return existing
         if _review_pending(ws.id, request_key, sha, report):
             return None
         if automatic:
@@ -6184,8 +6185,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     report. Returns the reviewer, None when none started.
     Meant to run from a detached process, which outlives the call that
     started it. Gives up quietly when the workspace is gone, a reviewer is
-    already at work on this commit, or the branch moves on to a commit a new
-    report hands to a run of its own. A request claim also drops superseded
+    already at work on this commit with current checks, or the branch moves
+    to a commit a new report hands to a run of its own. A request claim also drops superseded
     helpers that were queued before the latest report, even if those helpers
     only start after the branch has moved. A piped branch that moves on without
     a new report (its worker committed again, or merged its moved base in)
@@ -6209,9 +6210,11 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
-            if existing:
-                return None
+            if pipeline.live_reviewer_checks_current(db, ws, sha, cfg, since):
+                existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile
+                            else _live_reviewer(db, ws, sha, profile))
+                if existing:
+                    return None
             inputs = (pipeline.report_check_inputs(ws, cfg)
                       if cfg.rereport_skips_checks and since is not None else None)
             try:

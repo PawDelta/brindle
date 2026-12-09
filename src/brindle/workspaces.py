@@ -195,14 +195,25 @@ def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | N
         log.debug("couldn't record files created by setup in %s", path, exc_info=True)
 
 
-def check_dirty_files(ws: Workspace) -> list[str]:
-    """Files outside the checked commit, allowing this worktree's setup files."""
+def check_files(ws: Workspace) -> tuple[list[str], dict[str, str]]:
+    """Return changes outside the commit and the verified setup outputs present."""
     setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
     if not setup:
-        return git.dirty_files(ws.path)
-    untracked = [name for name in sorted(git.untracked_files(ws.path))
-                 if name not in setup or setup[name] != _setup_file_fingerprint(Path(ws.path) / name)]
-    return git.dirty_files(ws.path, tracked_only=True) + untracked
+        return git.dirty_files(ws.path), {}
+    dirty = git.dirty_files(ws.path, tracked_only=True)
+    verified = {}
+    for name in sorted(git.untracked_files(ws.path)):
+        fingerprint = setup.get(name)
+        if fingerprint and fingerprint == _setup_file_fingerprint(Path(ws.path) / name):
+            verified[name] = fingerprint
+        else:
+            dirty.append(name)
+    return dirty, verified
+
+
+def check_dirty_files(ws: Workspace) -> list[str]:
+    """Files outside the commit and verified setup that a check would see."""
+    return check_files(ws)[0]
 
 
 @contextmanager

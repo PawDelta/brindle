@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 
 from brindle import agents, gates, git, workspaces
+from brindle.config import RepoConfig
+from portable import py
 from test_merge_order import add, fake_spawn, repo, worktree  # noqa: F401
 
 
@@ -154,3 +156,60 @@ def test_rereport_identical_text_runs_changed_check_config(db, repo, reported_br
     agents.report_result(db, "worker", "done")
     run_helpers(ws)
     assert commands == ["suite", "finish-line", "suite"]
+
+
+def test_rereport_reuses_checks_until_setup_regenerates_an_output(db, reported_branch, monkeypatch):
+    create, helpers, run_helpers = reported_branch
+    ws = create(True)
+    marker = Path(ws.path) / ".venv" / "marker"
+    runs = []
+
+    def setup(contents):
+        command = py("from pathlib import Path; p = Path('.venv'); p.mkdir(exist_ok=True); "
+                     f"(p / 'marker').write_text({contents!r})")
+        assert workspaces.run_setup_commands(ws, RepoConfig(setup=[command]), anyway=True).ok
+
+    def check(*args, **kwargs):
+        runs.append(marker.read_text())
+        return False, f"failure with {runs[-1]}"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    setup("first environment")
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    reply = agents.report_result(db, "worker", "still done")
+    assert "failure with first environment" in reply and helpers == []
+
+    setup("second environment")
+    agents.report_result(db, "worker", "still done")
+    run_helpers(ws)
+    assert runs == ["first environment", "second environment"]
+
+
+def test_rereport_runs_changed_checks_with_a_live_reviewer(db, repo, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    commands = []
+
+    def check(db, ws, cmd, *args, **kwargs):
+        commands.append(cmd)
+        return cmd == "suite", "check output"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    reviewer, = [agent for agent in db.list_agents(ws.id) if agent.mode == "review"]
+    db.update_agent(reviewer.id, review_sha=gates.head(ws))
+    monkeypatch.setattr(agents, "alive_or_starting", lambda agent: agent.id == reviewer.id)
+
+    settings = repo / ".brindle" / "config.json"
+    cfg = json.loads(settings.read_text())
+    settings.write_text(json.dumps({**cfg, "checks": ["finish-line"]}))
+    git.run(["commit", "-qam", "change checks"], repo)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    assert commands == ["suite", "finish-line"]
+    assert db.get_agent("worker").pipeline == "fixing"

@@ -550,24 +550,25 @@ def _report_only(worker: Agent, ws: Workspace) -> bool:
 
 
 def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None) -> str | None:
-    """Identify the check commands, their scope, and the checkout's cleanliness.
+    """Identify the check commands, their scope, and verified setup outputs.
 
     The report outbox binds the commit separately. Check results can be
-    reused only for the clean state, as in the check gate's own cache.
+    reused only when the checkout has no changes beyond its verified setup.
     """
     try:
         cfg = cfg or load_repo_config(ws.repo_root, branch=ws.base_branch)
         if not cfg.pipeline or not cfg.rereport_skips_checks:
             return None
         merge_base = git.out(["merge-base", ws.base_branch, "HEAD"], ws.path) if ws.base_branch else None
-        dirty = git.dirty_files(ws.path)
+        dirty, setup_outputs = workspaces.check_files(ws)
         state = "clean"
         if dirty:
             state = "tracked" if git.dirty_files(ws.path, tracked_only=True) else "untracked"
     except (git.GitError, ValueError):
         return None
     config = json.dumps([cfg.checks, cfg.check_timeout, cfg.scoped_checks, cfg.scoped_checks_max_files,
-                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base], sort_keys=True)
+                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base, setup_outputs],
+                        sort_keys=True)
     return f"{hashlib.sha256(config.encode()).hexdigest()}.{state}"
 
 
@@ -579,7 +580,7 @@ def remember_report_checks(db: DB, ws: Workspace, sha: str, since: float, inputs
 
 
 def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
-                           *, inputs: str | None = None) -> str | None:
+                           *, inputs: str | None = None, cfg: RepoConfig | None = None) -> str | None:
     cached = db.mark(worker.id, REPORT_CHECKS)
     if not sha or not cached:
         return None
@@ -587,9 +588,20 @@ def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
     if sha != checked_sha:
         return None
     checked_inputs, _, summary = checked.partition("\n")
-    if checked_inputs.endswith(".clean") and checked_inputs == (inputs or report_check_inputs(ws)):
+    if checked_inputs.endswith(".clean") and checked_inputs == (inputs or report_check_inputs(ws, cfg)):
         return f"Checks already ran for this commit.\n\n{summary}"
     return None
+
+
+def live_reviewer_checks_current(db: DB, ws: Workspace, sha: str, cfg: RepoConfig, report: float | None) -> bool:
+    """Allow an existing reviewer to satisfy dispatch after the report's checks pass."""
+    if report is None or not cfg.rereport_skips_checks:
+        return True
+    worker = piped_worker(db, ws)
+    if worker is None or worker.reviewing_since != report:
+        return False
+    summary = previous_report_checks(db, worker, ws, sha, cfg=cfg)
+    return bool(summary and not gates.summary_failed(summary))
 
 
 def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None,
