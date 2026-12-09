@@ -957,7 +957,7 @@ def _refuse_overwrite(c, p: dict, cur: dict, revised_from: int) -> None:
 
 def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, split: Any = None,
             title: str | None = None, plan_id: str | None = None, ask: Any = None,
-            sections: Any = None, base: Any = None) -> dict:
+            sections: Any = None, base: Any = None, *, keep: bool = False) -> dict:
     """The session's supervisor proposes a plan, or (``plan_id``) a new
     revision of its open or redirected one. A new plan spends the person's
     request (their ask for a planning doc); a revision of the open one needs
@@ -974,7 +974,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     result's ``draft_write`` says what went in and what became suggestions.
     Any other revision replaces the doc: it is written from ``base`` (the
     ``r<N>`` :func:`read_draft` gave), or else from the supervisor's own last
-    revision, and is refused (``stale``) if the person edited it since."""
+    revision, and is refused (``stale``) if the person edited it since.
+    ``keep`` (:func:`edit`): a revision's ``decisions``, ``split`` or ``ask``
+    left None stays the plan's own, and isn't counted as a change."""
     from brindle import inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -1047,6 +1049,12 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     if len(markdown.encode("utf-8")) > MAX_MARKDOWN:
         raise ServiceError("too_big", f"a plan may be at most {MAX_MARKDOWN // 1024} KB of markdown", 400)
     given = [name for name, raw in (("decisions", decisions), ("split", split), ("ask", ask)) if raw]
+    if keep and plan_id is not None:
+        # What the caller left out is the plan's own, put through the same rules as any revision's
+        # (a decision whose section went is re-anchored) but never named as the supervisor's change.
+        held = plan_docs.revision(db, plan_id)
+        decisions, split, ask = (held[name] if raw is None else raw for name, raw in (
+            ("decisions", decisions), ("split", split), ("ask", ask)))
     decisions, split = _decisions(decisions, {s["id"] for s in parts}), _split(split)
     if any(d["section"] == plan_docs.OPEN_QUESTIONS for d in decisions) and not any(
             s["id"] == plan_docs.OPEN_QUESTIONS for s in parts):
@@ -1235,14 +1243,15 @@ def cancel_draft(db: DB, root_id: str) -> None:
                 raise
 
 
-def read_draft(db: DB, caller: Agent | None, plan_id: str) -> dict:
+def read_draft(db: DB, caller: Agent | None, plan_id: str, *, hand_over: bool = True) -> dict:
     """The session's supervisor reads its plan as it stands. A shared plan's
     live draft is read once the person has sent it back (Request changes):
     the text others write there reaches it only then. Any other plan reads
     its current revision, the person's own edits included. Returns the doc as
     propose takes it (lede, sections with their ids, decisions, split, ask)
     and ``base``, which the revision names: the draft's (plan_docs.hand_over),
-    or ``r<N>``, the revision read."""
+    or ``r<N>``, the revision read. ``hand_over=False`` only looks: nothing is
+    written, and a live draft's ``base`` is None (no revision can name it)."""
     from brindle import plan_docs
 
     visuals.require_enabled()
@@ -1256,11 +1265,61 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str) -> dict:
         base = f"r{cur['rev']}"
     elif p["state"] != "redirected":
         raise ServiceError("not_sent", "the person hasn't sent this plan back to you; wait for Request changes", 409)
-    else:
+    elif hand_over:
         base, cur = plan_docs.hand_over(db, p, replica)
+    else:
+        base, cur = None, plan_docs.current(db, p, replica)
     return {"plan_id": p["id"], "rev": p["rev"], "base": base, "lede": cur["lede"], "ask": cur["ask"],
             "sections": [{k: s[k] for k in ("id", "title", "kind", "markdown", "caption")} for s in cur["sections"]],
             "decisions": cur["decisions"], "split": cur["split"]}
+
+
+_EDIT_OPS = ("replace", "add", "remove", "lede")
+
+
+def _check_edits(edits: Any) -> None:
+    """What an edit list must be whatever the plan holds: refused before the plan is read."""
+    if not isinstance(edits, list) or not edits:
+        raise ServiceError("invalid", "edits must be a non-empty list", 400)
+    for e in edits:
+        op = e.get("op") if isinstance(e, dict) else None
+        if op not in _EDIT_OPS:
+            raise ServiceError("invalid", "an edit's op is replace, add, remove or lede", 400)
+        if op == "lede":
+            if not isinstance(e.get("markdown"), str):
+                raise ServiceError("invalid", "a lede edit needs its markdown: the text before the sections "
+                                   "(an empty string clears it)", 400)
+        elif not isinstance(e.get("id"), str) or not e["id"]:
+            raise ServiceError("invalid", f"a {op} edit needs the section's id, a string", 400)
+        if op == "add" and e.get("after") is not None and not isinstance(e["after"], str):
+            raise ServiceError("invalid", "an add edit's after is a section's id, a string", 400)
+
+
+def _apply_edits(plan_id: str, edits: list[dict], lede: str, sections: list[dict]) -> tuple[str, list[dict]]:
+    """The lede and sections with ``edits`` (:func:`_check_edits`) applied in order."""
+    sections = [dict(s) for s in sections]
+
+    def at(section_id: str) -> int:
+        for i, s in enumerate(sections):
+            if s["id"] == section_id:
+                return i
+        raise ServiceError("invalid", f"no section {section_id!r} in plan {plan_id}: read_plan lists its sections", 400)
+
+    for e in edits:
+        op = e["op"]
+        fields = {k: e[k] for k in ("title", "kind", "markdown", "caption") if e.get(k) is not None}
+        if op == "lede":
+            lede = e["markdown"]
+        elif op == "replace":
+            sections[at(e["id"])].update(fields)
+        elif op == "remove":
+            del sections[at(e["id"])]
+        else:
+            if any(s["id"] == e["id"] for s in sections):
+                raise ServiceError("invalid", f"section {e['id']!r} is already in plan {plan_id}: replace it", 400)
+            where = at(e["after"]) + 1 if e.get("after") is not None else len(sections)
+            sections.insert(where, {"id": e["id"], "kind": "markdown", "markdown": "", "caption": None, **fields})
+    return lede, sections
 
 
 def edit(db: DB, caller: Agent | None, plan_id: str, edits: Any, decisions: Any = None, split: Any = None,
@@ -1271,40 +1330,31 @@ def edit(db: DB, caller: Agent | None, plan_id: str, edits: Any, decisions: Any 
     every rule of a full revision holds. Each edit has an ``op``: ``replace``
     (section ``id``; the fields given replace its own), ``add`` (a new section
     ``id`` with a title, placed after section ``after``, else last), ``remove``
-    (section ``id``) or ``lede`` (``markdown``, the text before the sections).
-    A section id that isn't there (or, for ``add``, already is) refuses the
-    whole edit. ``decisions``, ``split`` and ``ask`` replace the plan's when
-    given, and are kept when not."""
-    if not isinstance(edits, list) or not edits:
-        raise ServiceError("invalid", "edits must be a non-empty list", 400)
-    cur = read_draft(db, caller, plan_id)
-    lede, sections = cur["lede"], [dict(s) for s in cur["sections"]]
+    (section ``id``) or ``lede`` (``markdown``, the text before the sections;
+    an empty string clears it, and the title then follows propose's rule).
+    ``replace``, ``add`` and ``remove`` need the section's ``id``, a string,
+    and ``lede`` its ``markdown``. A section id that isn't there (or, for
+    ``add``, already is) refuses the whole edit. ``decisions``, ``split`` and
+    ``ask`` replace the plan's when given, and are kept when not (never
+    counted as the supervisor's change).
 
-    def at(section_id: Any) -> int:
-        for i, s in enumerate(sections):
-            if s["id"] == section_id:
-                return i
-        raise ServiceError("invalid", f"no section {section_id!r} in plan {plan_id}: read_plan lists its sections", 400)
+    An edit list refused for its shape, its ids or its sections
+    (plan_docs.parse_sections) writes nothing: it is checked against a look
+    at the plan, and only then is a live draft handed over (its base kept).
+    What propose alone refuses (a size, a secret, a plan decided or changed
+    meanwhile) is refused after that hand-over."""
+    from brindle import plan_docs
 
-    for e in edits:
-        op = e.get("op") if isinstance(e, dict) else None
-        fields = {k: e[k] for k in ("title", "kind", "markdown", "caption") if e.get(k) is not None} if op else {}
-        if op == "lede":
-            lede = e.get("markdown") or ""
-        elif op == "replace":
-            sections[at(e.get("id"))].update(fields)
-        elif op == "remove":
-            del sections[at(e.get("id"))]
-        elif op == "add":
-            if any(s["id"] == e.get("id") for s in sections):
-                raise ServiceError("invalid", f"section {e.get('id')!r} is already in plan {plan_id}: replace it", 400)
-            where = at(e["after"]) + 1 if e.get("after") is not None else len(sections)
-            sections.insert(where, {"id": e.get("id"), "kind": "markdown", "markdown": "", "caption": None, **fields})
-        else:
-            raise ServiceError("invalid", "an edit's op is replace, add, remove or lede", 400)
-    return propose(db, caller, lede, cur["decisions"] if decisions is None else decisions,
-                   cur["split"] if split is None else split, title, plan_id, ask or cur["ask"],
-                   sections=sections, base=cur["base"])
+    _check_edits(edits)
+    cur = read_draft(db, caller, plan_id, hand_over=False)
+    lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
+    plan_docs.parse_sections(sections)
+    if cur["base"] is None:
+        # A live draft: hand it over now the edits stand, and apply them to the text handed over.
+        cur = read_draft(db, caller, plan_id)
+        lede, sections = _apply_edits(plan_id, edits, cur["lede"], cur["sections"])
+    return propose(db, caller, lede, decisions, split, title, plan_id, ask or None,
+                   sections=sections, base=cur["base"], keep=True)
 
 
 def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any, *, resolve: bool = False) -> int:

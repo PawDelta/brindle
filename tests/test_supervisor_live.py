@@ -77,6 +77,39 @@ def test_supervisor_rebase_runs_before_publish_and_refuses_a_stale_draft(db, ses
     assert visuals.get(db, pid)["rev"] == visual_rev
 
 
+def _bases(db, pid):
+    return [r["id"] for r in db.conn.execute("SELECT id FROM plan_draft_bases WHERE plan_id=? ORDER BY rowid", (pid,))]
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "rewrite", "id": "summary", "markdown": "Hosts."},
+    {"op": "remove", "id": "nope"},
+], ids=["an op that isn't one", "a section the draft doesn't have"])
+def test_a_refused_edit_hands_over_no_new_base_of_the_draft(db, session, sent_back, edit):
+    pid, _, _, base = sent_back
+    assert _bases(db, pid) == [base]
+
+    with pytest.raises(ServiceError) as refused:
+        plans.edit(db, session[0], pid, [edit])
+
+    assert refused.value.code == "invalid"
+    assert _bases(db, pid) == [base]             # the base the supervisor holds is never pushed out
+    assert plans.get(db, pid)["state"] == "redirected"
+
+
+def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, session, sent_back):
+    pid = sent_back[0]
+    held = plans.get(db, pid)["decisions"]
+    assert held[0]["section"] == "summary"
+
+    # Its decision is anchored to the section removed, so it would be re-anchored: not the supervisor's change.
+    p = plans.edit(db, session[0], pid, [{"op": "add", "id": "later", "title": "Later", "markdown": "Pick a region."},
+                                         {"op": "remove", "id": "summary"}])
+
+    assert "decisions" not in p["draft_write"]["not_applied"]
+    assert plans.get(db, pid)["decisions"] == held
+
+
 @pytest.mark.parametrize("sections, after", [
     (HOSTS, HOSTS[0]["markdown"]),
     ([{"id": "later", "title": "Later", "markdown": "Pick a region."}], ""),

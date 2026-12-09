@@ -695,6 +695,27 @@ def test_edits_revise_the_named_section_and_keep_the_rest(db, session):
     assert plan_docs.revision(db, pid)["rev"] == 2
 
 
+@pytest.mark.parametrize("edit", [
+    {"op": "add", "title": "Rollout", "markdown": "Org by org."},
+    {"op": "lede"},
+], ids=["an add with no id", "a lede with no markdown"])
+def test_an_edit_missing_what_its_op_needs_is_refused_and_the_plan_stays(db, session, edit):
+    from brindle import plan_docs, visuals
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
+                {"id": "risks", "title": "Risks", "markdown": "Few."}]
+    pid = plans.propose(db, boss, "# Org presets", DECISIONS, sections=sections)["id"]
+    before = plan_docs.revision(db, pid), visuals.get(db, pid)["title"]
+
+    with pytest.raises(ServiceError) as refused:
+        plans.edit(db, boss, pid, [edit])
+
+    assert refused.value.code == "invalid"
+    assert (plan_docs.revision(db, pid), visuals.get(db, pid)["title"]) == before
+
+
 def asked(db, pid, client=None, store=None):
     """The person asks for approval of the plan's draft, if one is open: a draft is quiet (no
     gate, no reviewer asked) until they do, and the reviewers named on it are asked now (through
