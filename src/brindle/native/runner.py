@@ -18,17 +18,20 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import logging
 import os
+import secrets
 import signal
 import sqlite3
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
-from brindle import agents, codemap, git, workspaces
+from brindle import agents, codemap, git, paths, wake_event, workspaces
 from brindle.config import brindle_home
-from brindle.db import DB, NATIVE_RECOVERY, Workspace
+from brindle.db import DB, NATIVE_RECOVERY, NATIVE_STOP_EVENT, Workspace
 from brindle.native import asks
 from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, CredentialError, Endpoint, LocalMemoryError
 from brindle.native.loop import InboxInput, LoopConfig, NativeAgent
@@ -40,12 +43,12 @@ from brindle.providers import DELIVERY_NOTE
 from brindle.redact import mask
 
 DEFAULT_CONTEXT_TOKENS = 32_000
+_log = logging.getLogger(__name__)
 
 
 class Stop:
-    """The pane's Ctrl-C as the person's Stop (the app's, through POST
-    /agents/{id}/stop, or typed in the pane). During a turn the first one
-    raises KeyboardInterrupt where the turn is (a request to the model, a
+    """The person's Stop from the app or Ctrl-C typed in the pane. During a turn
+    the first one raises KeyboardInterrupt where the turn is (a request to the model, a
     tool call, a wait on a permission), which ``NativeAgent.run`` ends as
     ``stopped``; any more before the turn has ended are ignored, so a second
     Stop never cuts short the first one's tidying up. Between turns it is
@@ -72,6 +75,58 @@ class Stop:
     def install(self) -> None:
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGINT, self.handle)
+
+    @contextlib.contextmanager
+    def agent_turn(self, db: DB, agent_id: str):
+        """Let the loop publish its Stop event once it accounts for the input."""
+        with _stop_event(db, agent_id) as name, self.turn():
+            yield partial(db.set_mark, agent_id, NATIVE_STOP_EVENT, name) if name is not None else None
+
+
+@contextlib.contextmanager
+def _stop_event(db: DB, agent_id: str):
+    """On Windows, address an app Stop to this turn even if its pane is replaced."""
+    if not paths.windows() or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    name = "native-stop-" + secrets.token_hex(16)
+    try:
+        event = wake_event.create(name)
+    except OSError:
+        _log.warning("Could not register the Windows Stop event for agent %s", agent_id, exc_info=True)
+        yield
+        return
+
+    retiring = threading.Event()
+
+    def interrupt() -> None:
+        try:
+            if wake_event.wait(event, None) and not retiring.is_set():
+                signal.raise_signal(signal.SIGINT)
+        except OSError:
+            _log.warning("Could not interrupt the Windows turn for agent %s", agent_id, exc_info=True)
+        finally:
+            wake_event.close(event)
+
+    watcher = threading.Thread(target=interrupt, daemon=True)
+    try:
+        watcher.start()
+    except BaseException:
+        wake_event.close(event)
+        raise
+    try:
+        yield name
+    finally:
+        # Stop.turn has already disarmed its handler. Wake the watcher and
+        # join it now so it cannot raise a signal during the following turn.
+        retiring.set()
+        try:
+            wake_event.set_event(name)
+            watcher.join()
+        finally:
+            db.clear_mark_if(agent_id, NATIVE_STOP_EVENT, name)
+
 
 NATIVE_NOTE = (
     "You work in a terminal harness run by brindle. Use the Read, Glob and Grep tools to look "
@@ -579,11 +634,11 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
-            with stop.turn():
+            with stop.agent_turn(db, agent_id) as publish_stop:
                 answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""),
                                   sender=getattr(msg, "sender", None),
                                   display_content=getattr(msg, "display_content", None),
-                                  worker=getattr(msg, "worker", None))
+                                  worker=getattr(msg, "worker", None), on_started=publish_stop)
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
             save_finished_turn()

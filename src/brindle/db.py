@@ -2331,6 +2331,7 @@ WAITER_CLAIM = "waiter-claim:"   # agent_marks kind prefix, then the waiter's pi
 # mail waits for the fresh session instead of waking the one about to stop.
 RESTART_HOLD = "supervisor-restart"
 NATIVE_RECOVERY = "native-credential-recovery"
+NATIVE_STOP_EVENT = "native-stop-event"
 RESULT_EVENT_CHARS = 2000   # of a result carried in its "agent.result" event
 
 
@@ -4012,6 +4013,11 @@ class DB:
                 c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?,?,?) "
                           "ON CONFLICT(agent_id, kind) DO UPDATE SET value=excluded.value",
                           (agent_id, kind, value))
+
+    def clear_mark_if(self, agent_id: str, kind: str, value: str) -> None:
+        """Clear the mark only while it still holds the value the caller set."""
+        with self.tx() as c:
+            c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=? AND value=?", (agent_id, kind, value))
 
     def claim_mark(self, agent_id: str, kind: str, value: str) -> tuple[bool, str | None]:
         """Like ``claim_note``, for a mark: atomically set it to ``value``

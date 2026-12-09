@@ -1787,10 +1787,10 @@ def owned_by(agent: str) -> str:
 
 
 def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> bool:
-    """Send ``keys`` to ``pane`` only while it is ``agent``'s (owned_by). tmux
-    checks and sends in one command, so nothing can take the pane between
-    the two; the branch that sends says so, and True means it ran. False:
-    nothing was sent (the pane isn't the agent's now, or an id isn't one)."""
+    """Send ``keys`` after checking that ``pane`` is live and tagged for ``agent``.
+    tmux checks and sends in one command."""
+    if isinstance(DIALECT, Psmux):
+        return False   # psmux splits the check from the send
     if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
         return False
     sent = f"brindle-sent-{agent}"

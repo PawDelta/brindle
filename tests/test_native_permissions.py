@@ -13,6 +13,7 @@ import pytest
 from starlette.routing import Router
 from starlette.testclient import TestClient
 
+from brindle import paths
 from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
@@ -26,6 +27,8 @@ from workspace_template import copy_workspace, workspace_template  # noqa: F401 
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+# Workspace rows use native separators, which are also the grant store's keys.
+REPO_ROOT = paths.native("/repo")
 
 
 class _Scripted:
@@ -68,7 +71,7 @@ class _InProcessHold:
 def native(db, tmp_path, monkeypatch):
     monkeypatch.setattr(holds, "HOLDS", holds.Holds())
     transcript = tmp_path / "native" / "n1.jsonl"
-    db.add_workspace(Workspace("ws", "/repo", "ws", "worktree", "ws", "main", "/repo", None, "ws", 1))
+    db.add_workspace(Workspace("ws", REPO_ROOT, "ws", "worktree", "ws", "main", REPO_ROOT, None, "ws", 1))
     db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "idle", "", None, 1.0))
     db.update_agent("n1", transcript_path=str(transcript))
     return transcript
@@ -82,7 +85,7 @@ def _loop(transcript, commands, ran, app, ask):
                    "tool_calls") for i, c in enumerate(commands)]
     return NativeAgent(_Scripted([*calls, Reply("done", [], "stop")]), Toolbox().add(bash, write),
                        Permissions("default", []), "sys", transcript=transcript, ask=ask, app=app,
-                       allowed=lambda: asks.allowed("/repo", "dev"))
+                       allowed=lambda: asks.allowed(REPO_ROOT, "dev"))
 
 
 def _requests(transcript):
@@ -135,7 +138,7 @@ def test_a_second_answer_is_ignored(native):
     assert ran == ["pytest"]
     assert replies[0]["delivered"]
     assert [r.get("ignored") for r in replies[1:]] == [True, True]
-    assert asks.allowed("/repo", "dev") == []
+    assert asks.allowed(REPO_ROOT, "dev") == []
 
 
 def _answering(client, first, then="deny"):
@@ -193,7 +196,7 @@ def test_a_grant_is_kept_only_with_an_answer_the_loop_took(native, monkeypatch, 
     [reply] = replies
     assert reply["delivered"] and reply["rule"] == "Bash(make:*)"
     assert (ran, fallback) == ((commands, []) if reached else ([], ["Bash"]))
-    assert asks.allowed("/repo", "dev") == (["Bash(make:*)"] if reached else [])
+    assert asks.allowed(REPO_ROOT, "dev") == (["Bash(make:*)"] if reached else [])
     [request] = _requests(native)
     assert (request["tool"], request["command"], request["via"]) == ("Bash", "make deploy", "app")
 
@@ -218,7 +221,7 @@ def test_a_pattern_for_another_event_reusing_the_id_is_refused(native):
         _loop(native, ["make deploy"], ran, app, lambda tool, args: False).run("go")
     assert statuses == [409]
     assert ran == []
-    assert asks.allowed("/repo", "dev") == []
+    assert asks.allowed(REPO_ROOT, "dev") == []
 
 
 @pytest.mark.parametrize("call, other", [
@@ -237,7 +240,7 @@ def test_allowing_with_no_pattern_keeps_exactly_the_call(native, call, other):
 
         _loop(native, [call], ran, app, lambda tool, args: False).run("go")
     assert statuses == [200] and len(ran) == 1
-    kept = Permissions("default", asks.allowed("/repo", "dev"))
+    kept = Permissions("default", asks.allowed(REPO_ROOT, "dev"))
     assert (kept.decide(*call), kept.decide(*other)) == ("allow", "ask")
 
 
@@ -279,7 +282,7 @@ def test_an_answer_lost_on_the_wait_reply_keeps_no_grant(native):
     with pytest.raises(OSError):
         _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1}, lose_reply=True)
     holds.HOLDS.end("r1", nonce)     # the runner never got it: it stops holding, for the Inbox card
-    assert asks.allowed("/repo", "dev") == []
+    assert asks.allowed(REPO_ROOT, "dev") == []
 
 
 def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(native, monkeypatch):
@@ -291,7 +294,7 @@ def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(nativ
     holder = holds.Holder("n1", "r1", asks.digest("Bash", {"command": "make deploy"}))
     nonce = _answered_hold(nonce=holder.nonce)
     assert _hold_route(f"{holds.PREFIX}/r1/ack", {"nonce": nonce}) == (200, {"kept": False})   # before any wait
-    assert asks.allowed("/repo", "dev") == []
+    assert asks.allowed(REPO_ROOT, "dev") == []
     assert holder.wait(1) == (True, "allow_pattern")
     for bad in ({"nonce": nonce, "receipt": "reçu"}, {"nonce": nonce, "receipt": "\ud800"},
                 {"nonce": "\ud800", "receipt": "\ud800"}):    # any text a caller sends: refused, never a 500
@@ -299,7 +302,7 @@ def test_an_ack_keeps_the_grant_only_with_the_receipt_its_answer_came_with(nativ
     with pytest.raises(OSError):        # the same wait asked again, its reply lost: the first one still counts
         _hold_route(f"{holds.PREFIX}/r1/wait", {"nonce": nonce, "seconds": 1}, lose_reply=True)
     assert [holder.ack(), holder.ack()] == [True, False]
-    assert asks.allowed("/repo", "dev") == [permissions.exact_grant(asks.digest("Bash", {"command": "make deploy"}))]
+    assert asks.allowed(REPO_ROOT, "dev") == [permissions.exact_grant(asks.digest("Bash", {"command": "make deploy"}))]
 
 
 def test_a_call_the_shared_policy_asks_about_keeps_no_pattern(db, workspace_template, tmp_path, monkeypatch):

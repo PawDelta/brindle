@@ -24,6 +24,7 @@ from brindle.providers import DELIVERY_NOTE
 from brindle.service import sessions
 from brindle.service.dto import ChatMessageDTO
 from brindle.service.routing import RoutingPolicy
+from portable import exists
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def test_supervisor_tools_lists_and_calls_brindle_tools(db, root, monkeypatch):
     from brindle import mcp_server
 
     monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
-    autopilot.set_goal(db, "boss", "Settings page", [("Settings API", "test -f api.txt", None)])
+    autopilot.set_goal(db, "boss", "Settings page", [("Settings API", exists("api.txt"), None)])
     with supervisor.SupervisorTools("boss", server=mcp_server.mcp) as st:
         tools = {t.name: t for t in st.tools()}
         assert {"assign", "set_goal", "merge_workspace", "get_progress"} <= tools.keys()
