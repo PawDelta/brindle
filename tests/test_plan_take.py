@@ -106,17 +106,17 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
 
 
 # The builder revises the imported plan: what the previous builder merged is that work, whatever id
-# the revised split gives it.
-@pytest.mark.parametrize("split, states, done", [
-    pytest.param([{"id": "schema", "title": "Audit log"}, {"id": "ui", "title": "UI"}], ["queued", "queued"], [],
-                 id="id-reused"),
+# the revised split gives it, and a revision that edits the merged worker itself keeps it as it was.
+@pytest.mark.parametrize("split, states, done, kept", [
+    pytest.param([{"id": "schema", "title": "Schema v2", "files": ["src/audit.py"]}, {"id": "ui", "title": "UI"}],
+                 ["merged", "queued"], ["schema"], ["schema"], id="edited"),
     pytest.param([{"id": "tables", "title": "Schema"}, {"id": "ui", "title": "UI"}], ["merged", "queued"],
-                 ["tables"], id="renamed", marks=pytest.mark.variant(
-                     "merged work under a new id must still show merged: a match that also required the same id "
-                     "passes id-reused and fails here; fails on base")),
+                 ["tables"], [], id="renamed", marks=pytest.mark.variant(
+                     "merged work under a new id must still show merged, and is not carried in again under its "
+                     "old id: keeping by id alone passes edited and fails here")),
 ])
 def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, session, monkeypatch, split, states,
-                                                                         done):
+                                                                         done, kept):
     boss, _ = session
     view = {**VIEW, "split": [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]}
     block = {**ownership("build"), "last_release": {"by": {"id": "u_jon", "name": "Jon"}, "at": 1796000200,
@@ -126,7 +126,8 @@ def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, sess
     po.apply_ownership(db, pid, block)          # a sync keeps the block, the previous builder's release with it
     monkeypatch.setattr(plans, "_library_draft", lambda *a, **kw: None)     # the Library opens its draft
     plans.start_draft(db, pid, author=plan_docs.PERSON)
-    plans.propose(db, boss, PLAN, split=split, plan_id=pid)
+    reply = plans.propose(db, boss, PLAN, split=split, plan_id=pid)
+    assert reply.get("kept_inherited", []) == kept
     assert [t["state"] for t in plans.doc_tasks(db, DOC)] == states
     # The revision approved and built (version 2): the progress the Library reads, and a release's done,
     # follow it too.

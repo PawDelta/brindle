@@ -801,15 +801,55 @@ def _work_key(w: dict) -> tuple:
             test.strip() if isinstance(test, str) else "")
 
 
+def _imported_split(db, plan_id: str) -> dict[str, dict]:
+    """The workers, by id, of the split imported plan ``plan_id`` was imported with."""
+    row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND source=? ORDER BY rev LIMIT 1",
+                          (plan_id, IMPORT)).fetchone()
+    return {w["id"]: w for w in (json.loads(row["split"]) if row else []) if isinstance(w, dict)}
+
+
+def keep_inherited(db, plan_id: str, split: list[dict]) -> tuple[list[dict], list[str]]:
+    """``split``, a revision's split of plan ``plan_id``, with the work a previous builder merged
+    (``Origin.done``) kept as that builder merged it, and the ids kept. That work is history: a
+    revision that drops a merged worker, or changes its title, files or test, would show it
+    unfinished (``follow_work`` knows work by those), so the worker is carried in unchanged, in
+    place of a worker of the revision with its id, or else first; work of the revision under
+    another id stays beside it. None for a plan written here."""
+    row = db.conn.execute("SELECT origin FROM plans WHERE id=?", (plan_id,)).fetchone()
+    done = _loads(row["origin"]).get("done") if row else None
+    if not isinstance(done, list) or not done:
+        return split, []
+    imported = _imported_split(db, plan_id)
+    keys = {_work_key(w) for w in split}
+    kept = {i: imported[i] for i in dict.fromkeys(done)
+            if isinstance(i, str) and i in imported and _work_key(imported[i]) not in keys}
+    if not kept:
+        return split, []
+
+    def unchanged(w: dict, before: set[str]) -> dict:
+        files, after = w.get("files"), w.get("after")
+        return {"id": w["id"], "title": w.get("title") or w["id"],
+                "after": [a for a in after if a in before] if isinstance(after, list) else [],
+                "files": [f for f in files if isinstance(f, str)] if isinstance(files, list) else [],
+                "test": w.get("test") if isinstance(w.get("test"), str) else None}
+
+    ids = {w["id"] for w in split}
+    out: list[dict] = []
+    for w in kept.values():
+        if w["id"] not in ids:
+            out.append(unchanged(w, {x["id"] for x in out}))
+    for w in split:
+        out.append(unchanged(kept[w["id"]], {x["id"] for x in out}) if w["id"] in kept else w)
+    return out, list(kept)
+
+
 def follow_work(db, plan_id: str, ids: Any, split: list[dict]) -> set[str]:
     """The ids, in ``split``, of the work that workers ``ids`` of imported plan ``plan_id`` name in
     the split it was imported with (the Library revision a previous builder's ``done`` is about):
     a revision here may give that work another id, or reuse its id for other work. The work is
     the worker's title, files and test (``_work_key``); an id the imported split doesn't have is
     matched by itself."""
-    row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND source=? ORDER BY rev LIMIT 1",
-                          (plan_id, IMPORT)).fetchone()
-    imported = {w["id"]: w for w in (json.loads(row["split"]) if row else []) if isinstance(w, dict)}
+    imported = _imported_split(db, plan_id)
     out: set[str] = set()
     for i in ids or []:
         if not isinstance(i, str):
