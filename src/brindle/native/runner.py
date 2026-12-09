@@ -26,6 +26,7 @@ import sqlite3
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 from brindle import agents, codemap, git, paths, wake_event, workspaces
@@ -77,11 +78,9 @@ class Stop:
 
     @contextlib.contextmanager
     def agent_turn(self, db: DB, agent_id: str):
-        """Publish the event while armed and disarm before retiring it."""
+        """Let the loop publish its Stop event once it accounts for the input."""
         with _stop_event(db, agent_id) as name, self.turn():
-            if name is not None:
-                db.set_mark(agent_id, NATIVE_STOP_EVENT, name)
-            yield
+            yield partial(db.set_mark, agent_id, NATIVE_STOP_EVENT, name) if name is not None else None
 
 
 @contextlib.contextmanager
@@ -635,11 +634,11 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
-            with stop.agent_turn(db, agent_id):
+            with stop.agent_turn(db, agent_id) as publish_stop:
                 answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""),
                                   sender=getattr(msg, "sender", None),
                                   display_content=getattr(msg, "display_content", None),
-                                  worker=getattr(msg, "worker", None))
+                                  worker=getattr(msg, "worker", None), on_started=publish_stop)
         except KeyboardInterrupt:
             # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
             save_finished_turn()

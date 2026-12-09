@@ -12,10 +12,13 @@ import threading
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import paths, tmux, wake_event
+from brindle import agents, paths, tmux, wake_event
 from brindle.daemon.app import build_app
+from brindle.daemon.routes_actions import stop_agent_turn
 from brindle.db import DB, NATIVE_STOP_EVENT, Agent, Workspace
+from brindle.native import events, runner
 from brindle.native.runner import Stop
+from brindle.profiles import Profile
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -164,8 +167,8 @@ def test_windows_stop_refuses_a_turn_replaced_during_delivery(db, monkeypatch, t
         assert not pending and not keys
 
 
-@pytest.mark.variant("retiring an unrequested Windows Stop event must not interrupt its turn or the next turn")
-def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch):
+@pytest.fixture
+def windows_stop_events(monkeypatch):
     if sys.platform != "win32":
         events = {}
 
@@ -186,6 +189,9 @@ def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch):
         monkeypatch.setattr(wake_event, "close", events.pop)
         monkeypatch.setattr(paths, "windows", lambda: True)
 
+
+@pytest.mark.variant("retiring an unrequested Windows Stop event must not interrupt its turn or the next turn")
+def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch, windows_stop_events):
     db.add_workspace(Workspace("ws", "/repo", "ws", "worktree", "ws", "main", "/repo", None, "ws", 1))
     db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%3", None, 1.0))
     interrupted = threading.Event()
@@ -206,15 +212,60 @@ def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch):
     monkeypatch.setattr(db, "set_mark", publish_armed_turn)
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     try:
-        with stop.agent_turn(db, "n1"):
+        with stop.agent_turn(db, "n1") as publish:
+            publish()
             old = db.mark("n1", NATIVE_STOP_EVENT)
             assert old and wake_event.set_event(old)
             assert raised.wait(3) and interrupted.is_set()
         assert db.mark("n1", NATIVE_STOP_EVENT) is None
 
         interrupted.clear()
-        with stop.agent_turn(db, "n1"):
+        with stop.agent_turn(db, "n1") as publish:
+            publish()
             assert not wake_event.set_event(old)
         assert not interrupted.is_set()
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.variant("a Stop delivered at publication still records the claimed input and returns the runner to idle")
+def test_windows_stop_at_publication_accounts_for_the_claimed_input(db, monkeypatch, tmp_path, windows_stop_events):
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "current_server", lambda: None)
+    db.add_workspace(Workspace("ws", str(tmp_path), "ws", "worktree", "ws", "main", str(tmp_path), None, "ws", 1))
+    pane = "%300002"
+    db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", pane, None, 1.0))
+    prompt = "Check the build"
+    db.enqueue("n1", prompt, None)
+    panes = tmux.PaneSnapshot(None)
+    panes[pane] = True
+    panes.tags[pane] = {tmux.AGENT_TAG: "n1"}
+    monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
+    monkeypatch.setattr(agents, "_profile_for", lambda *args: Profile(
+        "dev", "", "native", "", api="openai", base_url="https://model.example/v1", model="tiny"))
+    monkeypatch.setattr(runner.Client, "complete", lambda *args, **kwargs: pytest.fail("Stop reached the model"))
+
+    set_mark = db.set_mark
+
+    def publish_and_stop(agent_id, kind, value):
+        set_mark(agent_id, kind, value)
+        if kind == NATIVE_STOP_EVENT:
+            assert db.get_agent(agent_id).status == "processing"
+            # Deliver the route's signal at this exact point on the runner thread.
+            with monkeypatch.context() as delivery:
+                delivery.setattr(wake_event, "set_event", lambda name: name == value)
+                assert stop_agent_turn(db, {"id": agent_id}, {})["stopped"] is True
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(db, "set_mark", publish_and_stop)
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        assert runner.run_native(db, "n1", exit_when_idle=True) == 0
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    agent = db.get_agent("n1")
+    assert agent.status == "idle" and db.pending_count("n1") == 0
+    log = events.read(agent.transcript_path)["events"]
+    assert [event["content"] for event in log if event["type"] == "turn_start"] == [prompt]
+    assert [event["reason"] for event in log if event["type"] == "turn_end"] == ["stopped"]

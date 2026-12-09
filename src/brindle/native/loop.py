@@ -115,13 +115,14 @@ class NativeAgent:
 
     def run(self, prompt: str, *, message_id: int | None = None, prefix: str = "",
             sender: str | None = None, display_content: str | None = None,
-            worker: dict | None = None) -> str:
+            worker: dict | None = None, on_started: Callable[[], None] | None = None) -> str:
         """Work on ``prompt`` until the model answers without tool calls;
         that answer is returned. Raises ClientError if the endpoint fails
         for good. ``prefix``: the line that says who sent queued message
         ``message_id`` (a supervisor's turn input), kept with it for recovery.
         ``sender``: who that was, recorded on turn_start (InboxInput.sender);
-        ``worker``: the worker it is from, for a lead (InboxInput.worker)."""
+        ``worker``: the worker it is from, for a lead (InboxInput.worker).
+        ``on_started`` runs after recording the input and before calling the model."""
         cutoffs = 0
         start, reason = self.steps, "error"
         # Whether this turn's turn_start is written: only an opened turn is closed (a turn_end with
@@ -151,6 +152,8 @@ class NativeAgent:
                           if message_id is not None else None)
                 self._user(prefix + prompt, "turn_start", source=source)
             opened = True
+            if on_started is not None:
+                on_started()
             for _ in range(self.config.max_steps):
                 self._drain_inbox()
                 self._fit_context()
