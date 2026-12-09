@@ -51,7 +51,7 @@ def worker(rounds: int, settle: float) -> int:
     try:
         for n in range(rounds):
             session = f"rp{n}"
-            pane = running_window(SimpleNamespace(tmux_session=session, path=cwd))
+            pane = running_window(SimpleNamespace(tmux_session=session, path=cwd), home / f"started-{n}")
             if settle:      # a slower test between the window and its listing: the pane's launcher gets further
                 wait.wait(settle)
             seen.clear()
