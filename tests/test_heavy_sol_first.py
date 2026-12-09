@@ -11,7 +11,14 @@ from test_cascade import boss, config  # noqa: F401 - boss is a fixture
 from test_heavy_escalation import heavy, piped  # noqa: F401 - fixtures
 
 
-@pytest.mark.parametrize("sol_first,first", [(True, "dev.gpt"), (False, "dev.claude-opus")])
+@pytest.mark.parametrize("sol_first,first", [
+    pytest.param(True, "dev.gpt", marks=pytest.mark.variant(
+        "the Sol lead is a value passed through lines other routing tests run: only this row sees a heavy "
+        "task start on Sol")),
+    pytest.param(False, "dev.claude-opus", marks=pytest.mark.variant(
+        "the setting leaking into default routing changes no line's coverage: only this row sees heavy "
+        "stay on Opus when it is off")),
+])
 def test_heavy_routes_to_sol_only_with_the_setting(db, repo, boss, monkeypatch, sol_first, first):  # noqa: F811
     monkeypatch.setattr(providers, "unusable", lambda provider, env=None: None)
     monkeypatch.setattr(agents, "unusable", lambda provider, env=None: None)
