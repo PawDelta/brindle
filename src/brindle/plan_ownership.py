@@ -1135,7 +1135,7 @@ def _refuse_known(review: dict, action: str, body: dict, members: Collection[str
 
 
 def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: ServiceError) -> None:
-    """A release or assign the server refused (``Refused``): the build stays here, so each worker
+    """A release or assign definitely refused (``_give_up``): the build stays here, so each worker
     stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
     that never reached the server and was sent again) is no longer handed on (the card, the reader and
     the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
@@ -1192,14 +1192,19 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     (``work_trashed``), and the worktrees left because something was in them (``worktrees_left``:
     a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
     repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
-    repeated release as a repeat. A refusal the server answers with (``Refused``) once workers were
-    stopped hands their tasks back (``_handed_back``) and is passed on; a report or request that
-    never reached it keeps them handed on, for the release sent again."""
+    repeated release as a repeat. A definite refusal once workers were stopped (the server's
+    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat) hands their tasks back
+    (``_handed_back``) and is passed on; a report or request that never reached the server keeps
+    them handed on, for the release sent again."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
-    _refuse_known(_loads(row["review"]), action, body, members)
+    try:
+        _refuse_known(_loads(row["review"]), action, body, members)
+    except ServiceError as e:
+        _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e)     # an earlier press may have stopped workers
+        raise
     work = _work(db, p)
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
@@ -1252,8 +1257,10 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     try:
         _report_first(db, plan_id, bool(running), client=client, store=store)
         block = _server(action, row["doc_id"], body, client=client, store=store)
-    except Refused as e:
-        _handed_back(db, p, action, edits, e)
+    except ServiceError as e:
+        # 402: not entitled, raised before anything was sent (``_call``), as definite as a ``Refused``.
+        if isinstance(e, Refused) or e.http_status == 402:
+            _handed_back(db, p, action, edits, e)
         raise
     apply_ownership(db, plan_id, block)
     return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED], "worktrees_left": left}
