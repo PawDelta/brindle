@@ -445,15 +445,17 @@ def test_a_build_given_up_that_the_server_would_refuse_is_refused_before_any_wor
 
 
 @pytest.mark.parametrize("answers", [
-    ["refused"],
-    pytest.param(["unreachable"], marks=pytest.mark.variant(
+    pytest.param(["refused"], id="refused", marks=pytest.mark.variant(
+        "one press, refused: the worker this request stopped itself is handed back (the repeat row's was stopped "
+        "by an earlier press)")),
+    pytest.param(["unreachable"], id="unreachable", marks=pytest.mark.variant(
         "the Library never answered: the stopped task stays handed on and nobody is told, since the assign is sent "
         "again (spec 5.3)")),
-    pytest.param(["gateway error"], marks=pytest.mark.variant(
+    pytest.param(["gateway error"], id="gateway error", marks=pytest.mark.variant(
         "a 504 from a gateway says nothing about the write, which may have landed: kept handed on, nobody told")),
-    pytest.param(["unreachable", "refused"], marks=pytest.mark.variant(
-        "the assign sent again after it never reached the server, which then refuses it: the repeat stops nothing "
-        "itself, yet the task stopped by the first press is handed back and the supervisor told")),
+    # Sent again after it never reached the server, which then refuses it: the repeat stops nothing itself, yet
+    # the task stopped by the first press is handed back and the supervisor told.
+    pytest.param(["unreachable", "refused"], id="unreachable then refused"),
 ])
 def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells_the_supervisor(
         db, session, library, checkout, monkeypatch, answers):
