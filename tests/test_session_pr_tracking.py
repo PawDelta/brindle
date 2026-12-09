@@ -262,7 +262,8 @@ def test_session_without_commits_adopts_no_pr_built_on_its_base(db, tracking, mo
 
 @pytest.mark.parametrize("other_owner", [
     pytest.param(False, id="contains-head", marks=pytest.mark.variant("Commit search returned a later PR head")),
-    pytest.param(True, id="tracked-by-other-session"),
+    pytest.param(True, id="tracked-by-other-session",
+                 marks=pytest.mark.variant("a PR whose head is this session's HEAD but which another session tracks")),
 ])
 def test_session_does_not_adopt_another_pr(db, tracking, monkeypatch, other_owner):
     ws, goal = tracking
