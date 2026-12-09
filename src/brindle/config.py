@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,8 +33,23 @@ PORT_RANGE_START = 20000
 PORT_BLOCK_SIZE = 10
 
 
+# A home fixed for the context it's set in (pin_home), over the environment's.
+_pinned_home: ContextVar[Path | None] = ContextVar("brindle_pinned_home", default=None)
+
+
 def brindle_home() -> Path:
+    pinned = _pinned_home.get()
+    if pinned is not None:
+        return pinned
     return Path(os.environ.get("BRINDLE_HOME", Path.home() / ".brindle"))
+
+
+def pin_home(home: Path) -> None:
+    """Fix brindle_home() at ``home`` for the rest of the current context: a
+    thread running in its own copy of a context (agents.warm_launch_profiles)
+    keeps the home it was started for, whatever BRINDLE_HOME says when it
+    gets that far."""
+    _pinned_home.set(Path(home))
 
 
 def db_path() -> Path:

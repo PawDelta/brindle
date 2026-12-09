@@ -3842,6 +3842,14 @@ def ended_cmd(agent_id: str) -> None:
     redact.guard_std()                  # its output is appended to hooks.log
     # Runs inside the window it's about to close; don't die with it.
     _outlive_terminal()
+    # Each step's time in hooks.log, beside pane_run's: what makes a chat's close slow.
+    import logging
+
+    steps = logging.getLogger(agents.EXIT_STEPS)
+    steps.addHandler(logging.StreamHandler(sys.stderr))
+    steps.setLevel(logging.DEBUG)
+    steps.propagate = False
+    agents._exit_step(f"_ended started for {agent_id}")
     agents.ended(DB(), agent_id)
 
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from brindle import config as config_module
 from brindle import (
     agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, provider_homes, signin_pause,
     status_cache, wake,
@@ -103,30 +104,28 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
     assert clock() == 2 * 7.786
 
 
-def test_recovery_checks_end_only_once_their_warm_ups_have(db, supervisor_recovery, monkeypatch):
-    # A warm-up left running past its recovery reads BRINDLE_HOME only when it gets there:
-    # on a Windows runner one created the next test's fresh home (test_updates' FileExistsError).
+def test_a_warm_up_still_running_keeps_the_home_it_was_started_for(db, supervisor_recovery, tmp_path, monkeypatch):
+    # A warm-up outlived its recovery and read BRINDLE_HOME only when it got there: on a
+    # Windows runner one created the next test's fresh home (test_updates' FileExistsError).
     _, panes, *_ = supervisor_recovery
-    awaited = threading.Event()     # someone waits for the warm-up's thread
-    warmed = []
-
-    class Awaited(threading.Thread):
-        def join(self, *args, **kwargs):
-            awaited.set()
-            return super().join(*args, **kwargs)
+    home = config_module.brindle_home()
+    moved_on = threading.Event()
+    seen = []
 
     def managed(repo_root):
-        awaited.wait()      # finishes only if the recovery's end waits for it
-        warmed.append(repo_root)
+        moved_on.wait()
+        seen.append(config_module.brindle_home())
 
-    monkeypatch.setattr(agents, "threading", SimpleNamespace(**{**vars(threading), "Thread": Awaited}))
     monkeypatch.setattr(agents, "_shared_managed", managed)
     try:
         with agents.shared_launch_checks():
             warmers = agents.warm_launch_profiles(db, [panes[0].id])
-        assert warmed and not any(thread.is_alive() for thread in warmers)
+        monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "next-home"))     # the next test's
     finally:
-        awaited.set()
+        moved_on.set()
+    for thread in warmers:
+        thread.join()
+    assert seen == [home]
 
 
 def test_recovery_shares_policy_reads_and_sees_policy_edits(db, supervisor_recovery, monkeypatch):

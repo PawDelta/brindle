@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 NO_PAUSE = "-"
 
@@ -16,6 +17,12 @@ def argv(agent_id: str | None, command: list[str]) -> list[str]:
     from brindle.providers import brindle_invocation
 
     return [*brindle_invocation(), "_run-agent", agent_id or NO_PAUSE, "--", *command]
+
+
+def _step(log, step: str) -> None:
+    """A step of the chat's exit, timed in hooks.log as `brindle _ended` times its own (agents._exit_step)."""
+    log.write(f"brindle: exit step {step} at monotonic {time.monotonic():.3f}\n".encode())
+    log.flush()
 
 
 def main(agent_id: str, command: list[str]) -> int:
@@ -31,7 +38,9 @@ def main(agent_id: str, command: list[str]) -> int:
         # Nobody's child, and not waited for: pausing closes the pane this runs in.
         try:
             with open(brindle_home() / "hooks.log", "ab") as log:
+                _step(log, f"pane_run.cli_exited (status {code})")
                 spawn.orphan([*brindle_invocation(), "_ended", agent_id], output=log)
+                _step(log, "pane_run.ended_started")
         except OSError as e:
             print(f"brindle: couldn't pause this session: {e.strerror}", file=sys.stderr)
     return code

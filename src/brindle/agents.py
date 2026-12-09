@@ -59,6 +59,14 @@ from brindle.sidebar_follow import (
 )
 
 log = logging.getLogger(__name__)
+# The steps of a chat's exit, timed: silent unless `brindle _ended` turns it on (hooks.log).
+EXIT_STEPS = "brindle.exit_steps"
+_exit_steps = logging.getLogger(EXIT_STEPS)
+
+
+def _exit_step(step: str) -> None:
+    _exit_steps.debug("brindle: exit step %s at monotonic %.3f", step, time.monotonic())
+
 
 TEST_GUIDANCE = """Full coverage is not a goal. A new feature needs a test proving its main path
 works; add a failure-path test only when that path matters. A bug fix needs one
@@ -1973,13 +1981,11 @@ class _SharedChecks:
     reused by every launch of that recovery: sessions and their workers
     coming back side by side mostly sign in as the same account. One check
     under way is waited for, not run again beside it; one that raised is
-    left unrecorded, so the next launch runs it afresh. The warm-ups started
-    within it (warm_launch_profiles) are kept, to be waited for at its end."""
+    left unrecorded, so the next launch runs it afresh."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._results: dict[tuple, tuple] = {}     # key: (its lock, [its result once known])
-        self.warmers: list[threading.Thread] = []
 
     def get(self, key: tuple, check, *, span: str | None = None):
         with self._lock:
@@ -2023,16 +2029,10 @@ def _shared_profile_input(span: str, key: tuple, prepare):
     return _shared_checks.get().get((span, *key), compute, span=span)
 
 
-WARM_WAIT = 120.0   # seconds the end of shared_launch_checks waits for its warm-ups (one that hangs)
-
-
 @contextmanager
 def shared_launch_checks():
     """Within it, launches share their model checks and preflights (_SharedChecks):
-    a daemon start's recovery, whose threads each run in a copy of this context.
-    It ends once the warm-ups started within it have (WARM_WAIT at most): one
-    left running reads the environment, BRINDLE_HOME included, only when it
-    gets there, and so wrote into whatever home came next."""
+    a daemon start's recovery, whose threads each run in a copy of this context."""
     from brindle.pro import team_policy
 
     checks = _SharedChecks()
@@ -2041,20 +2041,7 @@ def shared_launch_checks():
         with team_policy.share_cached_policy_reads(checks.get):
             yield
     finally:
-        try:
-            _wait_for_warmers(checks.warmers)
-        finally:
-            _shared_checks.reset(token)
-
-
-def _wait_for_warmers(warmers: list[threading.Thread]) -> None:
-    """Wait for ``warmers``, WARM_WAIT seconds in all at most: what hangs
-    mustn't keep a recovery up for good."""
-    deadline = time.monotonic() + WARM_WAIT
-    for thread in warmers:
-        thread.join(max(0.0, deadline - time.monotonic()))
-    if hung := [t.name for t in warmers if t.is_alive()]:
-        log.warning("brindle: launch warm-ups still running after %gs: %s", WARM_WAIT, ", ".join(hung))
+        _shared_checks.reset(token)
 
 
 def _shared(key, check):
@@ -2139,9 +2126,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     Each step runs in its own thread with a copy of this context, alongside
     the sessions' key loads. A launch takes the prepared result or waits
     for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
-    launch tries again. Its threads, which shared_launch_checks waits for at
-    its end."""
-    from brindle import provider_homes
+    launch tries again. Its threads, unjoined: each keeps the brindle home
+    this call was made in (config.pin_home), so one still running once the
+    environment has moved on (a later test's BRINDLE_HOME) never writes there."""
+    from brindle import config, provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     routes: set[tuple[str, str, str | None]] = set()
@@ -2168,7 +2156,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps += [(repo, lambda r=repo, p=provider, h=home: warm_routing(r, p, h))
               for repo, provider, home in routes]
 
+    home = config.brindle_home()
+
     def warm(repo_root: str, step) -> None:
+        config.pin_home(home)       # in this thread's own copy of the context
         try:
             step()
         except Exception:  # noqa: BLE001 - only a head start: the launch reads it again
@@ -2177,11 +2168,8 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     threads = [threading.Thread(target=copy_context().run, args=(warm, repo_root, step),
                                 name=f"brindle-warm-{n}", daemon=True)
                for n, (repo_root, step) in enumerate(steps)]
-    shared = _shared_checks.get()
     for thread in threads:
         thread.start()
-        if shared is not None:
-            shared.warmers.append(thread)
     return threads
 
 
@@ -2701,9 +2689,11 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     Records every status first and closes windows last: this can run inside
     one of the windows it closes (see _pause_when_done)."""
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
+    _exit_step("pause.owners")
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
     last, taken = _closed_last(closing, windows)
+    _exit_step(f"pause.recorded (closed last: {last})")
     # Before the windows close: closing one ends the CLI in it, and what that
     # CLI started in a session of its own (a Bash tool's shell, a background
     # job) is left with launchd as its parent, out of reach of the agent's
@@ -2715,6 +2705,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
         procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
     else:   # left to a cull: it ends what the close orphans from this note
         _hand_off_panes(windows)
+    _exit_step("pause.processes")
     # The sidebar follows the person around, so it may not be sitting in any
     # of the windows about to close: find it wherever it is and stop it too,
     # rather than leaving it running with nothing left to show it. Status was
@@ -2736,6 +2727,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
             assert sidebar is not None
             tmux.kill_pane(sidebar)
             db.clear_sidebar_pane(root_id)
+    _exit_step("pause.windows")
     others = _sessions_in_use(closing)
     for session in closing.sessions - others - {last}:
         if closing.closes(session, tmux.windows(session)):
@@ -2743,8 +2735,10 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_local_models:
         _stop_local_models(db)
     _paused(db, closing)
+    _exit_step("pause.noted")
     if last:
-        tmux.kill_session(last)
+        tmux.kill_session(last)     # where it kills this process (psmux), the step below never shows
+        _exit_step("pause.last_session")
     return closing.paused
 
 
@@ -3540,6 +3534,7 @@ def ended(db: DB, agent_id: str) -> None:
     """An interactive agent's CLI exited (the person closed the chat): pause
     its whole session. The chat's window, dashboard and workers stop; their
     work is kept for `brindle --continue`."""
+    _exit_step("ended")
     agent = db.get_agent(agent_id)
     for _ in range(20):  # a CLI that exits instantly can beat the window id to the DB
         if agent is None or agent.tmux_window:
@@ -3547,8 +3542,10 @@ def ended(db: DB, agent_id: str) -> None:
         time.sleep(0.1)
         agent = db.get_agent(agent_id)
     if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
+        _exit_step(f"ended.left ({'no agent' if agent is None else agent.status})")
         return
     pause(db, agent_id)
+    _exit_step("ended.paused")
 
 
 def ended_at_launch(db: DB, agent: Agent) -> bool:

@@ -172,9 +172,12 @@ def windows_table() -> dict[int, Proc]:
     parent that has gone, or that isn't known to have begun first, is given as
     0, which nothing has, so a walk down the tree never enters another's.
     Raises Unlisted when the list can't be read, never returning a partial one."""
+    steps = logging.getLogger("brindle.exit_steps")     # agents.EXIT_STEPS: a chat's exit, timed
     try:
+        steps.debug("brindle: exit step process_list.begin at monotonic %.3f", time.monotonic())
         done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
                           timeout=PS_LIMIT)
+        steps.debug("brindle: exit step process_list.end at monotonic %.3f", time.monotonic())
         if done.returncode:
             raise OSError(f"Get-CimInstance failed ({done.stderr.strip()[:200] or done.returncode})")
         rows = {row["ProcessId"]: row for row in json.loads(done.stdout) if row["ProcessId"]}
