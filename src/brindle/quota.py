@@ -272,7 +272,7 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
     if limited_until is not None:
         # record_limit's own time and the model that hit it. A limit stored
         # without them (the Codex rollout's) carries no evidence for a success
-        # or a reading to lift it on.
+        # to lift it on.
         entry.update(limit_meta or {})
         if overruled > now:
             # Refused again after a reading said there was room: readings don't speak for this limit.
@@ -310,10 +310,11 @@ LIMIT_SETTLE_SECONDS = 15 * 60   # a reading this soon after a refusal may be fr
 def _reading_overrules(provider: str, windows: list[Window], unlimited: bool, old: dict, now: float) -> bool:
     """Whether a usage reading taken now says a recorded limit error no longer holds: every
     window it reports has room, well after the refusal. Once per limit: one the provider
-    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends,
-    and so does one stored without ``record_limit``'s evidence (the Codex rollout's)."""
+    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends.
+    A limit stored without ``record_limit``'s time (the Codex rollout's own) came from a
+    reading, so a newer reading with room withdraws it at once."""
     at = _number(old.get(_LIMIT_AT))
-    if old.get("limit_firm") or at is None or now - at < LIMIT_SETTLE_SECONDS:
+    if old.get("limit_firm") or (at is not None and now - at < LIMIT_SETTLE_SECONDS):
         return False
     live = [w for w in windows if w.resets_at is None or w.resets_at > now]
     if not live or any(w.name is not None and w.used >= 100.0 for w in live):
@@ -1637,8 +1638,9 @@ def refresh_codex(home: Path | None = None) -> bool:
     has_live = any(w.resets_at is None or w.resets_at > now for w in windows)
     if limited_until is not None and limited_until > now:
         # The provider's own reported limit, with its reset: stored without
-        # record_limit's evidence (no limited_at), so no success or reading
-        # lifts it early (every re-read of the rollout would put it back anyway).
+        # record_limit's evidence (no limited_at), so no success lifts it early
+        # (every re-read of the rollout would put it back anyway). Only a newer
+        # reading with room and no limit reached withdraws it.
         record("codex", windows, limited_until=limited_until, source="codex rollout",
                overage_unlimited=overage_unlimited, event_seen=observed)
         return True
