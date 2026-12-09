@@ -61,6 +61,7 @@ so the daemon can serve a replay and then follow new events cheaply.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -203,6 +204,14 @@ class DeltaBuffer:
             self.path.unlink()
         except FileNotFoundError:
             pass
+        except PermissionError:
+            # Windows refuses to remove a file that someone holds open without
+            # sharing delete (a virus scanner, the indexer): empty it in place.
+            # Where even that is refused, what it holds was written after an
+            # earlier event than any still to come, which no follower returns
+            # once it has read that event, and the next clear tries again.
+            with contextlib.suppress(OSError):
+                os.truncate(self.path, 0)
 
     def _emit(self, text: str) -> None:
         self._dseq += 1
@@ -217,7 +226,9 @@ class DeltaBuffer:
 
     def _shrink(self) -> None:
         """Keep the newest half: written to a temporary file of its own beside
-        the sidecar, then moved over it, so a reader sees one or the other."""
+        the sidecar, then moved over it, so a reader sees one or the other.
+        Where the move is refused (Windows, while someone holds the sidecar
+        without sharing delete), it stays as it is: the next delta tries again."""
         lines = self.path.read_bytes().splitlines(keepends=True)
         kept, total = [], 0
         for line in reversed(lines):
@@ -229,7 +240,9 @@ class DeltaBuffer:
         try:
             with os.fdopen(fd, "wb") as f:
                 f.writelines(reversed(kept))
-            os.replace(tmp, self.path)
+            private_file.replace(tmp, self.path)    # Windows: also while a follower reads it
+        except PermissionError:
+            Path(tmp).unlink(missing_ok=True)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
@@ -370,7 +383,9 @@ class Follower:
         """Streamed text written since the last event returned, not returned
         before. Deltas of a reply whose event is still to be read wait for it."""
         try:
-            data = deltas_path(self.path).read_bytes()
+            # Shared for delete: on Windows a plain open here would make the
+            # agent's clear (its reply landed) or shrink fail while this reads.
+            data = private_file.read_bytes_shared(deltas_path(self.path))
         except OSError:
             return []
         if self._delta[0] != self.seq:
