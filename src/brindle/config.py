@@ -122,7 +122,7 @@ class RepoConfig:
     review_risky_paths: list[str] = field(default_factory=lambda: [
         "*auth*", "*permission*", "*daemon*", "*concurr*", "*thread*", "*lock*", "*async*",
     ])
-    # Weight -> reviewer profile for a second, independent review of work of that weight;
+    # Weight -> preferred reviewer profile for a separate review of work of that weight;
     # the pipeline merges only when both approve. Empty: one review (see brindle.pipeline).
     second_review: dict[str, str] = field(default_factory=dict)
     pre_commit: bool = True            # run pre-commit (the framework) over a branch before merging

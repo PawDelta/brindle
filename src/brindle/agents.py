@@ -5721,7 +5721,8 @@ def _sized_review_profile(pick: str, worker: Agent | None, repo_root: str) -> st
 
 def _review_choice(db: DB, ws: Workspace, profile: str | None,
                    cfg: RepoConfig, *, parent_id: str | None = None,
-                   launches: dict[str, ReviewLaunch] | None = None) -> tuple[str, str | None]:
+                   launches: dict[str, ReviewLaunch] | None = None,
+                   different_from: str | None = None) -> tuple[str, str | None]:
     """The reviewer profile to use, checked to be one that can run, rather than
     spawning a reviewer doomed to fail in a dead pane, and why any earlier
     candidate was passed over (None when the first could run). ``profile`` asked for by
@@ -5769,13 +5770,19 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     pool = candidates if pinned or size_pool is not None else [*candidates, *cascade.REVIEWERS]
     if profile is None:
         pool = existing_profiles(pool, ws.repo_root)
+    if different_from and not pinned:
+        pool = existing_profiles([*pool, different_from], ws.repo_root)
     if not pool:
         raise AgentError("No reviewer models configured for this task size")
     same_model = set()
     launches = launches if launches is not None else {}
-    # Keep the legacy selection and cascade order for inherited reviewer settings.
-    if size_pool is not None:
-        pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root, db=db, workspace=ws,
+    reference = worker
+    if different_from and existing_profiles([different_from], ws.repo_root):
+        primary = load_profile(different_from, ws.repo_root)
+        reference = Agent("", ws.id, different_from, primary.provider, None, "review", "done", "", None, 0,
+                          agent="reviewer")
+    if size_pool is not None or different_from or (not pinned and not review_pin):
+        pool, same_model = review_scope.writer_model_last(pool, reference, ws.repo_root, db=db, workspace=ws,
                                                           parent_id=parent_id, launches=launches)
     preferred = pool[0]
     errors: dict[str, AgentError] = {}
@@ -5792,14 +5799,15 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
 
     def same_model_note(name: str) -> str | None:
         if name in same_model:
-            return (f"Review of {ws.branch}: using {name}, the writer's model, "
+            reference_name = "the first reviewer's model" if different_from else "the writer's model"
+            return (f"Review of {ws.branch}: using {name}, {reference_name}, "
                     "because no different model in the reviewer pool can run.")
         return None
 
     if why_not(preferred) is None:
         return preferred, same_model_note(preferred)
     found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred, pinned=pinned,
-                        beyond=None if size_pool is not None else len(candidates))
+                        beyond=None if size_pool is not None or same_model or different_from else len(candidates))
     found.order = [n for n in found.order if n not in same_model] + [n for n in found.order if n in same_model]
     first = next((errors[n] for n in found.pool if n in errors), None)
     if found.first is None:
@@ -5900,6 +5908,24 @@ def _automatic_review_pool(cfg: RepoConfig, profile: str | None) -> bool:
     return profile is None and "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited
 
 
+def _review_request_key(profile: str | None, slot: str, automatic: bool, second: bool) -> str:
+    """Each required second review owns a check request even on the primary's profile."""
+    if second:
+        return f"second:{slot}"
+    return slot if automatic else profile or ""
+
+
+def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str | None, *,
+                         parent_id: str | None, different_from: str | None = None) -> str:
+    """Resolve a pipeline slot's preferred profile, falling back within policy."""
+    if preferred is not None:
+        try:
+            return _review_choice(db, ws, preferred, cfg, parent_id=parent_id)[0]
+        except AgentError:
+            pass
+    return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=different_from)[0]
+
+
 def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                  focus: str | None = None, cfg: RepoConfig | None = None,
                  second: bool = False, *, slot: str | None = None,
@@ -5935,14 +5961,15 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     parent_id = caller.id if caller else None
     if not automatic:
         profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
-    request_key = slot if automatic else profile
+    request_key = _review_request_key(profile, slot, automatic, second)
     # Nobody's child: the worker reporting here may be closed while the checks
     # still run, and stopping it would stop this run too, so no reviewer (#190).
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
         sha = gates.head(ws)
-        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+        existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
+                    else _live_reviewer(db, ws, sha, profile))
         if existing:
             return existing
         # The helper is bound to the report that queued it, so a late one
@@ -6084,9 +6111,11 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
 
     cfg = cfg or workspaces.config_for(db, ws)
     slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
-    if not auto_profile or profile is None:
+    if profile is None or (not auto_profile and report is None):
         profile = _review_profile(db, ws, profile, cfg, parent_id=caller_id)
-    request_key = slot if auto_profile else profile
+    request_key = _review_request_key(profile, slot, auto_profile, second)
+    if second and profile and not _review_requested(ws.id, request_key, request_id):
+        request_key = profile   # a second-review helper queued before slot-based request keys
     with _review_request_run(ws.id, request_key, request_id), pipeline.review_run(ws.id):
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.
@@ -6095,7 +6124,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
+            existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile or second or slot == ""
+                        else _live_reviewer(db, ws, sha, profile))
             if existing:
                 return None
             try:
@@ -6139,8 +6169,17 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                 piped = caller or pipeline.piped_worker(db, ws)
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
+                selected = None if auto_profile else profile
+                if report is not None and selected is not None and (second or slot == ""):
+                    primary = None
+                    if second:
+                        first = max((a for a in db.list_agents(ws.id) if a.mode == "review"
+                                     and a.review_sha == sha and a.review_slot == ""),
+                                    key=lambda a: a.created_at, default=None)
+                        primary = first.profile if first else cfg.review_profile or cfg.reviewer
+                    selected = _review_slot_profile(db, ws, cfg, selected, parent_id=caller_id, different_from=primary)
                 try:
-                    return request_review(db, caller, ws, None if auto_profile else profile, focus, cfg, check_summary=text,
+                    return request_review(db, caller, ws, selected, focus, cfg, check_summary=text,
                                           second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
@@ -6301,7 +6340,11 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     for old in db.list_agents(ws.id):
         if old.mode != "review" or old.result is not None:
             continue
-        matching = db.review_slot(old.id) == slot if automatic else _same_profile(old.profile, profile, ws.repo_root)
+        old_slot = db.review_slot(old.id)
+        if automatic or second or (slot == "" and old_slot is not None):
+            matching = pipeline._slot(old_slot, ws.repo_root) == slot
+        else:
+            matching = _same_profile(old.profile, profile, ws.repo_root)
         if old.review_sha == sha and matching:
             if not _review_startup_ready(db, old):
                 continue
@@ -6481,7 +6524,11 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     # its own dispatch claim. Changing profile after a rejection must still
     # replace that verdict in the same role (gates.standing_reviews).
     if reviewer is not None:
-        db.update_agent(reviewer.id, review_slot=profile if second else "")
+        db.update_agent(reviewer.id, review_slot=slot if second else "")
+        if worker:
+            escalation = db.mark(worker.id, "pipeline-escalated") or ""
+            if escalation.startswith("review-start:"):
+                db.clear_mark_if(worker.id, "pipeline-escalated", escalation)
         for old in db.list_agents(ws.id):
             if old.id != reviewer.id and old.review_sha == sha and (old.failed_why or "").startswith("review: "):
                 db.update_agent(old.id, status="done", failed_why=None)
