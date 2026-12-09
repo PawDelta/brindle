@@ -40,7 +40,7 @@ describe("New session's first page", () => {
     expect(screen.queryByRole("region", { name: "Add a project" })).toBeNull();
   });
 
-  it("opens the project chip's menu (projects, then adding one) and the CLI chip's (signed-in CLIs, then sign in to more)", async () => {
+  it("opens the project chip's menu (projects, then adding one) and the Session runs on chip's (signed-in CLIs, then Add a model or a CLI…)", async () => {
     localStorage.clear();
     const daemon = new FakeDaemon({
       repos: [{ repo_root: REPO, name: "proj" }, { repo_root: OTHER, name: "other" }],
@@ -62,10 +62,10 @@ describe("New session's first page", () => {
     fireEvent.click(within(projects).getAllByRole("menuitem")[1]);
     expect(within(screen.getByRole("region", { name: "Add a project" })).getByRole("textbox", { name: "Repository URL" })).toBeTruthy();
 
-    const cli = screen.getByRole("button", { name: /^Supervisor CLI:/ });
+    const cli = screen.getByRole("button", { name: /^Session runs on:/ });
     await waitFor(() => expect(cli).toHaveProperty("disabled", false));
     fireEvent.click(cli);
-    const clis = screen.getByRole("menu", { name: "Supervisor CLI" });
+    const clis = screen.getByRole("menu", { name: "Session runs on" });
     expect(within(clis).getAllByRole("menuitemradio")).toHaveLength(2);
     fireEvent.click(within(clis).getByRole("menuitem"));
     expect(onSignIn).toHaveBeenCalled();

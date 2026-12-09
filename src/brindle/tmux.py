@@ -1779,6 +1779,26 @@ def send_keys(target: str, *keys: str, server: object = _THIS_SERVER,
     _tmux("send-keys", "-t", target, *keys, server=server, **options)
 
 
+def owned_by(agent: str) -> str:
+    """A tmux format true for a live pane tagged as ``agent``'s own (AGENT_TAG,
+    which a pane sets on itself as it starts). A pane id reused after a tmux
+    restart, by another agent or by an untagged shell, is false."""
+    return f"#{{&&:#{{==:#{{{AGENT_TAG}}},{agent}}},#{{==:#{{pane_dead}},0}}}}"
+
+
+def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> bool:
+    """Send ``keys`` after checking that ``pane`` is live and tagged for ``agent``.
+    tmux checks and sends in one command."""
+    if isinstance(DIALECT, Psmux):
+        return False   # psmux splits the check from the send
+    if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
+        return False
+    sent = f"brindle-sent-{agent}"
+    then = f"{shlex.join(['send-keys', '-t', pane, *keys])} ; {shlex.join(['display-message', '-p', sent])}"
+    proc = _tmux("if-shell", "-F", "-t", pane, owned_by(agent), then, server=server)
+    return proc.stdout.strip() == sent
+
+
 # What tmux says when no server listens on the socket (it is missing, or
 # stale): older tmux names the errno. Any other "error connecting to" (a
 # socket it may not open) says nothing about the server's windows.

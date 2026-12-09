@@ -381,6 +381,30 @@
           "title": "Chat Queue",
           "type": "array"
         },
+        "cost_as_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost As Of"
+        },
+        "cost_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost Usd"
+        },
         "dismissed_at": {
           "anyOf": [
             {
@@ -432,6 +456,18 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "local": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local"
         },
         "locked": {
           "anyOf": [
@@ -541,6 +577,18 @@
           "default": null,
           "title": "Role"
         },
+        "route": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Route"
+        },
         "status": {
           "title": "Status",
           "type": "string"
@@ -565,6 +613,14 @@
           "title": "Subagents",
           "type": "array"
         },
+        "surface": {
+          "enum": [
+            "native",
+            "terminal"
+          ],
+          "title": "Surface",
+          "type": "string"
+        },
         "tmux_server": {
           "anyOf": [
             {
@@ -588,6 +644,18 @@
           ],
           "default": null,
           "title": "Tokens"
+        },
+        "tokens_total": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tokens Total"
         },
         "unread": {
           "anyOf": [
@@ -630,6 +698,7 @@
         "id",
         "profile",
         "provider",
+        "surface",
         "status",
         "mode"
       ],
@@ -3608,6 +3677,92 @@
           "title": "PlanOfferMilestoneDTO",
           "type": "object"
         },
+        "PreflightActionDTO": {
+          "properties": {
+            "body": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "Body",
+              "type": "object"
+            },
+            "method": {
+              "title": "Method",
+              "type": "string"
+            },
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "path": {
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "path"
+          ],
+          "title": "PreflightActionDTO",
+          "type": "object"
+        },
+        "PreflightItemDTO": {
+          "description": "One thing a provider's CLI would stop on before a session (brindle.preflight).",
+          "properties": {
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PreflightActionDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "detail": {
+              "title": "Detail",
+              "type": "string"
+            },
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "link": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Link"
+            },
+            "provider": {
+              "title": "Provider",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "provider",
+            "title",
+            "detail"
+          ],
+          "title": "PreflightItemDTO",
+          "type": "object"
+        },
         "SignoffDTO": {
           "description": "A design's sign-off progress, as of its newest sign-off: ``signed`` of\n``required`` required reviewers on revision ``rev``, and who is still to sign.",
           "properties": {
@@ -3896,6 +4051,17 @@
           ],
           "default": null,
           "title": "Pr Head Sha"
+        },
+        "preflight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreflightItemDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "read": {
           "anyOf": [
@@ -20327,6 +20493,30 @@
               "title": "Chat Queue",
               "type": "array"
             },
+            "cost_as_of": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cost As Of"
+            },
+            "cost_usd": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cost Usd"
+            },
             "dismissed_at": {
               "anyOf": [
                 {
@@ -20378,6 +20568,18 @@
             "id": {
               "title": "Id",
               "type": "string"
+            },
+            "local": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Local"
             },
             "locked": {
               "anyOf": [
@@ -20487,6 +20689,18 @@
               "default": null,
               "title": "Role"
             },
+            "route": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Route"
+            },
             "status": {
               "title": "Status",
               "type": "string"
@@ -20511,6 +20725,14 @@
               "title": "Subagents",
               "type": "array"
             },
+            "surface": {
+              "enum": [
+                "native",
+                "terminal"
+              ],
+              "title": "Surface",
+              "type": "string"
+            },
             "tmux_server": {
               "anyOf": [
                 {
@@ -20534,6 +20756,18 @@
               ],
               "default": null,
               "title": "Tokens"
+            },
+            "tokens_total": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tokens Total"
             },
             "unread": {
               "anyOf": [
@@ -20576,6 +20810,7 @@
             "id",
             "profile",
             "provider",
+            "surface",
             "status",
             "mode"
           ],
@@ -20836,6 +21071,10 @@
       "path": "/v1/agents/{id}/close"
     },
     {
+      "method": "GET",
+      "path": "/v1/agents/{id}/events"
+    },
+    {
       "method": "POST",
       "path": "/v1/agents/{id}/kill"
     },
@@ -20849,7 +21088,19 @@
     },
     {
       "method": "POST",
+      "path": "/v1/agents/{id}/permission"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents/{id}/resend"
+    },
+    {
+      "method": "POST",
       "path": "/v1/agents/{id}/rewind"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/agents/{id}/stop"
     },
     {
       "method": "GET",
@@ -21062,6 +21313,10 @@
     {
       "method": "POST",
       "path": "/v1/holds/app"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/holds/{id}/ack"
     },
     {
       "method": "POST",
@@ -21618,6 +21873,10 @@
     {
       "method": "GET",
       "path": "/v1/providers/installed"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/providers/native-leads"
     },
     {
       "method": "GET",

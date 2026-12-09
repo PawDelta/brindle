@@ -46,7 +46,7 @@ import { UNKNOWN } from "../screens/Session/review";
 import { agentIds, sessionTree, type AgentNode } from "../screens/Session/tree";
 import { useContinue } from "../screens/Session/useContinue";
 import { subscribeInboxAttention, teamNews, waitingCount } from "../store/appUpdates";
-import { cliStatus, formatAge, isPastWorker, isPaused, type CliStatus } from "../store/overview";
+import { cliStatus, formatAge, isPastWorker, isPaused, pausedNow, type CliStatus } from "../store/overview";
 import { planWindows, providerName, WARN } from "../screens/Account/usage";
 import { useSessions } from "../store/sessions";
 import { useUsage, weeklyReading, type WeeklyReading } from "../store/usage";
@@ -439,11 +439,11 @@ function sessionStatusWord(session: SessionDTO, goal: GoalDTO | null | undefined
   if (session.status === "resuming") return "Resuming";
   if (goalDone(goal)) return "Done";
   if (session.status === "failed") return "Failed";
-  if (isPaused(session)) return "Paused";
+  // Paused as the session bar reads it: a root whose pane is gone (alive false) is still paused.
+  if (pausedNow(session, supervisor)) return "Paused";
   // The supervisor's own agent is the live feed (the snapshot); the session row only changes on the slower sessions feed.
   const live = supervisor && alive !== false ? supervisor.status : null;
   if (live === "waiting") return "Waiting";
-  if (live === "paused") return "Paused";
   switch (goal?.stage) {
     case "working": return "Working";
     case "checks": return "Checking";

@@ -154,6 +154,7 @@ class AgentDTO(_DTO):
     id: str
     profile: str
     provider: str
+    surface: Literal["native", "terminal"]
     accepts_files: bool = False
     status: str
     mode: str
@@ -161,6 +162,14 @@ class AgentDTO(_DTO):
     # Set (instead of the rest) when another identity holds the session.
     locked: str | None = None
     tokens: str | None = None
+    # A drawn (native surface) agent's header (view._native_meter): where its requests go ("Bedrock
+    # us-east-1"), whether that is this machine, its tokens so far, and an estimate of what they cost at
+    # the route's list price (absent when the price isn't known or nothing is billed) with the rates' date.
+    route: str | None = None
+    local: bool | None = None
+    tokens_total: int | None = None
+    cost_usd: float | None = None
+    cost_as_of: str | None = None
     # The model its transcript last ran on (the usage meter names it); absent until it has run.
     model: str | None = None
     # The job size its task was routed as (light, medium, heavy, advanced); absent for a supervisor or reviewer.
@@ -323,6 +332,7 @@ class InboxItemDTO(_DTO):
     doc: int | str | None = None   # integer kb_docs id or opaque analysis-doc library id
     section: str | None = None     # a document request's heading in ``doc``
     fix: str | None = None        # a setup item's: what the app's fix button repairs (codex_hook_trust)
+    preflight: PreflightItemDTO | None = None  # a worker's first-run consent
     permission: PermissionDTO | None = None
     action: InboxActionDTO | None = None
     choices: list[InboxChoiceDTO] | None = None   # a handover card's answers, each posted to ``action``

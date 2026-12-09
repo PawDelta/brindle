@@ -253,7 +253,32 @@ def _merge_content(ws: Workspace, merge: str, parents: list[str], squash: bool) 
     joined = git.run(["merge-tree", "--write-tree", *parents], ws.path, check=False)
     if joined.returncode == 0:
         return joined.stdout.split("\n", 1)[0].strip() != tree
+    # Older Git parses --write-tree as the base revision and cannot resolve it.
+    if joined.returncode == 128 and joined.stderr.rstrip().endswith(" --write-tree"):
+        if _merge_combines_parent_changes(ws.path, merge, *parents):
+            return False
+    elif joined.returncode != 1:
+        raise git.GitError(f"couldn't recreate merge {merge[:12]}")
     return tree != git.out(["rev-parse", f"{parents[1]}^{{tree}}"], ws.path)
+
+
+def _merge_combines_parent_changes(path: str, merge: str, left: str, right: str) -> bool:
+    """On Git without merge-tree --write-tree, recognize a merge of independent changes.
+
+    From each parent, the merge must make exactly the other parent's changes
+    from their common base, including paths, modes and object IDs.
+    """
+    common = git.run(["merge-base", "--all", left, right], path, check=False)
+    bases = common.stdout.splitlines()
+    if common.returncode or len(bases) != 1:
+        return False
+    base = bases[0]
+
+    def changes(before: str, after: str) -> str:
+        return git.out(["-c", "core.quotePath=true", "diff-tree", "--no-commit-id", "--no-renames",
+                        "--no-abbrev", "-r", before, after], path)
+
+    return changes(left, merge) == changes(base, right) and changes(right, merge) == changes(base, left)
 
 
 def current_pr(db: DB, root_id: str, ws: Workspace):
@@ -1506,7 +1531,10 @@ def _forget() -> None:
 
 def diff(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     """The session branch against its PR base, attributed."""
-    base = workspaces.require_base(ws)
+    base = ws.base_branch
+    if not base:
+        return {"root_id": root.id, "branch": ws.branch, "base": "", "base_sha": "",
+                "head": "", "files": [], "workers": []}
     facts = _session_facts(root.id, ws, base)
     owner, people = _owners(db, root, ws, facts)
     by_file = _file_authors(facts, owner)

@@ -260,7 +260,8 @@ export const itemKey = (item: InboxItemDTO) => {
     // One session can have several independent notices and questions.
     id = item.visual_id ?? "";
   } else if (item.kind === "setup") {
-    id = item.fix ?? "";
+    const consent = item.preflight;
+    id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
   } else if (TEAM_ROW_KINDS.includes(item.kind) && item.item_key) {
