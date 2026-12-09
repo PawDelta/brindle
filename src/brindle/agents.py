@@ -172,6 +172,10 @@ class AgentError(RuntimeError):
     pass
 
 
+class _ReviewerQuotaError(AgentError):
+    """The reviewer is waiting for provider quota or a rate-limit cooldown."""
+
+
 class StillRunning(AgentError):
     """The wait ended before the worker reported; it's still working."""
 
@@ -5730,8 +5734,9 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     name is the only candidate; otherwise the owner's pick, then each of
     ``cfg.reviewer_fallbacks`` in order, with ``reviewer`` as a final fallback
     for the automatic Sonnet-high default: the first that exists, can run on
-    its provider here and that policy allows. Raises ``AgentError`` for the first
-    candidate's problem when none can. Sends nothing: a check before dispatch
+    its provider here and that policy allows. When none can run, the error
+    includes the first candidate's problem and any fallback quota blocks.
+    Sends nothing: a check before dispatch
     uses it so the supervisor hears the reason once. Past those, the cascade
     (brindle.cascade) goes on to the other built-in reviewers (unless the
     owner pinned the reviewer), ordered by the measured table; the first
@@ -5812,7 +5817,13 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
     found.order.sort(key=lambda n: (n in same_model, n != preferred_profile))
     first = next((errors[n] for n in found.pool if n in errors), None)
     if found.first is None:
-        raise first or AgentError("No reviewer model can run")
+        if first is None:
+            raise AgentError("No reviewer model can run")
+        quota_waits = [str(error) for error in errors.values()
+                       if error is not first and isinstance(error, _ReviewerQuotaError)]
+        if quota_waits:
+            raise AgentError(". ".join([str(first), *quota_waits]))
+        raise first
     name = found.first
     return name, same_model_note(name) or (f"Review of {ws.branch}: {first}; reviewing with {name} instead."
                   if first is not None and found.pool.index(name) > 0 else None)
@@ -5848,7 +5859,12 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
                                    profile=name,
                                    repo_root=ws.repo_root, env=chosen.env, installed=False)
     if not health.ok:
-        raise AgentError(f"reviewer profile {name!r} can't run now: {health.reason}")
+        from brindle import limit_report
+
+        message = f"reviewer profile {name!r} can't run now: {limit_report.wait_reason(health)}"
+        if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
+            raise _ReviewerQuotaError(message)
+        raise AgentError(message)
     try:
         from brindle import policy as pol
         if launch or (chosen.provider == "codex" and not chosen.model):
@@ -7948,10 +7964,6 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         text = str(payload.get("message", "")).lower()
         if "permission" in text or "approval" in text:
             db.set_status(agent_id, "waiting")
-        from brindle import provider_health
-
-        if provider_health.is_notice(text):
-            _note_health(provider_health.record_notice, agent.provider)
     elif event == "pre-tool":
         if not _subagent_of(payload) and db.mark(agent_id, ANSWERED_PERMISSION_PANE):
             db.set_mark(agent_id, ANSWERED_PERMISSION_PANE, None)

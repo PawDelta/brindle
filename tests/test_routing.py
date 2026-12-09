@@ -225,11 +225,12 @@ def test_an_exhausted_cascade_refuses_and_says_why(db, repo, boss, monkeypatch, 
 
 
 def test_assign_reply_names_the_pick_and_stores_the_weight(db, repo, boss, monkeypatch):
+    from brindle import limit_report
     from brindle.model_names import model_name
 
     monkeypatch.setattr(agents, "spawn", fake_spawn)
-    monkeypatch.setattr(quota, "headroom",
-                        lambda provider, cfg=None, repo_root=None: 7.0 if provider == "codex" else 100.0)
+    resets_at = time.time() + 3600
+    quota.record_limit("codex", until=resets_at)
     config(repo, pipeline=False)
     out = asyncio.run(mcp_server.assign(task="do A", branch="feat-a", weight="medium"))
     assert "Started worker" in out
@@ -238,7 +239,7 @@ def test_assign_reply_names_the_pick_and_stores_the_weight(db, repo, boss, monke
     assert "Medium" in job and "job" in job
     assert model_name("sonnet").display in worker and "dev.claude-sonnet" in worker
     assert "developer-" not in out
-    assert "Codex at 93%, skipped dev.gpt" in out
+    assert "dev.gpt" in out and limit_report.when(resets_at) in out
     [t] = db.list_tasks(str(repo), state="started")
     assert t.weight == "medium" and t.profile == "dev.claude-sonnet"
 
