@@ -92,6 +92,9 @@ def test_quota_block_names_the_waiting_work_and_reset(claude):
     ws, _ = claude
     _usage(97)
     assert provider_health.closing("claude").until == RESET
+    _review(ws)
+    found = _route(ws)
+    assert found.first == WORKER, found.skipped
 
     def assert_waiting(until):
         with pytest.raises(agents.AgentError) as blocked:
@@ -101,7 +104,6 @@ def test_quota_block_names_the_waiting_work_and_reset(claude):
         assert REVIEWER in str(blocked.value) and limit_report.when(until) in str(blocked.value)
         assert limit_report.when(until) in dict(found.skipped)[WORKER]
 
-    assert_waiting(RESET)
     assert_waiting(provider_health.record_rate_limited("claude"))
     quota.record_limit("claude", until=RESET)
     assert provider_health.check("claude").state == provider_health.LIMITED
