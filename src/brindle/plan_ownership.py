@@ -185,8 +185,8 @@ def take(db, doc_id: str, *, client=None, store=None) -> dict:
 
 
 def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool | None = None,
-           expected_owner: str | None = None, members: Collection[str] | None = None, client=None,
-           store=None) -> dict:
+           expected_owner: str | None = None, members: Collection[str] | None = None,
+           take_over: str | None = None, client=None, store=None) -> dict:
     """The person's Assign on the board: POST assign ``{to, expected_owner?}``, and the block
     applied to a local copy of the plan, if one links the document. The server checks ``to``
     (422 without it) and ``expected_owner``, the owner the app showed (409 ``conflict`` with
@@ -197,21 +197,22 @@ def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool |
     ``to`` that names nobody is refused here (422 ``invalid_request``), before anything is
     synced, stopped or pushed. ``members``: the account ids the caller already holds as the
     members of the plan's org (``share_account``), or None when it holds none: of a build given
-    up, a ``to`` not among them is refused (404 ``not_found``) before anything is stopped."""
+    up, a ``to`` not among them is refused (404 ``not_found``) before anything is stopped.
+    ``take_over``: as ``release_build``'s."""
     if not isinstance(to, str) or not to.strip():
         raise ServiceError(INVALID_REQUEST, "Say who to assign this plan to.", 422, fields=["to"])
     body = {"to": to, "expected_owner": expected_owner}
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
         return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, members=members,
-                        client=client, store=store)
+                        take_over=take_over, client=client, store=store)
     block = _server(ASSIGN, doc_id, body, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
 
 
 def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = False, push: bool | None = None,
-            expected_owner: str | None = None, client=None, store=None) -> dict:
+            expected_owner: str | None = None, take_over: str | None = None, client=None, store=None) -> dict:
     """The person's Release: of a build this machine holds, ``release_build``; of any other
     plan, POST release ``{note?, expected_owner?}`` (as assign's) and the block applied to a
     local copy, if one links the document. A plan still ``awaiting_owner_sync`` that this
@@ -222,7 +223,7 @@ def release(db, doc_id: str, note: str | None = None, *, stop_workers: bool = Fa
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid):
         return release_build(db, pid, note, stop_workers=stop_workers, push=push, expected_owner=expected_owner,
-                             client=client, store=store)
+                             take_over=take_over, client=client, store=store)
     block = _server(RELEASE, doc_id, {"note": note, "expected_owner": expected_owner}, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
@@ -1263,16 +1264,38 @@ def _own_birth() -> str | None:
     return _births[pid]
 
 
+def _boot() -> str | None:
+    """The machine's boot as ``spawn.boot_id`` reads it; None when it can't be read, or when what it
+    gives is only its stand-in for one it couldn't read (ending ``-boot``), which names no boot."""
+    from brindle import spawn
+
+    try:
+        boot = spawn.boot_id()
+    except Exception:  # noqa: BLE001 - recorded without one: its record is then read by its process alone
+        log.info("brindle: couldn't read this machine's boot id", exc_info=True)
+        return None
+    return None if boot.endswith("-boot") else boot
+
+
 def _live(row) -> bool | None:
     """Whether the release ``row`` records (``plan_releases``) is still under way: True while its process
     runs (this one, with the token in _IN_FLIGHT; another, still the process its birth names, or any
-    process with its pid when no birth was recorded); False only on evidence that it ended (this process
-    without the token, no process with its pid, another process with it since); None when that can't be
-    told, which is never taken for an end."""
+    process with its pid when no birth was recorded); False only on evidence that it ended (written in an
+    earlier boot of this machine, whatever process its pid names now; this process without the token, no
+    process with its pid, another process with it since); None when that can't be told, which is never
+    taken for an end. A record without a boot (written before it was kept) is read by its process alone.
+
+    No age makes an unknown record ended: a release's steps have no bound to measure one against (each
+    running worker is stopped in turn, its worktree committed and moved to the trash, then the branch
+    pushed through the person's pre-push hooks), so the person, told what holds the plan, may take it
+    over (``_begin``'s ``take_over``); no background pass does."""
     import os
 
     from brindle import procs
 
+    recorded = row["boot"]
+    if recorded is not None and (now := _boot()) is not None and now != recorded:
+        return False    # the machine started again since: no process of that boot still runs
     if row["pid"] == os.getpid() and row["birth"] in (None, _own_birth()):
         return row["token"] in _IN_FLIGHT
     try:
@@ -1287,32 +1310,49 @@ def _live(row) -> bool | None:
         return None
 
 
-def _release_running() -> ServiceError:
-    return ServiceError(RELEASE_RUNNING, "This build is already being released or assigned. Wait for that to finish.",
-                        409)
+def _release_running(unknown=None) -> ServiceError:
+    """The refusal of a release or assign while another is recorded under way; ``unknown``: that record,
+    when whether its process still runs can't be told. The person is then told what holds the plan and
+    given its token (``take_over``), which a press sends to take it over."""
+    if unknown is None:
+        return ServiceError(RELEASE_RUNNING, "This build is already being released or assigned. Wait for that to "
+                            "finish.", 409)
+    what = "release" if unknown["action"] == RELEASE else "assignment"
+    since = time.strftime("%Y-%m-%d %H:%M", time.localtime(unknown["at"]))
+    return ServiceError(RELEASE_RUNNING, f"A {what} of this build is still recorded as under way: brindle process "
+                        f"{unknown['pid']} began it (at {since}, last step: {unknown['step']}), and brindle can't tell "
+                        f"whether that process still runs. If it has stopped, take it over and try again.", 409,
+                        take_over=unknown["token"])
 
 
-def _begin(db, plan_id: str, action: str) -> str:
+def _begin(db, plan_id: str, action: str, take_over: str | None = None) -> str:
     """Record ``action`` (release or assign) of plan ``plan_id``'s build as under way, at step
     ``stopping``; its token returned. Refused 409 ``release_running`` while another is under way
-    (``_live`` not False: one whose end can't be told counts as running). A record left by one
-    that died is taken over, in one conditional write, so two presses never both proceed."""
+    (``_live`` not False: one whose end can't be told counts as running, and its refusal says so,
+    with its token). ``take_over``: that token, sent by the person's own press, takes over a record
+    whose end can't be told (never one still running, nor one recorded since). A record left by one
+    that died, or taken over, is replaced in one conditional write, so two presses never both proceed."""
     import os
     from uuid import uuid4
 
-    old = db.conn.execute("SELECT token, pid, birth FROM plan_releases WHERE plan_id=?", (plan_id,)).fetchone()
-    if old is not None and _live(old) is not False:
-        raise _release_running()
+    old = db.conn.execute("SELECT token, action, pid, birth, boot, step, at FROM plan_releases WHERE plan_id=?",
+                          (plan_id,)).fetchone()
+    if old is not None:
+        live = _live(old)
+        if live is True:
+            raise _release_running()
+        if live is None and (take_over is None or take_over != old["token"]):
+            raise _release_running(old)
     token = uuid4().hex
     _IN_FLIGHT.add(token)       # before the record is written: a sweep never reads it without its token here
-    values = (token, action, os.getpid(), _own_birth(), STOPPING, time.time(), plan_id)
+    values = (token, action, os.getpid(), _own_birth(), _boot(), STOPPING, time.time(), plan_id)
     try:
         with db.tx() as c:
             if old is None:
-                written = c.execute("INSERT OR IGNORE INTO plan_releases (token, action, pid, birth, step, at, plan_id)"
-                                    " VALUES (?,?,?,?,?,?,?)", values).rowcount
+                written = c.execute("INSERT OR IGNORE INTO plan_releases (token, action, pid, birth, boot, step, at,"
+                                    " plan_id) VALUES (?,?,?,?,?,?,?,?)", values).rowcount
             else:
-                written = c.execute("UPDATE plan_releases SET token=?, action=?, pid=?, birth=?, step=?, at=?"
+                written = c.execute("UPDATE plan_releases SET token=?, action=?, pid=?, birth=?, boot=?, step=?, at=?"
                                     " WHERE plan_id=? AND token=?", (*values, old["token"])).rowcount
     except BaseException:
         _IN_FLIGHT.discard(token)
@@ -1409,7 +1449,8 @@ def recover_releases(db, *, network: bool = True, now: float | None = None, clie
 
 
 def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, push: bool | None,
-             members: Collection[str] | None = None, client=None, store=None) -> dict:
+             members: Collection[str] | None = None, take_over: str | None = None, client=None,
+             store=None) -> dict:
     """Give up the build this machine holds (F4), its callers having checked what they send:
     refused first where this machine can tell the server would refuse it (``_refuse_known``: a
     changed owner, an assignee who isn't a member); refused while a worker runs (409
@@ -1431,12 +1472,13 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     machine after the stop and before the report (a stop that fails, a worker still running, a push
     refused), hands their tasks back (``_handed_back``) and is passed on; a report or request that
     never reached the server keeps them handed on, for the release sent again. While it runs it is
-    recorded (``_begin``: refused 409 ``release_running`` while another is under way), with the step
-    it reached, so one that brindle's own end cut short is finished by ``recover_releases``."""
+    recorded (``_begin``: refused 409 ``release_running`` while another is under way, unless
+    ``take_over`` names the record of one whose end can't be told), with the step it reached, so
+    one that brindle's own end cut short is finished by ``recover_releases``."""
     from brindle import plans
 
     plans._row(db, plan_id)
-    token = _begin(db, plan_id, action)
+    token = _begin(db, plan_id, action, take_over)
     try:
         got = _give_up_steps(db, plan_id, action, body, token, stop_workers=stop_workers, push=push,
                              members=members, client=client, store=store)
@@ -1533,7 +1575,8 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
 
 
 def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,
-                  push: bool | None = None, expected_owner: str | None = None, client=None, store=None) -> dict:
+                  push: bool | None = None, expected_owner: str | None = None, take_over: str | None = None,
+                  client=None, store=None) -> dict:
     """Release the build this machine holds of plan ``plan_id``: refused while a worker runs
     (409 ``task_running``) unless ``stop_workers``; records each worker done only once its merge
     has reached the remote and each unfinished branch with ``pushed`` (F4), offering to push the
@@ -1541,10 +1584,13 @@ def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bo
     the local plan becomes ``taken`` (``apply_ownership``), its queued tasks held for the
     supervisor. Stopped after the server's release, the next sync, or this again, marks it
     (spec 5.3). The server refuses it 409 ``not_approved`` when the revision built is no longer
-    the approved one: the holder gets it approved first, or an admin moves it."""
+    the approved one: the holder gets it approved first, or an admin moves it. Refused 409
+    ``release_running`` while another release or assign of it is recorded under way; when whether
+    that one's process still runs can't be told, the refusal carries its record's token
+    (``take_over``), and the person's press sent again with it takes that record over."""
     _refuse_secret_note(note)
     return _give_up(db, plan_id, RELEASE, {"note": note, "expected_owner": expected_owner},
-                    stop_workers=stop_workers, push=push, client=client, store=store)
+                    stop_workers=stop_workers, push=push, take_over=take_over, client=client, store=store)
 
 
 def _stamp(block: Any) -> float:

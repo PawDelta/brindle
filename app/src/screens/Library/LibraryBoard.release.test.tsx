@@ -112,6 +112,19 @@ it.each([
   expect(stopped()).toEqual(shown);
 });
 
+it("a release held by an earlier one brindle can't tell has ended is taken over by the person's press", async () => {
+  const d = daemon(MINE);
+  const held = new DaemonError("release_running", "brindle process 41 began a release of this build", 409);
+  held.takeOver = "tok_1";
+  d.client.releasePlan.mockImplementationOnce(async () => { throw held; });
+  await board(d);
+  press("release");
+  expect((await within(card()).findByRole("status")).getAttribute("data-code")).toBe("release_running");
+  press("release-take-over");
+  await waitFor(() => expect(owner().getAttribute("data-state")).toBe("unassigned"));
+  expect(d.client.releasePlan).toHaveBeenLastCalledWith(DOC, expect.objectContaining({ takeOver: "tok_1" }));
+});
+
 it("release shows the work saved only to the account that released it", async () => {
   const d = daemon(MINE);
   let resolve!: (r: PlanOwnershipReplyDTO) => void;

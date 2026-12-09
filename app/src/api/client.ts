@@ -1077,14 +1077,17 @@ const ownershipPath = (docId: string) => `/library/designs/${encodeURIComponent(
 /* How a release or an assign hands the plan over (spec section 2.2): of a build held here, `push` is
    left out until a 409 "unpushed" asks, then true or false. `expectedOwner`: the owner the card showed
    when the person pressed the button (a person id, or UNOWNED); the Library refuses the request 409
-   "conflict", with the plan's block now, when someone else has it by then. */
-export type PlanHandOver = { stopWorkers?: boolean; push?: boolean; expectedOwner?: string };
+   "conflict", with the plan's block now, when someone else has it by then. `takeOver`: the token a 409
+   "release_running" gave for an earlier release or assign brindle can't tell has ended; sent, the person's
+   press takes that one over. */
+export type PlanHandOver = { stopWorkers?: boolean; push?: boolean; expectedOwner?: string; takeOver?: string };
 /* `expected_owner` of a plan nobody owns (plan_ownership.UNOWNED). */
 export const UNOWNED = "~unowned";
 const handOver = (o: PlanHandOver) => ({
   ...(o.stopWorkers ? { stop_workers: true } : {}),
   ...(typeof o.push === "boolean" ? { push: o.push } : {}),
   ...(o.expectedOwner ? { expected_owner: o.expectedOwner } : {}),
+  ...(o.takeOver ? { take_over: o.takeOver } : {}),
 });
 
 /* A blank or non-text category is no category. */
@@ -3610,7 +3613,7 @@ export class DaemonClient {
     const body: unknown = await response.json().catch(() => undefined);
     if (label) libraryTiming(label, started, fetched - started, performance.now() - fetched, response.status);
     if (!response.ok) {
-      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
+      const got = body as { error?: { code?: string; message?: string; lane?: string; holder?: unknown; workers?: unknown[]; take_over?: unknown; ownership?: unknown; refused_changes?: DaemonError["refusedChanges"];
         unconfirmed_changes?: DaemonError["unconfirmedChanges"] }; conflict?: SessionConflict; preflight?: PreflightDTO | PreflightItemDTO[]; reasons?: string[]; repo?: string } | undefined;
       if (got?.conflict) throw new DaemonError("conflict", got.conflict.message, response.status, got.conflict);
       const err = got?.error;
@@ -3627,6 +3630,7 @@ export class DaemonClient {
       const holder = err?.holder as { id?: unknown; name?: unknown } | null | undefined;
       if (holder && typeof holder.id === "string") failure.holder = { id: holder.id, name: typeof holder.name === "string" ? holder.name : null };
       if (Array.isArray(err?.workers)) failure.workers = err.workers.filter((w): w is string => typeof w === "string");
+      if (typeof err?.take_over === "string") failure.takeOver = err.take_over;
       if (err?.ownership && typeof err.ownership === "object") failure.ownership = err.ownership as PlanOwnershipDTO;
       throw failure;
     }

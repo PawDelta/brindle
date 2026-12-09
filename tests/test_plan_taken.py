@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, git, plan_docs, plan_progress, plans, visual_offers, workspaces
+from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon import lifecycle
@@ -136,6 +136,11 @@ def test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes(db, sessio
 
 class Crash(BaseException):
     """brindle stopping between two steps of a Release (not an error it handles)."""
+
+
+def crashes(*a, **kw):
+    """A step brindle ends at: no error handling of its own runs."""
+    raise Crash
 
 
 @pytest.fixture
@@ -620,6 +625,57 @@ def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db
     assert len([t for t in told if "schema" in t and ws.branch in t]) == 1   # which worker, on which branch
     assert crash != "before sending" or asked == []      # nothing was sent: the Library isn't asked
     assert db.conn.execute(left, (pid,)).fetchall() == []
+
+
+def test_a_release_cut_short_before_the_machine_restarted_is_finished_whatever_its_pid_names_now(
+        db, session, library, checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    monkeypatch.setattr(spawn, "boot_id", lambda: "first-boot-uuid")
+    monkeypatch.setattr(po, "_report_first", crashes)
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    # The machine starts again; recorded without a birth, its pid now names an unrelated live process.
+    db.conn.execute("UPDATE plan_releases SET pid=?, birth=NULL WHERE plan_id=?", (os.getppid(), pid))
+    monkeypatch.setattr(spawn, "boot_id", lambda: "second-boot-uuid")
+    monkeypatch.setattr(po, "_report_first", lambda *a, **kw: None)
+    lifecycle._recover_jobs()
+    p = plans._row(db, pid)
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["cancelled"]
+    assert db.conn.execute("SELECT 1 FROM plan_releases WHERE plan_id=?", (pid,)).fetchall() == []
+    po.release(db, "doc")           # a new press is accepted
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+
+
+def test_a_release_whose_process_cant_be_told_is_left_to_the_person_who_may_take_it_over(
+        db, session, library, checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    monkeypatch.setattr(po, "_report_first", crashes)
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    monkeypatch.setattr(po, "_report_first", lambda *a, **kw: None)
+    # Its pid is a live process whose start time can't be read (another user's): whether it is the one
+    # that ran the release can't be told, in this boot.
+    other, real_birth = os.getppid(), procs.birth_of
+    db.conn.execute("UPDATE plan_releases SET pid=?, birth='its start time' WHERE plan_id=?", (other, pid))
+    monkeypatch.setattr(procs, "birth_of", lambda p, steady=False: None if p == other else real_birth(p, steady))
+    marker = "SELECT token FROM plan_releases WHERE plan_id=?"
+    held = db.conn.execute(marker, (pid,)).fetchone()["token"]
+    lifecycle._recover_jobs()
+    background_pass(db, monkeypatch, now=time.time() + auth.TIMEOUT)
+    assert db.conn.execute(marker, (pid,)).fetchone()["token"] == held     # no background pass takes it over
+    for sent in (None, "a record recorded since"):
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", take_over=sent)
+        assert e.value.code == po.RELEASE_RUNNING and e.value.extra["take_over"] == held
+    assert "release" not in [c[1] for c in library]
+    po.release(db, "doc", take_over=held)   # the person's press, taking it over
+    p = plans._row(db, pid)
+    assert library[-1][1] == "release" and p["state"] == po.TAKEN
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["queued"]
 
 
 @pytest.mark.variant("a press and a background pass while a release is under way leave its record alone; base has "

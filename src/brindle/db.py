@@ -1883,10 +1883,11 @@ CREATE TABLE IF NOT EXISTS plan_task_work (
     PRIMARY KEY (plan_id, worker_id)
 );
 -- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
--- process running it (pid, and its birth as procs.birth_of reads it), the request's token, and
--- the step it reached (stopping: nothing sent yet; sending: the request may reach the server,
--- since at). Deleted when the request is answered; one left behind by a process that died is
--- finished by plan_ownership.recover_releases.
+-- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran
+-- in (boot, as spawn.boot_id reads it; NULL in a record written before it was kept), the
+-- request's token, and the step it reached (stopping: nothing sent yet; sending: the request may
+-- reach the server, since at). Deleted when the request is answered; one left behind by a
+-- process that died is finished by plan_ownership.recover_releases.
 CREATE TABLE IF NOT EXISTS plan_releases (
     plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
     token TEXT NOT NULL,
@@ -1894,7 +1895,8 @@ CREATE TABLE IF NOT EXISTS plan_releases (
     pid INTEGER NOT NULL,
     birth TEXT,
     step TEXT NOT NULL,
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    boot TEXT
 );
 """
 
@@ -2921,6 +2923,8 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
+            self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
         if "observer" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN observer INTEGER NOT NULL DEFAULT 0")

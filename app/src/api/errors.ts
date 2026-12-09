@@ -40,6 +40,9 @@ export class DaemonError extends Error {
   holder?: { id: string; name: string | null };
   /* Set on a plan ownership 409 "unpushed": the split workers whose merge is only on this machine's session branch. */
   workers?: string[];
+  /* Set on a plan ownership 409 "release_running" whose earlier release or assign can't be told to have
+     ended: its record's token, which a press sends back (`take_over`) to take that record over. */
+  takeOver?: string;
   /* Set on a plan ownership 409 "conflict" whose request named an owner who no longer has the plan: its block now. */
   ownership?: PlanOwnershipDTO;
 
