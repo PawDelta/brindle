@@ -7,6 +7,7 @@ fetches origin while its checks run."""
 import asyncio
 import json
 import math
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -284,7 +285,7 @@ def test_deferred_launch_survives_request_end(db, repo, monkeypatch):
     def launch(own, agent, ws, **kw):
         assert release.wait(5)
         try:
-            reads.append(spawn.read(["true"]).returncode)
+            reads.append(spawn.read([sys.executable, "-c", "pass"]).returncode)
             own.update_agent(agent.id, tmux_window="%1", tmux_server="brindle-x")
         finally:
             done.set()
