@@ -4008,8 +4008,17 @@ def test_once_per_person_a_wsl_caller_the_daemon_can_check_is_shown_the_notice_i
 
 
 @pytest.mark.variant("the CLI help must describe the TCP telemetry check instead of claiming a token is enough")
-def test_daemon_tcp_help_describes_the_telemetry_caller_check():
-    result = CliRunner().invoke(cli.app, ["daemon", "--help"], env={"COLUMNS": "120", "NO_COLOR": "1"})
+def test_daemon_tcp_help_describes_the_telemetry_caller_check(monkeypatch):
+    # typer decides once, as typer.rich_utils is first imported, to style help for a
+    # terminal whenever GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set then: on a CI
+    # runner that is whichever test of the process imports it first, with or without
+    # those (this file's active-ping fixture removes GITHUB_ACTIONS). Plain help here
+    # whatever the process imported before, and whatever the environment forces.
+    import typer.rich_utils
+
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
+    result = CliRunner().invoke(cli.app, ["daemon", "--help"],
+                                env={"COLUMNS": "120", "NO_COLOR": "1", "FORCE_COLOR": "1"})
     assert result.exit_code == 0
     help_text = " ".join(result.output.lower().replace("│", " ").split())
     assert "telemetry turn-ons require a verified desktop app caller over tcp" in help_text
