@@ -110,6 +110,8 @@ def pytest_xdist_make_scheduler(config, log):
         return None
     from xdist.scheduler import LoadScopeScheduling     # here: `known_failures.py check` runs without pytest
 
+    # Written against pytest-xdist 3.8.0 (uv.lock): _split_scope, assigned_work and remove_node's
+    # return value are loadscope's own, not a public interface; the tests of known_failures.py run cover them.
     class OneWorkerFiles(LoadScopeScheduling):
         def _split_scope(self, nodeid: str) -> str:
             file = nodeid.split("::", 1)[0]
@@ -126,6 +128,9 @@ def pytest_xdist_make_scheduler(config, log):
             super().remove_node(node)
             return crashed
 
+    # The largest unit first, whatever --no-loadscope-reorder or a later xdist's default says: a named
+    # file is many tests, every other unit one, so it is sent before the rest, in their order.
+    config.option.loadscopereorder = True
     return OneWorkerFiles(config, log)
 
 
