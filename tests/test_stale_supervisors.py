@@ -57,7 +57,10 @@ def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root, recor
     except tmux.PanesUnknown as e:
         record_property("pane_listing", e.outcome)
         raise
-    record_property("pane_listing", {**(panes.outcome or {}), "pane": str(pane), "listed": sorted(panes)})
+    # With each pane's verdict and exit: once the pane was listed and still not counted as running.
+    record_property("pane_listing", {**(panes.outcome or {}), "pane": str(pane), "listed": sorted(panes),
+                                     "alive": {k: bool(v) for k, v in sorted(panes.items())},
+                                     "exits": {k: list(v) for k, v in sorted(panes.exits.items())}})
     alive = view.live_agents(db, panes)
     assert "current" in alive and "stale" not in alive
     got = shown(db, repo)
