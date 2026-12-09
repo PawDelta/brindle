@@ -13,10 +13,16 @@ processes are found from what brindle sets explicitly:
 
 - its tmux pane,
 - any process whose command line carries the MCP config brindle launched it
-  with (``"BRINDLE_AGENT_ID": "<id>"`` for Claude Code, ``BRINDLE_AGENT_ID =
-  "<id>"`` for Codex): the pane's client and the daemon-hosted session alike,
-- its brindle MCP server (``brindle mcp``, whose environment brindle sets itself),
-  and the pre-started spare that owns it, if that's what it hangs off,
+  with (``"BRINDLE_AGENT_ID": "<id>"`` in Claude Code's --mcp-config,
+  ``BRINDLE_AGENT_ID = "<id>"`` in Codex's mcp_servers.brindle.env): the pane's
+  client and the daemon-hosted session alike. Only the first such config
+  counts, parsed, as brindle passes its own before any prompt,
+- its brindle MCP server (a command line that is ``brindle mcp``, whose
+  environment brindle sets itself), and the pre-started spare that owns it, if
+  that's what it hangs off,
+
+never an id that text on a command line (a prompt quoting a diff, say) merely
+mentions: a process is an agent's only on that positive evidence,
 
 plus everything those started. Claude Code's daemon itself, this process and
 its ancestors are never included.
@@ -241,29 +247,74 @@ def _is_daemon(p: Proc) -> bool:
     return bool(re.search(r"\bclaude daemon\b|\bdaemon run\b", command_line(p)))
 
 
-def _names_agent(p: Proc, agent_id: str) -> bool:
-    return (f'"BRINDLE_AGENT_ID": "{agent_id}"' in p.text
-            or f'BRINDLE_AGENT_ID = \\"{agent_id}\\"' in p.text
-            or f'BRINDLE_AGENT_ID = "{agent_id}"' in p.text)
+# Where brindle's MCP config starts on a CLI's command line (mcp_server_spec):
+# Claude Code's --mcp-config JSON, Codex's -c mcp_servers.brindle.env={...}.
+_CONFIG_FLAG = re.compile(r"""--mcp-config[= ]["']?|mcp_servers\.brindle\.env=(\{[^}]*\})""")
+# brindle's MCP server itself: mcp_server_spec's command, ``mcp`` its last argument.
+_MCP_SERVER = re.compile(r'(?:-m brindle|\bbrindle(?:\.exe)?"?) mcp\s*$')
+_MCP_MENTION = re.compile(r"-m brindle mcp\b|\bbrindle mcp\b")
 
 
-def _is_brindle_mcp_for(p: Proc, agent_id: str) -> bool:
-    return (re.search(r"-m brindle mcp\b|\bbrindle mcp\b", p.text) is not None
-            and f"BRINDLE_AGENT_ID={agent_id}" in p.text)
+def _environment(p: Proc) -> str:
+    """``p``'s environment alone, never its command line: whatever a prompt
+    on the command line quotes isn't in it. Empty where it isn't known: on
+    Windows, or for a process that started between macOS's two ``ps`` reads
+    (no command line to tell the two apart)."""
+    if p.cmd is None:       # a hand-made table, or one process read alone (process_probe)
+        at = p.text.find(" BRINDLE_")
+        return p.text[at:] if at >= 0 else ""
+    return p.text[len(p.cmd):] if p.cmd and p.text.startswith(p.cmd) else ""
 
 
-def _home_matches(p: Proc, from_config: bool = False) -> bool:
-    """Only this brindle's agents: a test run (or a second install) uses its own
-    BRINDLE_HOME. ``from_config``: read it from the MCP config on the command
-    line (a CLI brindle launched), not the environment (brindle's MCP server)."""
-    if from_config:
-        m = (re.search(r'"BRINDLE_HOME": "([^"]*)"', p.text)
-             or re.search(r'BRINDLE_HOME = \\?"([^"\\]*)', p.text))
-    else:
-        m = re.search(r"(?:^|\s)BRINDLE_HOME=(\S+)", p.text)
-    found, home = m.group(1) if m else None, os.environ.get("BRINDLE_HOME")
-    # In the JSON config a Windows path's backslashes are doubled.
-    return found == home or bool(from_config and home and found == json.dumps(home)[1:-1])
+def _launch_config(p: Proc) -> dict | None:
+    """The environment brindle gave its MCP server in the config it launched
+    ``p``'s CLI with, or None. Only the first config on the command line
+    counts: brindle passes its own before the prompt, and a prompt (a diff
+    under review, say) may quote anything after it."""
+    cmd = p.text if p.cmd is None else p.cmd
+    m = _CONFIG_FLAG.search(cmd)
+    if m is None:
+        return None
+    try:
+        if m[1] is None:        # Claude Code's JSON
+            env = json.JSONDecoder().raw_decode(cmd, m.end())[0]["mcpServers"]["brindle"]["env"]
+        else:                   # Codex's TOML inline table, its quotes escaped where a shell or Windows quoted it
+            import tomllib
+
+            body = m[1] if '\\"' not in m[1] else m[1].replace('\\"', '"')
+            env = tomllib.loads(f"env = {body}")["env"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
+    return env if isinstance(env, dict) else None
+
+
+def _config_agent(p: Proc) -> str | None:
+    """The agent whose CLI ``p`` is (or hosts, under Claude Code's daemon),
+    by the MCP config brindle launched it with, for this brindle home only (a
+    test run, or a second install, uses its own BRINDLE_HOME)."""
+    env = _launch_config(p) or {}
+    aid = env.get("BRINDLE_AGENT_ID")
+    if isinstance(aid, str) and aid and env.get("BRINDLE_HOME") == os.environ.get("BRINDLE_HOME"):
+        return aid
+    return None
+
+
+def _server_agent(p: Proc) -> str | None:
+    """The agent ``p`` is the brindle MCP server of: its command line is
+    brindle's MCP server, and its environment (which brindle set) names the
+    agent and this brindle home. A command line that merely mentions an id,
+    or a server whose environment can't be read, names none."""
+    if p.cmd is not None:
+        if not _MCP_SERVER.search(p.cmd):
+            return None
+    # One process read alone (daemon.process_probe) or a hand-made table:
+    # where its command line ends isn't known, only that it runs brindle's server.
+    elif not _MCP_MENTION.search(p.text):
+        return None
+    env = _environment(p)
+    aid = re.search(r"(?:^|\s)BRINDLE_AGENT_ID=(\S+)", env)
+    home = re.search(r"(?:^|\s)BRINDLE_HOME=(\S+)", env)
+    return aid[1] if aid and (home[1] if home else None) == os.environ.get("BRINDLE_HOME") else None
 
 
 def root_agent(p: Proc) -> str | None:
@@ -271,13 +322,7 @@ def root_agent(p: Proc) -> str | None:
     holds its command line and environment): a CLI launched with brindle's
     MCP config, or a brindle MCP server. :func:`agent_pids` finds the same
     roots by scanning every process."""
-    for aid in re.findall(r'BRINDLE_AGENT_ID(?:": | = \\?)"([0-9a-f]+)', p.text):
-        if _names_agent(p, aid) and _home_matches(p, from_config=True):
-            return aid
-    for aid in re.findall(r"(?:^|\s)BRINDLE_AGENT_ID=([0-9a-f]+)", p.text):
-        if _is_brindle_mcp_for(p, aid) and _home_matches(p):
-            return aid
-    return None
+    return _config_agent(p) or _server_agent(p)
 
 
 def is_spare(p: Proc) -> bool:
@@ -338,9 +383,9 @@ def agent_pids(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] 
         else:
             roots.update((pane_pids or {}).get(aid, []))
         for p in procs.values():
-            if _names_agent(p, aid) and _home_matches(p, from_config=True):
+            if _config_agent(p) == aid:
                 roots.add(p.pid)
-            elif _is_brindle_mcp_for(p, aid) and _home_matches(p):
+            elif _server_agent(p) == aid:
                 roots.add(p.pid)
                 parent = procs.get(p.ppid)
                 if parent and is_spare(parent):
@@ -417,15 +462,11 @@ def is_command(p: Proc, inside: str | None = None) -> bool:
 
 
 def all_agent_ids(procs: dict[int, Proc] | None = None) -> set[str]:
-    """Every agent id some process names in its command line or brindle MCP server."""
+    """Every agent id some process is a root of (root_agent): named by the MCP
+    config brindle launched a CLI with, or by a brindle MCP server's own
+    environment. Never an id a prompt on some command line merely quotes."""
     procs = table() if procs is None else procs
-    ids = set()
-    for p in procs.values():
-        if _home_matches(p, from_config=True):
-            ids.update(re.findall(r'"BRINDLE_AGENT_ID": "([0-9a-f]+)"', p.text))
-        if re.search(r"-m brindle mcp\b|\bbrindle mcp\b", p.text) and _home_matches(p):
-            ids.update(re.findall(r"(?:^|\s)BRINDLE_AGENT_ID=([0-9a-f]+)", p.text))
-    return ids
+    return {aid for p in procs.values() if (aid := root_agent(p))}
 
 
 def _status(d: Path) -> dict[str, list[str]]:
