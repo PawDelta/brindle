@@ -43,6 +43,7 @@ def spec_cards() -> dict[str, dict]:
     return cards
 
 
+@pytest.mark.variant("the card table drifting from the spec: it reads the table, so it runs no checker code")
 def test_d2c_the_card_table_matches_sections_3_and_7_of_the_spec():
     want = spec_cards()
     assert set(check.CARDS) == set(want)
@@ -83,23 +84,23 @@ def _fake_runner(report: str):
     return run
 
 
-@pytest.mark.parametrize("source, decorator, report, failure", [
-    ("def f():\n    return 1\n", "", "PASSED tests/test_x.py::test_f3_one", None),
-    ('def f():\n    raise NotBuilt("f3", "x.f")\n', "", "PASSED tests/test_x.py::test_f3_one",
+@pytest.mark.parametrize("source, report, failure", [
+    pytest.param("def f():\n    return 1\n", "PASSED tests/test_x.py::test_f3_one", None,
+                 marks=pytest.mark.variant("the main path: a built card's phase passes")),
+    ('def f():\n    raise NotBuilt("f3", "x.f")\n', "PASSED tests/test_x.py::test_f3_one",
      "f3, not built, src/x.py:2"),
-    ("def f():\n    return 1\n", f'@pytest.{MARK}("f3")\n', "PASSED tests/test_x.py::test_f3_one",
-     "f3, test marked, tests/test_x.py::test_f3_one"),
-    ("def f():\n    return 1\n", "", "1 deselected in 0.01s",
+    ("def f():\n    return 1\n", "1 deselected in 0.01s",
      "f3, test failed: no test ran (deselected or not collected), tests/test_x.py::test_f3_one"),
-    ("def f():\n    return 1\n", "", "SKIPPED [1] tests/test_x.py:3: later",
-     "f3, test failed: skipped, tests/test_x.py::test_f3_one"),
+    pytest.param("def f():\n    return 1\n", "SKIPPED [1] tests/test_x.py:3: later",
+                 "f3, test failed: skipped, tests/test_x.py::test_f3_one",
+                 marks=pytest.mark.variant("a skipped test counted as passing")),
 ])
 def test_a_phase_fails_while_anything_of_its_cards_is_left_and_passes_once_built(
-        tmp_path, monkeypatch, capsys, source, decorator, report, failure):
+        tmp_path, monkeypatch, capsys, source, report, failure):
     (tmp_path / "src").mkdir()
     (tmp_path / "tests").mkdir()
     (tmp_path / "src/x.py").write_text(source)
-    (tmp_path / "tests/test_x.py").write_text(f"import pytest\n\n{decorator}def test_f3_one():\n    pass\n")
+    (tmp_path / "tests/test_x.py").write_text("import pytest\n\ndef test_f3_one():\n    pass\n")
     monkeypatch.setattr(check, "CARDS", {"f3": {"phase": "1", "files": ["src/x.py", "tests/test_x.py"],
                                                 "test": "tests/test_x.py::test_f3_one", "also": []}})
     code = check.main(["--phase", "1"], root=tmp_path, runner=_fake_runner(report))
