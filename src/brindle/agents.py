@@ -6055,15 +6055,14 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
+        sha = gates.head(ws)
+        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+        if existing:
+            return existing
         # The helper is bound to the report that queued it, so a late one
         # can't review a report the branch has since left.
         if report is None:
             report = pipeline.review_claim(db, ws)
-        sha = gates.head(ws)
-        if pipeline.live_reviewer_checks_current(db, ws, sha, cfg, report):
-            existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
-            if existing:
-                return existing
         if _review_pending(ws.id, request_key, sha, report):
             return None
         if automatic:
@@ -6185,8 +6184,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     report. Returns the reviewer, None when none started.
     Meant to run from a detached process, which outlives the call that
     started it. Gives up quietly when the workspace is gone, a reviewer is
-    already at work on this commit with current checks, or the branch moves
-    to a commit a new report hands to a run of its own. A request claim also drops superseded
+    already at work on this commit, or the branch moves on to a commit a new
+    report hands to a run of its own. A request claim also drops superseded
     helpers that were queued before the latest report, even if those helpers
     only start after the branch has moved. A piped branch that moves on without
     a new report (its worker committed again, or merged its moved base in)
@@ -6210,14 +6209,11 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            if pipeline.live_reviewer_checks_current(db, ws, sha, cfg, since):
-                existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile
-                            else _live_reviewer(db, ws, sha, profile))
-                if existing:
-                    return None
-            piped_checks = cfg.rereport_skips_checks and since is not None
-            definition = pipeline.report_check_definition(ws, cfg) if piped_checks else None
-            inputs = pipeline.report_check_inputs(ws, definition=definition) if definition else None
+            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
+            if existing:
+                return None
+            inputs = (pipeline.report_check_inputs(ws, cfg, clean_only=True)
+                      if cfg.rereport_skips_checks and since is not None else None)
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6246,42 +6242,24 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
-                failed = bool(summary and gates.summary_failed(summary))
-                inconclusive = bool(summary and gates.summary_timed_out(summary))
-                if definition and definition != pipeline.report_check_definition(ws):
-                    cfg = workspaces.config_for(db, ws)
-                    continue
-                if text and piped_checks and since is not None and not inconclusive:
-                    pipeline.remember_report_checks(db, ws, sha, since, inputs, text)
-                if failed:
+                if summary and inputs and since is not None and not gates.summary_timed_out(summary):
+                    pipeline.remember_report_checks(db, ws, sha, since, inputs, summary)
+                if summary and gates.summary_failed(summary):
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None
-                if inconclusive:
+                if summary and gates.summary_timed_out(summary):
                     # Inconclusive: no review of unchecked code, and no failure sent to the worker.
                     if to_id := gates.supervisor_id(db, ws):
                         gates.tell(db, to_id, f"[brindle] checks on `{ws.branch}` timed out, not a "
                                               "failure; no review was started. Request the review "
                                               "again once the machine is quieter.")
                     return None
-                worker = pipeline.piped_worker(db, ws)
-                replacement = {}
-                if summary and piped_checks and since is not None:
-                    applied = pipeline.resume_report_verdict(db, ws, cfg, sha, since,
-                                                             checked_slot=slot, checked_inputs=inputs,
-                                                             checked_definition=definition)
-                    if applied is None:
-                        cfg = workspaces.config_for(db, ws)
-                        continue
-                    if applied:
-                        return None
-                    if worker and pipeline.report_checks_pending(db, ws, worker, sha, cfg):
-                        replacement["replace_before"] = since
-                piped = caller or worker
+                piped = caller or pipeline.piped_worker(db, ws)
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
                 try:
                     return request_review(db, caller, ws, None if auto_profile else profile, focus, cfg, check_summary=text,
-                                          second=second, slot=slot, expected_sha=sha, **replacement)
+                                          second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
         pipeline.on_moved_during_checks(db, ws)
@@ -6323,19 +6301,16 @@ def _milestone_context(db: DB, worker: Agent | None) -> str:
 def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                    focus: str | None = None, cfg: RepoConfig | None = None,
                    check_summary: str | None = None, second: bool = False,
-                   *, slot: str | None = None, expected_sha: str | None = None,
-                   replace_before: float | None = None) -> Agent | None:
+                   *, slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
     """Start or reuse a review, replacing an MCP-broken reviewer once. None
     while another dispatcher is still starting this commit's reviewer.
     ``expected_sha``: the commit ``check_summary`` is for; ``ReviewHeadMoved``
-    when the branch has left it. ``replace_before`` keeps an older reviewer
-    of the same commit from holding a slot that needs a fresh review."""
+    when the branch has left it."""
     # Serialize hook recovery with explicit requests, including the interval
     # between stopping the broken reviewer and publishing its replacement.
     with review_dispatch_lock(ws.id):
-        replacement = {"replace_before": replace_before} if replace_before is not None else {}
         return _request_review(db, caller, ws, profile, focus, cfg, check_summary, second, slot,
-                               expected_sha, **replacement)
+                               expected_sha)
 
 
 class ReviewHeadMoved(AgentError):
@@ -6405,8 +6380,7 @@ def _review_context(db: DB, ws: Workspace, worker: Agent | None, files: list[str
 def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None,
                     focus: str | None, cfg: RepoConfig | None,
                     check_summary: str | None, second: bool = False,
-                    slot: str | None = None, expected_sha: str | None = None,
-                    *, replace_before: float | None = None) -> Agent | None:
+                    slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
     """Start a reviewer in a worker's workspace right away. Its verdict is
     recorded for the merge gate and forwarded to ``caller`` as a message.
     ``profile`` picks the reviewer profile; None uses
@@ -6443,7 +6417,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         raise ReviewHeadMoved(f"{ws.branch} moved off {expected_sha[:8]} before its reviewer started")
     failed = None
     for old in db.list_agents(ws.id):
-        if old.mode != "review" or old.result is not None or old.dismissed_at is not None:
+        if old.mode != "review" or old.result is not None:
             continue
         matching = db.review_slot(old.id) == slot if automatic else _same_profile(old.profile, profile, ws.repo_root)
         if old.review_sha == sha and matching:
@@ -6459,14 +6433,6 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         if old.review_sha == sha:
             if not matching:
                 continue   # another profile's review of this commit (a second review): keep both
-            if replace_before is not None and old.created_at < replace_before:
-                current = db.get_agent(old.id)
-                if (current is not None and current.workspace_id == ws.id and current.review_sha == sha
-                        and current.result is None and current.dismissed_at is None):
-                    if gates.head(ws) != sha:
-                        raise ReviewHeadMoved(f"{ws.branch} moved off {sha[:8]} before its reviewer started")
-                    close(db, current.id)
-                continue
             return old   # one reviewer per workspace and commit
         close(db, old.id)   # a new commit replaces the reviewer of the old one
     if failed:
@@ -6663,7 +6629,7 @@ def _live_claim(db: DB, held: tuple) -> Agent | str | None:
     unconfirmed pane blocks reassignment and surfaces its startup failure."""
     agent_id, claimed_at = held
     holder = db.get_agent(agent_id) if agent_id else None
-    if holder is not None and holder.result is None and holder.dismissed_at is None:
+    if holder is not None and holder.result is None:
         if _review_startup_ready(db, holder) and not holder.unreported_noted and alive_or_starting(holder):
             return holder
     if agent_id is None and time.time() - claimed_at < LAUNCH_GRACE:

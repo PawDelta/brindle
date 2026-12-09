@@ -122,6 +122,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         result = run_commands([cmd], ws.path, env)
         log.append(result.log)
         if not result.ok:
+            _remember_setup_files(ws.path, before, succeeded=False)
             return SetupResult(False, "\n".join(log).strip())
     _remember_setup_files(ws.path, before)
     return SetupResult(True, "\n".join(log).strip())
@@ -170,18 +171,18 @@ def check_file_fingerprint(path: Path) -> str | None:
     return None
 
 
-def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | None) -> None:
+def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | None, *, succeeded: bool = True) -> None:
     if before is None:
         return
     try:
-        previous, outputs = before
-        untracked = git.untracked_files(path)
-        candidates = (untracked - previous) | (untracked & outputs.keys())
-        changed = {name: fingerprint for name in candidates
-                   if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None
-                   and fingerprint != outputs.get(name)}
-        if not changed:
-            return
+        changed = {}
+        if succeeded:
+            previous, outputs = before
+            untracked = git.untracked_files(path)
+            candidates = (untracked - previous) | (untracked & outputs.keys())
+            changed = {name: fingerprint for name in candidates
+                       if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None
+                       and fingerprint != outputs.get(name)}
         manifest = git.worktree_git_dir(path) / "brindle-setup-files"
         with manifest.with_suffix(".lock").open("a+b") as lock, filelock.held(lock):
             files = _read_setup_files(manifest) | changed
@@ -196,25 +197,26 @@ def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | N
         log.debug("couldn't record files created by setup in %s", path, exc_info=True)
 
 
-def check_files(ws: Workspace) -> tuple[list[str], dict[str, str]]:
-    """Return changes outside the commit and the verified setup outputs present."""
-    setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
-    if not setup:
-        return git.dirty_files(ws.path), {}
-    dirty = git.dirty_files(ws.path, tracked_only=True)
-    verified = {}
-    for name in sorted(git.untracked_files(ws.path)):
-        fingerprint = setup.get(name)
-        if fingerprint and fingerprint == check_file_fingerprint(Path(ws.path) / name):
-            verified[name] = fingerprint
-        else:
-            dirty.append(name)
-    return dirty, verified
+def check_setup_version(ws: Workspace) -> tuple[int, int] | None:
+    """Identify the last setup run, including runs that only touch ignored files."""
+    try:
+        stamp = (git.worktree_git_dir(ws.path) / "brindle-setup-files").stat()
+        return stamp.st_mtime_ns, stamp.st_ino
+    except FileNotFoundError:
+        return None
 
 
 def check_dirty_files(ws: Workspace) -> list[str]:
     """Files outside the commit and verified setup that a check would see."""
-    return check_files(ws)[0]
+    setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
+    if not setup:
+        return git.dirty_files(ws.path)
+    dirty = git.dirty_files(ws.path, tracked_only=True)
+    for name in sorted(git.untracked_files(ws.path)):
+        fingerprint = setup.get(name)
+        if not fingerprint or fingerprint != check_file_fingerprint(Path(ws.path) / name):
+            dirty.append(name)
+    return dirty
 
 
 @contextmanager
@@ -413,8 +415,7 @@ def setup_admitted(commands: list[str], cwd: str, env: dict[str, str], repo_root
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
     before = _setup_snapshot(cwd) if commands else None
     result = run_commands(commands, cwd, env)
-    if result.ok:
-        _remember_setup_files(cwd, before)
+    _remember_setup_files(cwd, before, succeeded=result.ok)
     return result
 
 

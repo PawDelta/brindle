@@ -1068,16 +1068,14 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
                 continue   # it starts nothing: this sweep picks the branch up after the resume
             try:
                 head = gates.head(ws)
-                cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+                cfg = load_repo_config(ws.repo_root)
                 wait = agents.expected_check_wait(db, ws, cfg) or 0.0
             except (git.GitError, ValueError):
                 continue
             # The spell starts at the report that put it in review, or at a
             # later reviewer's start (a fallback review, say).
             reviewers = [r for r in db.list_agents(ws.id) if r.mode == "review"]
-            checks_pending = pipeline.report_checks_pending(db, ws, a, head, cfg)
             reviewing = any(r.dismissed_at is None and r.status not in ("paused", "done")
-                            and (not checks_pending or r.created_at >= a.reviewing_since)
                             and agents.is_alive(r, panes) for r in reviewers)
             unacted = None if reviewing else pipeline.unacted_verdict(db, ws, a, head, now)
             if unacted is not None and a.stuck_noted != unacted.created_at:
@@ -1095,8 +1093,7 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
                     f"it. brindle has acted on it now; the branch stands at: {state}."), claimed=True))
                 continue
             since = max([a.reviewing_since] + [r.created_at for r in reviewers])
-            if (now - since < cfg.review_start_delay or reviewing
-                    or (not checks_pending and db.latest_review(ws.id, head))):
+            if now - since < cfg.review_start_delay or db.latest_review(ws.id, head) or reviewing:
                 continue
             # Its check run died (#186, #190): start it again before asking anyone.
             if pipeline.restart_review(db, a, ws, since):
@@ -1104,10 +1101,8 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
                 continue
             if now - since < max(UNPICKED_AFTER, 2 * wait):
                 continue
-            waiting_for = (f"its checks at {head[:8]} have remained pending"
-                           if checks_pending else f"no reviewer has been running and {head[:8]} has had no verdict")
-            body = (f"Worker {a.id} reported on {where}, and for {int((now - since) // 60)} min "
-                    f"{waiting_for}. Call "
+            body = (f"Worker {a.id} reported on {where}, and for {int((now - since) // 60)} min no "
+                    f"reviewer has been running and its commit {head[:8]} has had no verdict. Call "
                     f"request_review(\"{ws.id}\") to get it reviewed.")
         else:
             continue
