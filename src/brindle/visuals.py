@@ -229,6 +229,11 @@ def _choices(raw: Any, html: str) -> list[dict] | None:
 
 # -- rows -----------------------------------------------------------------------------
 
+_WITH_INBOX_QUESTION = (
+    "SELECT v.*, b.occurrence AS question_occurrence, b.asked_by AS question_asked_by FROM visuals v "
+    "LEFT JOIN inbox_visual_questions b ON b.visual_id=v.id AND b.rev=v.rev"
+)
+
 
 def _decode(row) -> dict:
     v = dict(row)
@@ -241,7 +246,7 @@ def _decode(row) -> dict:
 def get(db: DB, visual_id: str) -> dict:
     row = None
     if isinstance(visual_id, str) and ID.fullmatch(visual_id):
-        row = db.conn.execute("SELECT * FROM visuals WHERE id=?", (visual_id,)).fetchone()
+        row = db.conn.execute(_WITH_INBOX_QUESTION + " WHERE v.id=?", (visual_id,)).fetchone()
     if row is None:
         raise ServiceError("not_found", "no such visual", 404)
     return _decode(row)
@@ -336,6 +341,8 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
              options: list[dict] | None, visual_id: str | None, kind: str,
              extra: Callable[[Any, str, int], None] | None, asked: str | None,
              choices: list[dict] | None = None) -> dict:
+    from brindle import autopilot
+
     require_enabled()
     root, ws = _session(db, caller)
     title = _text(title, "title", MAX_TITLE, required=True)
@@ -375,7 +382,7 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
         now = time.time()
         from brindle import visual_offers
 
-        row = c.execute("SELECT root_id, rev, kind, answer, consented_by FROM visuals WHERE id=?",
+        row = c.execute("SELECT root_id, rev, kind, answer, consented_by, options, choices FROM visuals WHERE id=?",
                         (visual_id,)).fetchone() \
             if isinstance(visual_id, str) and ID.fullmatch(visual_id) else None
         supervisor = caller.id == root.id
@@ -408,6 +415,16 @@ def _publish(db: DB, caller: Agent | None, title: str, html: str, question: str 
             if extra is not None:
                 extra(c, vid, rev)
             c.execute("UPDATE visuals SET choices=? WHERE id=?", (json.dumps(choices) if choices else None, vid))
+            if kind != "visual" or not (options or choices):
+                c.execute("DELETE FROM inbox_visual_questions WHERE visual_id=?", (vid,))
+            elif row and (row["options"] or row["choices"]):
+                # A revision of an existing choice keeps the question it was published to replace.
+                c.execute("UPDATE inbox_visual_questions SET rev=? WHERE visual_id=? AND rev=?", (rev, vid, row["rev"]))
+            else:
+                binding = autopilot.inbox_question(db, root.id, asked_only=True)
+                if binding and (binding[1] is None or caller.id in (root.id, binding[1])):
+                    c.execute("INSERT INTO inbox_visual_questions (visual_id, rev, occurrence, asked_by) VALUES (?,?,?,?)",
+                              (vid, rev, *binding))
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -552,13 +569,9 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         message += f"\nTheir note: {note}"
     if references:
         message += "\n" + "\n".join(references)
-    questions = [group["question"] for group in v["choices"] or []]
-    if v["question"]:
-        questions.append(v["question"])
-    question = autopilot.inbox_question(db, v["root_id"], questions=questions)
-    asked_by = question[1] if question else None
+    occurrence = v["question_occurrence"]
     try:
-        agents.send_answer(db, v["root_id"], message, v["by_agent"], asked_by, fold_visuals=False)
+        agents.send_answer(db, v["root_id"], message, v["by_agent"], v["question_asked_by"], fold_visuals=False)
     except BaseException:
         with db.tx() as c:
             c.execute("UPDATE visuals SET answer=NULL WHERE id=? AND answer=?", (v["id"], record))
@@ -573,8 +586,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # Only a kept copy of this same revision takes the answer: a copy of
         # an earlier revision keeps what it was saved with until Keep again.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
-        if question:
-            autopilot.settle_question(db, v["root_id"], question[0])
+        if occurrence is not None:
+            autopilot.settle_question(db, v["root_id"], occurrence)
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, option=option)
@@ -727,12 +740,14 @@ def inbox_pending(db: DB, repo_root: str | None) -> list[dict]:
     """
     if not enabled():
         return []
-    sql = ("SELECT * FROM visuals WHERE ("
-           "((options IS NOT NULL OR choices IS NOT NULL) AND answer IS NULL AND dismissed_rev < rev) OR "
-           "(options IS NULL AND choices IS NULL AND read_rev < rev))"
-           " AND (kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=visuals.root_id"
+    # Keep a bound visual in place while its answer is claimed and being sent, so the fallback cannot flash back.
+    sql = (_WITH_INBOX_QUESTION + " WHERE ("
+           "((options IS NOT NULL OR choices IS NOT NULL) AND dismissed_rev < v.rev"
+           " AND (answer IS NULL OR (b.occurrence IS NOT NULL AND json_extract(answer, '$.delivered') IS NULL))) OR "
+           "(options IS NULL AND choices IS NULL AND read_rev < v.rev))"
+           " AND (kind <> 'plan' OR (EXISTS (SELECT 1 FROM agents a WHERE a.id=v.root_id"
            " AND a.dismissed_at IS NULL AND a.status <> 'done')"
-           " AND EXISTS (SELECT 1 FROM plans p WHERE p.id=visuals.id"
+           " AND EXISTS (SELECT 1 FROM plans p WHERE p.id=v.id"
            " AND p.state IN ('open','redirected','writing'))))")
     args = []
     if repo_root is not None:

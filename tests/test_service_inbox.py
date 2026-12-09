@@ -214,7 +214,8 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     visuals.mark_read(db, visual["id"], visual["rev"])
 
     pending = cards()
-    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual"]
+    # The visual replaces the bound question. The pane started waiting separately.
+    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
     visuals.dismiss(db, visual["id"], visual["rev"])

@@ -520,11 +520,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
     review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+    visual_items, visual_questions = _visual_items(db, repo_root)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
-                 + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
+                 + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _worker_consents(db, repo_root)
@@ -535,11 +536,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
-    # A choice visual is where the person answers the session. Fold in its
-    # pane or blocked question and the generic card when the agent waits.
-    choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
+    # Fold only the question occurrence that an open choice visual represents.
+    choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
+                if i.kind == "visual" and i.visual_id in visual_questions}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role)})
-            for i in shown_items if i.kind not in ("question", "waiting") or i.root_id not in choosing]
+            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
@@ -662,11 +663,12 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
-    """Unread visual revisions and open questions (brindle.visuals)."""
+def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], dict[str, str]]:
+    """Unread visuals and the question occurrences they replace."""
     from brindle import visuals
 
     out = []
+    questions = {}
     # An Approve held for the Library that couldn't be applied: the person was told nowhere else.
     refused = {r["plan_id"]: r["approve_refused"] for r in db.conn.execute(
         "SELECT p.id AS plan_id, COALESCE(p.approval_notice, s.approve_refused) AS approve_refused"
@@ -687,12 +689,14 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         visual_kind = "plan" if v["kind"] == "plan" else "visual"
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
+        if visual_kind == "visual" and (occurrence := v.get("question_occurrence")) is not None:
+            questions[v["id"]] = occurrence
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
-    return out
+    return out, questions
 
 
 def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

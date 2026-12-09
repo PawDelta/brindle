@@ -24,25 +24,31 @@ Enter to select · ↑/↓ to navigate · Esc to cancel
 @pytest.mark.parametrize("kind", [
     "question",
     pytest.param("worker_question", marks=pytest.mark.variant("need_user records a worker's question on its supervisor")),
+    pytest.param("worker_pane_failure", marks=pytest.mark.variant("a failed pane write must leave a queued copy for the asker")),
     pytest.param("menu", marks=pytest.mark.variant("a pane read can see the old menu after its answer was typed")),
     pytest.param("visual", marks=pytest.mark.variant("an answered visual can uncover the question it represented")),
+    pytest.param("visual_new_question", marks=pytest.mark.variant("an older visual must leave a replacement question visible and open")),
 ])
 def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, kind):
     ws = workspaces.create(db, str(repo), "feat/inbox-answer").workspace
     agent = Agent("boss", ws.id, "supervisor", "claude", None, "interactive", "idle", "%boss", None, time.time())
     db.add_agent(agent)
     db.add_autopilot(agent.id)
-    if kind in ("visual", "worker_question"):
-        worker = Agent("worker", ws.id, "developer", "claude", agent.id, "assign", "idle",
+    if kind != "question" and kind != "menu":
+        worker = Agent("worker", ws.id, "developer", "shell" if kind == "worker_pane_failure" else "claude",
+                       agent.id, "assign", "idle",
                        "%worker", None, time.time())
         db.add_agent(worker)
     monkeypatch.setattr(tmux, "window_alive", lambda *args, **kwargs: True)
     monkeypatch.setattr(wake, "enabled", lambda agent: False)
     monkeypatch.setattr(wake, "pokeable", lambda agent: False)
-    monkeypatch.setattr(claude_inbox, "usable", lambda agent: True)
+    monkeypatch.setattr(claude_inbox, "usable", lambda agent: agent.provider == "claude")
     delivered = []
+    during_delivery = []
 
     def deliver(recipient, text, *, sender):
+        if kind == "visual":
+            during_delivery.append([item.kind for item in cards()])
         delivered.append((recipient.id, text))
         return True
 
@@ -54,7 +60,7 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, ki
         return [item for item in inbox.items(database, str(repo), panes=panes, snapshot_rows=snapshot)
                 if item.agent_id == agent.id and item.kind in ("question", "waiting", "visual")]
 
-    if kind == "worker_question":
+    if kind in ("worker_question", "worker_pane_failure"):
         monkeypatch.setenv("BRINDLE_AGENT_ID", worker.id)
         mcp_server.need_user(QUESTION)
     else:
@@ -74,20 +80,49 @@ def test_inbox_answer_delivers_and_clears_the_question(db, repo, monkeypatch, ki
         agents.screen_status(db, db.get_agent(agent.id), samples=1)
         assert cards(snapshot=snapshot) == []
     else:
-        if kind == "visual":
+        if kind in ("visual", "visual_new_question"):
             monkeypatch.setenv("BRINDLE_VISUALS", "1")
             monkeypatch.setattr("brindle.visual_offers.consume", lambda *args: None)
-            visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", QUESTION,
+            visual = visuals.publish(db, worker, "Cache", "<p>Choose a database.</p>", "Pick a cache backend",
                                      [{"id": "sqlite", "label": "SQLite"}, {"id": "redis", "label": "Redis"}])
             [card] = cards()
+            if kind == "visual_new_question":
+                autopilot.need_user(db, agent.id, "Which port should we use?", ask=True)
+                [replacement] = [item for item in cards() if item.kind == "question"]
             routes_visuals.answer(db, {"id": card.visual_id}, {"rev": visual["rev"], "option": "sqlite"})
             assert {recipient for recipient, message in delivered if "sqlite" in message} == {agent.id, worker.id}
+            if kind == "visual":
+                assert during_delivery == [["visual"], ["visual"]]
+            if kind == "visual_new_question":
+                assert cards() == [replacement]
+                return
         else:
             snapshot = inbox.view.snapshot(db, str(repo), panes=panes)
             [card] = cards(snapshot=snapshot)
             route = {"id": card.agent_id, "action": "answer"}
             body = {"text": "SQLite", "request_id": card.request_id}
+            if kind == "worker_pane_failure":
+                writes = []
+                monkeypatch.setattr(tmux, "capture", lambda *args, **kwargs: "")
+
+                def paste(target, text, **kwargs):
+                    writes.append((target, text))
+                    if len(writes) == 1:
+                        raise tmux.TmuxError("pane unavailable")
+
+                monkeypatch.setattr(tmux, "paste", paste)
             routes_actions.inbox_action(db, route, body)
+            if kind == "worker_pane_failure":
+                assert writes == [(worker.tmux_window, "SQLite")]
+                receiving = DB(db.path)
+                try:
+                    assert receiving.pending_count(worker.id) == 1
+                    assert agents.flush(receiving, worker.id)
+                finally:
+                    receiving.conn.close()
+                assert writes == [(worker.tmux_window, "SQLite")] * 2
+                assert db.pending_count(worker.id) == 0
+                assert delivered == [(agent.id, "SQLite")]
             recipients = {agent.id, worker.id} if kind == "worker_question" else {agent.id}
             assert set(delivered) == {(recipient, "SQLite") for recipient in recipients}
             assert cards(snapshot=snapshot) == []

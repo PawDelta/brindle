@@ -1744,7 +1744,8 @@ def answered(db: DB, root_id: str) -> None:
     bus.publish_agent(db, "autopilot.answered", root_id)
 
 
-def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None) -> tuple[str, str | None] | None:
+def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
+                   asked_only: bool = False) -> tuple[str, str | None] | None:
     """The request ID and worker who asked, optionally matching the question's words."""
     from brindle.sessions import HANDED_AWAY
 
@@ -1755,6 +1756,8 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None) 
         "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
     ).fetchone()
     if row is None or (row["note"] or "").startswith(HANDED_AWAY):
+        return None
+    if asked_only and not row["question"]:
         return None
     if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
         return None

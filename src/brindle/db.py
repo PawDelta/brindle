@@ -1283,6 +1283,12 @@ CREATE TABLE IF NOT EXISTS visuals (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS visuals_root ON visuals(root_id, created_at);
+CREATE TABLE IF NOT EXISTS inbox_visual_questions (
+    visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    occurrence TEXT NOT NULL,
+    asked_by TEXT
+);
 CREATE TABLE IF NOT EXISTS kept_visuals (
     id TEXT PRIMARY KEY,           -- the visual's id; outlives the visual and its session
     title TEXT NOT NULL,
@@ -4284,7 +4290,7 @@ class DB:
         then (see _record_worker). ``fold_visuals=False``: the person's message
         that must not close their open visual prompts (inbox_unfolded)."""
         now = time.time()
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
                 (agent_id, sender_id, mask(body), now, now if notice else None),

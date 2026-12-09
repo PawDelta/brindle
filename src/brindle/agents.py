@@ -3803,6 +3803,16 @@ def render_unread(db: DB, messages: list) -> str:
                      else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
 
 
+def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
+    from brindle.native import supervisor as native_supervisor
+
+    if not native_supervisor.is_native_supervisor(agent):
+        # A native supervisor's runner does this when it claims the message.
+        from brindle import visual_offers
+
+        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+
+
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  person: bool = False, fold_visuals: bool = True,
                  reported_at: float | None = None) -> str:
@@ -3815,13 +3825,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
     agent = get(db, to_id)
     identity_lock.ensure(agent)
-    from brindle.native import supervisor as native_supervisor
-
-    if person and not native_supervisor.is_native_supervisor(agent):
-        # A native supervisor's runner does this when it claims the message (take_turn_input).
-        from brindle import visual_offers
-
-        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+    if person:
+        _note_person_message(db, agent, body, fold_visuals=fold_visuals)
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
@@ -3843,23 +3848,52 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
 
 def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
-    """Send the answer to its session and to the workers who asked there."""
+    """Queue the session's and its asking workers' copies together before dispatch."""
+    from brindle import antigravity, identity_lock
+    from brindle.native.supervisor import PERSON_SENDER
     from brindle.service.errors import ServiceError
 
-    status = send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+    recipients = []
     for worker_id in dict.fromkeys(workers):
-        if worker_id and worker_id != root_id and root_of(db, worker_id) == root_id:
+        if not worker_id or worker_id == root_id:
+            continue
+        worker = db.get_agent(worker_id)
+        if worker and not _closed(worker) and root_of(db, worker_id) == root_id and runs_process(worker):
+            identity_lock.ensure(worker)
+            recipients.append(worker)
+    if not recipients:
+        return send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+
+    root = get(db, root_id)
+    identity_lock.ensure(root)
+    _ensure_message_recipient(root)
+    _note_person_message(db, root, text, fold_visuals=fold_visuals)
+    queued = []
+    with db.tx():
+        for recipient in [root, *recipients]:
+            body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
+            sender = PERSON_SENDER if recipient.headless and recipient.provider == "native" else None
+            message_id = db.enqueue(recipient.id, body, sender,
+                                    fold_visuals=recipient.id == root_id and fold_visuals)
+            queued.append((recipient, message_id, body, sender))
+    status = "queued"
+    for recipient, message_id, body, sender in queued:
+        if recipient.headless:
+            outcome = "delivered" if recipient.status == "idle" else "queued"
+        else:
             try:
-                send_message(db, worker_id, text, person=True, fold_visuals=False)
+                outcome = _hand_over(db, recipient, message_id, body, sender)
             except (AgentError, ServiceError, tmux.TmuxError):
-                # The session keeps the answer if a worker has already left.
-                pass
+                outcome = "queued"
+            except Exception:  # noqa: BLE001 - the answer is already durably queued
+                log.exception("brindle: could not dispatch queued answer to %s", recipient.id)
+                outcome = "queued"
+        if recipient.id == root_id:
+            status = outcome
     return status
 
 
-def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False, person: bool = False,
-                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+def _ensure_message_recipient(agent: Agent) -> None:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3871,6 +3905,12 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             raise AgentError(f"agent {agent.id} is paused, so it can't take messages. The person "
                              "can resume its session with `brindle continue`; the message isn't kept.")
         raise AgentError(f"agent {agent.id} is not running")
+
+
+def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+    _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     if condensed:
         # The full text is kept, already read, for read_messages(message_id=...).
