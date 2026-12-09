@@ -1,7 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { PtyViewOpener } from "../../../api/ptyView";
-import { contrast, drawnColours } from "../../../test/themes";
 import { ChatPane } from "./ChatPane";
 import sent from "./fixtures/claude-turn-4-idle.txt?raw";
 
@@ -60,40 +58,6 @@ it("selects text on an opaque light ground the dark ink reads on, in light mode"
   const ratio = (lum(theme.selectionBackground!) + 0.05) / (lum(theme.foreground!) + 0.05);
   expect(ratio).toBeGreaterThanOrEqual(4.5);
   expect(lum(theme.selectionBackground!)).toBeGreaterThan(0.75);
-});
-
-it("keeps the CLI's reverse-video cursor visible on the prompt in both themes", async () => {
-  let send: (data: Uint8Array) => void;
-  const open: PtyViewOpener = (_at, _size, handlers) => {
-    send = handlers.onData;
-    return { write() {}, resize() {}, focus() {}, close() {} };
-  };
-  const props = {
-    provider: "claude", prompt: { kind: "unknown" as const, rows: 0 }, composer: null,
-    onDropFiles() {}, onComposeText() {}, terminal: { at: { server: null, target: "%1" }, open },
-  };
-  const view = render(<ChatPane {...props} theme="light" />);
-  const terminal = terminals.at(-1)!;
-  const expectVisibleCursor = (state: string) => {
-    const drawn = drawnColours(terminal, 0);
-    const cursor = drawn.find(cell => cell.text === "h")!;
-    expect.soft(contrast(cursor.ground, drawn[0].ground), state).toBeGreaterThanOrEqual(3);
-    expect.soft(contrast(cursor.css, cursor.ground), state).toBeGreaterThanOrEqual(4.5);
-  };
-  for (const [theme, grey] of [["light", 255], ["dark", 237]] as const) {
-    await act(async () => {
-      document.documentElement.dataset.theme = theme;
-      view.rerender(<ChatPane {...props} theme={theme} />);
-    });
-    if (theme === "dark") expectVisibleCursor("after switching to dark, before CLI redraw");
-    // Claude can hide xterm's cursor and invert the cell at the insertion point.
-    // Use a grey near each theme's ground to exercise a low-contrast cursor fill.
-    await act(() => new Promise<void>(resolve => {
-      send(new TextEncoder().encode(`\x1b[?25l\r❯ \x1b[38;5;${grey};7mh\x1b[27mello\x1b[0m`));
-      terminal.write("", resolve);
-    }));
-    expectVisibleCursor(theme);
-  }
 });
 
 it("renders captured sent-message cells on a light ground and restores their dark palette on switching", async () => {

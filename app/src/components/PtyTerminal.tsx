@@ -186,8 +186,6 @@ export interface PtyTerminalProps {
      lightness alone, faint text drawn in a colour rather than at half strength. 1 (none) unless given; read as each
      SGR arrives. */
   textContrastRatio?: number;
-  /* Lift a low-contrast reverse-video cursor drawn by a CLI that hides xterm's own cursor. */
-  contrastInverseCursor?: boolean;
   /* Rows under the view's foot the client draws and the view clips (the module's comment): none unless given. */
   cropRows?: number;
   /* While rows are cropped, the client's row their mask starts at where that is above the view's foot (a provider's
@@ -288,7 +286,7 @@ export function linkOpener(openUrl: () => OpenUrl, mac: boolean, openVisual?: ()
   };
 }
 
-export function PtyTerminal({ at, open, activityClient, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, contrastInverseCursor = false, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
+export function PtyTerminal({ at, open, activityClient, copy, paste, attachments, openUrl, onView, onAttached, onSize, theme, minimumContrastRatio = 1, textContrastRatio = 1, cropRows = 0, cropFrom, typeElsewhere, onRows }: PtyTerminalProps) {
   const activity = useRef(activityClient);
   activity.current = activityClient;
   const attachedNow = useRef(onAttached);
@@ -466,7 +464,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
     };
     const parsed = term.onWriteParsed(readRows);
     // Every cell's text lifted to textContrastRatio against its ground, in xterm's current colours.
-    const lift = new TextContrast(() => ({ theme: term.options.theme ?? {}, ratio: lifted.current }), contrastInverseCursor);
+    const lift = new TextContrast(() => ({ theme: term.options.theme ?? {}, ratio: lifted.current }));
     const writeOut = (bytes: Uint8Array) => {
       if (attached) term.write(bytes);
       else term.write(bytes, lookAttached);
@@ -1009,7 +1007,7 @@ export function PtyTerminal({ at, open, activityClient, copy, paste, attachments
       pty.close();
       term.dispose();
     };
-  }, [server, target, open, contrastInverseCursor]);
+  }, [server, target, open]);
 
   // The theme switched, or the rows to crop changed, with the view open: xterm.js redraws in the new colours; the
   // client is resized to the new crop, and the pane redraws itself to fit as on any resize. The app's own theme
