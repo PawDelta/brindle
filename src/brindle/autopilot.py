@@ -46,6 +46,7 @@ import re
 import secrets
 import subprocess
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
@@ -968,12 +969,16 @@ def consider_plan_offer(db: DB, root_id: str) -> None:
 CLI_FOR_PROVIDER = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}
 
 
+class _QuotaWait(str):
+    """A candidate refusal that can lift when its quota or cooldown resets."""
+
+
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
                  resolved: tuple[str, str | None] | None = None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
-    signed in, its provider is out of headroom, it would break a budget
+    signed in, its provider has a quota or health block, it would break a budget
     (``gate``: a ``brindle.budget.Gate``), it doesn't exist), or None if it's usable."""
     from brindle import quota
 
@@ -1004,8 +1009,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     except Exception:  # noqa: BLE001 - never fail routing over a saved connection lookup
         route_env = dict(p.env or {})
     cli = CLI_FOR_PROVIDER.get(p.provider)
-    # One definition of "can take work now" (refused, installed, signed in,
-    # limited, rate limited, erroring, closing); the headroom margin below is routing's own.
+    # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, repo_root) or None
     health = provider_health.check(p.provider, model=model,
                                    profile=name, repo_root=repo_root, env=route_env, installed=bool(cli))
@@ -1014,24 +1018,14 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     if health.state == provider_health.NOT_INSTALLED:
         return f"{cli} isn't installed, skipped {name}"
     if not health.ok:
-        return f"{health.reason}, skipped {name}"
-    if p.provider in quota.PROVIDERS:
-        if quota.headroom is quota._DEFAULT_HEADROOM:
-            room = quota.known_headroom(p.provider, cfg, repo_root, env=route_env)
-        else:
-            room = quota.headroom(p.provider, cfg, repo_root)
-        if room is not None:
-            # Reserve enough allowance to finish the expected size of task. Unknown
-            # weights get the full margin; a local server has no usage allowance.
-            margin = (0 if p.provider == "native" else max(0, min(100, cfg.limit_headroom))
-                      * {"light": 0.25, "medium": 0.5}.get(weight, 1))
-            if room <= 100 - cfg.usage_limit + margin:
-                label = quota.NAMES.get(p.provider, p.provider)
-                if p.provider == "native":
-                    return f"local model server not answering, skipped {name}"
-                if room <= 0:
-                    return f"{label} limit reached, skipped {name}"
-                return f"{label} at {100 - room:.0f}%, skipped {name}"
+        from brindle import limit_report
+
+        reason = f"{limit_report.wait_reason(health)}, skipped {name}"
+        if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
+            return _QuotaWait(reason)
+        return reason
+    if p.provider == "native" and quota.headroom(p.provider, cfg, repo_root) <= 0:
+        return f"local model server not answering, skipped {name}"
     return None
 
 
@@ -1087,9 +1081,9 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                      policy: dict | None = None, agent: str | None = None) -> tuple[str | None, bool, str]:
     """(profile, learned, why) for a task of ``weight``; profile is None when
     every candidate for the tier is out. ``decision`` gets the ``baseline``
-    (the pick without learning), and ``over_budget`` (why each candidate was
-    skipped) when a budget was what ruled every one out, or ``demoted_from``
-    when it moved the task to a cheaper candidate. Candidates come from the
+    (the pick without learning). It gets ``over_budget`` and ``quota_waits``
+    when the cascade is exhausted, or ``demoted_from`` when a budget moved
+    the task to a cheaper candidate. Candidates come from the
     cascade (brindle.cascade): the tier, then the rest of the pool when the
     tier has nothing runnable, ordered by the measured table. ``after``:
     profiles this task already ran on (their providers are left out).
@@ -1136,8 +1130,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     order, remaining = found.pool, found.order
     own = set(own_order if own_order is not None else tier_order(cfg, weight))
     over = {n: why for n, why in found.skipped if why.startswith("over budget")}
-    # The tier's own reasons, as before; the rest of the pool's only once the tier is out.
-    in_tier = not remaining or any(n in own for n in remaining)
+    # When the tier is out, include fallback reasons even if the entire pool is blocked.
+    in_tier = any(n in own for n in remaining)
     skipped = [why for n, why in found.skipped if n in own or not in_tier]
     if over and decision is not None:
         if not remaining:
@@ -1147,8 +1141,10 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
             if order.index(first) < order.index(remaining[0]):
                 decision["demoted_from"] = first
     if not remaining:
+        if decision is not None:
+            decision["quota_waits"] = [why for why in skipped if isinstance(why, _QuotaWait)]
         if found.policy_refused and decision is not None:
-            # Only policy stood in the way: the delegation is refused (and audited) as policy refuses it.
+            # Audit the policy denial for the candidate that could otherwise have run.
             name = found.policy_refused[0]
             resolved = model_fields(name) if model_fields else None
             d = pol.check_assign(cfg, repo_root, name, task or "", ctx.get("mode", "assign"), files=files,
@@ -1479,15 +1475,18 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
                                                          ceiling=ceiling, policy=ctx,
                                                          agent=who, **options)
+            quota_waits = routed.get("quota_waits", ())
             if unavailable or routed.get("over_budget"):
-                message = f"Not started: {unavailable}." if unavailable else budget.refusal(routed["over_budget"])
+                message = (f"Not started: {unavailable}." if unavailable
+                           else budget.refusal(routed["over_budget"], quota_waits=quota_waits))
                 try:
                     need_user(db, root_of(db, caller_id), message)
                 except Exception:  # noqa: BLE001 - no autopilot session: the refusal is the answer
                     pass
                 raise AutopilotError(message)
             if not picked and routed.get("policy_refusal"):
-                raise AutopilotError(f"Not started: the repo's policy refused it: {routed['policy_refusal']}")
+                message = f"Not started: the repo's policy refused it: {routed['policy_refusal']}"
+                raise AutopilotError("\n".join([message, *quota_waits]))
             if not picked:
                 # The cascade checked every profile this task may use: nothing unchecked stands in.
                 where = f"no permissible agent profile under max_weight {ceiling!r}" if ceiling \
@@ -1604,16 +1603,21 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
-def need_user(db: DB, root_id: str, question: str, ask: bool = False) -> None:
+def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> str | None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
     supervisor says it's answered."""
     note = question.strip()[:500]
-    now = time.time()
-    db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
-                        question=note if ask else None, nudged_time=now)
-    bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
+                            question=note if ask else None, nudged_time=time.time(),
+                            question_asked_by=asked_by if ask and asked_by != root_id else None)
+        if ask:
+            db.remember_inbox_question_time(root_id)
+        occurrence = inbox_question(db, root_id) if ask else None
+        bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
+    return f"{root_id}:{occurrence[0]}" if occurrence else None
 
 
 def wait_on(db: DB, root_id: str, pid: int | None = None, until: float | None = None,
@@ -1740,6 +1744,53 @@ def answered(db: DB, root_id: str) -> None:
     db.update_autopilot(root_id, state="running", note=None, question=None, nudges=0,
                         nudged_at=None, nudged_time=None)
     bus.publish_agent(db, "autopilot.answered", root_id)
+
+
+def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
+                   asked_only: bool = False, asked_before: float | None = None) -> tuple[str, str | None] | None:
+    """The request ID and worker who asked, optionally matching the question's words."""
+    from brindle.sessions import HANDED_AWAY
+
+    row = db.conn.execute(
+        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.nudged_time, "
+        "asker.asked_by, timing.asked_at "
+        "FROM autopilot ap "
+        "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+        "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
+        "LEFT JOIN inbox_question_times timing ON timing.root_id=ap.root_id AND timing.generation=COALESCE(o.generation, 0) "
+        "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
+    ).fetchone()
+    if row is None or (row["note"] or "").startswith(HANDED_AWAY):
+        return None
+    if asked_only and not row["question"]:
+        return None
+    if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
+        return None
+    if asked_before is not None:
+        asked_at = row["asked_at"] if row["asked_at"] is not None else row["nudged_time"]
+        if asked_at is not None and asked_at < 0:
+            # After a reminder, the timestamp records the reminder. Recover the original ask from the event.
+            event = db.conn.execute(
+                "SELECT ts, json_extract(payload, '$.question') AS question, json_extract(payload, '$.ask') AS ask "
+                "FROM events WHERE agent_id=? AND kind='autopilot.need_user' ORDER BY id DESC LIMIT 1",
+                (root_id,),
+            ).fetchone()
+            if event and event["ask"] and event["question"] == row["question"]:
+                asked_at = event["ts"]
+            else:
+                # An older engine could remind only after the question had been open for this long.
+                asked_at = -asked_at - QUESTION_REMINDER_DELAY
+        if row["question"] != row["note"] or asked_at is None or asked_at > asked_before:
+            return None
+    return str(row["generation"]), row["asked_by"]
+
+
+def settle_question(db: DB, root_id: str, occurrence: str) -> None:
+    """Release the answered block if it is still the one the person answered."""
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        question = inbox_question(db, root_id)
+        if question and question[0] == occurrence:
+            answered(db, root_id)
 
 
 def user_spoke(db: DB, agent: Agent) -> None:
@@ -3200,13 +3251,6 @@ def _pause_provider(db: DB, root_id: str, provider: str, resets_at: float, why: 
                         usage_paused_ids=json.dumps([a.id for a in stopped]),
                         note=note + ".", nudges=0)
     return [a.id for a in stopped]
-
-
-# Near the limit (``usage_limit``, 90% by default) nothing is stopped: routing
-# only stops giving that provider new work (``_unavailable``), and workers
-# already on it are asked to save their work if it is about to cut off
-# (brindle.checkpoint). Workers are paused only once the limit is reached
-# (``limit_reached``).
 
 
 def usage_resume(db: DB, root_id: str, now: float | None = None) -> str | None:

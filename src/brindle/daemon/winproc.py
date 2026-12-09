@@ -104,6 +104,23 @@ def _libraries():
     return k32, adv, shell, nt
 
 
+def split_command_line(command: str) -> list[str]:
+    """Split a Windows command line without losing quoted argument boundaries."""
+    import ctypes
+
+    if not command:
+        return []
+    k32, _, shell, _ = _libraries()
+    count = ctypes.c_int()
+    argv = shell.CommandLineToArgvW(command, ctypes.byref(count))
+    if not argv:
+        raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    try:
+        return [argv[i] for i in range(count.value)]
+    finally:
+        k32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+
 def _query(handle, info_class: int, exact: int | None = None) -> bytes:
     """``NtQueryInformationProcess(handle, info_class)``: ``exact`` bytes for
     a structure of fixed size (Windows tells some apart by their length
@@ -208,17 +225,7 @@ class Process:
 
     def arguments(self) -> list[str]:
         """Its command line split as Windows splits one (CommandLineToArgvW)."""
-        import ctypes
-
-        k32, _, shell, _ = _libraries()
-        count = ctypes.c_int()
-        argv = shell.CommandLineToArgvW(self.command_line(), ctypes.byref(count))
-        if not argv:
-            raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
-        try:
-            return [argv[i] for i in range(count.value)]
-        finally:
-            k32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+        return split_command_line(self.command_line())
 
 
 class Win32:

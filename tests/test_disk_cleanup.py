@@ -20,7 +20,7 @@ from brindle import (agents, config, cull, disk, doctor, git, history, paths, pi
                      procs, sessions, spawn, tasks, tmux,
                      workspaces)
 from brindle.cli import app
-from brindle.daemon import routes_actions
+from brindle.daemon import process_probe, routes_actions
 from brindle.db import Agent
 
 from conftest import sh
@@ -857,12 +857,18 @@ def test_a_command_in_the_workspaces_own_pane_keeps_its_worktree(db, repo, shipp
                         for pid, ppid, cmd in rows)
         return subprocess.CompletedProcess(argv, 0, shown, "")
 
+    def process(pid, **kwargs):
+        _, ppid, cmd = next(row for row in rows if row[0] == pid)
+        argv = ("claude", "--mcp-config", mcp) if cmd == f"claude --mcp-config {mcp}" else tuple(cmd.split())
+        return procs.Proc(pid, ppid, cmd, cmd, argv=argv)
+
     read = spawn.read
     monkeypatch.setattr(procs, "PROC", Path(repo, "no-proc"))
     monkeypatch.setattr(spawn, "read", ps)
+    monkeypatch.setattr(process_probe, "process", process)
     if pidctl.WINDOWS:   # processes are listed by PowerShell there, with no environment: the same rows, as that list
         monkeypatch.setattr(procs, "windows_table", lambda: {
-            pid: procs.Proc(pid, ppid, cmd, cmd) for pid, ppid, cmd in rows})
+            pid: process(pid) for pid, ppid, cmd in rows})
     monkeypatch.setattr(procs, "cwds", lambda *_: {pid: wt for pid, _ppid, _cmd in rows}
                         | {os.getpid(): os.getcwd()})
     real_panes, real_sessions = tmux.session_panes, tmux.list_sessions

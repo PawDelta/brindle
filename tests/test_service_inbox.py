@@ -191,7 +191,7 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
-    from brindle import agents, visual_offers, visuals
+    from brindle import agents, autopilot, visual_offers, visuals
 
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     monkeypatch.setattr(visual_offers, "consume", lambda c, root, kind: None)
@@ -202,19 +202,21 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     db.add_agent(root)
     db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
     db.add_autopilot(root.id)
-    db.update_autopilot(root.id, state="blocked", question="Which release flow?")
+    ref = autopilot.need_user(db, root.id, "Which release flow?", ask=True)
     _login(db, root.id, None, monkeypatch)
 
     def cards():
         return inbox.items(db, str(repo), panes={"@1": True, "@2": True})
 
     visual = visuals.publish(db, root, "Release flow", "<p>Release flow</p>", "Which release flow?",
-                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}])
+                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}],
+                             question_ref=ref)
     db.update_agent(root.id, status="waiting")
     visuals.mark_read(db, visual["id"], visual["rev"])
 
     pending = cards()
-    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual"]
+    # The visual replaces the bound question. The pane started waiting separately.
+    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
     visuals.dismiss(db, visual["id"], visual["rev"])
