@@ -147,7 +147,7 @@ export function LibraryBoard({ docs, queue, records: read, folderOf, onOpen, own
       owner: approved ? <OwnerLine ownership={ownership} viewer={means.viewer} /> : undefined,
       mine: approved && isMine(ownership, means.viewer),
       footer: needsFooter(ownership, stage, means.request(d.id))
-        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} /> : undefined,
+        ? <OwnershipActions key={d.id} docId={d.id} ownership={ownership} rev={record?.design?.rev} means={means} approved={approved} tasks={record?.tasks} /> : undefined,
     };
   };
   const sorted = newestFirst(latestRows(docs, records));
