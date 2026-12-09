@@ -1,13 +1,17 @@
 """brindle.procs and the stops that use it: nothing an ended agent started
 outlives it."""
 
+import base64
 import json
 import os
+import subprocess
 import time
+from dataclasses import replace
 
 import pytest
 
 from brindle import agents, cull, procs, sidebar_follow, spawn, tmux
+from brindle.daemon import process_probe
 from brindle.db import Agent, Workspace
 
 
@@ -41,7 +45,9 @@ class _World:
         self.rows: dict[int, procs.Proc] = {}
         self.stopped: set[int] = set()
         self.after_read = None     # what happens just after the next lineage read
-        self.start(5001, 900, f"/usr/local/bin/claude --mcp-config {config}")
+        argv = ("/usr/local/bin/claude", "--mcp-config", config)
+        self.start(5001, 900, " ".join(argv))
+        self.rows[5001].argv = argv
         self.start(5002, 5001, "/bin/zsh -c source snapshot.sh && eval 'uv run pytest'")
         self.start(5003, 5002, "python -m pytest")
 
@@ -49,7 +55,7 @@ class _World:
         return dict(self.rows)
 
     def lineage(self) -> dict[int, procs.Proc]:
-        read = {pid: procs.Proc(p.pid, p.ppid, p.text, p.cmd, p.birth) for pid, p in self.rows.items()}
+        read = {pid: replace(p) for pid, p in self.rows.items()}
         if self.after_read:
             happen, self.after_read = self.after_read, None
             happen()
@@ -70,6 +76,90 @@ class _World:
             self.rows.pop(pid, None)
         self.stopped.update(pids)
         return len(pids)
+
+
+@pytest.mark.parametrize("platform", ["linux", pytest.param("macos", marks=pytest.mark.variant(
+    "macOS must probe direct and npm-native OpenCode CLIs with no inline MCP configuration")),
+    pytest.param("windows", marks=pytest.mark.variant(
+        "Windows must distinguish a quoted prompt from the CLI options and the psmux launcher"))])
+def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypatch, tmp_path, platform,
+                                                                      real_process_table):
+    windows = platform == "windows"
+    home = r"C:\Users\Test User\.brindle" if windows else os.environ["BRINDLE_HOME"]
+    monkeypatch.setenv("BRINDLE_HOME", home)
+    # Discovery accepts hex IDs. Build them here so the diff itself cannot name a stray agent.
+    claude, codex, mcp, opencode_id = (f"{value:08x}" for value in range(1, 5))
+    mentioned = tuple(f"{value:08x}" for value in range(5, 8))
+
+    def config(owner):
+        return json.dumps({"mcpServers": {"brindle": {"env": {
+            "BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": home}}}})
+
+    mention = (f"Review this --mcp-config {config(mentioned[0])} and "
+               f"-c mcp_servers.brindle.env={{BRINDLE_AGENT_ID = {json.dumps(mentioned[1])}, "
+               f"BRINDLE_HOME = {json.dumps(home)}}} or brindle mcp BRINDLE_AGENT_ID={mentioned[2]} BRINDLE_HOME={home}")
+    rows = {
+        5001: (["claude", "--mcp-config", config(claude), mention], []),
+        5002: (["codex", "-c", f"mcp_servers.brindle.env={{BRINDLE_AGENT_ID = {json.dumps(codex)}, "
+                               f"BRINDLE_HOME = {json.dumps(home)}}}", mention], []),
+        5003: (["/app/bin/python3", "-I", "-B", "-m", "brindle", "mcp"],
+               [f"BRINDLE_AGENT_ID={mcp}", f"BRINDLE_HOME={home}"]),
+        5004: (["claude", mention], []),
+    }
+    owned = {claude: {5001}, codex: {5002}, mcp: {5003}}
+    if windows:
+        from brindle.daemon import winproc
+
+        monkeypatch.setattr(procs.pidctl, "WINDOWS", True)
+        launch_file = os.path.join(os.path.abspath(home), "launch", "launch-a.json")
+        spec = base64.urlsafe_b64encode(launch_file.encode()).decode()
+        launcher = ["python.exe", "-I", "-m", "brindle.tmux", "@brindle_agent", claude, "l1", spec]
+        rows[5005] = (launcher, [])
+        rows[5004][0][-1] += " " + " ".join(launcher)
+        owned[claude].add(5005)
+        commands = {subprocess.list2cmdline(argv): argv for argv, _ in rows.values()}
+        listing = [{"ProcessId": pid, "ParentProcessId": 1, "CommandLine": subprocess.list2cmdline(argv)}
+                   for pid, (argv, _) in rows.items()]
+        listing.append({"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python"})
+        monkeypatch.setattr(spawn, "read", lambda argv, **kw:
+                            subprocess.CompletedProcess(argv, 0, json.dumps(listing)))
+        if os.name != "nt":
+            monkeypatch.setattr(winproc, "split_command_line", commands.__getitem__, raising=False)
+        listed = procs.windows_table()
+        del owned[mcp]  # Windows doesn't expose the MCP server's environment.
+    else:
+        def opencode_config(owner):
+            config = {"mcp": {"brindle": {"type": "local", "environment": {
+                "BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": home}}}}
+            return f"OPENCODE_CONFIG_CONTENT={json.dumps(config)}"
+
+        opencode = opencode_config(opencode_id)
+        rows[5005] = (["/opt/bin/opencode", "--prompt", "Review the branch"], [opencode])
+        rows[5006] = (["/bin/sh", "-c", "echo inherited"], [opencode])
+        owned[opencode_id] = {5005}
+        native_id = f"{8:08x}"
+        rows[5007] = (["/opt/lib/node_modules/opencode-ai/bin/.opencode"], [opencode_config(native_id)])
+        owned[native_id] = {5007}
+        raw = {pid: tuple(("\0".join(fields) + "\0").encode() for fields in row) for pid, row in rows.items()}
+        monkeypatch.setattr(procs, "PROC", tmp_path)
+        if platform == "linux":
+            for pid, (argv, env) in raw.items():
+                folder = tmp_path / str(pid)
+                folder.mkdir()
+                (folder / "stat").write_text(f"{pid} (process) S 1")
+                (folder / "cmdline").write_bytes(argv)
+                (folder / "environ").write_bytes(env)
+            (tmp_path / "self").mkdir()
+            (tmp_path / "self" / "stat").touch()
+        else:
+            monkeypatch.setattr(procs, "_ps", lambda flags: {
+                pid: (1, " ".join(argv + (env if "e" in flags else []))) for pid, (argv, env) in rows.items()})
+            monkeypatch.setattr(process_probe, "_read", lambda pid, **kw: (1, *raw[pid]))
+        listed = procs._read_table()
+
+    assert procs.agent_pids(set(owned).union(mentioned), procs=listed) == owned
+    assert procs.all_agent_ids(listed) == set(owned)
+    assert procs.root_agent(listed[5004]) is None
 
 
 def _batched_pause(db):

@@ -95,6 +95,8 @@ def windows(monkeypatch):
     def install(processes, rows=()):
         world = _Windows(processes, rows)
         monkeypatch.setattr(winproc, "API", world)
+        arguments = {info["command"]: info["arguments"] for info in processes.values() if "arguments" in info}
+        monkeypatch.setattr(winproc, "split_command_line", lambda cmd: arguments.get(cmd, cmd.split()))
         return world
 
     return install
@@ -250,7 +252,8 @@ def test_windows_callers_are_checked_for_agents_by_their_kernel_ancestry(windows
     windows({
         10: {"created": 100, "image": r"C:\Windows\explorer.exe"},
         20: {"created": 200, "parent": 10, "image": r"C:\Users\p\AppData\Local\brindle\brindle-desktop.exe"},
-        30: {"created": 300, "parent": 10, "command": f"claude.exe --mcp-config {_CONFIG}"},
+        30: {"created": 300, "parent": 10, "command": f"claude.exe --mcp-config {_CONFIG}",
+             "arguments": ["claude.exe", "--mcp-config", _CONFIG]},
         32: {"created": 320, "parent": 30, "image": r"C:\Windows\System32\curl.exe"},
         40: {"created": 400, "parent": 10, "image": r"C:\Program Files\PowerShell\7\pwsh.exe"},
         42: {"created": 420, "parent": 40, "image": r"C:\Windows\System32\curl.exe"},
