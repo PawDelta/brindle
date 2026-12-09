@@ -33,7 +33,8 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import ANSWERED_PERMISSION_PANE, NATIVE_RECOVERY, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, DB, Agent,
+                        GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -3809,6 +3810,16 @@ def render_unread(db: DB, messages: list) -> str:
                      else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
 
 
+def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
+    from brindle.native import supervisor as native_supervisor
+
+    if not native_supervisor.is_native_supervisor(agent):
+        # A native supervisor's runner does this when it claims the message.
+        from brindle import visual_offers
+
+        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+
+
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                  person: bool = False, fold_visuals: bool = True,
                  reported_at: float | None = None) -> str:
@@ -3821,13 +3832,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
 
     agent = get(db, to_id)
     identity_lock.ensure(agent)
-    from brindle.native import supervisor as native_supervisor
-
-    if person and not native_supervisor.is_native_supervisor(agent):
-        # A native supervisor's runner does this when it claims the message (take_turn_input).
-        from brindle import visual_offers
-
-        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+    if person:
+        _note_person_message(db, agent, body, fold_visuals=fold_visuals)
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
@@ -3848,9 +3854,53 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                          reported_at=reported_at)
 
 
-def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False, person: bool = False,
-                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
+    """Queue the session's and its asking workers' copies together before dispatch."""
+    from brindle import antigravity, identity_lock
+    from brindle.native.supervisor import PERSON_SENDER
+    from brindle.service.errors import ServiceError
+
+    recipients = []
+    for worker_id in dict.fromkeys(workers):
+        if not worker_id or worker_id == root_id:
+            continue
+        worker = db.get_agent(worker_id)
+        if worker and not _closed(worker) and root_of(db, worker_id) == root_id and runs_process(worker):
+            identity_lock.ensure(worker)
+            recipients.append(worker)
+    if not recipients:
+        return send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+
+    root = get(db, root_id)
+    identity_lock.ensure(root)
+    _ensure_message_recipient(root)
+    _note_person_message(db, root, text, fold_visuals=fold_visuals)
+    queued = []
+    with db.tx():
+        for recipient in [root, *recipients]:
+            body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
+            sender = PERSON_SENDER if recipient.headless and recipient.provider == "native" else None
+            message_id = db.enqueue(recipient.id, body, sender,
+                                    fold_visuals=recipient.id == root_id and fold_visuals)
+            queued.append((recipient, message_id, body, sender))
+    status = "queued"
+    for recipient, message_id, body, sender in queued:
+        if recipient.headless:
+            outcome = "delivered" if recipient.status == "idle" else "queued"
+        else:
+            try:
+                outcome = _hand_over(db, recipient, message_id, body, sender)
+            except (AgentError, ServiceError, tmux.TmuxError):
+                outcome = "queued"
+            except Exception:  # noqa: BLE001 - the answer is already durably queued
+                log.exception("brindle: could not dispatch queued answer to %s", recipient.id)
+                outcome = "queued"
+        if recipient.id == root_id:
+            status = outcome
+    return status
+
+
+def _ensure_message_recipient(agent: Agent) -> None:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3862,6 +3912,12 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             raise AgentError(f"agent {agent.id} is paused, so it can't take messages. The person "
                              "can resume its session with `brindle continue`; the message isn't kept.")
         raise AgentError(f"agent {agent.id} is not running")
+
+
+def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+    _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     if condensed:
         # The full text is kept, already read, for read_messages(message_id=...).
@@ -3973,17 +4029,24 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
     if agent.status == "idle" and samples < 2 and not agent.hooks_off:
         return None
-    # An answered hook can return before the CLI redraws the pane. In the
-    # processing spell it started, ignore that frame until the pane changes.
+    # An answered hook or menu can return before the CLI redraws the pane.
+    # In the processing spell it started, ignore that prompt until the pane changes.
+    answered_question = db.mark(agent.id, ANSWERED_QUESTION_PANE) if agent.status == "processing" else None
     answered_pane = db.mark(agent.id, ANSWERED_PERMISSION_PANE) if agent.status == "processing" else None
     seen, ready = set(), True
     for i in range(samples):
         if i:
             time.sleep(gap)
         try:
-            screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+            screen = tmux.capture(agent.tmux_window, lines=60 if answered_question else 40, server=server_of(agent))
         except tmux.TmuxError:
             return None
+        if answered_question:
+            menu = prompt_answer.question_menu(screen)
+            if menu and answered_question == json.dumps([agent.status_since, menu.token(None)]):
+                return None
+            db.replace_mark(agent.id, ANSWERED_QUESTION_PANE, answered_question, "")
+            answered_question = None
         if answered_pane:
             current_frame = json.dumps([agent.status_since, permission_pane_digest(screen)])
             if answered_pane == current_frame:
