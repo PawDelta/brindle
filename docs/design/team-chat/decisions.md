@@ -5,6 +5,23 @@ the alternative rejected, and why. Where the mock-up and the plan disagree, the 
 difference is recorded here (marked **Mock-up vs plan**). The pawdelta-web half keeps its own
 log beside `server.md`.
 
+## Phase 0 review: passed
+
+Recorded by the supervisor on 2026-12-09, at the top so it is found first. Round 1 of the
+independent review failed this half with four blocking and eleven non-blocking findings
+(`phase0-review.md`). All fifteen were fixed in commit c0667216 ("Phase 0 review, round 1" at
+the end of this log gives each outcome). The same independent reviewer then re-reviewed only the
+fixes: all fixed, no new blocking finding, and `spec.md` agrees with the server specification on
+each of the five contract requests (R1 to R5). The server half passed separately; its own log
+records that. Phase 1 may start.
+
+Carried forward:
+- **For the person, open.** A restricted session refuses a named list of deploy commands; a
+  deploy command the list misses asks the owner once and is never saved. That narrows the plan's
+  "never deploy, whatever is answered". The supervisor has asked the person whether to accept it.
+- **For a3.** The spec's first-message sender and a3's test (`sender_id is None`) were aligned in
+  the fix branch after the re-review.
+
 ## Card d2, part a (2026-12-08 and 2026-12-09)
 
 ### The person's decisions, passed on by the supervisor
