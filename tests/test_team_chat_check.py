@@ -120,9 +120,11 @@ def _vitest_runner(cmd, cwd, env):
 
 
 @pytest.mark.parametrize("source, failure", [
-    (f'describe("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', None),
+    pytest.param(f'describe("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', None,
+                 marks=pytest.mark.variant("a present, unmarked test with spaces in its title read as a missing command")),
     ('describe("Chat", () => {\n  it("c1 another title", () => {});\n});\n', f"c1, test missing, {ENTRY}"),
-    (f'teamChat("c1")("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', f"c1, test marked, {ENTRY}"),
+    pytest.param(f'teamChat("c1")("Chat", () => {{\n  it("{TITLE}", () => {{}});\n}});\n', f"c1, test marked, {ENTRY}",
+                 marks=pytest.mark.variant("a test still carrying its card's marker reported missing instead of marked")),
 ])
 def test_a_vitest_entry_whose_title_has_spaces_is_checked_as_a_test(tmp_path, monkeypatch, capsys, source, failure):
     (tmp_path / "app/src").mkdir(parents=True)
