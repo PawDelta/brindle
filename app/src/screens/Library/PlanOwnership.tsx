@@ -41,8 +41,17 @@ export type Sent = PlanHandOver & { to?: string };
 export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean; signedOut?: boolean };
 /* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
 const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
-/* A card's request: the action out (its buttons disabled) and the last refusal, said on the card. */
-export type CardRequest = { busy: Action | null; refused: Refusal | null };
+/* What a release or an assign that stopped workers did with them: the workers whose uncommitted edits
+   were committed on their branch (`saved`) or went to the trash (`trashed`), and the worktrees it left
+   in place (`left`). Null when all three are empty. */
+export type StoppedWork = { saved: string[]; trashed: string[]; left: string[] };
+const stoppedWork = (r: PlanOwnershipReplyDTO): StoppedWork | null => {
+  const w = { saved: r.work_saved ?? [], trashed: r.work_trashed ?? [], left: r.worktrees_left ?? [] };
+  return w.saved.length || w.trashed.length || w.left.length ? w : null;
+};
+/* A card's request: the action out (its buttons disabled), the last refusal, said on the card, and
+   what the last release or assign did with the workers it stopped. */
+export type CardRequest = { busy: Action | null; refused: Refusal | null; stopped?: StoppedWork | null };
 const IDLE: CardRequest = { busy: null, refused: null };
 
 /* A reply applied over the record it was computed against: shown until the record itself changes
@@ -131,7 +140,10 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       if (reply) {
         const over = { base: ownershipKey(recordedNow.current(docId)), ownership: reply.ownership };
         setApplied((had) => new Map(had).set(docId, over));
-        setRequest(docId, IDLE);
+        // Workers stopped for it: said on the card, through its own re-read, as a refusal is.
+        const stopped = stoppedWork(reply);
+        setRequest(docId, stopped ? { ...IDLE, stopped } : IDLE);
+        if (stopped) noticeAt.current.set(docId, { read: recordedNow.current(docId), seen: null });
         libraryChanged();
         return;
       }
@@ -148,23 +160,25 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
       const local = code === "not_cloned" || code === "unpushed";
-      refusedAt.current.set(docId, { read: block, seen: local ? ownershipKey(current(docId)) : null });
+      noticeAt.current.set(docId, { read: block, seen: local ? ownershipKey(current(docId)) : null });
       if (!local) libraryChanged();
     });
   };
 
-  /* A refusal stays through its own re-read (the plan as the refusal left it) and goes once the plan
-     changes again: what it offered, such as Stop workers and release, no longer applies. */
-  const refusedAt = useRef(new Map<string, { read: unknown; seen: string | null }>());
+  /* A refusal, or what a release did with the workers it stopped, stays through its own re-read (the
+     plan as the answer left it) and goes once the plan changes again: what it offered, such as Stop
+     workers and release, or said, no longer applies. */
+  const noticeAt = useRef(new Map<string, { read: unknown; seen: string | null }>());
   useEffect(() => {
-    for (const [docId, mark] of refusedAt.current) {
-      if (!requests.get(docId)?.refused) { refusedAt.current.delete(docId); continue; }
+    for (const [docId, mark] of noticeAt.current) {
+      const r = requests.get(docId);
+      if (!r?.refused && !r?.stopped) { noticeAt.current.delete(docId); continue; }
       const block = recordedNow.current(docId);
       const key = ownershipKey(current(docId));
       if (mark.seen === null) {
         if (block !== mark.read) mark.seen = key;
       } else if (key !== mark.seen) {
-        refusedAt.current.delete(docId);
+        noticeAt.current.delete(docId);
         setRequest(docId, IDLE);
       }
     }
@@ -207,7 +221,7 @@ export const showsOwner = (stage: string) => stage === "approved" || stage === "
 /* Whether a card needs its footer: an approved or building plan always has something to say;
    any other only an action it may take, a request out or a refusal. */
 export function needsFooter(o: PlanOwnershipDTO, stage: string, request: CardRequest): boolean {
-  if (request.busy || request.refused) return true;
+  if (request.busy || request.refused || request.stopped) return true;
   if (Object.values(o.can ?? {}).some(Boolean)) return true;
   return showsOwner(stage) && ownershipState(o) !== "shipped";
 }
@@ -295,7 +309,7 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
   approved: boolean;
 }) {
   const { client, viewer, repo } = means;
-  const { busy, refused } = means.request(docId);
+  const { busy, refused, stopped } = means.request(docId);
   const store = useContext(StoreContext);      // a sign-in's progress is a job the store follows
   const [form, setForm] = useState<"assign" | "admin" | null>(null);
   const [people, setPeople] = useState<SharePersonDTO[] | "loading" | "failed" | null>(null);
@@ -394,6 +408,23 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
               <button type="button" data-action={`${refused.action}-push`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: true })}>{`${pushFailed(refused) ? "Push again" : "Push"} and ${verb}`}</button>
               <button type="button" data-action={`${refused.action}-without`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { push: false })}>{without}</button>
             </>
+          )}
+        </span>
+      )}
+      {/* What the release or assign just done did with the workers it stopped. */}
+      {stopped && (
+        <span role="status" data-state="workers-stopped" className="grid basis-full gap-0.5">
+          {stopped.saved.length > 0 && (
+            <span data-field="work-saved" data-workers={stopped.saved.join(" ")}>{`Uncommitted edits saved on their branch: ${stopped.saved.join(", ")}.`}</span>
+          )}
+          {stopped.trashed.length > 0 && (
+            <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">{`Uncommitted edits couldn't be committed and went to the trash: ${stopped.trashed.join(", ")}.`}</span>
+          )}
+          {stopped.left.length > 0 && (
+            <span data-field="worktrees-left" className="text-sap">
+              Worktrees left in place, as something was still in them:
+              {stopped.left.map((path) => <code key={path} data-path={path} className="ml-1 break-all">{path}</code>)}
+            </span>
           )}
         </span>
       )}
