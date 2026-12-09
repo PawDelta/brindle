@@ -5,6 +5,7 @@ turn as the stop, ignoring the rest."""
 from __future__ import annotations
 
 import shlex
+import sys
 
 import pytest
 from starlette.testclient import TestClient
@@ -44,6 +45,7 @@ def test_stop_route_sends_ctrl_c_only_to_a_running_turn_in_its_own_pane(db, monk
 
 
 @pytest.mark.variant("a pane changing owners between the route check and send must report stopped=false")
+@pytest.mark.skipif(sys.platform == "win32", reason="the byte probe uses a POSIX raw tty and blocking tmux wait-for")
 def test_stop_route_on_a_real_pane_reports_what_tmux_sent(db, monkeypatch, tmp_path):
     tmux.ensure_session("s", str(tmp_path), {})
     received = tmp_path / "pane-input"

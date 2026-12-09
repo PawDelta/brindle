@@ -812,7 +812,7 @@ def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
         raise ServiceError("conflict", f"{a.id} isn't a native agent: stop it in its own terminal", 409)
     # Read again just before the keys go: the row, its identity, and that its pane is live and says
     # it is this agent's (its own tag, never the DB's word alone: tmux reuses pane ids after a
-    # restart, for another agent or an untagged shell). tmux checks the tag again as it sends.
+    # restart, for another agent or an untagged shell). The send checks the tag again.
     a = _agent(db, a.id)
     identity_lock.ensure(a)
     if a.status not in STOPPABLE or not a.tmux_window:

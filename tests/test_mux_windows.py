@@ -94,6 +94,18 @@ class FakePsmux:
             self.panes.append(new := {**self.find(args), "pane_id": "%9", "window_id": "@9",
                                       "pane_start_command": " ".join(args[args.index("--") + 1:])})
             out = self.render(args[args.index("-F") + 1], new) + "\n"
+        elif command == "if-shell" and args[-1].startswith("send-keys "):
+            # psmux 3.4.0 expands the condition against the active pane of the
+            # session, even when -t names a different pane in that session.
+            target = self.find(args)
+            active = next(p for p in self.panes if p["session_id"] == target["session_id"])
+            agent = re.search(rf"#\{{==:#\{{{tmux.AGENT_TAG}\}},([^}}]+)\}}", args[-2])[1]
+            if active.get(tmux.AGENT_TAG) == agent and active["pane_dead"] == "0":
+                send, marker = args[-1].split(" ; ")
+                self.start(base, tuple(send.split()))
+                out = marker.split()[-1] + "\n"
+        elif command == "send-keys":
+            self.find(args)["keys"] = args[-1]
         elif command == "capture-pane":
             out = self.find(args)["screen"]
         elif command == "kill-pane":
@@ -245,6 +257,27 @@ def test_a_panes_window_is_closed_not_the_sessions_active_one(psmux):
     tmux.kill_window("%300002")
     tmux.kill_window("%300002")     # gone: nothing else closes for it
     assert [(p["session_id"], p["pane_id"]) for p in psmux.panes] == [("$3", "%1"), ("$4", "%1")]
+
+
+@pytest.mark.variant("psmux evaluates if-shell against the active pane even when asked to stop another pane")
+def test_stop_keys_require_the_target_panes_own_tag_and_liveness(psmux):
+    active = psmux.panes[0]
+    active[tmux.AGENT_TAG] = "n1"
+    target = psmux.pane("$3", "brindle_a", 2, **{tmux.AGENT_TAG: "n2"})
+    psmux.panes.append(target)
+
+    assert tmux.send_keys_to_agent("%300002", "n1", "C-c") is False
+    assert "keys" not in target
+
+    active[tmux.AGENT_TAG] = "n2"
+    target[tmux.AGENT_TAG] = "n1"
+    assert tmux.send_keys_to_agent("%300002", "n1", "C-c") is True
+    assert target.pop("keys") == "C-c"
+    assert "keys" not in active and "keys" not in psmux.panes[1]
+
+    target["pane_dead"] = "1"
+    assert tmux.send_keys_to_agent("%300002", "n1", "C-c") is False
+    assert "keys" not in target
 
 
 @workaround
