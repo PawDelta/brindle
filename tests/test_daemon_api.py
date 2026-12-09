@@ -278,6 +278,10 @@ def test_tcp_daemon_needs_the_token_on_requests_and_as_the_ws_first_frame(tmp_pa
 
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+# Seconds a wait in _heavy_lane gives up after: only a hang guard. What it checks is shedding and
+# lane separation, never latency: a starved cheap read or a queued heavy one waits for the
+# release that only comes after these waits, so it hangs, however slow the runner.
+HANG_GUARD = 10
 
 
 def _heavy_lane(db, monkeypatch):
@@ -311,11 +315,11 @@ def _heavy_lane(db, monkeypatch):
         pending = [asyncio.create_task(_read_request(app, paths[0], AUTH)) for _ in range(4)]
         try:
             for _ in pending:
-                await asyncio.wait_for(entered.get(), 1)
-            assert (await asyncio.wait_for(_read_request(app, "/v1/meta", AUTH), 1))[0] == 200
-            assert (await asyncio.wait_for(_read_request(app, "/v1/repos", AUTH), 1))[0] == 200
+                await asyncio.wait_for(entered.get(), HANG_GUARD)
+            assert (await asyncio.wait_for(_read_request(app, "/v1/meta", AUTH), HANG_GUARD))[0] == 200
+            assert (await asyncio.wait_for(_read_request(app, "/v1/repos", AUTH), HANG_GUARD))[0] == 200
             for path in paths:
-                code, body = await asyncio.wait_for(_read_request(app, path, AUTH), 1)
+                code, body = await asyncio.wait_for(_read_request(app, path, AUTH), HANG_GUARD)
                 assert code == 503 and body["error"]["code"] == "busy"
             code, body = await _read_request(app, "/v1/sessions/draft/pr/draft", AUTH)
             assert code == 200 and body["title"] == "Small draft"
