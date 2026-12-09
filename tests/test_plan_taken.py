@@ -453,9 +453,9 @@ def test_a_build_given_up_that_the_server_would_refuse_is_refused_before_any_wor
         "again (spec 5.3)")),
     pytest.param(["gateway error"], id="gateway error", marks=pytest.mark.variant(
         "a 504 from a gateway says nothing about the write, which may have landed: kept handed on, nobody told")),
-    # Sent again after it never reached the server, which then refuses it: the repeat stops nothing itself, yet
-    # the task stopped by the first press is handed back and the supervisor told.
-    pytest.param(["unreachable", "refused"], id="unreachable then refused"),
+    pytest.param(["unreachable", "refused"], id="unreachable then refused", marks=pytest.mark.variant(
+        "sent again after it never reached the server, which then refuses it: the repeat stops nothing itself, yet "
+        "the task stopped by the first press is handed back and the supervisor told")),
 ])
 def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells_the_supervisor(
         db, session, library, checkout, monkeypatch, answers):
