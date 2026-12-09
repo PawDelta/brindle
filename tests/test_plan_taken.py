@@ -577,7 +577,9 @@ def background_pass(db, monkeypatch, now: float | None = None) -> None:
     shared_docs.sync_open(db, now=now)
 
 
-@pytest.mark.parametrize("crash", ["before sending", "never landed", "accepted", pytest.param(
+@pytest.mark.parametrize("crash", [pytest.param("before sending", marks=pytest.mark.variant(
+    "a crash before anything was sent, settled at daemon start with no network: the only row through the "
+    "startup sweep; the others go through the background pass")), "never landed", "accepted", pytest.param(
     "sent just now", marks=pytest.mark.variant(
         "a request sent less than its time ago may still land: the pass must wait, not read 'still ours' as refused; "
         "on base nothing is ever recovered, so this row's waiting looks the same there"))])
