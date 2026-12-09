@@ -570,7 +570,8 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
     (``Refused``; not one that exited during the scan, one running with
     another's ids, a known service manager or agent, nor one named in
     ``ignore``: see ``_excused``) or an lsof that failed part way. Windows:
-    read from each process's memory (``_windows_cwds``)."""
+    read from each process's memory (``_windows_cwds``), where a process
+    whose folder can't be read is left out instead (see there)."""
     from brindle import wincwd
 
     ignore = frozenset(ignore)
@@ -618,9 +619,22 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
     elsewhere, and so is a protected process (``wincwd.Protected``:
     Windows' or an antivirus's own signed helper, System included) and one
     Windows names no user for that this user may not open at all
-    (``wincwd.Closed``). Any other is this user's: if its folder can't be
-    read it raises ``Refused``, unless ``ignore`` names its image
-    (``node.exe`` or ``node``). One that exited meanwhile holds nothing."""
+    (``wincwd.Closed``). Any other is this user's, and one whose folder
+    can't be read is left out too, logged, not raised as ``Refused``: one
+    of this user's at a higher integrity level (an elevated terminal's
+    conhost.exe, say: same user, but Windows won't let a process that isn't
+    elevated read an elevated one's memory) is always there, and raising
+    kept every worktree and trash entry of the machine for good. That
+    unknown is narrowed, not taken for free: Windows itself refuses to
+    rename a folder while any process holds it or anything in it (its
+    current folder included, whatever its user or integrity level), and on
+    Windows every removal renames first and deletes only what moved
+    (``trash.put``, ``trash.delete_whole``, ``trash.retain``,
+    ``sessions._moved_aside``), so a folder such a process is in is kept
+    whole; and ``disk.live_in`` asks ``wincwd.held`` last, which a process
+    whose current folder is that very folder answers. One that exited
+    meanwhile holds nothing. ``ignore`` (an image as ``node.exe`` or
+    ``node``) only quietens its log line."""
     from brindle import wincwd
 
     me = api.me()
@@ -643,9 +657,9 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
                 log.debug("brindle: %s (pid %s) has a folder that can't be read; live_check_ignore excuses it",
                           name, pid)
                 continue
-            log.warning("brindle: the folder of process %s (pid %s) of this user can't be read, so it counts "
-                        "as in use: %s", name, pid, e)
-            raise Refused(pid, name) from e
+            log.info("brindle: the folder of process %s (pid %s) of this user can't be read (%s); a folder it "
+                     "is in is still kept, as Windows refuses to move one a process holds", name, pid, e)
+            continue
     if os.getpid() not in out:   # this process has a folder too: the list isn't all
         raise OSError("the process list left out this process's folder")
     return out

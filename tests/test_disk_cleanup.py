@@ -701,10 +701,9 @@ def as_windows(monkeypatch, real_process_scan):
 
 @pytest.mark.parametrize("blocker", [
     "agent",
-    pytest.param("unreadable", marks=pytest.mark.variant(
-        "a plain unreadable folder must keep worktrees: excusing every unreadable process passes the closed row")),
+    "unreadable",
     pytest.param("closed", marks=pytest.mark.variant(
-        "a process Windows names as this user's that won't even open must not be taken for another user's")),
+        "a process Windows names as this user's that won't even open keeps the folder it holds, no other")),
     pytest.param("unlisted", marks=pytest.mark.variant(
         "the process list itself failing must keep worktrees too, not read as nobody there")),
     "held",
@@ -717,9 +716,11 @@ def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_us
     and no sweep removed any. Read from the processes themselves, one nothing
     is in (a shell in the main checkout, the system's own processes
     unreadable as always) is free and goes while a live agent, or something
-    holding the folder open (the last check), keeps its own; a process of
-    this user whose folder can't be read, or that check failing, keeps them
-    all (it could be in either), until it can be told."""
+    holding the folder open (the last check), keeps its own. A process of
+    this user whose folder can't be read (an elevated terminal's
+    conhost.exe, on a real machine) keeps only the folder it holds, as that
+    check sees it, not every worktree for good; the process list or that
+    check failing keeps them all, until it can be told."""
     held, free = (_worktree(repo, b, merge="merge", days_old=30) for b in ("held", "free"))
     history.record(db, str(repo), "merge", branch="free")   # a repo brindle knows
     if blocker == "agent":
@@ -727,12 +728,13 @@ def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_us
         ws = workspaces.adopt_root(db, str(held))
         db.add_agent(Agent("w1", ws.id, "developer", "claude", None, "assign", "processing", "%1", None, time.time()))
         monkeypatch.setattr(agents, "is_alive", lambda a, *rest, **kw: True)
-    elif blocker == "unreadable":
-        as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")
-    elif blocker == "closed":
+    elif blocker in ("unreadable", "closed"):
         from brindle import wincwd
 
-        as_windows.folders[4242] = wincwd.Closed(4242)
+        as_windows.folders[4242] = (PermissionError(errno.EACCES, "Access is denied") if blocker == "unreadable"
+                                    else wincwd.Closed(4242))
+        as_windows.images[4242] = "conhost.exe"
+        as_windows.held.add(str(held))   # the folder it is in, as Windows' own check sees it
     elif blocker == "held":
         as_windows.held.add(str(held))
     elif blocker == "probe-fails":
@@ -741,9 +743,8 @@ def test_on_windows_the_merged_sweep_removes_a_free_worktree_and_keeps_one_in_us
         as_windows.unlisted = OSError("WTSEnumerateProcessesExW failed")
 
     first = disk.sweep_merged(db)
-    if blocker not in ("agent", "held"):
+    if blocker in ("unlisted", "probe-fails"):
         assert first == [] and held.is_dir() and free.is_dir()
-        as_windows.folders.pop(4242, None)    # it exited: now it can be told
         as_windows.unlisted = as_windows.probe_fails = None
         first = disk.sweep_merged(db)
         assert sorted(r["path"] for r in first) == sorted([str(held), str(free)])
@@ -768,6 +769,44 @@ def test_on_windows_the_pool_sweep_keeps_a_folder_a_process_entered_after_it_loo
     pool.sweep(db, str(repo))
 
     assert not orphans[0].exists() and entered.is_dir()
+
+
+@pytest.mark.parametrize("holder", ["process", "rename-refused"])
+def test_trash_empties_past_an_unreadable_process_and_keeps_an_entry_in_use(brindle_home, as_windows, monkeypatch,
+                                                                             holder):
+    """A real Windows machine: 28 trash entries, 9.9 GB, never emptied, every
+    sweep logging that a conhost.exe of this user's folder can't be read.
+    Such a process is always there, so it must not keep every entry; an
+    entry a process is in (one this user can read is listed there, and
+    Windows refuses to rename one anything holds) is kept whole, and the
+    entries after it still go."""
+    from brindle import trash
+
+    monkeypatch.setattr(trash, "_unpin", lambda *a: None)
+    for ident, removed_at in (("inuse", 0), ("free", 1)):   # the one in use first, oldest
+        folder = trash.directory() / ident
+        (folder / "tree" / "src").mkdir(parents=True)
+        (folder / "entry.json").write_text(json.dumps({"id": ident, "repo_root": "/gone", "path": f"/gone/{ident}",
+                                                       "branch": None, "sha": None, "removed_at": removed_at,
+                                                       "size": 10}))
+    in_use = trash.directory() / "inuse"
+    as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")
+    as_windows.images[4242] = "conhost.exe"
+    if holder == "process":
+        as_windows.folders[4243] = str(in_use / "tree" / "src")
+    else:   # what Windows answers for a folder a process holds that the listing can't show
+        rename = os.rename
+
+        def refused(src, dst):
+            if Path(src) == in_use:
+                raise PermissionError(errno.EACCES, "Access is denied", str(src))
+            return rename(src, dst)
+
+        monkeypatch.setattr(trash.os, "rename", refused)
+
+    assert trash.empty() == ["free"]
+    assert (in_use / "tree" / "src").is_dir() and (in_use / "entry.json").is_file()
+    assert not (trash.directory() / "free").exists() and [e["id"] for e in trash.entries()] == ["inuse"]
 
 
 @pytest.mark.parametrize("cleanup,child,onlooker", [
@@ -947,10 +986,11 @@ IDS = f"Uid {UID} {UID} {UID} {UID}, Gid {GID} {GID} {GID} {GID}"
 STARTED = f"started {123456 / TICKS:.2f}s after boot, argv[0] Runner.Listener"
 
 
-# The rows whose process Windows has too: one this user's that can't be read, by its image. The rest
+# The row whose process Windows has too: one this user's that can't be read, by its image. The rest
 # scan /proc and lsof's answers (Linux's and macOS's): Windows lists its processes from the system,
-# with no ids to compare (the test_on_windows_ tests cover that scan).
-ON_WINDOWS = ("ignored", "unknown", "own-config")
+# with no ids to compare, and leaves out one it can't read rather than keeping every worktree (the
+# test_on_windows_ tests cover that scan).
+ON_WINDOWS = ("ignored",)
 
 
 @pytest.mark.parametrize("scan, refused, kept, logged", [

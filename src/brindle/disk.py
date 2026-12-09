@@ -273,7 +273,10 @@ def live_in(db, path: str | Path, cwds: dict[int, str] | None | bool = False, ow
     shows (a ``tmux.VIEW_PREFIX`` session), unless someone is attached to
     the session it kills. ``why``: gets the ``procs.Refused`` process that made it
     unknown, if that is why (see ``_cwds``). On Windows, last, whether
-    anything holds the folder itself (``_held``)."""
+    anything holds the folder itself (``_held``): there a process whose
+    folder can't be read is left out of the listing (``procs._windows_cwds``),
+    and that check, then the rename every Windows removal starts with, keep
+    a folder it holds."""
     from brindle import tmux, workspaces
 
     real = os.path.realpath(path)

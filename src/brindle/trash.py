@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import json
+import logging
 import os
 import shutil
 import stat
@@ -21,6 +22,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from brindle import config, filelock, git, private_file
+
+log = logging.getLogger(__name__)
 
 RETENTION = 30 * 86400
 SIZE_CAP = 10 * 1024 ** 3
@@ -433,7 +436,60 @@ def restore(ident: str) -> str:
         return str(dest)
 
 
+_DELETING = ".deleting"   # an entry renamed for deletion: nothing held it then, so it goes
+
+
+def _occupied(folder: Path) -> bool:
+    """Whether a process this user can see is in ``folder`` (a trash entry),
+    read now (``procs.cwds``). Only positive evidence keeps an entry here:
+    a process whose folder can't be read, or a process list that can't be
+    read, doesn't, as before entries were looked at at all. On Windows the
+    rename that comes first (``_delete``) is refused for a folder any
+    process holds, whoever it is; elsewhere an entry was already checked
+    when its worktree was removed (unless that was forced)."""
+    from brindle import disk, procs
+
+    try:
+        found = procs.cwds()
+    except OSError as e:
+        log.info("brindle: can't see which processes are in the trash, so only Windows' own refusal keeps an "
+                 "entry: %s", e)
+        return False
+    real = os.path.realpath(folder)
+    pid = next((pid for pid, c in found.items() if disk._inside(os.path.realpath(c), real)), None)
+    if pid is not None:
+        log.info("brindle: kept trash entry %s: process %s is in it", folder.name, pid)
+    return pid is not None
+
+
+def _delete(folder: Path, entry: dict | None) -> bool:
+    """Delete trash entry ``folder`` (``entry`` its record, None for one
+    renamed already). Renamed first, which Windows refuses while a process
+    holds it or anything in it: such an entry is kept whole, for a later
+    sweep, instead of half deleted. Whether it is out of the entries now."""
+    doomed = folder if entry is None else folder.with_name(folder.name + _DELETING)
+    if entry is not None:
+        try:
+            os.rename(folder, doomed)
+        except OSError as e:
+            log.info("brindle: kept trash entry %s: it can't be moved aside for deletion, so something may "
+                     "hold it (%s)", folder.name, e)
+            return False
+        _unpin(entry["repo_root"], entry["id"])
+    try:
+        rmtree(doomed)
+    except OSError as e:
+        log.warning("brindle: deleting trash entry %s stopped part way (%s); the rest goes at a later sweep",
+                    folder.name, e)
+    return True
+
+
 def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False) -> list[str]:
+    """Delete the entries past ``RETENTION``, then the oldest while the
+    trash is over ``cap`` (every one when ``empty``); the ids deleted. One a
+    process is in (``_occupied``), or that can't be renamed (``_delete``),
+    is kept, and the rest are still looked at. What a deletion stopped part
+    way left (``_DELETING``) goes too."""
     removed = []
     now = time.time() if now is None else now
     with _locked():
@@ -444,10 +500,14 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
         for entry in current:
             if not (empty or now - entry["removed_at"] > RETENTION or total > cap):
                 continue
-            rmtree(directory() / entry["id"])
-            _unpin(entry["repo_root"], entry["id"])
+            folder = directory() / entry["id"]
+            if _occupied(folder) or not _delete(folder, entry):   # read afresh, right before it goes
+                continue
             total -= entry["size"]
             removed.append(entry["id"])
+        for left in directory().glob(f"*{_DELETING}"):
+            if left.is_dir() and not left.is_symlink() and not _occupied(left):
+                _delete(left, None)
     return removed
 
 
