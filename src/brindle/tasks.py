@@ -1710,9 +1710,15 @@ def plan_holds(db: DB, t: Task) -> bool:
 def plan_work(db: DB, t: Task, plan_id: str) -> bool:
     """Whether ``t`` is plan ``plan_id``'s own work: linked to one of its
     split's workers (assign's plan_worker), or assigned to a milestone of
-    the session's goal, which the plan plans."""
+    the session's goal, which the plan plans. A task assigned as separate
+    work (assign's outside_plan) is not, whatever goal row it gained since:
+    the fast path gives it a small-fix row."""
     linked = db.conn.execute("SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=?", (plan_id, t.id)).fetchone()
-    return linked is not None or db.task_milestone(t.id) is not None
+    if linked is not None:
+        return True
+    alongside = db.conn.execute("SELECT 1 FROM plan_alongside WHERE plan_id=? AND task_id=?",
+                                (plan_id, t.id)).fetchone()
+    return alongside is None and db.task_milestone(t.id) is not None
 
 
 def open_plan_holds(db: DB, t: Task) -> bool:

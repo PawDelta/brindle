@@ -38,6 +38,18 @@ def test_unrelated_work_with_a_reason_starts_while_the_plan_is_open(db, session)
         "bump the release version", HOTFIX, "working", True)
 
 
+@pytest.mark.variant("fast-path work with a reason held behind the open plan by its small-fix goal row")
+def test_alongside_work_is_not_held_once_it_gains_a_goal_row(db, session):
+    boss, _ = session
+    pid = _open_plan(db, boss)
+    asyncio.run(mcp_server.assign("developer", "bump the release version", outside_plan=HOTFIX))
+    [task] = db.list_tasks()
+
+    db.set_task_milestone(task.id, "bump the release version")   # as the fast path does
+
+    assert not tasks.plan_work(db, task, pid)
+
+
 @pytest.mark.variant("the plan's own task released early alongside unrelated work")
 def test_plan_worker_task_stays_held_while_alongside_work_runs(db, session):
     boss, started = session
