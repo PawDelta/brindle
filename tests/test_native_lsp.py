@@ -207,7 +207,7 @@ def test_runner_owns_servers_across_turns(tmp_path, server, monkeypatch, stop):
     pending = [SimpleNamespace(id=1, body="read", sender_id=None), SimpleNamespace(id=2, body="finish", sender_id=None)]
     db = SimpleNamespace(get_agent=lambda _: worker, get_workspace=lambda _: workspace,
                          update_agent=lambda *a, **k: None, set_status=lambda *a: None,
-                         mark=lambda *a: None,
+                         mark=lambda *a: None, set_mark=lambda *a: None, clear_mark_if=lambda *a: None,
                          pop_pending=lambda _: pending.pop(0) if pending else None)
     monkeypatch.setattr(runner.agents, "_profile_for", lambda *a: profile)
     monkeypatch.setattr(runner, "brindle_home", lambda: tmp_path)
