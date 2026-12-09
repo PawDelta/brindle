@@ -245,11 +245,12 @@ jobs:
   # push as the build, which starts at once and does not wait for them; this
   # job looks once, after the build, so no runner waits for CI. Every job
   # that publishes staff (`release-publish`) needs this one and its go.
-  # A check still running fails it as pending (the "Checks still pending"
-  # step); app-staff-gate.yml re-runs this job, and with it release-publish,
-  # once CI and App have passed (the build is kept). A failed check, or a
-  # commit off main, fails it as refused, which nothing re-runs by itself:
-  # re-run the failed jobs once those checks have passed.
+  # A check still running ends it green but pending, go=false (the "Checks
+  # still pending" step runs), so an ordinary push whose build beats CI is no
+  # failure; app-staff-gate.yml re-runs this job, and with it
+  # release-publish, once CI and App have passed (the build is kept). A
+  # failed check, or a commit off main, fails it as refused, which nothing
+  # re-runs by itself: re-run the failed jobs once those checks have passed.
   staff-gate:
     needs: [staff-identity, macos, windows]
     if: >-
@@ -271,17 +272,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-      # Its name is release_publish.mjs's LOOK_STEP: app-staff-gate.yml
-      # reads when it started as when the gate looked.
+      # Exits 0 with go=true, or go=false and state=pending; 1 on a refusal.
       - name: On main, CI and App passed
         id: gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node app/scripts/release_publish.mjs ci-gate
       # Its name is release_publish.mjs's PENDING_STEP: app-staff-gate.yml
-      # re-runs this job only when this step ran.
+      # re-runs this job only when this step ran (the job itself ends green).
       - name: Checks still pending
-        if: failure() && steps.gate.outputs.state == 'pending'
+        if: steps.gate.outputs.state == 'pending'
         run: |
           echo "CI or App was still running for $GITHUB_SHA when the build finished: nothing published yet; app-staff-gate.yml re-runs this job once both have passed." >> "$GITHUB_STEP_SUMMARY"
 

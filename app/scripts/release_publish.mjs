@@ -9,9 +9,9 @@
              origin/main) and the newest App run for exactly that commit, on
              main, must pass, and CI's too when ci.yml has one (it skips
              app-only pushes). It looks once, after the build: go, or
-             go=false with state=pending (a check still running) or
-             state=refused. rerun-gate re-runs a pending gate once the
-             checks have passed.
+             go=false with state=pending (a check still running; it exits
+             0, so the run stays green) or state=refused (it exits 1).
+             rerun-gate re-runs a pending gate once the checks have passed.
    rerun-gate  (app-staff-gate.yml, when CI, App or App release completes for
              HEAD_SHA) re-runs that commit's staff-gate job if rerunDecision
              allows it; it never publishes anything itself.
@@ -41,10 +41,8 @@ export const REQUIRED = [".github/workflows/ci.yml", ".github/workflows/app.yml"
 const WHEN_RUN = new Set([".github/workflows/ci.yml"]);
 /** The workflow whose staff-gate job rerun-gate re-runs. */
 export const RELEASE = ".github/workflows/app-release.yml";
-/** The staff-gate step that runs only when the gate found a check still running: how rerun-gate tells pending from refused. */
+/** The staff-gate step that runs only when the gate found a check still running: how rerun-gate tells pending from go and refused. */
 export const PENDING_STEP = "Checks still pending";
-/** The staff-gate step that runs ci-gate: when it started is when the gate looked. */
-export const LOOK_STEP = "On main, CI and App passed";
 const IDENTITY = /^release\.(\d+)\.([0-9a-f]{12})$/;
 
 /**
@@ -172,11 +170,16 @@ function newestRun(runs, sha, events) {
 /**
  * Whether app-staff-gate.yml re-runs the staff-gate job of the commit `sha`'s
  * App release run: only once the commit is on main and every check passed,
- * the release run (`release`, its newest push run, with `jobs`, its latest
- * attempt's jobs) has completed with its Mac build kept, and its gate failed
- * at PENDING_STEP (a check still running), never one that refused, having
- * looked (LOOK_STEP started) no later than the checks it waited on finished
- * (so a gate that looked after them is never re-run again). `job` is the gate's job id when it re-runs; `reason` says why not.
+ * the release run (`release`, its newest push run, with `jobs`, each job's
+ * latest execution) has completed with its Mac build kept, and its gate's
+ * latest execution recorded pending (its PENDING_STEP ran: a check was still
+ * running), never one that went or refused. When the gate looked does not
+ * matter: re-running a pending gate whose checks have all passed is
+ * harmless, and a gate that looked just after a check finished, while the
+ * runs it read still showed it running, is re-run all the same. A release
+ * run still running (a re-run already started by an earlier trigger
+ * included) is left for its own completion, so one finish never starts two
+ * re-runs. `job` is the gate's job id when it re-runs; `reason` says why not.
  * @param {{ sha: string, onMain: boolean, workflows: { path: string, runs: any[] }[], release: any, jobs: any[] }} state
  * @returns {{ job: number | null, reason: string }}
  */
@@ -191,19 +194,10 @@ export function rerunDecision({ sha, onMain, workflows, release, jobs }) {
   const macs = jobs.filter((j) => j.name.startsWith("macos ("));
   if (!macs.length || macs.some((j) => j.conclusion !== "success")) return no(`App release run ${release.id} has no successful Mac build`);
   const gate = jobs.find((j) => j.name === "staff-gate");
-  if (!gate || gate.conclusion !== "failure") return no(`App release run ${release.id}'s staff-gate is ${gate?.conclusion ?? "missing"}`);
-  /** @param {string} name */
-  const step = (name) => gate.steps?.find((/** @type {{ name: string }} */ s) => s.name === name);
-  if (step(PENDING_STEP)?.conclusion !== "success") return no(`App release run ${release.id}'s staff-gate refused: not re-run`);
-  const finished = workflows
-    .map((w) => newestRun(w.runs, sha, ["push", "workflow_dispatch"])?.updated_at)
-    .filter(Boolean)
-    .sort()
-    .at(-1);
-  // When the gate looked (its look step started), not when its job ended: a
-  // check that finished between the look and the job's end still wakes it.
-  const looked = step(LOOK_STEP)?.started_at;
-  if (!looked || !(looked <= finished)) return no(`App release run ${release.id}'s staff-gate looked after the checks finished`);
+  if (!gate) return no(`App release run ${release.id} has no staff-gate`);
+  // The recorded state, not the job's conclusion: a pending gate ends green.
+  const pending = gate.steps?.find((/** @type {{ name: string }} */ s) => s.name === PENDING_STEP);
+  if (pending?.conclusion !== "success") return no(`App release run ${release.id}'s staff-gate was not pending (job ${gate.conclusion}): not re-run`);
   return { job: gate.id, reason: `re-running staff-gate (job ${gate.id}) of App release run ${release.id}` };
 }
 
@@ -314,16 +308,22 @@ async function main(args) {
       const token = need("GITHUB_TOKEN");
       const mainRef = env.MAIN_REF ?? "origin/main";
       // One look: a check still running is "pending", which rerun-gate re-runs
-      // this job for once it passes; anything else that is not a pass refuses.
+      // this job for once it passes, and exits 0 (an ordinary push whose build
+      // beats CI is no failure); anything else that is not a pass refuses.
       let state = { refusal: isAncestor(sha, mainRef) ? null : `${sha} is not on ${mainRef}`, pending: /** @type {string | null} */ (null) };
       if (!state.refusal) {
         const active = (await list(`${repo}/actions/workflows?per_page=100`, "workflows", token)).filter((w) => w.state === "active");
         state = ciState(await runsOf(active, repo, sha, token), sha);
       }
-      if (state.refusal || state.pending) {
-        console.log(`::error::not publishing ${sha}: ${state.refusal ?? state.pending}`);
-        output({ go: false, state: state.refusal ? "refused" : "pending" });
+      if (state.refusal) {
+        console.log(`::error::not publishing ${sha}: ${state.refusal}`);
+        output({ go: false, state: "refused" });
         return 1;
+      }
+      if (state.pending) {
+        console.log(`::notice::not publishing ${sha} yet: ${state.pending}`);
+        output({ go: false, state: "pending" });
+        return 0;
       }
       output({ go: true, state: "go" });
       return 0;
@@ -340,8 +340,10 @@ async function main(args) {
         ? await list(`${repo}/actions/workflows/${releaseWorkflow.id}/runs?head_sha=${sha}&per_page=100`, "workflow_runs", token)
         : [];
       const release = newestRun(releaseRuns, sha, ["push"]);
+      // Each job's latest execution, whichever attempt ran it: a job a later
+      // attempt did not re-run (the Mac build) still counts.
       const jobs = release?.status === "completed"
-        ? await list(`${repo}/actions/runs/${release.id}/attempts/${release.run_attempt}/jobs?per_page=100`, "jobs", token)
+        ? await list(`${repo}/actions/runs/${release.id}/jobs?filter=latest&per_page=100`, "jobs", token)
         : [];
       const decision = rerunDecision({ sha, onMain, workflows: await runsOf(active, repo, sha, token), release, jobs });
       console.log(decision.reason);

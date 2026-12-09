@@ -94,7 +94,8 @@ describe("ci-gate: App (and CI when it ran), newest run for exactly the commit, 
     pages = runs;
     const env = { GITHUB_API_URL: api, GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "t", GITHUB_SHA: commit, MAIN_REF: "main" };
     const { status, out } = await run(["ci-gate"], env, R.dir);
-    expect(status, out).toBe(state === "go" ? 0 : 1);
+    // Only a refusal fails the step: a pending gate ends green, publishing nothing.
+    expect(status, out).toBe(state === "refused" ? 1 : 0);
     expect(out).toContain(`go=${state === "go"}`);
     expect(out).toContain(`state=${state}`);
     if (reason) expect(out).toContain(reason);

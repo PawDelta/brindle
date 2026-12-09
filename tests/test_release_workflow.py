@@ -216,7 +216,8 @@ class _FakeActions(BaseHTTPRequestHandler):
         runs = re.fullmatch(r"/repos/o/r/actions/workflows/(\d+)/runs", path)
         if runs:
             return self._answer(200, {"workflow_runs": self.server.state.get(int(runs.group(1)), [])})
-        if re.fullmatch(r"/repos/o/r/actions/runs/\d+/attempts/\d+/jobs", path):
+        # Each job's latest execution; one attempt's listing answers alike.
+        if re.fullmatch(r"/repos/o/r/actions/runs/\d+(/attempts/\d+)?/jobs", path):
             return self._answer(200, {"jobs": self.server.state.get("jobs", [])})
         self._answer(404)
 
@@ -262,19 +263,27 @@ def actions(tmp_path_factory):
     server.shutdown()
 
 
-def _run(run_id, sha, *, conclusion="success", status="completed", updated="2026-12-08T10:10:00Z", event="push"):
+def _run(run_id, sha, *, conclusion="success", status="completed", updated="2026-12-08T10:10:00Z", event="push",
+         attempt=1):
     return {"id": run_id, "head_sha": sha, "head_branch": "main", "event": event, "status": status,
-            "conclusion": conclusion if status == "completed" else None, "run_attempt": 1,
+            "conclusion": conclusion if status == "completed" else None, "run_attempt": attempt,
             "created_at": f"2026-12-08T10:00:{run_id:02d}Z", "updated_at": updated}
 
 
-def _release_jobs(*, mac="success", pending="success", looked="2026-12-08T10:04:00Z", gate_done="2026-12-08T10:05:00Z"):
-    """The App release run's jobs: its Mac build, and a staff-gate that looked at `looked` and ended at `gate_done`
-    (the checks finish at 10:10)."""
+# The staff-gate job's conclusion and its pending step's, for each state the gate records ("pending, red":
+# as the workflow recorded a pending gate before it ended green).
+_GATE = {"pending": ("success", "success"), "pending, red": ("failure", "success"), "go": ("success", "skipped"),
+         "refused": ("failure", "skipped")}
+
+
+def _release_jobs(*, mac="success", gate="pending", looked="2026-12-08T10:04:00.000-00:00"):
+    """The App release run's jobs: its Mac build, and a staff-gate that recorded `gate`, its look step
+    starting at `looked` (the jobs API's step shape; the checks finish at 10:10)."""
+    conclusion, pending = _GATE[gate]
     return [
         {"id": 11, "name": "macos (aarch64)", "conclusion": mac},
-        {"id": 12, "name": "staff-gate", "conclusion": "failure", "completed_at": gate_done,
-         "steps": [{"name": _step_name("LOOK_STEP"), "conclusion": "failure", "started_at": looked},
+        {"id": 12, "name": "staff-gate", "conclusion": conclusion,
+         "steps": [{"name": "On main, CI and App passed", "conclusion": conclusion, "started_at": looked},
                    {"name": _step_name("PENDING_STEP"), "conclusion": pending}]},
     ]
 
@@ -303,7 +312,7 @@ def _ancestors(jobs, name):
 
 
 @pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
-def test_staff_gate_holds_no_runner_while_ci_runs(actions):
+def test_staff_gate_holds_no_runner_while_ci_runs():
     flows = _workflows()
     jobs = flows["app-release.yml"]["jobs"]
     # The build starts at once on the push; the gate looks once, after it, so no job waits beside it.
@@ -311,24 +320,53 @@ def test_staff_gate_holds_no_runner_while_ci_runs(actions):
         assert "staff-gate" not in _ancestors(jobs, build), build
     assert {"macos", "windows"} <= _ancestors(jobs, "staff-gate")
     assert "needs.macos.result == 'success'" in jobs["staff-gate"]["if"]
-    # A check still running: one look at each workflow, then pending at once, never a second look.
-    sha = actions["sha"]
-    code, out, requests = actions["run"]("ci-gate", {1: [_run(1, sha)], 2: [_run(2, sha, status="in_progress")]})
-    assert code == 1 and "state=pending" in out and "go=true" not in out, out
-    assert sorted(p for _, p in requests if p.endswith("/runs")) == [
-        "/repos/o/r/actions/workflows/1/runs", "/repos/o/r/actions/workflows/2/runs"]
-    # Marked so the re-run workflow can tell it from a refusal.
-    pending = next(s for s in jobs["staff-gate"]["steps"] if s.get("name") == _pending_step())
-    assert "steps.gate.outputs.state == 'pending'" in pending["if"]
     # The re-run comes from CI, App or App release completing, never from a runner left waiting.
     trigger = flows["app-staff-gate.yml"][True]["workflow_run"]
     names = {flows[name]["name"] for name in ("ci.yml", "app.yml", "app-release.yml")}
     assert set(trigger["workflows"]) == names and trigger["types"] == ["completed"]
-    # Its decision looks once too: an App release run still building is left for its own completion.
-    state = {1: [_run(1, sha)], 2: [_run(2, sha)], 3: [_run(3, sha, status="in_progress")]}
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+def test_pending_gate_ends_green_and_is_re_run_by_its_recorded_state(actions):
+    jobs = _workflows()["app-release.yml"]["jobs"]
+    # A check still running: one look at each workflow, then pending at once, never a second look, and
+    # the step passes: an ordinary push whose build beats CI is no failed run and sends no failure notice.
+    sha = actions["sha"]
+    code, out, requests = actions["run"]("ci-gate", {1: [_run(1, sha)], 2: [_run(2, sha, status="in_progress")]})
+    assert code == 0 and "go=false" in out and "state=pending" in out and "::error::" not in out, out
+    assert sorted(p for _, p in requests if p.endswith("/runs")) == [
+        "/repos/o/r/actions/workflows/1/runs", "/repos/o/r/actions/workflows/2/runs"]
+    # Its pending step runs on the recorded state, the job having passed; publishing still keys on go alone.
+    pending = next(s for s in jobs["staff-gate"]["steps"] if s.get("name") == _pending_step())
+    assert pending["if"] == "steps.gate.outputs.state == 'pending'"
+    assert "needs.staff-gate.result" not in yaml.safe_dump(jobs)
+    # rerun-gate finds that green pending gate by its pending step, not by a failed job.
+    state = {1: [_run(1, sha)], 2: [_run(2, sha)], 3: [_run(3, sha)], "jobs": _release_jobs(gate="pending")}
     code, out, requests = actions["run"]("rerun-gate", state)
+    assert code == 0, out
+    assert [p for m, p in requests if m == "POST"] == ["/repos/o/r/actions/jobs/12/rerun"], out
+
+
+@pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
+def test_pending_gate_that_looked_after_the_checks_finished_is_re_run_once(actions):
+    sha = actions["sha"]
+    checks = {1: [_run(1, sha)], 2: [_run(2, sha)]}  # both finished at 10:10
+    # The gate looked at 10:20, after both finished, yet the runs it read still showed one running: it
+    # recorded pending. The App release run's own completion is the last trigger; it must re-run the gate.
+    stranded = _release_jobs(gate="pending, red", looked="2026-12-08T10:20:00.000-00:00")
+    code, out, requests = actions["run"]("rerun-gate", {**checks, 3: [_run(3, sha)], "jobs": stranded})
+    assert code == 0, out
+    assert [p for m, p in requests if m == "POST"] == ["/repos/o/r/actions/jobs/12/rerun"], out
+    # A second trigger for the same finish finds that re-run attempt running and leaves it, looking once.
+    running = {**checks, 3: [_run(3, sha, status="in_progress", attempt=2)], "jobs": stranded}
+    code, out, requests = actions["run"]("rerun-gate", running)
     assert code == 0 and "rerun=false" in out, out
-    assert not [r for r in requests if r[0] == "POST"] and len(requests) == len(set(requests))
+    assert not [r for r in requests if r[0] == "POST"] and len(requests) == len(set(requests)), out
+    # The re-run attempt went: its own completion re-runs nothing.
+    went = {**checks, 3: [_run(3, sha, attempt=2)], "jobs": _release_jobs(gate="go")}
+    code, out, requests = actions["run"]("rerun-gate", went)
+    assert code == 0 and "rerun=false" in out, out
+    assert not [r for r in requests if r[0] == "POST"], out
 
 
 @pytest.mark.variant("the staff gate's wiring is workflow YAML and release_publish.mjs, outside Python coverage")
@@ -336,11 +374,7 @@ def test_staff_gate_holds_no_runner_while_ci_runs(actions):
     ("both passed after a pending gate", "success", "success", {}, "sha", True),
     ("CI failed", "failure", "success", {}, "sha", False),
     ("App has no run for the commit", "success", None, {}, "sha", False),
-    ("a check finished as the gate looked, its job ending after", "success", "success",
-     {"looked": "2026-12-08T10:10:00Z", "gate_done": "2026-12-08T10:20:00Z"}, "sha", True),
-    ("the gate refused rather than waited", "success", "success", {"pending": "skipped"}, "sha", False),
-    ("the gate looked after the checks finished", "success", "success",
-     {"looked": "2026-12-08T10:20:00Z", "gate_done": "2026-12-08T10:21:00Z"}, "sha", False),
+    ("the gate refused rather than waited", "success", "success", {"gate": "refused"}, "sha", False),
     ("no Mac build kept", "success", "success", {"mac": "failure"}, "sha", False),
     ("a commit off main", "success", "success", {}, "off_main", False),
 ])
