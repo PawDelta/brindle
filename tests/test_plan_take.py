@@ -125,7 +125,10 @@ def briefs(db, root: str) -> int:
     return db.conn.execute("SELECT COUNT(*) FROM inbox WHERE agent_id=?", (root,)).fetchone()[0]
 
 
-@pytest.mark.parametrize("stops_in", ["_start_session", pytest.param("import_plan", marks=pytest.mark.variant(
+@pytest.mark.parametrize("stops_in", [pytest.param("_start_session", marks=pytest.mark.variant(
+    "claimed, no session yet, and Build pressed again with no sync in between: the repeat must reuse the claim; "
+    "the waits-for-the-person test reaches the same lines only after a sync has run")),
+    pytest.param("import_plan", marks=pytest.mark.variant(
     "claimed and its session started, never imported: the repeat must import into that session, not start a "
     "second one or claim again; the sync's resume of the same stop goes through at_sync, not the Build")),
     pytest.param("_brief", marks=pytest.mark.variant(

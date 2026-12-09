@@ -524,6 +524,8 @@ def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_
     assert asked and fake_docker()[-1].startswith("rm -f")
 
 
+@pytest.mark.variant("the assign that the server accepts: done and branches go with it and the copy becomes taken; "
+                     "the refused-assign rows run the same lines but never reach an accepted reply")
 def test_assigning_a_build_held_here_to_a_teammate_sends_the_work_done(db, session, library, checkout):
     boss, _ = session
     pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
