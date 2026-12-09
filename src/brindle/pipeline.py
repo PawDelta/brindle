@@ -1636,7 +1636,8 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
     if cfg.review_stall_stop and worker.pipeline == "reviewing" \
             and (worker.pipeline_rounds or 0) + 1 > cfg.review_rounds \
             and _review_stalled(db, ws, reviewer):
-        if _sol_first_worker(cfg, worker) and _heavy_second_attempt(
+        # As in _send_back: findings that need the supervisor go to it, not to another model.
+        if _sol_first_worker(cfg, worker) and not has_supervisor_action(summary) and _heavy_second_attempt(
                 db, worker, ws, cfg, f"the same review findings returned past {cfg.review_rounds} fix "
                 f"round(s): {summary}", worker.result or ""):
             return True, False   # heavy_sol_first: Opus gets its one go before the supervisor
@@ -1965,28 +1966,6 @@ def _sol_first_worker(cfg: RepoConfig, worker: Agent) -> bool:
 
     sol = cascade.heavy_lead(cfg, "heavy")
     return sol is not None and canonical(worker.profile or "") == sol
-
-
-def on_worker_gave_up(db: DB, worker: Agent, why: str) -> bool:
-    """``worker`` stopped for good without reporting: it gave up after being
-    reminded, or its turn ended on an API error and its CLI sits idle. When
-    ``heavy_sol_first`` started its heavy task on Sol, the task gets its one
-    Opus attempt in the same worktree (the shared heavy fallback) and this
-    returns True; otherwise False, and the supervisor is told as before."""
-    ws = db.get_workspace(worker.workspace_id)
-    if ws is None or worker.mode == "review":
-        return False
-    try:
-        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-    except Exception:  # noqa: BLE001 - an unreadable config never costs the supervisor its notice
-        return False
-    if not _sol_first_worker(cfg, worker):
-        return False
-    with merge_lock(ws.id):
-        current = db.get_agent(worker.id) or worker
-        if current.pipeline not in (None, "fixing") or (current.pipeline is None and current.result is not None):
-            return False   # it reported meanwhile: its report is what goes on
-        return _heavy_second_attempt(db, current, ws, cfg, why, current.result or "")
 
 
 def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, task: str,

@@ -8560,12 +8560,6 @@ def tell_parent_unreported(db: DB, agent: Agent, *, remind: bool = False, now: f
         return False
     sent = False
     try:
-        if agent.mode != "review":
-            from brindle import pipeline
-
-            if pipeline.on_worker_gave_up(db, agent, "it stopped without calling report_result"):
-                sent = True   # heavy_sol_first: Opus took the task over, and the supervisor was told
-                return True
         sent = _tell_parent_unreported(db, agent, ws)
         if sent:
             open_items.track(db, agent, ("stopped in a review fix round without committing or reporting"
@@ -8621,10 +8615,6 @@ def tell_parent_api_error(db: DB, agent: Agent, error: str) -> bool:
     won, previous = db.claim_stop_mark(agent.id, API_ERROR_MARK, stop, agent.reopened_at)
     if not won:
         return False  # this stop was told already, or it isn't the worker's current one
-    from brindle import pipeline
-
-    if pipeline.on_worker_gave_up(db, agent, f"its turn ended on an API error: {api_error_kind(error)}"):
-        return True   # heavy_sol_first: Opus took the task over, and the supervisor was told
     ws = db.get_workspace(agent.workspace_id)
     where = f" on branch `{ws.branch}` (workspace {ws.id})" if ws else ""
     body = (f"[brindle] Worker {agent.id} ({agent.profile}, {agent.provider}){where} stopped on an "

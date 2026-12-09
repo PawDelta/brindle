@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from brindle import agents, autopilot, pipeline, prompt_answer, providers
+from brindle import agents, autopilot, pipeline, providers
 from brindle.db import Task
 from test_cascade import boss, config  # noqa: F401 - boss is a fixture
 from test_heavy_escalation import heavy, piped  # noqa: F401 - fixtures
@@ -66,41 +66,30 @@ def test_a_failed_sol_heavy_task_restarts_once_on_opus(db, repo, heavy, monkeypa
     assert db.get_agent(opus).merge_failed
 
 
-def test_a_stalled_review_past_the_cap_gives_sol_its_opus_attempt(db, heavy, monkeypatch, distinct_clock):  # noqa: F811
+@pytest.mark.parametrize("finding,opus", [
+    ("- blocker: the design is wrong.", ["dev.claude-opus"]),
+    ("Needs supervisor action: choose which API the task keeps.", []),
+])
+def test_a_stalled_review_past_the_cap_gives_sol_its_opus_attempt(db, heavy, monkeypatch, distinct_clock,  # noqa: F811
+                                                                  finding, opus):
     """review_stall_stop's cap (on by default) clears the branch before the
-    fix-round path is reached: the Sol worker's Opus attempt must come first."""
+    fix-round path is reached: the Sol worker's Opus attempt must come first,
+    unless the findings need the supervisor, which another model can't settle."""
     from brindle import gates
 
     ws, retries, configure = heavy
     configure(heavy_sol_first=True, fable_escalation=False, review_rounds=1)
     db.update_agent("w1", profile="dev.gpt", result="did it")
     monkeypatch.setattr(agents, "reopen_worker", lambda *a: True)   # round 1's fix round starts it again
-    finding = "- blocker: the design is wrong."
     for round_ in (1, 2):
         sha = f"commit-{round_}"
         monkeypatch.setattr(gates, "head", lambda ws_, sha=sha: sha)
-        db.update_agent("w1", pipeline="reviewing")
+        # Its report after round 1's fix round (or the supervisor sending it back) starts round 2's review.
+        db.update_agent("w1", pipeline="reviewing", pipeline_rounds=round_ - 1)
         add(db, ws, f"r{round_}", "review", "reviewer", parent="boss", review_sha=sha)
         db.update_agent(f"r{round_}", review_slot="")
         db.add_review(ws.id, sha, f"r{round_}", False, finding)
         pipeline.on_review(db, db.get_agent(f"r{round_}"), ws, False, finding)
-        assert [r[0] for r in retries] == ([] if round_ == 1 else ["dev.claude-opus"])
-
-
-@pytest.mark.parametrize("stop", ["gave_up", "api_error"])
-def test_a_sol_worker_stopping_for_good_gets_its_opus_attempt(db, heavy, monkeypatch, stop):  # noqa: F811
-    ws, retries, configure = heavy
-    configure(heavy_sol_first=True, fable_escalation=False)
-    db.update_agent("w1", profile="dev.gpt", status="processing")
-    monkeypatch.setattr(prompt_answer, "at_turn_end", lambda db_, a: False)   # no question on its screen
-    if stop == "api_error":
-        db.set_status("w1", "idle")   # its CLI sits at its prompt after the failed turn
-        assert agents.tell_parent_api_error(db, db.get_agent("w1"), "API Error: 529 overloaded")
-    else:
-        # An ordinary turn end is sent back to work with a reminder: no new worker.
-        first = agents._stop_decision(db, db.get_agent("w1"), {})
-        assert first and first["decision"] == "block"
-        assert retries == []
-        # It stops again without a result: it gave up.
-        agents._stop_decision(db, db.get_agent("w1"), {"stop_hook_active": True})
-    assert [r[0] for r in retries] == ["dev.claude-opus"]
+        assert [r[0] for r in retries] == ([] if round_ == 1 else opus)
+    if not opus:
+        assert db.get_agent("w1").pipeline is None   # the supervisor has the branch
