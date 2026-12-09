@@ -20,9 +20,10 @@ import uuid
 import weakref
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Callable, Iterator
 
-from brindle import bus, paths
+from brindle import bus, filelock, paths
 from brindle.config import db_path
 from brindle.redact import mask
 
@@ -2659,8 +2660,6 @@ class DB:
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
         if p != ":memory:":
-            from pathlib import Path
-
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
@@ -2668,32 +2667,48 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.create_function("path_key", 1, _path_key, deterministic=True)
         try:
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise RuntimeError(
-                    "This database was written by a newer brindle. Update brindle."
-                )
-            if (version == SCHEMA_VERSION and p in _set_up
-                    and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
-                self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            version = self._user_version()
+            if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
                 return
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
-            # A new database's schema is one transaction: run statement by statement (autocommit) each of
-            # its ~190 would commit, and sync the disk, alone: seconds on Windows, at every first start.
-            # One that has its schema keeps the statements apart, so opening it never takes the write lock.
-            self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
-            self._enforce_permissions()
-            self._migrate()
-            # Mark the upgrade only after all required migrations succeed.
-            if version < SCHEMA_VERSION:
-                self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            if p != ":memory:":
-                _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
+            # Serialize schema setup across processes. Read the version and migration
+            # columns while holding the lock, after any previous opener has finished.
+            lock = (filelock.locked(f"{Path(p).resolve()}.migrate.lock")
+                    if p and p != ":memory:" else nullcontext())
+            with lock:
+                self._setup_schema()
         except BaseException:
             self.conn.close()
             raise
+
+    def _user_version(self) -> int:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("This database was written by a newer brindle. Update brindle.")
+        return version
+
+    def _schema_is_current(self, version: int) -> bool:
+        cached = _set_up.get(self.path)
+        return (version == SCHEMA_VERSION and cached is not None
+                and self.conn.execute("PRAGMA schema_version").fetchone()[0] == cached)
+
+    def _setup_schema(self) -> None:
+        version = self._user_version()
+        if self._schema_is_current(version):
+            self._enforce_permissions()
+            return
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        # Batch the schema of a new database to avoid a disk sync per statement.
+        # An existing schema keeps the statements apart to avoid taking a SQLite write lock on open.
+        self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
+        self._enforce_permissions()
+        self._migrate()
+        # Mark the upgrade only after all required migrations succeed.
+        if version < SCHEMA_VERSION:
+            self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        if self.path and self.path != ":memory:":
+            _set_up[self.path] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
