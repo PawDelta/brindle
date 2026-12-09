@@ -114,8 +114,7 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
     # A test that finished with no result recorded.
     ([{"event": "start", "test": "tests/test_a.py::test_x"}, {"event": "end", "test": "tests/test_a.py::test_x"}],
      0, "tests/test_a.py::test_x"),
-    # pytest says something failed, and no failing test was recorded.
-    ([], 1, "suite-run::<pytest exited 1>"),
+    # (pytest failing with no failing test recorded: test_drive_keeps_the_worst_exit_code_of_its_runs.)
 ])
 def test_shared_workers_results_fail_closed(tmp_path, events, code, lost):
     book = known_failures.suite_triage._Book(tmp_path, "shared", {}, 60)
