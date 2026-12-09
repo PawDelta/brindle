@@ -104,6 +104,7 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
     assert clock() == 2 * 7.786
 
 
+@pytest.mark.variant("BRINDLE_HOME changes while a warm-up still runs: it must keep its own home, not create the next")
 def test_a_warm_up_still_running_keeps_the_home_it_was_started_for(db, supervisor_recovery, tmp_path, monkeypatch):
     # A warm-up outlived its recovery and read BRINDLE_HOME only when it got there: on a
     # Windows runner one created the next test's fresh home (test_updates' FileExistsError).
