@@ -167,7 +167,8 @@ def test_a_slow_exit_after_the_session_finished_is_not_a_hang(tmp_path, monkeypa
 
 @pytest.mark.slow("waits out the stall deadline of a real pytest run")
 @pytest.mark.parametrize("one_worker", [
-    frozenset(),
+    pytest.param(frozenset(), id="worksteal", marks=pytest.mark.variant(
+        "the scheduler every other part uses: the one-worker row runs the same driver lines with another scheduler")),
     pytest.param(frozenset({"tests/test_a.py"}), id="one-worker"),
 ])
 def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path, monkeypatch, real_process_table,
