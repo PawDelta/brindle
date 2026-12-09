@@ -1909,7 +1909,7 @@ def test_auto_merge_session_pr_failure_reaches_inbox_once(db, session_pr_forge):
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     assert db.conn.execute("SELECT merged_at FROM session_prs").fetchone()[0] is None
     forge.local_head = "unpushed"
-    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), {})
+    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), [])
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     forge.payload["state"] = "CLOSED"
     session_review._read_pr_state(forge.url, forge.ws.repo_root)
@@ -1990,7 +1990,7 @@ def test_auto_merge_session_pr_unattended_problem_reaches_inbox(db, session_pr_f
     assert [item.kind for item in forge.items()] == ["pr_failed"]
     assert not forge.merges
     forge.local_head = "unpushed"
-    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), {})
+    session_review._head_cache[(forge.local_head, forge.ws.path)] = (time.monotonic(), [])
     assert [item.kind for item in forge.items()] == ["pr_failed"]
 
 

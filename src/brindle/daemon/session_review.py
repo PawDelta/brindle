@@ -268,17 +268,34 @@ def current_pr(db: DB, root_id: str, ws: Workspace):
     return row
 
 
+def _pr_tracked_elsewhere(db: DB, root_id: str, url: str) -> bool:
+    return db.conn.execute("SELECT 1 FROM session_prs WHERE url = ? AND root_id != ? AND merged_at IS NULL",
+                           (url, root_id)).fetchone() is not None
+
+
+def _has_open_session_pr(db: DB, root_id: str) -> bool:
+    return db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL",
+                           (root_id,)).fetchone() is not None
+
+
+def _add_adopted_pr_footer(pr: dict[str, Any], sha: str, cwd: str) -> None:
+    try:
+        with spawn.deadline(workspaces.PR_CHECKS_SECONDS):
+            workspaces.ensure_pr_footer(pr, sha, cwd)
+    except Exception:  # noqa: BLE001 - a footer failure must leave the PR tracked
+        log.exception("brindle: couldn't add the footer to PR %s", pr["url"])
+
+
 def adopt_head_pr(db: DB, root_id: str) -> None:
     """Record, as brindle's own Open PR does (``session_prs``), the open PR a
-    supervisor made with ``gh`` when it holds the session's HEAD, so the
+    supervisor made with ``gh`` on the session's exact HEAD, so the
     sidebar's PR line, its checks and its merge are followed too. Never waits
     on ``gh`` (``open_pr_for_head``); a session that has a PR already keeps it
     (a merged one only until the branch has commits beyond it)."""
-    if db.conn.execute("SELECT 1 FROM session_prs WHERE root_id = ? AND url IS NOT NULL AND merged_at IS NULL",
-                       (root_id,)).fetchone():
+    if _has_open_session_pr(db, root_id):
         return
     try:
-        root, ws = session(db, root_id)
+        _, ws = session(db, root_id)
         if current_pr(db, root_id, ws) is not None:
             return
         head = status_cache.read_head(ws.path)    # a file read: this runs on every goal read
@@ -286,21 +303,27 @@ def adopt_head_pr(db: DB, root_id: str) -> None:
         return
     if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return
-    found = open_pr_for_head(head, ws.path, root_id)
+    found = open_pr_for_head(db, head, ws.path, root_id)
+    if not found:
+        return
+    url = found["url"]
     with _pr_lock:
-        if found and found.get("url") in _pr_closed:
+        if url in _pr_closed:
             return  # An older in-flight HEAD lookup may still report the retired PR.
-    if found and found.get("url"):
+    with db.tx() as conn:
+        if _has_open_session_pr(db, root_id) or _pr_tracked_elsewhere(db, root_id, url):
+            return
         # head_ref: where the PR really lives, when that isn't the session's branch: a Push must not go to ws.branch.
-        db.conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES (?, ?, ?, ?, ?)"
-                        " ON CONFLICT (root_id, branch) DO UPDATE SET url = excluded.url,"
-                        " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at,"
-                        " merged_at = CASE WHEN url = excluded.url THEN merged_at END",
-                        (root_id, ws.branch, found["url"], found.get("headRefOid") or head, time.time()))
-        db.conn.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?", (root_id, ws.branch))
+        conn.execute("INSERT INTO session_prs (root_id, branch, url, pushed_sha, opened_at) VALUES (?, ?, ?, ?, ?)"
+                     " ON CONFLICT (root_id, branch) DO UPDATE SET url = excluded.url,"
+                     " pushed_sha = excluded.pushed_sha, opened_at = excluded.opened_at,"
+                     " merged_at = CASE WHEN url = excluded.url THEN merged_at END",
+                     (root_id, ws.branch, url, head, time.time()))
+        conn.execute("DELETE FROM session_pr_heads WHERE root_id = ? AND branch = ?", (root_id, ws.branch))
         # Every adopted PR is managed outside brindle (its head may be another branch or a fork): Push is refused.
-        db.conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
-                        (root_id, ws.branch, found.get("headRefName") or ws.branch))
+        conn.execute("INSERT INTO session_pr_heads (root_id, branch, head_ref) VALUES (?, ?, ?)",
+                     (root_id, ws.branch, found.get("headRefName") or ws.branch))
+    _pr_pool.submit(_add_adopted_pr_footer, found, head, ws.path)
 
 
 def goal_phase(db: DB, root_id: str) -> tuple[str, str | None]:
@@ -467,7 +490,7 @@ def session_pr_state(db: DB, root_id: str, url: str | None) -> dict[str, Any] | 
 
 
 PR_NONE_TTL = 10.0     # how long GitHub's "no PR is open on this HEAD" is believed
-_head_cache: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
+_head_cache: dict[tuple[str, str], tuple[float, list[dict[str, Any]] | None]] = {}
 _head_flights: set[tuple[str, str]] = set()
 _head_roots: dict[tuple[str, str], str] = {}     # the session each lookup is for
 _head_changed: set[tuple[str, str]] = set()      # lookups whose answer changed, until refresh_pr_states announces
@@ -479,24 +502,26 @@ def _read_head_pr(key: tuple[str, str]) -> None:
     started = time.monotonic()
     try:
         with spawn.deadline(workspaces.PR_CHECKS_SECONDS):
-            found = workspaces.open_pull_request_for_commit(sha, cwd)
+            found = workspaces.open_pull_requests_at_head(sha, cwd)
     except Exception:  # noqa: BLE001 - an unreadable answer is just no PR
         log.exception("brindle: couldn't look up the PR holding a session's HEAD")
         found = None
     with _pr_lock:
-        url = (found or {}).get("url")
-        if url in _pr_closed:
-            closed_at = _pr_cache.get(url, (0, None))[0]
-            if closed_at > started:
-                found = None  # This lookup predates the confirmed closure.
-            else:
-                # A fresh open-only search confirmed the PR was reopened.
-                _pr_closed.discard(url)
+        candidates = []
+        for pr in found or []:
+            url = pr["url"]
+            if url in _pr_closed:
+                if _pr_cache.get(url, (0, None))[0] > started:
+                    continue  # This lookup predates the confirmed closure.
+                _pr_closed.remove(url)  # A fresh open-only search confirmed it reopened.
                 _pr_cache.pop(url, None)
+            candidates.append(pr)
+        if found:
+            found = candidates or None
         before = _head_cache[key][1] if key in _head_cache else None
         _head_cache[key] = (time.monotonic(), found)
         _head_flights.discard(key)
-        if (found or {}).get("url") != (before or {}).get("url") and key in _head_roots:
+        if key in _head_roots and [pr["url"] for pr in found or []] != [pr["url"] for pr in before or []]:
             _head_changed.add(key)    # refresh_pr_states tells the Inbox
 
 
@@ -504,13 +529,11 @@ def note_head_pr(sha: str, cwd: str, pr: dict[str, Any]) -> None:
     """A PR brindle itself just opened on ``sha``: known at once, so the Inbox
     doesn't wait on (or trust an older "none" from) a read of GitHub."""
     with _pr_lock:
-        _head_cache[(sha, cwd)] = (time.monotonic(), pr)
+        _head_cache[(sha, cwd)] = (time.monotonic(), [pr])
 
 
 def head_has_session_work(path: str, base: str | None, head: str) -> bool:
-    """Whether ``head`` carries commits beyond the session's ``base``. A HEAD
-    still on its base (a session with no commits yet) is inside every open PR
-    built on that base, so it identifies none of them as the session's."""
+    """Whether ``head`` carries commits beyond the session's ``base``."""
     if not base:
         return True
     for ref in (base, f"origin/{base}"):
@@ -522,33 +545,41 @@ def head_has_session_work(path: str, base: str | None, head: str) -> bool:
     return True
 
 
-def open_pr_for_head(sha: str, cwd: str, root_id: str | None = None) -> dict[str, Any] | None:
-    """The open PR (``{number, title, url, headRefName}``) containing ``sha``,
-    whatever branch it was pushed under, as last read: never waits on ``gh``.
-    A read is started in the background when the answer is missing or older
-    than ``PR_STATE_TTL``; until the first lands: None. ``root_id``: the
-    session to announce a change to (``refresh_pr_states``). Callers check
-    ``head_has_session_work`` first: a HEAD still on its base has no PR."""
+def _available_head_pr(db: DB, root_id: str, candidates: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    if candidates is None:
+        return None
+    with _pr_lock:
+        open_candidates = [pr for pr in candidates if pr["url"] not in _pr_closed]
+    return next((pr for pr in open_candidates if not _pr_tracked_elsewhere(db, root_id, pr["url"])), {})
+
+
+def open_pr_for_head(db: DB, sha: str, cwd: str, root_id: str) -> dict[str, Any] | None:
+    """The first available exact-head PR for this session, from a background read.
+
+    An empty dict means no candidate is available. None means the answer is unknown.
+    Callers check ``head_has_session_work`` before asking."""
     key = (sha, cwd)
     with _pr_lock:
-        if root_id:
-            _head_roots[key] = root_id
+        _head_roots[key] = root_id
         cached = _head_cache.get(key)
+    found = _available_head_pr(db, root_id, cached[1] if cached else None)
+    with _pr_lock:
         # "No PR yet" is believed only briefly: a supervisor's ``gh pr create`` lands right after it,
         # and a 90 s-old "none" kept its card (and notification) back that long.
-        ttl = PR_NONE_TTL if cached is not None and cached[1] == {} else PR_STATE_TTL
-        if key not in _head_flights and (cached is None or time.monotonic() - cached[0] >= ttl):
-            flight = _pr_pool.submit(_read_head_pr, key)
-            if not flight.done():
-                _head_flights.add(key)
-    return (cached[1] or None) if cached else None
+        ttl = PR_NONE_TTL if found == {} else PR_STATE_TTL
+        if _head_cache.get(key) is cached and key not in _head_flights:
+            if cached is None or time.monotonic() - cached[0] >= ttl:
+                flight = _pr_pool.submit(_read_head_pr, key)
+                if not flight.done():
+                    _head_flights.add(key)
+    return found
 
 
 def head_pr_known_none(sha: str, cwd: str) -> bool:
-    """GitHub answered that no PR is open on ``sha`` (not merely: no answer yet)."""
+    """Whether a completed lookup found no exact-head candidates."""
     with _pr_lock:
         cached = _head_cache.get((sha, cwd))
-    return cached is not None and cached[1] == {}
+    return cached is not None and cached[1] == []
 
 
 def recorded_open_pr_url(db: DB, root_id: str, branch: str, *, head_missed: bool) -> str | None:
@@ -573,12 +604,14 @@ def _pr_open_state(db: DB, root_id: str) -> bool | None:
         return False
     if not head or not head_has_session_work(ws.path, ws.base_branch, head):
         return False
-    open_pr_for_head(head, ws.path, root_id)     # starts a read when none is fresh
+    open_pr_for_head(db, head, ws.path, root_id)
+    # A refresh can finish while the lookup returns the previous answer.
     with _pr_lock:
         cached = _head_cache.get((head, ws.path))
-    if cached and cached[1]:
+    found = _available_head_pr(db, root_id, cached[1] if cached else None)
+    if found:
         return True
-    head_missed = cached is not None and cached[1] == {}
+    head_missed = found == {}
     if recorded_open_pr_url(db, root_id, ws.branch, head_missed=head_missed):
         return True
     return False if head_missed else None
@@ -747,9 +780,13 @@ def refresh_pr_states(db: DB) -> None:
                                   (row["root_id"], row["branch"]))
                 if retired:
                     with _pr_lock:
-                        for key, cached in list(_head_cache.items()):
-                            if (cached[1] or {}).get("url") == row["url"]:
-                                del _head_cache[key]
+                        for key, (read_at, candidates) in list(_head_cache.items()):
+                            if candidates and any(pr["url"] == row["url"] for pr in candidates):
+                                remaining = [pr for pr in candidates if pr["url"] != row["url"]]
+                                if remaining:
+                                    _head_cache[key] = (read_at, remaining)
+                                else:
+                                    del _head_cache[key]
                     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=row["url"], closed=True)
                 continue
             _auto_merge_session_pr(db, row, ws)
