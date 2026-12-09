@@ -173,8 +173,9 @@ def windows_table() -> dict[int, Proc]:
     0, which nothing has, so a walk down the tree never enters another's.
     Raises Unlisted when the list can't be read, never returning a partial one."""
     steps = logging.getLogger("brindle.exit_steps")     # agents.EXIT_STEPS: a chat's exit, timed
+    begun = time.monotonic()
     try:
-        steps.debug("brindle: exit step process_list.begin at monotonic %.3f", time.monotonic())
+        steps.debug("brindle: exit step process_list.begin at monotonic %.3f", begun)
         done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
                           timeout=PS_LIMIT)
         steps.debug("brindle: exit step process_list.end at monotonic %.3f", time.monotonic())
@@ -184,6 +185,9 @@ def windows_table() -> dict[int, Proc]:
         if not (rows.get(os.getpid()) or {}).get("CommandLine"):
             raise OSError("it is incomplete: this process isn't in it")
     except (OSError, ValueError, TypeError, KeyError, spawn.Busy, subprocess.SubprocessError) as e:
+        # A chat's exit stops here (a pause closes no window when whose is whose is unknown): say why.
+        steps.debug("brindle: exit step process_list.failed after %.3f s (%s: %s) at monotonic %.3f",
+                    time.monotonic() - begun, type(e).__name__, str(e)[:200], time.monotonic())
         raise Unlisted(f"Windows' process list can't be read, so nothing was stopped: {e}") from e
     out = {}
     for pid, row in rows.items():

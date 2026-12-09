@@ -3849,8 +3849,14 @@ def ended_cmd(agent_id: str) -> None:
     steps.addHandler(logging.StreamHandler(sys.stderr))
     steps.setLevel(logging.DEBUG)
     steps.propagate = False
-    agents._exit_step(f"_ended started for {agent_id}")
-    agents.ended(DB(), agent_id)
+    agents._exit_step(f"_ended started for {agent_id} (pid {os.getpid()})")
+    try:
+        agents.ended(DB(), agent_id)
+    except BaseException as e:
+        # Why the chat's session may be left open, with its traceback.
+        steps.debug("brindle: exit step _ended failed (%s: %s) at monotonic %.3f",
+                    type(e).__name__, str(e)[:200], time.monotonic(), exc_info=True)
+        raise
 
 
 @app.command("_quit", hidden=True)

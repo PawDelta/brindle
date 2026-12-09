@@ -702,7 +702,11 @@ def test_chat_exit_closes_its_session_even_with_extra_windows(db, ws):
     tmux._tmux("new-window", "-d", "-t", f"={ws.tmux_session}:", "-n", "extra")  # something the user opened
     typed = time.monotonic()
     tmux.send_keys(a.tmux_window, "exit", "Enter")
-    deadline = time.time() + 30
+    # Past the pause's process listing's own limit: on Windows it once took all
+    # of it, and hooks.log then shows how that listing ended (or that it didn't).
+    from brindle import procs
+
+    deadline = time.time() + procs.PS_LIMIT + 10
     while time.time() < deadline and tmux.has_session(ws.tmux_session):
         time.sleep(0.2)
     # What the exit's steps took (pane_run and `brindle _ended` time each in hooks.log), should it fail.

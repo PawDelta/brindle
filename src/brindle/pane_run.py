@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import traceback
 
 NO_PAUSE = "-"
 
@@ -39,8 +40,15 @@ def main(agent_id: str, command: list[str]) -> int:
         try:
             with open(brindle_home() / "hooks.log", "ab") as log:
                 _step(log, f"pane_run.cli_exited (status {code})")
-                spawn.orphan([*brindle_invocation(), "_ended", agent_id], output=log)
-                _step(log, "pane_run.ended_started")
+                try:
+                    started = spawn.orphan([*brindle_invocation(), "_ended", agent_id], output=log)
+                except BaseException as e:
+                    # Why the chat's session may be left open: nothing paused it.
+                    _step(log, f"pane_run.ended_failed ({type(e).__name__}: {e})")
+                    log.write(traceback.format_exc().encode())
+                    log.flush()
+                    raise
+                _step(log, f"pane_run.ended_started (its starter exited {started})")
         except OSError as e:
             print(f"brindle: couldn't pause this session: {e.strerror}", file=sys.stderr)
     return code
