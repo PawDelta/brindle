@@ -1615,6 +1615,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_b
         db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
                             question=note if ask else None, nudged_time=time.time(),
                             question_asked_by=asked_by if ask and asked_by != root_id else None)
+        if ask:
+            db.remember_inbox_question_time(root_id)
         occurrence = inbox_question(db, root_id) if ask else None
         bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
     return f"{root_id}:{occurrence[0]}" if occurrence else None
@@ -1752,10 +1754,12 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     from brindle.sessions import HANDED_AWAY
 
     row = db.conn.execute(
-        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.nudged_time, asker.asked_by "
+        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.nudged_time, "
+        "asker.asked_by, timing.asked_at "
         "FROM autopilot ap "
         "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
         "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
+        "LEFT JOIN inbox_question_times timing ON timing.root_id=ap.root_id AND timing.generation=COALESCE(o.generation, 0) "
         "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
     ).fetchone()
     if row is None or (row["note"] or "").startswith(HANDED_AWAY):
@@ -1765,7 +1769,7 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
     if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
         return None
     if asked_before is not None:
-        asked_at = row["nudged_time"]
+        asked_at = row["asked_at"] if row["asked_at"] is not None else row["nudged_time"]
         if asked_at is not None and asked_at < 0:
             # After a reminder, the timestamp records the reminder. Recover the original ask from the event.
             event = db.conn.execute(
@@ -1773,7 +1777,11 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None,
                 "FROM events WHERE agent_id=? AND kind='autopilot.need_user' ORDER BY id DESC LIMIT 1",
                 (root_id,),
             ).fetchone()
-            asked_at = event["ts"] if event and event["ask"] and event["question"] == row["question"] else None
+            if event and event["ask"] and event["question"] == row["question"]:
+                asked_at = event["ts"]
+            else:
+                # An older engine could remind only after the question had been open for this long.
+                asked_at = -asked_at - QUESTION_REMINDER_DELAY
         if row["question"] != row["note"] or asked_at is None or asked_at > asked_before:
             return None
     return str(row["generation"]), row["asked_by"]

@@ -254,6 +254,11 @@ CREATE TABLE IF NOT EXISTS inbox_question_askers (
     root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
     asked_by TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS inbox_question_times (
+    root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    asked_at REAL NOT NULL
+);
 -- brindle's per-goal offer to plan first, outside the released autopilot table
 -- (requested: the retired analysis-doc request, kept for compatibility).
 CREATE TABLE IF NOT EXISTS goal_doc_requests (
@@ -4897,6 +4902,32 @@ class DB:
                 (root_id, int(enabled), time.time()),
             )
 
+    def remember_inbox_question_time(self, root_id: str) -> None:
+        """Keep the original time of the current question, including across reminders."""
+        self.conn.execute(
+            "INSERT INTO inbox_question_times (root_id, generation, asked_at) "
+            "SELECT ap.root_id, COALESCE(o.generation, 0), ap.nudged_time FROM autopilot ap "
+            "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+            "WHERE ap.root_id=? AND ap.state='blocked' AND ap.question=ap.note AND ap.nudged_time>0 "
+            "ON CONFLICT(root_id) DO UPDATE SET generation=excluded.generation, asked_at=excluded.asked_at "
+            "WHERE inbox_question_times.generation<>excluded.generation", (root_id,),
+        )
+
+    def preserve_pruned_question_times(self, cutoff: float) -> None:
+        """Backfill already-reminded questions from their last ask before its event is pruned."""
+        self.conn.execute(
+            "INSERT INTO inbox_question_times (root_id, generation, asked_at) "
+            "SELECT ap.root_id, COALESCE(o.generation, 0), e.ts FROM autopilot ap "
+            "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+            "LEFT JOIN inbox_question_times t ON t.root_id=ap.root_id AND t.generation=COALESCE(o.generation, 0) "
+            "JOIN events e ON e.id=(SELECT id FROM events WHERE agent_id=ap.root_id "
+            "AND kind='autopilot.need_user' ORDER BY id DESC LIMIT 1) "
+            "WHERE ap.state='blocked' AND ap.question=ap.note AND ap.nudged_time<0 AND t.root_id IS NULL "
+            "AND e.ts<? AND json_extract(e.payload, '$.ask') AND json_extract(e.payload, '$.question')=ap.question "
+            "ON CONFLICT(root_id) DO UPDATE SET generation=excluded.generation, asked_at=excluded.asked_at",
+            (cutoff,),
+        )
+
     def update_autopilot(self, root_id: str, **fields: object) -> None:
         """Update goal fields, joining a caller's goal-replacement transaction."""
         has_summary = "summary" in fields
@@ -4910,6 +4941,9 @@ class DB:
             question_fields["asked_by"] = asked_by
         cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
+            nudged_time = fields.get("nudged_time")
+            if isinstance(nudged_time, (int, float)) and nudged_time < 0:
+                self.remember_inbox_question_time(root_id)
             if question_fields:
                 before = c.execute("SELECT ap.state, ap.note, ap.question, asker.asked_by FROM autopilot ap "
                                    "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
