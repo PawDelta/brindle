@@ -187,3 +187,35 @@ it("announces a prepared PR once per decision across gaps", () => {
   expect(notify).toHaveBeenCalledTimes(2);
   stop();
 });
+
+it("c2 pause holds a notification and raises it when the pause ends", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000_000);
+  try {
+    const store = createAppStore();
+    const notify = vi.fn();
+    const count = vi.fn();
+    const snapshot = (...inbox: InboxItemDTO[]) => store.dispatch({ type: "snapshot", workspaces: [], inbox });
+    const mention = (seq: number): InboxItemDTO => ({
+      kind: "chat_mention", reason: "Mentioned you", inbox_group: "from_team", read: false, item_key: `chat:c_general:${seq}`,
+      excerpt: "@david can you look?", chat: { key: `chat:c_general:${seq}`, org: "o_acme", conv: "c_general", conv_name: "general", seq },
+    });
+    // Paused for a minute from now.
+    store.dispatch({ type: "chat_me", me: { sub: "u_me", notify: "all", pause_until: 1_000 + 60 } });
+    const stop = watchInbox(store, { notify, count });
+    snapshot();
+    snapshot(mention(4));
+    expect(notify).not.toHaveBeenCalled();
+    expect(count).toHaveBeenLastCalledWith(1);          // the Inbox number still moves while paused
+
+    vi.advanceTimersByTime(59_000);
+    expect(notify).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);                       // the pause ends: what arrived is raised, once
+    expect(notify).toHaveBeenCalledTimes(1);
+    snapshot(mention(4), mention(5));                    // after the pause, a new one notifies at once
+    expect(notify).toHaveBeenCalledTimes(2);
+    stop();
+  } finally {
+    vi.useRealTimers();
+  }
+});

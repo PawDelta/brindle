@@ -98,3 +98,41 @@ export function useReclaimable(client: Pick<DaemonClient, "storage">): number | 
   }, [client]);
   return value;
 }
+
+/* ---- What this machine remembers for the person (Team chat card c2; spec.md 5.7) ----
+   The Inbox's filter by who an item is from, the last conversation open, and whether the Inbox's first-use
+   hint was dismissed. Storage can be blocked: each read falls back, each write lasts this launch. */
+
+export type InboxFilter = "all" | "people" | "yours" | "agents";
+const FILTER_KEY = "brindle.inbox.filter";
+const LAST_CONV_KEY = "brindle.chat.lastConv";
+const HINT_KEY = "brindle.inbox.chatHintDismissed";
+const FILTERS: InboxFilter[] = ["all", "people", "yours", "agents"];
+
+function readKey(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeKey(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Kept for this launch only.
+  }
+}
+
+export function inboxFilter(): InboxFilter {
+  const saved = readKey(FILTER_KEY);
+  return FILTERS.includes(saved as InboxFilter) ? (saved as InboxFilter) : "all";
+}
+export const saveInboxFilter = (filter: InboxFilter) => writeKey(FILTER_KEY, filter);
+
+export const lastConv = (): string | null => readKey(LAST_CONV_KEY) || null;
+export const saveLastConv = (conv: string) => writeKey(LAST_CONV_KEY, conv);
+
+export const chatHintDismissed = () => readKey(HINT_KEY) === "1";
+export const dismissChatHint = () => writeKey(HINT_KEY, "1");

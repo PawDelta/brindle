@@ -192,7 +192,15 @@ def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 
         have = head
     else:
         head, have = int(conv["head"]), int(conv["have"])
-    return ChatPageDTO(messages=[_post(r, sub) for r in rows],
+    messages = [_post(r, sub) for r in rows]
+    # A message this account sent that mentioned someone outside the conversation carries the server's
+    # notices, so the sender is offered to add them (c2, UC-22).
+    keys = [m["client_id"] for m in messages if m.get("mine") and m.get("client_id")]
+    notices = plan_outbox.chat_notices(db, sub, f"{org}/{conv['conv']}", keys)
+    for m in messages:
+        if m.get("client_id") in notices:
+            m["notices"] = notices[m["client_id"]]
+    return ChatPageDTO(messages=messages,
                        pending=_pending(db, org, sub, conv["conv"], thread or None),
                        more=more, have=have, head=head, floor=int(conv["floor"]), stale=stale).to_json()
 
