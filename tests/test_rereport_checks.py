@@ -173,3 +173,65 @@ def test_check_result_is_revalidated_before_review_starts(db, repo, reported_bra
     assert commands == ["suite", "new-suite"]
     assert db.get_agent("worker").pipeline == "fixing"
     assert not any(agent.mode == "review" for agent in db.list_agents(ws.id))
+
+
+@pytest.mark.parametrize("change_during_check", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("the tree cache already has an old setup's pass before the report")),
+])
+def test_passing_tree_cache_is_scoped_to_the_check_setup(db, reported_branch, monkeypatch, change_during_check):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    git.exclude_name(ws.path, "setup-env")
+    setup = RepoConfig(setup=[py("with open('setup-env', 'a') as f: f.write('x')")])
+    assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
+    runs = []
+
+    def run_command(*args, **kwargs):
+        runs.append((Path(ws.path) / "setup-env").read_text())
+        if change_during_check and len(runs) == 1:
+            assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
+        return runs[-1] == "x", "check output"
+
+    monkeypatch.setattr(gates, "_run_queued", run_command)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    if not change_during_check:
+        assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
+        agents.report_result(db, "worker", "done")
+        run_helpers(ws)
+
+    assert runs == ["x", "xx"]
+    assert db.get_agent("worker").pipeline == "fixing"
+    assert sum(agent.mode == "review" for agent in db.list_agents(ws.id)) == (0 if change_during_check else 1)
+
+
+@pytest.mark.parametrize("change_before_start", [
+    True,
+    pytest.param(False, marks=pytest.mark.variant("revalidation updates the active helper's inputs before another attempt")),
+])
+def test_rereport_uses_the_inputs_adopted_by_the_active_helper(db, repo, reported_branch, monkeypatch,
+                                                          change_before_start):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    observed_claims = []
+
+    def check(db, ws, cmd, *args, **kwargs):
+        if cmd == "suite":
+            change_checks(repo)
+            return True, ""
+        if not observed_claims:
+            agents.report_result(db, "worker", "another report")
+            observed_claims.append(db.get_agent("worker").reviewing_since)
+        return False, "check failed"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    agents.report_result(db, "worker", "done")
+    claim = db.get_agent("worker").reviewing_since
+    if change_before_start:
+        change_checks(repo)
+    run_helpers(ws)
+
+    assert observed_claims == [claim]
+    assert db.get_agent("worker").pipeline == "fixing"

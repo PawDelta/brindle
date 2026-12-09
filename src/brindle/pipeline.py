@@ -631,13 +631,8 @@ def _report_checks_in_flight(db: DB, ws: Workspace, worker: Agent, sha: str, inp
     report = review_claim(db, ws)
     if report is None:
         return False
-    claim = db.conn.execute(
-        "SELECT digest, head FROM report_outbox WHERE agent_id=? AND delivery=?",
-        (worker.id, f"review {report}"),
-    ).fetchone()
-    if not claim or claim["head"] != sha or claim["digest"].partition(":")[2].partition(":")[0] != inputs:
-        return False
-    return any(agents._review_pending(ws.id, key, sha, report) for key in _report_check_requests(db, worker, report))
+    return any(agents._review_pending(ws.id, key, sha, report, inputs=inputs)
+               for key in _report_check_requests(db, worker, report))
 
 
 def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None,

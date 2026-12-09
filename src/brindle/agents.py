@@ -6089,9 +6089,9 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         # one claim per slot, even when the leading profile changes.
         request_id = uuid.uuid4().hex
         claim = _review_request_file(ws.id, request_key)
-        pending = claim.with_suffix("." + request_id)
-        pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
-        pending.replace(claim)
+        inputs = pipeline.report_check_inputs(ws, cfg, clean_only=True) if report_checks else None
+        _write_review_request(claim, request_id, sha, str(time.time()),
+                              "" if report is None else repr(report), inputs)
         if report_checks and report is not None:
             pipeline.record_report_check_request(db, ws, report, request_key)
         _detach(processes.orphaned([*argv, "--request-id", request_id]))
@@ -6132,7 +6132,17 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None) -> bool:
+def _write_review_request(path, request_id: str, sha: str, queued_at: str, report: str, inputs: str | None) -> None:
+    pending = path.with_suffix("." + request_id)
+    try:
+        pending.write_text("\n".join((request_id, sha, queued_at, report, inputs or "")))
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None,
+                    *, inputs: str | None = None) -> bool:
     """Reuse this commit's queued or running helper for the report ``report``
     (see ``_report_current``), but allow a dead one to be replaced. A helper
     queued for an earlier report is not reused: it retires itself, so the new
@@ -6146,6 +6156,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str, report: float
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
     return (commit == sha and queued_for == report
+            and (inputs is None or (len(bound) > 1 and bound[1] == inputs))
             and (starting or gates.marked("review-request", request_id)))
 
 
@@ -6223,6 +6234,18 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None
             definition = pipeline.report_check_definition(ws, cfg) if report_checks else None
             inputs = pipeline.report_check_inputs(ws, clean_only=True, definition=definition) if definition else None
+            if report_checks and request_id is not None:
+                # A helper can adopt new check inputs after it queued. Publish
+                # the active attempt without extending the original launch grace.
+                with review_dispatch_lock(ws.id):
+                    if not _report_current(db, ws, report) or not _review_requested(ws.id, request_key, request_id):
+                        return None
+                    if gates.head(ws) != sha:
+                        continue
+                    claim = _review_request_file(ws.id, request_key)
+                    _, _, queued_at, queued_report, *_ = claim.read_text().split("\n")
+                    _write_review_request(claim, request_id, sha, queued_at, queued_report, inputs)
+            cache = {"cache_scope": definition or uuid.uuid4().hex} if report_checks else {}
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6230,7 +6253,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     summary = gates.check_summary(
                         db, ws, cfg, cancel=lambda sha=sha: gates.head(ws) != sha
                         or not _review_requested(ws.id, request_key, request_id)
-                        or not _report_current(db, ws, report))
+                        or not _report_current(db, ws, report), **cache)
             except gates.Abandoned:
                 summary = None
             except Exception as e:  # noqa: BLE001 - checks that never finished are a failed gate
