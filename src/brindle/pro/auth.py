@@ -19,7 +19,8 @@ Transport rules (``UrllibTransport``):
 * TLS verification is always on (system trust store, hostname checks); there
   is no switch to turn it off.
 * Every request has a timeout; responses larger than ``MAX_RESPONSE`` are
-  refused; only 307/308 redirects to the same scheme, host and port are
+  refused (except on Library calls, whose transport is built with
+  ``max_bytes=None``: a plan can be far larger); only 307/308 redirects to the same scheme, host and port are
   followed.
 * Connections are kept alive (HTTP/1.1) in a small process-wide pool per
   scheme, host and port, so a Library call doesn't pay a TLS handshake each
@@ -292,7 +293,7 @@ class _KeepAlive:
                     conn.close()
                     conn, reused = None, False
                     continue
-                body = r.read(self.max_bytes + 1)
+                body = r.read() if self.max_bytes is None else r.read(self.max_bytes + 1)
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 raise urllib.error.URLError(e) from None
@@ -300,8 +301,8 @@ class _KeepAlive:
                 conn.close()
                 raise
             break
-        clean = r.isclosed() and not r.will_close and len(body) <= self.max_bytes \
-            and conn.sock is not None
+        clean = r.isclosed() and not r.will_close \
+            and (self.max_bytes is None or len(body) <= self.max_bytes) and conn.sock is not None
         if not clean:
             conn.close()   # Connection: close, a partial read or an over-size body
         resp = _Held(io.BytesIO(body), r.msg, req.get_full_url(), r.status,
@@ -392,7 +393,8 @@ def _tls_context() -> ssl.SSLContext:
 
 
 class UrllibTransport:
-    def __init__(self, timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE) -> None:
+    def __init__(self, timeout: float = TIMEOUT, max_bytes: int | None = MAX_RESPONSE) -> None:
+        """``max_bytes=None`` reads the whole response, however large (Library reads)."""
         self.timeout, self.max_bytes = timeout, max_bytes
         # build_opener would add default handlers (incl. file:// and ftp://);
         # assemble exactly what's needed instead.
@@ -452,10 +454,10 @@ class UrllibTransport:
             try:
                 status = resp.status if hasattr(resp, "status") else resp.code
                 try:
-                    body = resp.read(self.max_bytes + 1)
+                    body = resp.read() if self.max_bytes is None else resp.read(self.max_bytes + 1)
                 except OSError as e:
                     raise TransportError("error reading the backend response") from e
-                if len(body) > self.max_bytes:
+                if self.max_bytes is not None and len(body) > self.max_bytes:
                     raise TransportError("backend response too large")
                 return self._decode_response(status, body, resp.headers.get("Content-Type") or "")
             except BaseException:
