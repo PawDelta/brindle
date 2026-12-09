@@ -256,6 +256,11 @@ class Profile:
     # 5-minute prompt cache instead of the hour-long one (FORCE_PROMPT_CACHING_5M).
     hidden_brindle_tools: list[str] | None = None
     short_cache: bool = False
+    # Also set at launch: the Claude Code built-in tools the agent loads (--tools;
+    # None: its default set), and its per-turn prompt-suggestion call turned off
+    # (the repo's lean_worker_context and prompt_suggestions_off settings).
+    builtin_tools: list[str] | None = None
+    prompt_suggestions_off: bool = False
 
 
 AUTH_CHOICES = ("auto", "subscription", "api_key", "cloud")
