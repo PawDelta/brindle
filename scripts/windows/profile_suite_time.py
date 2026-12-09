@@ -758,12 +758,29 @@ def micro(args) -> int:
                 (folder / f"{i}.txt").write_bytes(b"x")
             shutil.rmtree(folder)
         ops["1000 files written + rmtree"] = _time_each(3, thousand)
+        for sync in ("FULL", "NORMAL", "OFF"):
+            ops[f"sqlite WAL autocommit insert, synchronous={sync}"] = _sqlite_commits(base, sync, n * 10)
     found["ops"] = ops
     if WINDOWS:
         found["defender_realtime"] = _defender()
     Path(args.out).write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(found, indent=1))
     return 0
+
+
+def _sqlite_commits(base: Path, sync: str, n: int) -> dict:
+    """One write per transaction, as brindle's DB does (WAL, isolation_level=None): each insert commits,
+    and with synchronous=FULL each commit flushes the log to disk."""
+    import sqlite3
+    path = base / f"commits-{sync}.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(f"PRAGMA synchronous={sync}")
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+    try:
+        return _time_each(n, lambda: conn.execute("INSERT INTO t (v) VALUES ('x')"))
+    finally:
+        conn.close()
 
 
 def _defender():
