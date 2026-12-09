@@ -19,8 +19,10 @@ Transport rules (``UrllibTransport``):
 * TLS verification is always on (system trust store, hostname checks); there
   is no switch to turn it off.
 * Every request has a timeout; responses larger than ``MAX_RESPONSE`` are
-  refused; only 307/308 redirects to the same scheme, host and port are
-  followed.
+  refused, except on Library calls, whose transport is built with
+  ``max_bytes=None`` (a plan can be far larger); token and entitlement
+  calls keep the cap even on a Library client. Only 307/308 redirects to
+  the same scheme, host and port are followed.
 * Connections are kept alive (HTTP/1.1) in a small process-wide pool per
   scheme, host and port, so a Library call doesn't pay a TLS handshake each
   time. A connection is dropped after any error, a partial read or
@@ -255,7 +257,7 @@ _POOL = _ConnectionPool()
 class _KeepAlive:
     """``do_open`` for urllib's HTTP(S) handlers: send on a pooled connection
     (urllib's own sends ``Connection: close`` and opens a new one each time),
-    read the whole capped body, put the connection back if it is still clean,
+    read the whole body (up to ``max_bytes``, when it is set), put the connection back if it is still clean,
     and hand urllib an in-memory response. Redirects, error statuses and the
     rest of the opener chain work on that response as before."""
 
@@ -292,7 +294,7 @@ class _KeepAlive:
                     conn.close()
                     conn, reused = None, False
                     continue
-                body = r.read(self.max_bytes + 1)
+                body = r.read() if self.max_bytes is None else r.read(self.max_bytes + 1)
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 raise urllib.error.URLError(e) from None
@@ -300,8 +302,8 @@ class _KeepAlive:
                 conn.close()
                 raise
             break
-        clean = r.isclosed() and not r.will_close and len(body) <= self.max_bytes \
-            and conn.sock is not None
+        clean = r.isclosed() and not r.will_close \
+            and (self.max_bytes is None or len(body) <= self.max_bytes) and conn.sock is not None
         if not clean:
             conn.close()   # Connection: close, a partial read or an over-size body
         resp = _Held(io.BytesIO(body), r.msg, req.get_full_url(), r.status,
@@ -392,7 +394,8 @@ def _tls_context() -> ssl.SSLContext:
 
 
 class UrllibTransport:
-    def __init__(self, timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE) -> None:
+    def __init__(self, timeout: float = TIMEOUT, max_bytes: int | None = MAX_RESPONSE) -> None:
+        """``max_bytes=None`` reads the whole response, however large (Library reads)."""
         self.timeout, self.max_bytes = timeout, max_bytes
         # build_opener would add default handlers (incl. file:// and ftp://);
         # assemble exactly what's needed instead.
@@ -452,10 +455,10 @@ class UrllibTransport:
             try:
                 status = resp.status if hasattr(resp, "status") else resp.code
                 try:
-                    body = resp.read(self.max_bytes + 1)
+                    body = resp.read() if self.max_bytes is None else resp.read(self.max_bytes + 1)
                 except OSError as e:
                     raise TransportError("error reading the backend response") from e
-                if len(body) > self.max_bytes:
+                if self.max_bytes is not None and len(body) > self.max_bytes:
                     raise TransportError("backend response too large")
                 return self._decode_response(status, body, resp.headers.get("Content-Type") or "")
             except BaseException:
@@ -611,9 +614,20 @@ def _signed_in_providers() -> list[str]:
         return []
 
 
+def _capped(client: Client) -> Client:
+    """``client``, or one for the same backend whose responses are capped at
+    ``MAX_RESPONSE`` when ``client`` reads without a cap (a Library client):
+    token and entitlement answers keep the cap whoever starts them."""
+    transport = client.transport
+    if getattr(transport, "max_bytes", MAX_RESPONSE) is not None:
+        return client
+    return Client(client.base, UrllibTransport(timeout=getattr(transport, "timeout", TIMEOUT)))
+
+
 def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: str | None = None):
     """(token, verified entitlement), or 401 when the access token was refused.
     ``org_id`` selects a team org (default: the personal org)."""
+    client = _capped(client)
     params = {}
     if org_id is not None:
         if not ORG_ID_RE.match(org_id):
@@ -871,6 +885,7 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     (one that rotated without this lock), that pair is the sign-in now: with
     ``adopt`` it is returned for the caller to use; otherwise nothing is
     deleted and ``record_changed`` is raised."""
+    client = _capped(client)
     old = cur.get("refresh_token")
     if not old:
         raise AuthError("not logged in", code="invalid_grant", revoked=True)

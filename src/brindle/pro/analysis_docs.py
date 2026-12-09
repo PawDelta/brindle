@@ -155,7 +155,7 @@ class AnalysisDocs:
             self._store = credentials.default_store()
         if self._client is None:
             creds = self._store.load() or {}
-            self._client = auth.Client(creds.get("base_url"), auth.UrllibTransport(timeout=SEND_WAIT))
+            self._client = auth.Client(creds.get("base_url"), _library_transport())
         return self._client, self._store
 
     def entitlement(self):
@@ -350,6 +350,15 @@ def on_merged(repo_root: str, docs: list[Doc]) -> None:
 # -- the library API (brindle docs) ------------------------------------------------------------------
 
 
+def _library_transport():
+    """The transport of a Library client: no cap on the response's size, since a
+    plan with its revisions and threads can be far larger than the cap kept on
+    sign-in, token and entitlement calls."""
+    from brindle.pro import auth
+
+    return auth.UrllibTransport(timeout=SEND_WAIT, max_bytes=None)
+
+
 def _session(client=None, store=None):
     from brindle.pro import auth, credentials
 
@@ -360,11 +369,11 @@ def _session(client=None, store=None):
     if pinned is not None:
         store, creds = pinned
         if client is None:
-            client = auth.Client(creds.get("base_url"), auth.UrllibTransport(timeout=SEND_WAIT))
+            client = auth.Client(creds.get("base_url"), _library_transport())
         return client, store
     if client is None:
         creds = credentials.request_load(store) or {}
-        client = auth.Client(creds.get("base_url"), auth.UrllibTransport(timeout=SEND_WAIT))
+        client = auth.Client(creds.get("base_url"), _library_transport())
     return client, store
 
 
