@@ -72,6 +72,7 @@ def test_session_and_worker_counts_keep_their_launch_surface(usage, db, tmp_path
     }
 
 
+@pytest.mark.variant("a background provider switch must inherit the original app launch for later workers")
 def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, world, monkeypatch):
     with active_ping.app_session_launch():
         ws = _session(db, repo)
@@ -96,6 +97,7 @@ def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, worl
     ]
 
 
+@pytest.mark.variant("a same-day upgrade must combine legacy counts with both tagged surfaces without inventing attribution")
 def test_legacy_counts_keep_no_surface_when_new_counts_share_the_event(usage, tmp_path):
     day = usage.clock.day.isoformat()
     config._replace_json(usage_events.spool_path(), {day: {"": {"worker_started": 3, "review_run": 2}}})
