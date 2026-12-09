@@ -120,47 +120,70 @@ class ChatApi:
         that writes a kind of row adds its tails here."""
         if tail == "/messages":
             return self.send(conv, body)
+        if tail.startswith("/messages/") and tail[len("/messages/"):].isdigit():
+            # c1: an edit ({"text", "root"?}) or a delete ({"delete": true, "root"?}) of the author's
+            # message. Neither route takes a key: a repeat of either changes nothing more.
+            seq, root = int(tail[len("/messages/"):]), body.get("root")
+            if body.get("delete"):
+                return self.delete_message(conv, seq, root)
+            return self.edit(conv, seq, str(body.get("text") or ""), root)
         raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
     def page(self, conv: str, before: int | None = None, limit: int = 50) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.page")
+        query = {"limit": int(limit), **({"before": int(before)} if before is not None else {})}
+        return self._call("GET", f"/conversations/{conv}/messages?{urllib.parse.urlencode(query)}")
 
     def around(self, conv: str, seq: int, n: int = 10) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.around")
+        query = urllib.parse.urlencode({"around": int(n)})
+        return self._call("GET", f"/conversations/{conv}/messages/{int(seq)}?{query}")
 
     def thread(self, conv: str, root: int, after: int = 0, limit: int = 50) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.thread")
+        query = urllib.parse.urlencode({"after": int(after), "limit": int(limit)})
+        return self._call("GET", f"/conversations/{conv}/threads/{int(root)}?{query}")
 
     def edit(self, conv: str, seq: int, text: str, root: int | None = None) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.edit")
+        body: dict = {"text": text, **({"root": int(root)} if root else {})}
+        return self._call("PATCH", f"/conversations/{conv}/messages/{int(seq)}", body)
 
     def delete_message(self, conv: str, seq: int, root: int | None = None) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.delete_message")
+        query = f"?{urllib.parse.urlencode({'root': int(root)})}" if root else ""
+        return self._call("DELETE", f"/conversations/{conv}/messages/{int(seq)}{query}")
 
     def create_conv(self, body: dict) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.create_conv")
+        return self._call("POST", "/conversations", body)
+
+    def conversation(self, conv: str) -> dict:
+        """``{"conversation": Conv, "members": n}``: the one read that gives a conversation's
+        ``version``, which a change to it must name (``if_version``)."""
+        return self._call("GET", f"/conversations/{conv}")
 
     def patch_conv(self, conv: str, body: dict) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.patch_conv")
+        return self._call("PATCH", f"/conversations/{conv}", body)
 
     def members(self, conv: str) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.members")
+        return self._call("GET", f"/conversations/{conv}/members")
 
     def add_member(self, conv: str, add: list[dict], notify_seq: int | None = None) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.add_member")
+        body: dict = {"add": add, **({"notify_seq": int(notify_seq)} if notify_seq else {})}
+        return self._call("POST", f"/conversations/{conv}/members", body)
 
     def remove_member(self, conv: str, sub: str) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.remove_member")
+        return self._call("DELETE", f"/conversations/{conv}/members/{urllib.parse.quote(sub, safe='')}")
 
     def set_links(self, conv: str, repos: list[str], if_version: int) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.set_links")
+        """The conversation's repository links. The server must have seen each address from one of the
+        person's machines (server.md, "Settle 2"), so they are reported before the links are set."""
+        if repos:
+            self._call("POST", "/repos", {"repos": list(repos)})
+        return self._call("PUT", f"/conversations/{conv}/links", {"repos": list(repos), "if_version": int(if_version)})
 
     def people(self, q: str, conv: str | None = None) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.people")
+        query = {"q": q, **({"conv": conv} if conv else {})}
+        return self._call("GET", f"/people?{urllib.parse.urlencode(query)}")
 
     def search(self, args: dict) -> dict:
-        raise NotBuilt("c1", "chat_link.ChatApi.search")
+        return self._call("POST", "/search", args)
 
     # c2
     def set_read(self, conv: str, read_seq: int, root: int | None = None) -> dict:
@@ -349,6 +372,7 @@ class ChatLink:
         self._person_again = False
         self._tasks: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None     # the loop ``run`` runs on, for ``wake``
         self._stopping = False
         self._retained_at: float | None = None
         self._delivery: dict = {}
@@ -398,9 +422,22 @@ class ChatLink:
     def start(self) -> None:
         self._task = asyncio.get_running_loop().create_task(self.run())
 
+    def wake(self, conv: str) -> None:
+        """From any thread (a local route that just queued a row): send the conversation's waiting
+        outbox rows now, on the link's loop. Nothing happens while the link is not running; its next
+        connect sends them."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed():
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver(conv)))
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
     async def run(self) -> None:
         """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
         waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""
+        self._loop = asyncio.get_running_loop()
         failures = 0
         while not self._stopping:
             refused = False
@@ -655,7 +692,40 @@ class ChatLink:
                 return applied
             applied += got
             self.stats["applied"] += got
+            # An edit event names its message and carries no text: the message is read again (c1).
+            for target in sorted({e["target"] for e in page.get("events") or []
+                                  if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
+                                  and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
+                await self.reread(conv, target, epoch)
         return applied
+
+    async def reread(self, conv: str, seq: int, epoch: tuple[int, int] | None = None) -> bool:
+        """Message ``seq`` of the conversation's own log read again from the server (after an ``edit``
+        event), and the cached copy replaced, unless the conversation was removed meanwhile. A refusal
+        that says the person is no longer a member goes to the caller; any other failure leaves the
+        cached text as it was. Whether the cache changed."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+        try:
+            page = await self._server(self.api.around, conv, seq, 0)
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading %s:%s again was refused: %s", conv, seq, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached text stays; the next edit reads it again
+            log.debug("brindle: reading %s:%s again failed", conv, seq, exc_info=True)
+            return False
+        found = [m for m in page.get("messages") or [] if isinstance(m, dict) and m.get("seq") == seq]
+
+        def put(db: DB) -> bool:
+            if not found or self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            if not chat_cache.replace_message(db, self.org, conv, found[0]):
+                return False
+            self._publish(db, "message", conv=conv, seq=seq)
+            return True
+
+        return await self._db(put)
 
     def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict) -> Any:
         """A fetched page, unless the conversation was removed since it was asked for."""
@@ -794,6 +864,15 @@ class ChatLink:
 # -- the daemon's link, for whoever is signed in ----------------------------------------------------
 
 
+_active: ChatLink | None = None
+
+
+def active() -> ChatLink | None:
+    """The daemon's running chat link, for the local chat routes (``daemon/routes_chat.py``): None
+    until an account is signed in, and outside the daemon."""
+    return _active
+
+
 def signed_in_org() -> str | None:
     """The signed-in account's organization, or None: signed out, not entitled, or air-gapped."""
     from brindle.pro import analysis_docs as ad
@@ -832,11 +911,16 @@ class AccountLink:
                     chat_cache.forget_org(db, other)
 
         await self.link._db(forget_others)
+        global _active
+        _active = self.link
         await self.link.run()
 
     async def stop(self) -> None:
+        global _active
         if self._task is not None and not self._task.done():
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
         if self.link is not None:
+            if _active is self.link:
+                _active = None
             await self.link.stop()

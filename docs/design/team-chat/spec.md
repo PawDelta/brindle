@@ -738,9 +738,10 @@ and what it keeps. The functions marked `ChatApi` are methods of one class in
 | `ChatApi.events(conv, after, limit)` | f3 | "Routes: messages (f1)": `GET …/events` | `events`, `head`, `floor`, `more` |
 | `ChatApi.subscribe` (the link) | f3 | "Routes: delivery (f2)" and "The thin event" | thin events only; a thin event carries no content and is never shown |
 | `ChatApi.send(conv, Send)` | f3 | "Routes: messages (f1)": `POST …/messages` | `id`, `seq`, `duplicate`, `notices`; called only by the outbox |
-| `ChatApi.page(conv, before, limit)`, `around`, `thread` | c1 | same: the three read routes | a page of `Message`, written to the cache; used when the person scrolls above what the cache holds |
-| `ChatApi.edit`, `delete_message` | c1 | same: `PATCH` and `DELETE` | through the outbox |
-| `ChatApi.create_conv`, `patch_conv`, `members`, `add_member`, `remove_member`, `set_links` | c1 | "Routes: conversations and members (f1)" | the `Conv`; `set_links` first sends `POST …/chat/repos` for addresses the server has not seen |
+| `ChatApi.page(conv, before, limit)`, `around`, `thread` | c1 | same: the three read routes | a page of `Message`, written to the cache; `page` is used when the person scrolls above what the cache holds; `thread(conv, root, after)` fills a thread when it is opened (5.4: a channel's log holds only the `thread` pointer); `around(conv, seq, 0)` re-reads the target of an `edit` event, whose event carries no text, and the cache takes the new text |
+| `ChatApi.edit`, `delete_message` | c1 | same: `PATCH` and `DELETE` | through the outbox (no `idempotency_key`: the server's `EditMessage` takes none) |
+| `ChatApi.conversation(conv)` | c1 | "Routes: conversations and members (f1)": `GET …/conversations/{conv}` | the `Conv` with its `version`, which `ConvRow` lacks; read for a change's `if_version` when the app has none (5.6) |
+| `ChatApi.create_conv`, `patch_conv`, `members`, `add_member`, `remove_member`, `set_links` | c1 | "Routes: conversations and members (f1)" | the `Conv`, its `version` kept on the cached row; `set_links` first sends `POST …/chat/repos` for addresses the server has not seen |
 | `ChatApi.people(q, conv)` | c1 | "Routes: bootstrap, profile, devices (f1)": `GET …/chat/people` | the picker's rows, not cached |
 | `ChatApi.search(args)` | c1, s2 | "Routes: outside agents (a1, a2)": `POST …/chat/search`, and "Settle 3" | hits for the areas the device cache does not hold |
 | `ChatApi.set_read`, `set_prefs`, `set_me` | c2 | "Routes: conversations and members (f1)": `PUT read`, `PUT prefs`; `PUT …/chat/me` | through the outbox; the cache is updated at once |
@@ -804,11 +805,11 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
 
 | Table | Card | Columns | Notes |
 |---|---|---|---|
-| `chat_convs` | f3 | `org`, `conv`, `type`, `row` (the `ConvRow` as JSON), `have`, `head`, `floor`, `read_seq`, `mentions`, `muted`, `follow`, `ended_at`; key (`org`, `conv`) | `type` is free text with no check, so a new type needs no schema change (section 5.14) |
-| `chat_messages` | f3 | `org`, `conv`, `seq`, `root`, `thread_seq`, `id`, `by_kind`, `by_sub`, `at`, `kind`, `message` (the `Message` as JSON, empty once deleted), `deleted`; key (`org`, `conv`, `seq`) | A session log's events are rows here too, in the conversation of type `session` |
+| `chat_convs` | f3 | `org`, `conv`, `type`, `row` (the `ConvRow` as JSON), `have`, `head`, `floor`, `read_seq`, `mentions`, `muted`, `follow`, `ended_at`; key (`org`, `conv`) | `type` is free text with no check, so a new type needs no schema change (section 5.14). c1 keeps the `version` of the last `Conv` the server answered in `row` (a `ConvRow` has none; a later bootstrap keeps it) |
+| `chat_messages` | f3, c1 | `org`, `conv`, `thread`, `seq`, `id`, `by_kind`, `by_sub`, `at`, `kind`, `message` (the `Message` as JSON, empty once deleted), `deleted`; key (`org`, `conv`, `thread`, `seq`) | A session log's events are rows here too, in the conversation of type `session`. `thread` (c1, one migration): 0 for the conversation's own log; a reply is cached under `thread` = its root's seq with `seq` = its `thread_seq`, so it never collides with a channel seq |
 | `chat_person` | f3 | `org`, `name`, `value`; key (`org`, `name`) | `cursor` (the person log), `me`, `settings`, `delivery`, `device_registered`, `retention_days` |
 | `chat_files` | f3 | `org`, `conv`, `file`, `seq`, `name`, `type`, `size`, `sha256`, `path`; key (`org`, `file`) | `path` is under the cache folder `chat/files/<org>/<conv>/` in brindle's state folder, readable by the person's account only, as brindle's other private state files are |
-| `chat_fts` | c1 | an FTS5 table over a message's text, with `org`, `conv`, `seq` unindexed | Written in the same transaction as the message; a deleted message's entry is removed in the transaction that empties it |
+| `chat_fts` | c1 | an FTS5 table over a message's text, with `org`, `conv`, `thread`, `seq` unindexed | Kept in step by triggers on `chat_messages`, so it is written in the same transaction as the message; a deleted message's entry is removed in the transaction that empties it. A SQLite without FTS5 has no table and search finds nothing |
 | `chat_sessions` | s2 | `root_id` (the session's root agent), `org`, `tag`, `private`, `conv`, `request`, `session_conv`, `uploaded_seq`, `status_at`; key `root_id` | One row per local session that has ever been offered to chat. The preset is not copied here: the permission store is its one record (5.12) |
 | `plan_outbox.kind` | f3 | a new column, `'plan'` for every existing row | Section 5.5 |
 
@@ -819,7 +820,17 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
   each quoted, joined with `OR`; c1 moves those two lines into `kb.match_expr(query)` and both
   searches call it), newest first. It finds what is in the
   cache and nothing else: a message not yet fetched is not found, which is the second half of
-  c1's one test.
+  c1's one test. A reply is found only once its thread was opened (below).
+- **Threads** (c1). The server keeps a thread's replies in a log of their own; a channel's log
+  holds only a `thread` pointer (`root`, `thread_seq`), and opening a channel reads no replies.
+  On a pointer the cache records the root's reply count (`replies`) and `last_reply_at` on the
+  root's row, so the channel shows "N replies" from the cache. `GET …/threads/{root}` (5.6)
+  asks `ChatApi.thread` for what is past the newest reply cached, caches it under the root, and
+  answers from the cache; when the server cannot be asked it answers the cached replies with
+  `stale`. A reply's `edit` and `delete` events are in its thread's log and reach the cache the
+  same way.
+- **Edits** (c1). An `edit` event names its target and carries no text: the link re-reads the
+  target (`ChatApi.around(conv, seq, 0)`) and the cache takes the new text and `edited_at`.
 
 ### 5.5 The generalised outbox (f3, s2, l2)
 
@@ -869,9 +880,11 @@ query already chose. f3's outbox tests assert that the plan sync pass leaves cha
 5. A `sent` row's payload is emptied, as the plan path does: the text now lives in the cache.
 
 The app sees a waiting or refused row as a `ChatPendingDTO` on the conversation (section 5.6)
-until the row's own event arrives through the link; the message then shows once, because the
-pending row and the arrived message share the idempotency key. That is the first half of c1's
-one test.
+until the row's own message is in the cache; the message then shows once. The server echoes a
+message's `client_id` (its idempotency key) to its sender only, so the pending row is dropped
+when a cached message from this person carries its key; it is also dropped when the send (or
+send-again) reply returns its seq, since the row is then `sent` and no longer pending, which is
+right even for a server without the echo. That is the first half of c1's one test.
 
 ### 5.6 Routes between daemon and app
 
@@ -884,16 +897,16 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 |---|---|---|---|
 | `GET /v1/chat` | c1 | | `ChatStateDTO` |
 | `GET /v1/chat/conversations/{conv}/messages?before=&after=&limit=` | c1 | | `ChatPageDTO` |
-| `GET /v1/chat/conversations/{conv}/threads/{root}?after=` | c1 | | `ChatPageDTO` |
+| `GET /v1/chat/conversations/{conv}/threads/{root}?after=` | c1 | | **waits** (filling the thread, 5.4): `ChatPageDTO` from the cache; `stale` when the server could not be asked |
 | `POST /v1/chat/conversations/{conv}/messages` | c1 | `ChatSendDTO` | 202 `ChatPendingDTO` |
 | `PATCH /v1/chat/conversations/{conv}/messages/{seq}` | c1 | `{"text", "root"?}` (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
 | `DELETE /v1/chat/conversations/{conv}/messages/{seq}?root=` | c1 | none (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
 | `POST /v1/chat/conversations` | c1 | `{"type", "name"?, "visibility"?, "members": [Who]}` | **waits**: `ChatConvDTO` (there is no conversation to show until it exists) |
-| `PATCH /v1/chat/conversations/{conv}` | c1 | `{"name"?, "state"?}` | **waits**: `ChatConvDTO` |
+| `PATCH /v1/chat/conversations/{conv}` | c1 | `{"name"?, "topic"?, "state"?, "if_version"?}` | **waits**: `ChatConvDTO`, or 409 `conflict` with `conversation` (below) |
 | `GET /v1/chat/conversations/{conv}/members` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
 | `POST /v1/chat/conversations/{conv}/members` | c1 | `{"add": [Who], "notify_seq"?}` (`notify_seq`: the message whose mention offered the add, UC-22; server.md's field) | **waits**: `{"members": [ChatMemberDTO]}` |
 | `DELETE /v1/chat/conversations/{conv}/members/{sub}` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
-| `PUT /v1/chat/conversations/{conv}/links` | c1 | `{"repos": [repo_root], "if_version"}` | **waits**: `ChatConvDTO`; the daemon turns each root into its address (5.1) |
+| `PUT /v1/chat/conversations/{conv}/links` | c1 | `{"repos": [repo_root], "if_version"?}` | **waits**: `ChatConvDTO`, or 409 `conflict` with `conversation`; the daemon turns each root into its address (5.1) |
 | `GET /v1/chat/people?q=&conv=` | c1 | | **waits**: `{"people": [ChatPrincipalDTO]}` (not cached) |
 | `GET /v1/chat/search?q=&conv=&sender=&limit=` | c1 | | `{"hits": [ChatHitDTO], "source": "device"}` |
 | `DELETE /v1/chat/outbox/{client_id}` and `POST /v1/chat/outbox/{client_id}/send` | c1 | | `{"removed": true}` or 202 `ChatPendingDTO`: discard a refused row, or send it again |
@@ -918,6 +931,18 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` | **waits**: `ChatConvDTO` |
 | `POST /v1/chat/slack/users/link`, `DELETE /v1/chat/slack/users/me` | b2 | | **waits**: `{"url"}` or `{"unlinked": true}` |
 
+**Versioned changes** (c1). The server changes a conversation only from the version the caller
+read (`if_version`), and a `ConvRow` carries no version. The app sends the `if_version` it was
+showing whenever it knows one (`ChatConvDTO.version`, kept from the last `Conv` the server
+answered); only when it has none does the daemon read the current one first
+(`ChatApi.conversation`). A change that lost to another member's is answered 409 `conflict`
+with `conversation`, the `ChatConvDTO` as it is now, so the app can show what changed; the
+daemon never retries it.
+
+**Who** (c1). The app names a person or a team to add; the server's other `Who` kinds (`role`,
+`author`) are passed through where the server sends them and shown generically, never breaking
+a list.
+
 Ask for access on a Library card is not a chat route: the app calls the existing
 `POST /v1/shared-designs/{doc_id}/access-requests` with `{"role": "comment"}` (section 2, l2).
 
@@ -931,12 +956,12 @@ chat setting names and which forwards them to the server's chat settings route.
 |---|---|
 | `ChatStateDTO` | `on` (required), `why_off`, `link` (`"live"`, `"connecting"`, `"offline"`), `org`, `me: ChatMeDTO`, `settings` (the server's object), `conversations: [ChatConvDTO]` |
 | `ChatMeDTO` | `sub`, `handle`, `name`, `notify`, `pause_until`, `told_notify` |
-| `ChatConvDTO` | the fields of `ConvRow`, and of brindle's own: `unread` (`head > read_seq`), `behind` (`head > have`: still catching up), `links` as `[{"address", "repo_root"?}]` (the local checkout when this machine has one) |
-| `ChatPostDTO` | the fields of `Message`, and `mine` (sent by this account), `files: [ChatFileDTO]`, `library: [ChatLibraryLinkDTO]`, `notices` (the `Notice` list of a message this device sent) |
+| `ChatConvDTO` | the fields of `ConvRow`, and `topic` and `version` (from the last `Conv` the server answered, when known), and of brindle's own: `unread` (`head > read_seq`), `behind` (`head > have`: still catching up), `links` as `[{"address", "repo_root"?}]` (the local checkout when this machine has one) |
+| `ChatPostDTO` | the fields of `Message` (`by` as `ChatByDTO`, `mentions` as `[ChatMentionDTO]`; a reply's `seq` is its `thread_seq`), `client_id` (echoed to the sender only), and `mine` (sent by this account), `files: [ChatFileDTO]`, `library: [ChatLibraryLinkDTO]`, `notices` (the `Notice` list of a message this device sent) |
 | `ChatPendingDTO` | `client_id`, `conv`, `root`, `text`, `state` (`"waiting"` or `"refused"`), `code`, `at` |
-| `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor` |
+| `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor`, `stale` (a thread the server could not be asked about just now) |
 | `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library` (one Library doc id, as server.md's `Send.library`; not a list), `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
-| `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`), `owner` (a session's owner handle) |
+| `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`; for Members, false for a `former` member), `owner` (a session's owner handle) |
 | `ChatHitDTO` | `conv`, `seq`, `root`, `snippet`, `at`, `by` |
 | `ChatSessionDTO` | `root_id`, `tag`, `private`, `conv`, `state`, `request`, `preset` |
 | `ChatWorkDTO` | server.md's `{"people", "finished"}` with `Work` rows, each with brindle's `mine` and, for the person's own, `root_id` |
@@ -969,13 +994,14 @@ the selectors; `AppState` (`app/src/store/store.ts`) gains one field, `chat: Cha
 
 ```ts
 interface ChatState {
-  on: boolean; whyOff: string | null; link: "live" | "connecting" | "offline";
+  on: boolean; whyOff: string | null; link: "live" | "connecting" | "offline"; org: string | null;
   me: ChatMeDTO | null; settings: Record<string, unknown> | null;
   convs: Record<string, ChatConvDTO>;        // by conv id
   order: string[];                           // sidebar order: channels by name, then DMs by newest
   open: Record<string, ChatWindow>;          // conversations with a loaded window, by conv id
   threads: Record<string, ChatWindow>;       // by `${conv}:${root}`
   gen: number;                               // bumped on sign-out, org switch and chat off
+  opened: number;                            // windows opened so far
 }
 interface ChatWindow {
   messages: ChatPostDTO[];                // ascending by seq, no duplicates
@@ -983,14 +1009,21 @@ interface ChatWindow {
   oldest: number; newest: number; more: boolean;
   stale: boolean;                            // a chat.changed named this window since its last read
   asked: number;                             // the newest seq a read in flight will cover
+  named: number;                             // the newest seq a chat.changed named for it
+  opened: number;                            // which opening this window is
+  unconfirmed: boolean;                      // the thread's page said `stale`
 }
 ```
 
 Actions (all added to `Action` in `store.ts` by c1; c2 adds the last two):
-`chat_state` (a `ChatStateDTO`), `chat_conv` (one row, or its removal), `chat_page`
-(`conv`, `root?`, a `ChatPageDTO`, the `gen` and `asked` it was read under), `chat_close`
-(drop a window), `chat_pending` (one pending row), `chat_read` (c2: `conv`, `read_seq`,
-`mentions`), `chat_me` (c2).
+`chat_state` (a `ChatStateDTO`), `chat_conv` (one row, or its removal), `chat_open` (`conv`,
+`root?`: an empty window, numbered `opened`; one already open is kept, with its reads in
+flight), `chat_page` (`conv`, `root?`, a `ChatPageDTO`, the `gen`, `asked` and window
+`opened` it was read under), `chat_close` (drop a window; a conversation's closes its threads
+too), `chat_pending` (one pending row, or `gone`), `chat_read` (c2: `conv`, `read_seq`,
+`mentions`), `chat_me` (c2). `reduce` also passes `stream` actions to `reduceChat`, which reads
+`chat.changed` and `resnapshot` from them; `applyEvent` leaves `chat.changed` to the slice, so a
+chat event never asks for a whole snapshot.
 
 **Live update, step by step** (c1's "check also"): a `chat.changed` with `what: "message"` for
 a conversation that has a window sets `stale` and, if `seq > asked`, the screen's effect reads
@@ -999,8 +1032,9 @@ appends rows above `newest`, replaces changed rows by `seq`, and drops a pending
 `client_id` a new message carries. No reload and no second copy. For a conversation with no
 window the event only updates the row (`unread`, `mentions`) through `chat_conv`.
 
-**Stale answers.** A `chat_page` whose `gen` is not the slice's, or whose window was closed
-and reopened since it was asked for, is dropped by the reducer. A reply to a search or a
+**Stale answers.** A `chat_page` whose `gen` is not the slice's, for a conversation the person
+has left, or whose window was closed (another thread opened), or closed and reopened, since it
+was asked for (its `opened` is not the window's), is dropped by the reducer. A reply to a search or a
 people query is dropped by its component when the query text has changed since it was sent.
 
 **After a gap.** On the existing `resnapshot` message the app reads `GET /v1/chat` again and

@@ -8,13 +8,35 @@ Request and reply bodies are the ``Chat*DTO`` classes each card adds to ``servic
 
 from __future__ import annotations
 
+import json
+import uuid
 from typing import Any
 
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from brindle import chat_cache, plan_outbox
 from brindle.chat_stub import NotBuilt
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
+from brindle.service.dto import (
+    ChatAddMembersDTO,
+    ChatConvDTO,
+    ChatCreateConvDTO,
+    ChatEditDTO,
+    ChatHitDTO,
+    ChatLinksDTO,
+    ChatMeDTO,
+    ChatMemberDTO,
+    ChatPageDTO,
+    ChatPatchConvDTO,
+    ChatPendingDTO,
+    ChatPostDTO,
+    ChatPrincipalDTO,
+    ChatSendDTO,
+    ChatStateDTO,
+)
+from brindle.service.errors import ServiceError
 
 Body = dict[str, Any]
 Params = dict[str, str]
@@ -23,68 +45,415 @@ Params = dict[str, str]
 # -- c1: state, messages, conversations, members, people, search, outbox -----------------------------
 
 
+# A route that reads what the cache holds answers from it; one that writes what the outbox carries
+# queues the row, wakes the link and answers 202 at once; the others (create, change, members, links,
+# people, and opening a thread) wait on the server in this worker thread, under auth's own limit
+# (spec.md 5.1, 6.12). A server refusal answers with the server's code and status.
+
+PAGE = 50           # messages in a window when the app names no limit
+PAGE_MAX = 200
+THREAD_PAGES = 10   # pages of a thread read from the server when it is opened, at most
+
+
+def _link():
+    from brindle.pro import chat_link
+
+    return chat_link.active()
+
+
+def _account(db: DB) -> tuple[str, str, Any]:
+    """The organization, the signed-in person's sub and the running link, or a refusal: Team chat is
+    off (signed out, or the server says so) or the link has not yet read who is signed in."""
+    link = _link()
+    if link is None:
+        raise ServiceError("chat_off", "Team chat needs a brindle Pro account signed in", 403)
+    if link.off:
+        raise ServiceError("chat_off", "Team chat is off for this organization", 403)
+    sub = (link.me or {}).get("sub") or (chat_cache.person(db, link.org, "me") or {}).get("sub")
+    if not sub:
+        raise ServiceError("chat_connecting", "Team chat is still connecting", 503)
+    return link.org, str(sub), link
+
+
+def _conv(db: DB, org: str, params: Params) -> dict:
+    """The cached conversation the path names: one the person is not in is refused."""
+    row = chat_cache.conv_row(db, org, params.get("conv", ""))
+    if row is None or row.get("ended_at"):
+        raise ServiceError("not_a_member", "you are not in this conversation", 403)
+    return row
+
+
+def _int(params: Params, name: str, default: int | None = None) -> int | None:
+    value = params.get(name)
+    if value in (None, ""):
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise ServiceError("invalid", f"{name} must be a number") from None
+
+
+def _server(fn, *args: Any) -> Any:
+    """One server call, its refusal answered with the server's code and status."""
+    from brindle.pro.chat_link import ChatError
+
+    try:
+        return fn(*args)
+    except ChatError as e:
+        raise _refusal(e) from None
+
+
+def _refusal(e: Any) -> ServiceError:
+    extra = {k: v for k, v in e.reply.items() if k in ("suggest", "repo", "notices")}
+    return ServiceError(e.code, str(e), e.status if 400 <= e.status < 600 else 502, **extra)
+
+
+def _publish(db: DB, org: str, what: str, **fields: Any) -> None:
+    from brindle import bus
+
+    bus.publish(db, "chat.changed", org=org, what=what, **{k: v for k, v in fields.items() if v is not None})
+
+
+def _repo_roots(db: DB, addresses: list[str]) -> dict[str, str]:
+    """The local checkout of each address this machine has one of (only asked when there are links)."""
+    if not addresses:
+        return {}
+    wanted, found = set(addresses), {}
+    for root in db.repo_activity():
+        address = chat_cache.repo_address(root)
+        if address in wanted and address not in found:
+            found[address] = root
+    return found
+
+
+def _conv_dto(cached: dict | None, server: dict | None = None, roots: dict[str, str] | None = None) -> dict:
+    """A ``ChatConvDTO`` from the cached row (the ``ConvRow`` and the cache's own counts) and, when a
+    route has one, the server's ``Conv``."""
+    row = json.loads(cached["row"]) if cached and cached.get("row") else {}
+    row.update(server or {})
+    if cached:
+        row.update(read_seq=max(int(row.get("read_seq") or 0), int(cached["read_seq"])),
+                   mentions=int(cached["mentions"]), muted=bool(cached["muted"]),
+                   head=max(int(row.get("head") or 0), int(cached["head"])),
+                   floor=max(int(row.get("floor") or 0), int(cached["floor"])))
+    links = [a for a in row.get("links") or [] if isinstance(a, str)]
+    roots = roots or {}
+    row["links"] = [{"address": a, **({"repo_root": roots[a]} if a in roots else {})} for a in links]
+    head = int(row.get("head") or 0)
+    row["unread"] = head > int(row.get("read_seq") or 0)
+    row["behind"] = bool(cached) and head > int(cached["have"])
+    return ChatConvDTO.model_validate(row).to_json()
+
+
+def _post(row: dict, sub: str) -> dict:
+    """A cached row as a ``ChatPostDTO``: the ``Message`` with brindle's ``mine``, its files and its
+    Library item as lists. A deleted message keeps its place, with no text."""
+    message = dict(row["message"] or {})
+    message.setdefault("seq", row["seq"])
+    if row["thread"]:
+        message["root"] = row["thread"]
+    if row["deleted"] or not row["message"]:
+        message.update(id=row["id"], at=row["at"], by={"kind": row["by_kind"], "sub": row["by_sub"]},
+                       deleted=True, text="")
+    files = message.get("files") if isinstance(message.get("files"), list) else []
+    message["files"] = [{**f, "file": f.get("file") or f.get("id")} for f in files
+                        if isinstance(f, dict) and (f.get("file") or f.get("id"))]
+    library = message.get("library")
+    message["library"] = [library] if isinstance(library, dict) and library.get("doc") else []
+    by = message.get("by") if isinstance(message.get("by"), dict) else {}
+    message["mine"] = by.get("sub") == sub and by.get("kind") in ("person", "supervisor")
+    return ChatPostDTO.model_validate(message).to_json()
+
+
+def _pending(db: DB, org: str, sub: str, conv: str, root: int | None) -> list[dict]:
+    """The outbox's message rows for this window (the conversation, or one thread) that are not in the
+    cache yet: a row's message, once it arrives carrying the row's key, shows once."""
+    rows = [r for r in plan_outbox.chat_rows(db, sub, f"{org}/{conv}")
+            if r["kind"] == "chat" and r["tail"] == "/messages" and (r["body"].get("root") or None) == root]
+    arrived = chat_cache.mine(db, org, conv, sub, [r["client_id"] for r in rows])
+    return [_pending_dto(conv, r) for r in rows if r["client_id"] not in arrived]
+
+
+def _pending_dto(conv: str, row: dict) -> dict:
+    return ChatPendingDTO(client_id=row["client_id"], conv=conv, root=row["body"].get("root") or None,
+                          text=str(row["body"].get("text") or ""), state=row["state"],
+                          code=row.get("code")).to_json()
+
+
+def _page(db: DB, org: str, sub: str, conv: dict, params: Params, thread: int = 0, stale: bool = False) -> dict:
+    limit = max(1, min(_int(params, "limit", PAGE) or PAGE, PAGE_MAX))
+    rows, more = chat_cache.window(db, org, conv["conv"], before=_int(params, "before"), after=_int(params, "after"),
+                                   limit=limit, thread=thread)
+    if thread:
+        head = chat_cache.thread_head(db, org, conv["conv"], thread)
+        have = head
+    else:
+        head, have = int(conv["head"]), int(conv["have"])
+    return ChatPageDTO(messages=[_post(r, sub) for r in rows],
+                       pending=_pending(db, org, sub, conv["conv"], thread or None),
+                       more=more, have=have, head=head, floor=int(conv["floor"]), stale=stale).to_json()
+
+
+def _queue(db: DB, org: str, sub: str, link: Any, conv: str, client_id: str, tail: str, payload: dict) -> JSONResponse:
+    """A write the outbox carries: the row first, then the link wakes to send it; 202 at once."""
+    doc = f"{org}/{conv}"
+    plan_outbox.queue_chat(db, sub, doc, (client_id, tail, payload))
+    row = plan_outbox.chat_row(db, sub, f"{org}/", client_id) or {"client_id": client_id, "state": "waiting",
+                                                                    "body": payload}
+    _publish(db, org, "pending", conv=conv, client_id=client_id)
+    link.wake(conv)
+    return JSONResponse(_pending_dto(conv, row), 202)
+
+
 def chat_state(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_state")
+    link = _link()
+    if link is None:
+        return ChatStateDTO(on=False, why_off="signed_out").to_json()
+    org = link.org
+    if link.off:
+        return ChatStateDTO(on=False, why_off=link.off, org=org).to_json()
+    rows = [r for r in chat_cache.convs(db, org) if not r.get("ended_at") and r.get("row") not in (None, "", "{}")]
+    addresses = sorted({a for r in rows for a in (json.loads(r["row"]).get("links") or []) if isinstance(a, str)})
+    roots = _repo_roots(db, addresses)
+    running = link._task is not None and not link._task.done()
+    me = chat_cache.person(db, org, "me") or link.me or None
+    return ChatStateDTO(on=True, org=org, link="live" if link.live else ("connecting" if running else "offline"),
+                        me=ChatMeDTO.model_validate(me) if isinstance(me, dict) else None,
+                        settings=chat_cache.person(db, org, "settings"),
+                        conversations=[_conv_dto(r, roots=roots) for r in rows]).to_json()
 
 
 def chat_messages(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_messages")
+    org, sub, _link_ = _account(db)
+    return _page(db, org, sub, _conv(db, org, params), params)
 
 
 def chat_thread(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_thread")
+    """A thread, filled on open: what the server has past the newest reply the cache holds is read,
+    cached, and the window answered from the cache. When the server cannot be asked, the cached
+    replies are answered and marked ``stale``."""
+    from brindle.pro.chat_link import ChatError
+
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)
+    root = _int(params, "root")
+    if not root or root < 1:
+        raise ServiceError("invalid", "root must be a message's sequence")
+    stale, new = False, 0
+    try:
+        for _ in range(THREAD_PAGES):
+            page = link.api.thread(conv["conv"], root, chat_cache.thread_head(db, org, conv["conv"], root), PAGE_MAX)
+            new += chat_cache.apply_thread(db, org, conv["conv"], root, page)
+            if not page.get("more") or not page.get("replies"):
+                break
+    except ChatError as e:
+        if e.status < 500:
+            raise ServiceError(e.code, str(e), e.status) from None
+        stale = True
+    except Exception:  # noqa: BLE001 - offline or slow: the cached replies, marked stale
+        stale = True
+    if new:
+        _publish(db, org, "message", conv=conv["conv"], root=root)
+    return _page(db, org, sub, conv, params, thread=root, stale=stale)
+
+
+def _send_payload(send: ChatSendDTO) -> dict:
+    """The server's ``Send`` without its key (the outbox adds the row's ``client_id`` as it)."""
+    payload: dict[str, Any] = {"text": send.text}
+    if send.root:
+        payload["root"] = send.root
+    if send.mentions:
+        payload["mentions"] = [m.model_dump(exclude_none=True) for m in send.mentions]
+    if send.here:
+        payload["here"] = True
+    if send.files:
+        payload["files"] = send.files
+    if send.library:
+        payload["library"] = send.library
+    if send.as_session:
+        payload["as"] = {"session": send.as_session, "kind": send.kind or "update"}
+    if send.expects_answer:
+        payload["expects_answer"] = True
+    return payload
 
 
 def chat_send(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("c1", "routes_chat.chat_send")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    send = ChatSendDTO.model_validate(body)
+    return _queue(db, org, sub, link, conv, send.client_id, "/messages", _send_payload(send))
 
 
 def chat_edit(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("c1", "routes_chat.chat_edit")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    seq = _int(params, "seq")
+    edit = ChatEditDTO.model_validate(body)
+    payload = {"text": edit.text, **({"root": edit.root} if edit.root else {})}
+    return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
 
 
 def chat_delete(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("c1", "routes_chat.chat_delete")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    seq, root = _int(params, "seq"), _int(params, "root")
+    payload = {"delete": True, **({"root": root} if root else {})}
+    return _queue(db, org, sub, link, conv, uuid.uuid4().hex, f"/messages/{seq}", payload)
+
+
+def _keep_version(db: DB, org: str, conv: dict) -> None:
+    """A ``Conv`` the server answered: its ``version`` (which ``ConvRow`` lacks) kept on the cached row,
+    so the app can name the version it was showing."""
+    if isinstance(conv.get("conv"), str) and isinstance(conv.get("version"), int):
+        chat_cache.set_conv_version(db, org, conv["conv"], conv["version"])
+
+
+def _current(db: DB, org: str, link: Any, conv: str) -> dict:
+    got = _server(link.api.conversation, conv).get("conversation") or {}
+    _keep_version(db, org, got)
+    return got
+
+
+def _change(db: DB, org: str, link: Any, conv: str, given: int | None, call) -> dict:
+    """A versioned change to a conversation (spec.md 5.6). ``given``: the version the app was showing;
+    the daemon reads the current one only when the app has none. A change that lost to another
+    member's is answered 409 ``conflict`` with the conversation as it is now, never retried."""
+    from brindle.pro.chat_link import ChatError
+
+    version = given or _current(db, org, link, conv).get("version")
+    if not isinstance(version, int):
+        raise ServiceError("conflict", "the conversation's version is unknown; read it again", 409)
+    try:
+        got = call(version).get("conversation") or {}
+    except ChatError as e:
+        if e.code != "conflict":
+            raise _refusal(e) from None
+        now = _current(db, org, link, conv)
+        raise ServiceError("conflict", str(e), 409,
+                           conversation=_conv_dto(chat_cache.conv_row(db, org, conv), now)) from None
+    _keep_version(db, org, got)
+    return got
 
 
 def chat_create_conv(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_create_conv")
+    org, _sub, link = _account(db)
+    want = ChatCreateConvDTO.model_validate(body)
+    if want.type == "dm":
+        request = {"type": "dm", "people": [w.id for w in want.members if w.kind == "person"]}
+    else:
+        if not want.name:
+            raise ServiceError("invalid", "a channel needs a name")
+        request = {"type": "channel", "name": want.name, "visibility": want.visibility or "open",
+                   "members": [{"kind": w.kind, "id": w.id} for w in want.members], "idempotency_key": uuid.uuid4().hex}
+    conv = _server(link.api.create_conv, request).get("conversation") or {}
+    _keep_version(db, org, conv)
+    return _conv_dto(chat_cache.conv_row(db, org, conv.get("conv") or ""), conv)
 
 
 def chat_patch_conv(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_patch_conv")
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    patch = ChatPatchConvDTO.model_validate(body)
+    change = patch.model_dump(exclude_none=True, exclude={"if_version"})
+    got = _change(db, org, link, conv, patch.if_version,
+                  lambda version: link.api.patch_conv(conv, {**change, "if_version": version}))
+    return _conv_dto(chat_cache.conv_row(db, org, conv), got)
+
+
+def _members(link: Any, conv: str) -> dict:
+    rows = _server(link.api.members, conv).get("members") or []
+    return {"members": [ChatMemberDTO(kind="person", sub=m.get("sub"), handle=m.get("handle"), name=m.get("name"),
+                                      member=not m.get("former")).to_json()
+                        for m in rows if isinstance(m, dict)]}
 
 
 def chat_members(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_members")
+    org, _sub, link = _account(db)
+    return _members(link, _conv(db, org, params)["conv"])
 
 
 def chat_add_member(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_add_member")
+    org, _sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    add = ChatAddMembersDTO.model_validate(body)
+    _server(link.api.add_member, conv, [{"kind": w.kind, "id": w.id} for w in add.add], add.notify_seq)
+    return _members(link, conv)
 
 
 def chat_remove_member(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_remove_member")
+    """Removing someone, or leaving (removing yourself): after leaving there is nobody to list, and the
+    link deletes the conversation's cache when the person event says so."""
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    _server(link.api.remove_member, conv, params["sub"])
+    return {"members": []} if params["sub"] == sub else _members(link, conv)
 
 
 def chat_links(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_links")
+    org, _sub, link = _account(db)
+    cached = _conv(db, org, params)
+    want = ChatLinksDTO.model_validate(body)
+    roots: dict[str, str] = {}
+    for root in want.repos:
+        address = chat_cache.repo_address(root)
+        if address is None:
+            raise ServiceError("invalid", f"{root} has no remote Team chat can link", 422)
+        roots[address] = root
+    conv = _change(db, org, link, cached["conv"], want.if_version,
+                   lambda version: link.api.set_links(cached["conv"], list(roots), version))
+    return _conv_dto(chat_cache.conv_row(db, org, cached["conv"]), conv,
+                     roots=_repo_roots(db, [a for a in conv.get("links") or [] if isinstance(a, str)]))
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_people")
+    """The picker's rows, from the server and not cached: people, then supervisor sessions."""
+    org, _sub, link = _account(db)
+    conv = params.get("conv") or None
+    got = _server(link.api.people, params.get("q", ""), conv)
+    people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
+                               member=p.get("member")).to_json()
+              for p in got.get("people") or [] if isinstance(p, dict)]
+    sessions = [ChatPrincipalDTO(kind="session", sub=s.get("session"), handle=s.get("handle"), tag=s.get("tag"),
+                                 goal=s.get("goal"), owner=s.get("handle")).to_json()
+                for s in got.get("sessions") or [] if isinstance(s, dict)]
+    return {"people": people + sessions}
 
 
 def chat_search(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_search")
+    """Search on the device: the cache and nothing else (spec.md 5.4)."""
+    org, _sub, _link_ = _account(db)
+    limit = max(1, min(_int(params, "limit", 20) or 20, 100))
+    hits = chat_cache.search(db, org, params.get("q", ""), params.get("conv") or None, params.get("sender") or None,
+                             limit)
+    return {"hits": [ChatHitDTO.model_validate(h).to_json() for h in hits], "source": "device"}
+
+
+def _outbox_row(db: DB, org: str, sub: str, client_id: str) -> dict:
+    row = plan_outbox.chat_row(db, sub, f"{org}/", client_id)
+    if row is None:
+        raise ServiceError("not_found", "no such message waiting to be sent", 404)
+    return row
 
 
 def chat_outbox_discard(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("c1", "routes_chat.chat_outbox_discard")
+    org, sub, _link_ = _account(db)
+    row = _outbox_row(db, org, sub, params["client_id"])
+    if not plan_outbox.discard_chat(db, sub, row["doc"], row["client_id"]):
+        raise ServiceError("conflict", "only a message the server refused can be discarded", 409)
+    _publish(db, org, "pending", conv=row["doc"].split("/", 1)[1], client_id=row["client_id"])
+    return {"removed": True}
 
 
 def chat_outbox_send(db: DB, params: Params, body: Body) -> Any:
-    raise NotBuilt("c1", "routes_chat.chat_outbox_send")
+    org, sub, link = _account(db)
+    row = _outbox_row(db, org, sub, params["client_id"])
+    conv = row["doc"].split("/", 1)[1]
+    if row["state"] == "refused":
+        plan_outbox.resend_chat(db, sub, row["doc"], row["client_id"])
+        row = {**row, "state": "waiting", "code": None}
+    _publish(db, org, "pending", conv=conv, client_id=row["client_id"])
+    link.wake(conv)
+    return JSONResponse(_pending_dto(conv, row), 202)
 
 
 # -- c2: read markers, preferences, me -----------------------------------------------------------------

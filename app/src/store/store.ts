@@ -13,6 +13,7 @@ import type { BusEvent, OrgNotice, StreamMessage, StreamState } from "../api/eve
 import { busyLane } from "../api/errors";
 import { itemDecision, itemKey } from "../screens/Inbox/items";
 import { isPastWorker } from "./overview";
+import { type ChatAction, type ChatState, initialChat, reduceChat } from "./chat";
 
 export const RECENT_EVENTS = 50;
 
@@ -84,6 +85,8 @@ export interface AppState {
   error: string | null;
   /* The app's own updates, as the shell last announced them (appUpdates.ts); null without a shell. */
   appUpdate: AppUpdateStatus | null;
+  /* Team chat (store/chat.ts): every action passes through its reducer. */
+  chat: ChatState;
 }
 
 export type Action =
@@ -96,7 +99,8 @@ export type Action =
   /* A session's chat alone (sessionViews), `began`: the ticket taken when it was known to be back. */
   | { type: "session_view"; root: string; workspace: WorkspaceDTO; began: number }
   | { type: "stream"; message: StreamMessage }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | ChatAction;
 
 export const initialState: AppState = {
   connection: "idle",
@@ -127,6 +131,7 @@ export const initialState: AppState = {
   recent: [],
   error: null,
   appUpdate: null,
+  chat: initialChat,
 };
 
 let tickets = 0;
@@ -142,6 +147,12 @@ export function snapshotTicket(): number {
 }
 
 export function reduce(state: AppState, action: Action): AppState {
+  const next = reduceApp(state, action);
+  const chat = reduceChat(next.chat, action);
+  return chat === next.chat ? next : { ...next, chat };
+}
+
+function reduceApp(state: AppState, action: Action): AppState {
   switch (action.type) {
     case "account":
       if (action.began !== undefined && action.began < state.accountBegan) return state;
@@ -199,6 +210,8 @@ export function reduce(state: AppState, action: Action): AppState {
         || (message.kind === "agent.status" && message.payload.status === "rewound"));
       return applyMessage(ended ? { ...state, lifecycleVersion: state.lifecycleVersion + 1 } : state, message);
     }
+    default:
+      return state;     // a chat action: reduceChat's
   }
 }
 
@@ -332,6 +345,8 @@ function applyEvent(state: AppState, e: BusEvent): AppState {
   switch (e.kind) {
     case "session.changed":
       return state;
+    case "chat.changed":
+      return state;     // the chat slice's (reduceChat): the snapshot holds no chat
     case "agent.closed":
       if (!e.agent_id) return { ...state, stale: true };
       return {

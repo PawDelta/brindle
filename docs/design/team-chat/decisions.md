@@ -394,3 +394,46 @@ in the test file.
 
 Contract change requested of server.md in this round: R5 (spec.md, top), sent to the supervisor.
 
+## Card c1, first half (the daemon's routes and the store slice, 2026-12-09)
+
+Building c1 against the merged server (f1, f2, s1, l1) found four places where spec.md section 5
+differed from the server. Each went to the supervisor; these are the decisions, and spec.md
+5.2 and 5.4 to 5.7 now say them.
+
+**D-56. Replies are filled when a thread is opened.** The server keeps a thread's replies in a
+log of their own, and a channel's log holds only a `thread` pointer; opening a channel reads no
+replies. The server stays as it is. The cache records the root's reply count and
+`last_reply_at` from each pointer, so a channel shows "N replies" from the cache;
+`GET /v1/chat/conversations/{conv}/threads/{root}` asks the server for what is past the newest
+cached reply (`ChatApi.thread`), caches it, and answers from the cache, marked `stale` when the
+server cannot be asked. Replies are rows of `chat_messages` keyed by a new `thread` column (0
+for the channel's own log, else the root's seq, with `seq` the `thread_seq`), so a reply never
+collides with a channel seq; one migration. Search finds only replies synced this way. c1's test
+syncs a pointer and then opens the thread; the app's slice drops a thread's page that arrives
+after the person moved to another thread. Rejected: replies in the channel log, which is not
+how the server stores them.
+
+**D-57. The pending row and the arrived message share the key the server echoes.** The server
+now echoes a message's `client_id` to its sender only (server repository, `brindle/session-4`).
+A pending row is dropped when a cached message from this person carries its key, and also when
+the send or send-again reply returns its seq (the row is then `sent`), which stays right for a
+server without the echo. Rejected: matching on text and time, which fails on a repeated message.
+
+**D-58. An edit is read again from the server.** An `edit` event names its target and carries no
+text. The chat link re-reads the target (`ChatApi.around(conv, seq, 0)`) and the cache takes the
+new text and `edited_at` (`chat_link.py`, one test in `tests/test_chat_link.py`).
+
+**D-59. A conversation change names the version the app was showing.** The server's conversation
+changes (`PATCH …/conversations/{conv}`, `PUT …/links`) need `if_version`, and only a `Conv`
+(the create, change and links replies, and `GET …/conversations/{conv}`) carries `version`; a
+`ConvRow` has none. No server change: the daemon keeps the version of each `Conv` it is answered
+on the cached row (kept across bootstraps) and gives it to the app as `ChatConvDTO.version`. The
+app sends the `if_version` it was showing whenever it knows one; only without one does the daemon
+read the current version first (`ChatApi.conversation`, new). A 409 `conflict` goes back to the
+app with the conversation as it is now, and is never retried. Rejected: the daemon always reading
+the version itself, which would make every change win over one the person never saw.
+
+**D-60. The app names a person or a team.** server.md's `Who` has the kinds team, role, person
+and author. The local routes accept person and team; the server's other kinds are passed through
+where it sends them and shown generically, never breaking a list.
+

@@ -3,7 +3,7 @@
 This module alone names the cache tables (``chat_convs``, ``chat_messages``,
 ``chat_person``, ``chat_files``; c1's ``chat_fts``), as ``knowledge.py`` and
 ``kb.py`` alone write theirs. The tables are in ``db.SCHEMA`` under
-``-- team chat: f3``. Card f3 builds it.
+``-- team chat: f3``. Card f3 builds it; c1 adds replies (the ``thread`` key) and search.
 
 Removal is deletion, and it comes first: a conversation the person left or was removed
 from has its rows and its file folder deleted in the transaction that records the removal,
@@ -21,7 +21,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from brindle.chat_stub import NotBuilt
 from brindle.db import DB
 
 DAY = 86400.0
@@ -113,7 +112,8 @@ def note_head(db: DB, org: str, conv: str, seq: int) -> int:
 
 
 def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
-    """Rows below ``floor`` deleted, ``have`` at least ``floor - 1``. The file paths to unlink."""
+    """Rows below ``floor`` deleted (and the replies of a root below it), ``have`` at least
+    ``floor - 1``. The file paths to unlink."""
     floor = int(floor or 0)
     row = c.execute("SELECT floor FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone()
     if row is None or floor <= int(row[0]):
@@ -121,20 +121,37 @@ def _floor(c: sqlite3.Connection, org: str, conv: str, floor: int) -> list[str]:
     paths = [r[0] for r in c.execute("SELECT path FROM chat_files WHERE org=? AND conv=? AND seq<?",
                                      (org, conv, floor))]
     c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND seq<?", (org, conv, floor))
-    c.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND seq<?", (org, conv, floor))
+    c.execute("DELETE FROM chat_messages WHERE org=? AND conv=? AND ((thread=0 AND seq<?) OR (thread>0 AND thread<?))",
+              (org, conv, floor, floor))
     c.execute("UPDATE chat_convs SET floor=?, have=MAX(have, ?), head=MAX(head, ?) WHERE org=? AND conv=?",
               (floor, floor - 1, floor - 1, org, conv))
     return paths
 
 
-def _delete(c: sqlite3.Connection, org: str, conv: str, seq: int) -> list[str]:
+def _delete(c: sqlite3.Connection, org: str, conv: str, seq: int, thread: int = 0) -> list[str]:
     """A deleted message keeps its row, empty, so the sequence has no hole. The file paths to unlink."""
-    paths = [r[0] for r in c.execute("SELECT path FROM chat_files WHERE org=? AND conv=? AND seq=?",
-                                     (org, conv, int(seq)))]
-    c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND seq=?", (org, conv, int(seq)))
-    c.execute("UPDATE chat_messages SET message='', deleted=1 WHERE org=? AND conv=? AND seq=?",
-              (org, conv, int(seq)))
+    paths = []
+    if not thread:
+        paths = [r[0] for r in c.execute("SELECT path FROM chat_files WHERE org=? AND conv=? AND seq=?",
+                                         (org, conv, int(seq)))]
+        c.execute("DELETE FROM chat_files WHERE org=? AND conv=? AND seq=?", (org, conv, int(seq)))
+    c.execute("UPDATE chat_messages SET message='', deleted=1 WHERE org=? AND conv=? AND thread=? AND seq=?",
+              (org, conv, int(thread), int(seq)))
     return paths
+
+
+def _replied(c: sqlite3.Connection, org: str, conv: str, root: int, thread_seq: int, at: int) -> None:
+    """A ``thread`` pointer event: the root's reply count and latest reply, so the conversation shows
+    "N replies" from the cache before the thread is opened. A thread's sequence counts every reply."""
+    row = c.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=?",
+                    (org, conv, int(root))).fetchone()
+    if row is None or not row[0]:
+        return
+    message = json.loads(row[0])
+    message["replies"] = max(int(message.get("replies") or 0), int(thread_seq or 0))
+    message["last_reply_at"] = max(int(message.get("last_reply_at") or 0), int(at or 0)) or None
+    c.execute("UPDATE chat_messages SET message=? WHERE org=? AND conv=? AND thread=0 AND seq=?",
+              (json.dumps(message), org, conv, int(root)))
 
 
 def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int | None = None,
@@ -142,7 +159,9 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
     """One fetched page, in sequence order, in one transaction that also moves ``have``: an event at
     or below ``have`` is skipped, so one that arrives twice is applied once. Stops at a gap. Each
     event is kept as it came, whatever its kind (a type or kind this code does not know is kept the
-    same way, 5.14); a ``delete`` empties the message it names. Returns how many were applied."""
+    same way, 5.14); a ``delete`` empties the message it names, and a ``thread`` pointer moves its
+    root's reply count (the replies themselves come with the thread, ``apply_thread``). Returns how
+    many were applied."""
     applied, paths = 0, []
     with db.tx() as c:
         c.execute("INSERT INTO chat_convs (org, conv) VALUES (?, ?) ON CONFLICT (org, conv) DO NOTHING", (org, conv))
@@ -162,8 +181,10 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
                        str(by.get("kind") or ""), str(by.get("sub") or ""), int(event.get("at") or 0),
                        str(event.get("t") or ""), "" if event.get("deleted") else json.dumps(event),
                        1 if event.get("deleted") else 0))
-            if event.get("t") == "delete" and isinstance(event.get("target"), int) and not event.get("root"):
-                paths += _delete(c, org, conv, event["target"])
+            if event.get("t") == "delete" and isinstance(event.get("target"), int):
+                paths += _delete(c, org, conv, event["target"], int(event.get("root") or 0))
+            elif event.get("t") == "thread" and isinstance(event.get("root"), int):
+                _replied(c, org, conv, event["root"], int(event.get("thread_seq") or 0), int(event.get("at") or 0))
             have, applied = seq, applied + 1
         c.execute("UPDATE chat_convs SET have=?, head=MAX(head, ?, ?) WHERE org=? AND conv=?",
                   (have, have, int(head or 0), org, conv))
@@ -171,16 +192,115 @@ def apply_events(db: DB, org: str, conv: str, events: list[dict], *, head: int |
     return applied
 
 
-def messages(db: DB, org: str, conv: str, after: int = 0, limit: int = 100) -> list[dict[str, Any]]:
-    """The cached rows after ``after``, ascending, each with its ``Message`` opened."""
-    rows = db.conn.execute("SELECT * FROM chat_messages WHERE org=? AND conv=? AND seq>? ORDER BY seq LIMIT ?",
-                           (org, conv, int(after), int(limit))).fetchall()
+def _opened(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
     out = []
     for row in rows:
         item = dict(row)
         item["message"] = json.loads(item["message"]) if item["message"] else None
         out.append(item)
     return out
+
+
+def messages(db: DB, org: str, conv: str, after: int = 0, limit: int = 100, thread: int = 0) -> list[dict[str, Any]]:
+    """The cached rows of the conversation's own log (or, with ``thread``, of that root's replies)
+    after ``after``, ascending, each with its ``Message`` opened."""
+    return _opened(db.conn.execute("SELECT * FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq>? "
+                                   "ORDER BY seq LIMIT ?", (org, conv, int(thread), int(after), int(limit))).fetchall())
+
+
+def window(db: DB, org: str, conv: str, *, before: int | None = None, after: int | None = None,
+           limit: int = 50, thread: int = 0) -> tuple[list[dict[str, Any]], bool]:
+    """The cached messages (kind ``message``) of a log, ascending: those after ``after``, else the
+    newest ``limit`` below ``before`` (or the newest of all). And whether older ones are cached."""
+    where = "org=? AND conv=? AND thread=? AND kind='message'"
+    args: list[Any] = [org, conv, int(thread)]
+    if after is not None:
+        rows = db.conn.execute(f"SELECT * FROM chat_messages WHERE {where} AND seq>? ORDER BY seq LIMIT ?",
+                               (*args, int(after), int(limit))).fetchall()
+    else:
+        cap = "" if before is None else " AND seq<?"
+        rows = db.conn.execute(f"SELECT * FROM chat_messages WHERE {where}{cap} ORDER BY seq DESC LIMIT ?",
+                               (*args, *([] if before is None else [int(before)]), int(limit))).fetchall()[::-1]
+    low = rows[0]["seq"] if rows else (int(before) if before is not None else None)
+    more = low is not None and db.conn.execute(f"SELECT 1 FROM chat_messages WHERE {where} AND seq<? LIMIT 1",
+                                               (*args, int(low))).fetchone() is not None
+    return _opened(rows), more
+
+
+def thread_head(db: DB, org: str, conv: str, root: int) -> int:
+    """The newest reply of thread ``root`` the cache holds (its thread sequence), 0 for none."""
+    row = db.conn.execute("SELECT MAX(seq) FROM chat_messages WHERE org=? AND conv=? AND thread=?",
+                          (org, conv, int(root))).fetchone()
+    return int(row[0] or 0)
+
+
+def _row_values(message: dict) -> tuple:
+    by = message.get("by") if isinstance(message.get("by"), dict) else {}
+    deleted = bool(message.get("deleted"))
+    return (str(message.get("id") or ""), str(by.get("kind") or ""), str(by.get("sub") or ""),
+            int(message.get("at") or 0), "" if deleted else json.dumps(message), 1 if deleted else 0)
+
+
+def _kept(c: sqlite3.Connection, org: str, conv: str, thread: int, message: dict) -> dict:
+    """A message read again from the server, with the idempotency key the cached copy had: the server
+    gives it to its sender only, and only where it kept it."""
+    if message.get("client_id"):
+        return message
+    row = c.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=? AND seq=?",
+                    (org, conv, int(thread), int(message["seq"]))).fetchone()
+    old = json.loads(row[0]) if row and row[0] else {}
+    return {**message, "client_id": old["client_id"]} if old.get("client_id") else message
+
+
+def replace_message(db: DB, org: str, conv: str, message: dict) -> bool:
+    """A message of the conversation's own log read again from the server (after an ``edit`` event):
+    the cached row takes its text. Only a row the cache holds is replaced, so ``have`` stays true.
+    Whether a row changed."""
+    if not isinstance(message.get("seq"), int) or message.get("root"):
+        return False
+    with db.tx() as c:
+        message = _kept(c, org, conv, 0, message)
+        return c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
+                         "WHERE org=? AND conv=? AND thread=0 AND seq=? AND kind='message'",
+                         (*_row_values(message), org, conv, message["seq"])).rowcount > 0
+
+
+def apply_thread(db: DB, org: str, conv: str, root: int, page: dict) -> int:
+    """A thread read from the server (``{"root", "replies", ...}``): each reply kept under its root by
+    its thread sequence, read again ones replaced, and the cached root takes the server's copy (its
+    reply count). Returns how many replies were new to the cache."""
+    replies = [m for m in page.get("replies") or [] if isinstance(m, dict) and isinstance(m.get("seq"), int)]
+    new = 0
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM chat_convs WHERE org=? AND conv=?", (org, conv)).fetchone() is None:
+            return 0        # the conversation was removed while the thread was being read
+        for reply in replies:
+            reply = _kept(c, org, conv, root, {**reply, "root": int(root)})
+            values = _row_values(reply)
+            if c.execute("UPDATE chat_messages SET id=?, by_kind=?, by_sub=?, at=?, message=?, deleted=? "
+                         "WHERE org=? AND conv=? AND thread=? AND seq=?",
+                         (*values, org, conv, int(root), reply["seq"])).rowcount:
+                continue
+            c.execute("INSERT INTO chat_messages (org, conv, thread, seq, root, thread_seq, id, by_kind, by_sub, at, "
+                      "kind, message, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'message', ?, ?)",
+                      (org, conv, int(root), reply["seq"], int(root), reply["seq"], *values))
+            new += 1
+    head = page.get("root")
+    if isinstance(head, dict) and head.get("seq") == int(root):
+        replace_message(db, org, conv, head)
+    return new
+
+
+def mine(db: DB, org: str, conv: str, sub: str, client_ids: list[str]) -> set[str]:
+    """Which of ``client_ids`` a cached message of ``sub``'s carries: the server echoes a message's
+    idempotency key to its sender, so the row that sent it is no longer pending."""
+    if not sub or not client_ids:
+        return set()
+    marks = ",".join("?" * len(client_ids))
+    rows = db.conn.execute(f"SELECT json_extract(message, '$.client_id') FROM chat_messages WHERE org=? AND conv=? "
+                           f"AND by_sub=? AND kind='message' AND message!='' "
+                           f"AND json_extract(message, '$.client_id') IN ({marks})", (org, conv, sub, *client_ids))
+    return {r[0] for r in rows}
 
 
 def save_bootstrap(db: DB, org: str, boot: dict) -> list[str]:
@@ -198,7 +318,11 @@ def save_bootstrap(db: DB, org: str, boot: dict) -> list[str]:
         for conv, r in live.items():
             c.execute("INSERT INTO chat_convs (org, conv, type, row, head, read_seq, mentions, muted) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org, conv) DO UPDATE SET type=excluded.type, "
-                      "row=excluded.row, head=MAX(head, excluded.head), read_seq=MAX(read_seq, excluded.read_seq), "
+                      # A ConvRow has no version: the one a Conv reply gave (set_conv_version) is kept.
+                      "row=CASE WHEN json_extract(chat_convs.row, '$.version') IS NULL "
+                      "OR json_extract(excluded.row, '$.version') IS NOT NULL THEN excluded.row "
+                      "ELSE json_set(excluded.row, '$.version', json_extract(chat_convs.row, '$.version')) END, "
+                      "head=MAX(head, excluded.head), read_seq=MAX(read_seq, excluded.read_seq), "
                       "mentions=excluded.mentions, muted=excluded.muted, ended_at=NULL",
                       (org, conv, str(r.get("type") or ""), json.dumps(r), int(r.get("head") or 0),
                        int(r.get("read_seq") or 0), int(r.get("mentions") or 0), 1 if r.get("muted") else 0))
@@ -211,6 +335,14 @@ def save_bootstrap(db: DB, org: str, boot: dict) -> list[str]:
     for conv in gone:
         _remove(files_dir(org, conv))
     return gone
+
+
+def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
+    """The ``version`` of a ``Conv`` the server answered, kept on the cached row (a ``ConvRow`` has none),
+    so the app can name the version it was showing when it changes the conversation."""
+    with db.tx() as c:
+        c.execute("UPDATE chat_convs SET row=json_set(CASE WHEN json_valid(row) THEN row ELSE '{}' END, "
+                  "'$.version', ?) WHERE org=? AND conv=?", (int(version), org, conv))
 
 
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
@@ -300,4 +432,33 @@ def forget_org(db: DB, org: str) -> None:
 
 def search(db: DB, org: str, query: str, conv: str | None = None, sender: str | None = None,
            limit: int = 20) -> list[dict[str, Any]]:
-    raise NotBuilt("c1", "chat_cache.search")
+    """The cached messages of ``org`` that match ``query`` (built as ``kb.search`` builds its own),
+    newest first: what is in the cache and nothing else, so a message not yet fetched (or a reply of
+    a thread never opened) is not found. Each hit: ``conv``, ``seq`` (a reply's thread sequence),
+    ``root`` (a reply's root, else None), ``snippet``, ``at``, ``by``."""
+    from brindle import kb
+
+    match = kb.match_expr(query)
+    if not match or limit < 1:
+        return []
+    sql = ("SELECT m.conv, m.thread, m.seq, m.at, m.by_kind, m.by_sub, m.message, "
+           "snippet(chat_fts, 0, '', '', '…', 12) AS snippet "
+           "FROM chat_fts JOIN chat_messages m ON m.rowid = chat_fts.rowid WHERE chat_fts MATCH ? AND m.org = ?")
+    args: list[Any] = [match, org]
+    if conv:
+        sql += " AND m.conv = ?"
+        args.append(conv)
+    if sender:
+        sql += " AND m.by_sub = ?"
+        args.append(sender)
+    try:
+        rows = db.conn.execute(sql + " ORDER BY m.at DESC, m.seq DESC LIMIT ?", (*args, int(limit))).fetchall()
+    except sqlite3.OperationalError:      # a SQLite without FTS5 has no index: nothing is found
+        return []
+    hits = []
+    for row in rows:
+        by = (json.loads(row["message"]).get("by") if row["message"] else None) or \
+            {"kind": row["by_kind"], "sub": row["by_sub"]}
+        hits.append({"conv": row["conv"], "seq": row["seq"], "root": row["thread"] or None,
+                     "snippet": row["snippet"], "at": row["at"], "by": by})
+    return hits
