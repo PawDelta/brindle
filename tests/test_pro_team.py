@@ -148,6 +148,7 @@ def test_unpinned_model_policy_and_launch(db, repo, team, monkeypatch, launches,
     config.set_local(root, "routing", {"medium": order})
     config.set_local(root, "routing_locked", ["medium"])
     team.policy_body["policy"].update(allowed_providers=["claude", "antigravity"], allowed_models=list(allowed))
+    monkeypatch.setattr(auth, "UrllibTransport", lambda **kw: team)   # policy fetches reach the backend, not DNS
     org_plugin = plugin(team)
     monkeypatch.setattr(policy, "plugin", lambda cfg, root: org_plugin)
     monkeypatch.setattr(team_policy, "access", lambda root: team_policy.Access(
