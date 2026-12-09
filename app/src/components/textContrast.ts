@@ -14,7 +14,8 @@
    It sits between the pane's bytes and xterm.js and follows the program's SGR state as they go by (colours, bold,
    faint, inverse, and their save and restore per screen buffer as xterm.js keeps them). After each SGR the program
    sends it adds one SGR where xterm.js's foreground or faint should differ from the program's; nothing the program
-   sent is removed or reordered. Inverse cells (a cursor, a selection) are drawn as sent. Ratio 1: nothing is added. */
+   sent is removed or reordered. Session chat also corrects low-contrast inverse cells while the terminal cursor
+   is hidden, as a CLI can use such a cell as its own cursor. */
 
 import type { IBufferCell, ITheme, Terminal } from "@xterm/xterm";
 
@@ -204,6 +205,7 @@ const enum State { Ground, Esc, EscInter, Csi, Str, StrEsc }
 export class TextContrast {
   private pen = freshPen();
   private held = freshHeld();
+  private cursorHidden = false;
   // xterm.js's saved cursor state, one per screen buffer (DECSC / CSI s / mode 1048, and mode 1049 in the normal one).
   private saved: Record<"normal" | "alt", Saved> = { normal: fresh(), alt: fresh() };
   private buffer: "normal" | "alt" = "normal";
@@ -214,9 +216,9 @@ export class TextContrast {
   private lifts = new Map<string, string>();
   private readonly encoder = new TextEncoder();
 
-  /* theme: the terminal's colours now; ratio: what text reaches against its ground, 1 for nothing added. Both read on
+  /* theme: the terminal's colours now; ratio: what text reaches against its ground. Both read on
      every SGR and on a theme switch. */
-  constructor(private readonly current: () => { theme: ITheme; ratio: number }) {}
+  constructor(private readonly current: () => { theme: ITheme; ratio: number }, private readonly contrastInverseCursor = false) {}
 
   /* Re-evaluate the active SGR after a theme change, even if the next bytes contain only ordinary text. */
   refresh(): string {
@@ -312,13 +314,17 @@ export class TextContrast {
       this.pen = freshPen();
       this.held = freshHeld();
       this.saved[this.buffer] = fresh();
+      this.cursorHidden = false;
       return null;
     }
     if (final === "s" && !params && !inter) this.save();
     else if (final === "u" && !params && !inter) return this.restore();
     else if ((final === "h" || final === "l") && !inter && params.startsWith("?")) {
+      const modes = params.slice(1).split(";");
+      const cursorMode = this.contrastInverseCursor && modes.includes("25");
+      if (cursorMode) this.cursorHidden = final === "l";
       let after: string | null = null;
-      for (const mode of params.slice(1).split(";")) {
+      for (const mode of modes) {
         if (final === "h") {
           if (mode === "1048" || mode === "1049") this.save();
           if (mode === "1049" || mode === "1047" || mode === "47") this.buffer = "alt";
@@ -327,7 +333,7 @@ export class TextContrast {
           if (mode === "1048" || mode === "1049") after = this.restore() ?? after;
         }
       }
-      return after;
+      return cursorMode ? this.redraw() ?? after : after;
     }
     return null;
   }
@@ -409,9 +415,11 @@ export class TextContrast {
     const { theme, ratio } = this.current();
     const lifting = ratio > 1 && !pen.inverse;
     const ground = lifting ? this.ground(theme) : null;
-    const wantDim = lifting ? false : pen.dim;
-    const wantBg = ground?.lightened ? `48;2;${ground.rgb.join(";")}` : pen.bgSgr;
-    const wantFg = ground ? this.liftedFg(theme, ground.rgb, ratio) : pen.fgSgr;
+    const useDefaultInk = this.cursorHidden && pen.inverse && this.lowInverseContrast(theme);
+    // Reverse the default ink and ground so the cursor follows the palette even before the CLI redraws.
+    const wantDim = !lifting && !useDefaultInk && pen.dim;
+    const wantBg = useDefaultInk ? "49" : ground?.lightened ? `48;2;${ground.rgb.join(";")}` : pen.bgSgr;
+    const wantFg = useDefaultInk ? "39" : ground ? this.liftedFg(theme, ground.rgb, ratio) : pen.fgSgr;
     const parts: string[] = [];
     if (held.dim && !wantDim) parts.push(pen.bold ? "22;1" : "22");   // 22 ends bold too: put it back
     if (!held.dim && wantDim) parts.push("2");
@@ -421,6 +429,14 @@ export class TextContrast {
     held.bgSgr = wantBg;
     held.fgSgr = wantFg;
     return parts.length ? `\x1b[${parts.join(";")}m` : null;
+  }
+
+  private lowInverseContrast(theme: ITheme): boolean {
+    // After inversion xterm applies bold's bright slots to the glyph, leaving the fill alone.
+    const fill = this.colour(theme, this.pen.fg, true, false);
+    const glyph = this.colour(theme, this.pen.bg, false, this.pen.bold);
+    const pane = parseCss(theme.background) ?? [0, 0, 0];
+    return contrastRatio(fill, pane) < 3 || contrastRatio(fill, glyph) < 4.5;
   }
 
   /* The cell's ground as it should be drawn: the program's, or a mid-tone one it set lightened (MID_GROUND). */
@@ -451,11 +467,11 @@ export class TextContrast {
     return lifted || (pen.dim ? `38;2;${text.join(";")}` : pen.fgSgr);
   }
 
-  private colour(theme: ITheme, colour: Colour, fg: boolean): Rgb {
+  private colour(theme: ITheme, colour: Colour, fg: boolean, bright = fg && this.pen.bold): Rgb {
     if (colour.kind === "rgb") return colour.rgb;
     if (colour.kind === "default") return parseCss(fg ? theme.foreground : theme.background) ?? (fg ? [255, 255, 255] : [0, 0, 0]);
     // Bold text in the first eight colours is drawn in their bright twins (xterm.js's drawBoldTextInBrightColors).
-    return slot(theme, fg && this.pen.bold && colour.n < 8 ? colour.n + 8 : colour.n);
+    return slot(theme, bright && colour.n < 8 ? colour.n + 8 : colour.n);
   }
 
   private save() {
@@ -475,5 +491,6 @@ export class TextContrast {
     this.held = freshHeld();
     this.saved = { normal: fresh(), alt: fresh() };
     this.buffer = "normal";
+    this.cursorHidden = false;
   }
 }

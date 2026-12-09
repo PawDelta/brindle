@@ -70,7 +70,7 @@ export function ChatPane({ terminal, provider, theme, prompt, composer, onDropFi
       }}
     >
       <TerminalFrame ground={palette.background} data-testid="chat-terminal-frame" data-clip-rows={clip}>
-        <PtyTerminal {...pane} theme={palette} {...chatContrast(theme)} cropRows={clip} cropFrom={clip > 0 ? prompt.top : undefined} typeElsewhere={clip > 0 ? onComposeText : undefined} />
+        <PtyTerminal {...pane} theme={palette} {...chatContrast(theme)} contrastInverseCursor cropRows={clip} cropFrom={clip > 0 ? prompt.top : undefined} typeElsewhere={clip > 0 ? onComposeText : undefined} />
       </TerminalFrame>
       {composer}
     </div>

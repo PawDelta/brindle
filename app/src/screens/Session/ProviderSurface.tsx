@@ -301,7 +301,7 @@ function TerminalSurface({ repo, root, agent: listedAgent, alive, sessionStatus,
       {/* Mounted under the "starting" card too: the card leaves once this view is live, and an agent
           that stays "starting" while it waits on a startup prompt (trust, permission) is shown by it. */}
       {agent && (live || card?.kind === "starting") && ready && target && (
-        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} activityClient={client} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} onView={setView} onAttached={attachedTo} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
+        <PtyTerminal key={`${agent.id}:${recovery.attempt}:${reconnects}:${epoch}`} at={{ server: agent.tmux_server ?? null, target }} open={observedOpen!} activityClient={client} copy={ready.copy} paste={ready.paste} attachments={attachments} theme={paneTheme} {...chatContrast(appTheme)} contrastInverseCursor onView={setView} onAttached={attachedTo} cropRows={cropRows} cropFrom={cropFrom} onRows={readPrompt} typeElsewhere={cropRows ? onComposeText : undefined} />
       )}
       {/* The engine's preflight items, from either Continue, whatever this pane shows: over a live
           worker's pane (the supervisor's chat is what the continue brings back) as a strip, else as the surface. */}
