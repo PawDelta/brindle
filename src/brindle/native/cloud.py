@@ -1025,10 +1025,15 @@ def _adc_path() -> Path:
     named = _setting("GOOGLE_APPLICATION_CREDENTIALS")
     if named:
         return Path(named)
-    if os.name == "nt" and os.environ.get("APPDATA"):
-        return Path(os.environ["APPDATA"]) / "gcloud" / "application_default_credentials.json"
-    return Path(os.environ.get("CLOUDSDK_CONFIG") or Path.home() / ".config" / "gcloud") \
-        / "application_default_credentials.json"
+    config_dir = os.environ.get("CLOUDSDK_CONFIG")
+    appdata = os.environ.get("APPDATA") if os.name == "nt" else None
+    if config_dir:
+        root = Path(config_dir)
+    elif appdata:
+        root = Path(appdata) / "gcloud"
+    else:
+        root = Path.home() / ".config" / "gcloud"
+    return root / "application_default_credentials.json"
 
 
 def google_access_token(now: float | None = None) -> tuple[str, float | None]:

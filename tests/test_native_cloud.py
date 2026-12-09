@@ -8,6 +8,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import struct
 import urllib.parse
 import zlib
@@ -444,6 +445,8 @@ def test_credentials_never_go_to_another_service(opener, api, base_url):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
                  "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "GOOGLE_APPLICATION_CREDENTIALS",
                  "CLOUDSDK_CONFIG"):
@@ -452,8 +455,10 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def write_adc(home, info: dict) -> None:
-    adc = home / ".config" / "gcloud" / "application_default_credentials.json"
+def write_adc(home, info: dict, *, config_dir=None) -> None:
+    if config_dir is None:
+        config_dir = home / ("AppData/Roaming" if os.name == "nt" else ".config") / "gcloud"
+    adc = config_dir / "application_default_credentials.json"
     adc.parent.mkdir(parents=True, exist_ok=True)
     adc.write_text(json.dumps(info))
 
@@ -482,6 +487,17 @@ def test_google_adc_sources(home, opener, info, replies, urls, last_header, toke
     assert cloud.google_access_token(now=NOW) == token
     assert [r.full_url for r in opener.requests] == urls
     assert opener.requests[-1].get_header(last_header[0]) == last_header[1]
+
+
+def test_google_adc_windows_config_overrides_appdata(home, opener, monkeypatch):
+    monkeypatch.setattr(cloud, "os", SimpleNamespace(name="nt", environ=os.environ))
+    config_dir = home / "custom-gcloud"
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(config_dir))
+    write_adc(home, USER_ADC, config_dir=config_dir)
+    opener.replies = [as_json({"access_token": "ya29.config", "expires_in": 3599})]
+
+    assert cloud.google_access_token(now=NOW) == ("ya29.config", NOW + 3599)
+    assert opener.requests[0].full_url == cloud.GOOGLE_TOKEN_URL
 
 
 def test_google_service_account_signs_its_assertion(home, opener):

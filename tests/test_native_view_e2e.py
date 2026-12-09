@@ -17,6 +17,7 @@ from brindle.db import Agent, Workspace
 from brindle.native import Client, Endpoint, NativeAgent, Permissions, Toolbox, core_tools
 from brindle.native import client as native_client
 from brindle.native import cloud
+from portable import py
 from test_native_cloud import eventstream, frame, sse
 
 TOKEN = "t" * 43
@@ -160,9 +161,10 @@ def test_native_turn_follows_through_daemon(model_server, repo, db, tmp_path, mo
 
     script.clear()
     probes.clear()
+    failing_check = py("print('check failed'); raise SystemExit(7)")
     for expected, text, call in [
         (PROMPT, "Reading the greeting. ", ("read", "Read", {"path": "app.py"})),
-        ("print('hi')", "Trying the check. ", ("bash", "Bash", {"command": "printf 'check failed'; exit 7"})),
+        ("print('hi')", "Trying the check. ", ("bash", "Bash", {"command": failing_check})),
         ("[exit code 7]", "The check failed. API_KEY={key}\n", ("edit", "Edit", {
             "path": "app.py", "old_string": "print('hi')", "new_string": "print('hello')"})),
         # Permission and backoff steps belong here, before the final reply.
