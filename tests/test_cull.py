@@ -13,6 +13,7 @@ from brindle import agents, cull, pidctl, procs, status_cache, tasks, tmux, view
 from brindle.db import Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+CULL_AGENT = "ab" + "c12345"
 
 
 def launch_as(agent_id, *, argv_config=True, env_only=False):
@@ -95,8 +96,8 @@ def add(db, ws, agent_id, **kw):
 
 
 def test_sweep_stops_processes_of_paused_agents(db, ws, proc_cleanup):
-    add(db, ws, "abc12345", status="paused")
-    p = launch_as("abc12345")
+    add(db, ws, CULL_AGENT, status="paused")
+    p = launch_as(CULL_AGENT)
     proc_cleanup.append(p)
     notes = cull.sweep(db)
     p.wait(timeout=5)
@@ -119,8 +120,8 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
     """Killing the chat's tmux session also kills the wrapper that would have
     paused its session (agents._pause_when_done): the sweep must stop every
     agent the chat started, and nothing of another session."""
-    add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
-    add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
+    add(db, ws, CULL_AGENT, mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    add(db, ws, "w1", parent_id=CULL_AGENT, status="processing", tmux_window="%2", status_since=time.time())
     add(db, ws, "r1", parent_id="w1", mode="review", status="processing", tmux_window="%3",
         status_since=time.time())
     add(db, ws, "other", mode="interactive", status="processing", profile="supervisor", tmux_window="%4")
@@ -133,17 +134,14 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
     monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
     # The chat's CLI and its child, as procs.table lists them (stopping a real
     # one is test_sweep_stops_processes_of_paused_agents).
-    config = json.dumps({"mcpServers": {"brindle": {"env": {
-        "BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]}}}})
-    table = {900001: procs.Proc(900001, 1, f"claude --mcp-config {config}",
-                              argv=("claude", "--mcp-config", config)),
+    table = {900001: _cli(900001, 1),
              900002: procs.Proc(900002, 900001, "python -m pytest")}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     stand_in_for_stopping(monkeypatch, stopped)
     cull.sweep(db)
     assert sorted(stopped) == [900001, 900002]
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.status == "paused" and a.dismissed_at is None  # still resumable, still shown
     assert {a: db.get_agent(a).status for a in ("w1", "r1", "other", "w2")} == {
         "w1": "paused", "r1": "paused", "other": "processing", "w2": "processing"}
@@ -543,7 +541,7 @@ def live_pane(ws, agent_id):
 def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     here = tmux.current_server()
     pane = "%1"
-    add(db, ws, "abc12345", status="processing", tmux_window=pane, tmux_server=here)
+    add(db, ws, CULL_AGENT, status="processing", tmux_window=pane, tmux_server=here)
     table = {1: procs.Proc(1, 0, "init"), 11: _cli(11, 1)}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
@@ -558,7 +556,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     monkeypatch.setattr(tmux, "list_panes", panes)
     monkeypatch.setattr(tmux, "window_alive", lambda target, server=None:
                         target == pane and (server or tmux.current_server()) == here)
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.tmux_server == here and agents.is_alive(a)
 
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", "brindle-test-other")
@@ -567,7 +565,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
 
     assert notes == []
     assert stopped == [], "its process was stopped"
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.status == "processing" and a.dismissed_at is None
     # Asked from the other server, it is still known to be running: the
     # answer comes from its own server, not the other one's pane list.
@@ -583,9 +581,9 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     add(db, ws, "w1", result="done", tmux_window="%0")
     add(db, ws, "w2", status="processing", tmux_window="%1")
     # A row an older brindle made (no tmux_server) counts as the default server's.
-    add(db, ws, "abc12345", status="processing", tmux_window="%2")
+    add(db, ws, CULL_AGENT, status="processing", tmux_window="%2")
     with db.tx() as c:
-        c.execute("UPDATE agents SET tmux_server=NULL WHERE id='abc12345'")
+        c.execute("UPDATE agents SET tmux_server=NULL WHERE id=?", (CULL_AGENT,))
     table = {1: procs.Proc(1, 0, "init"), 11: _cli(11, 1)}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
@@ -599,7 +597,7 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     assert cull.prune_stale_agents(db) == []
     assert None in asked and other_server not in asked
     assert stopped == [], "the default server's agent was judged from another server's panes"
-    for aid in ("w1", "w2", "abc12345"):
+    for aid in ("w1", "w2", CULL_AGENT):
         a = db.get_agent(aid)
         assert a.dismissed_at is None and a.status == ("idle" if aid == "w1" else "processing")
 
@@ -800,7 +798,7 @@ def test_stale_after_zero_keeps_workers(db, ws, repo, monkeypatch):
 
 def _cli(pid, ppid):
     config = json.dumps({"mcpServers": {"brindle": {"env": {
-        "BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]}}}})
+        "BRINDLE_AGENT_ID": CULL_AGENT, "BRINDLE_HOME": os.environ["BRINDLE_HOME"]}}}})
     argv = ("claude", "--mcp-config", config)
     return procs.Proc(pid, ppid, " ".join(argv), argv=argv)
 
@@ -812,4 +810,4 @@ def test_the_daemon_is_never_included():
     t = {1: procs.Proc(1, 0, "init"),
          10: procs.Proc(10, 1, " ".join(daemon), argv=daemon),
          11: cli}
-    assert procs.agent_pids(["abc12345"], procs=t)["abc12345"] == {11}
+    assert procs.agent_pids([CULL_AGENT], procs=t)[CULL_AGENT] == {11}

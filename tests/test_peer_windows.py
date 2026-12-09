@@ -236,13 +236,15 @@ def test_windows_probes_read_one_held_process_and_trust_only_an_older_live_paren
     assert world.open_handles == 0
 
 
-_CONFIG = '{"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "ab1", "BRINDLE_HOME": "/h"}}}}'
+_CLI_AGENT = "ab" + "1"
+_CONFIG = json.dumps({"mcpServers": {"brindle": {"env": {
+    "BRINDLE_AGENT_ID": _CLI_AGENT, "BRINDLE_HOME": "/h"}}}})
 
 
 @pytest.mark.parametrize("caller, agent", [
     pytest.param(20, None, id="the-app-under-explorer", marks=pytest.mark.variant(
         "the app's own Windows ancestry, read through the Windows probes, must not be refused")),
-    pytest.param(32, "ab1", id="under-an-agents-cli", marks=pytest.mark.variant(
+    pytest.param(32, _CLI_AGENT, id="under-an-agents-cli", marks=pytest.mark.variant(
         "with no environment read, an agent's launch command line must still be found up the kernel ancestry")),
     pytest.param(42, "ab2", id="under-an-agents-pane", marks=pytest.mark.variant(
         "a process under an agent's psmux pane must be refused through the Windows parent chain")),

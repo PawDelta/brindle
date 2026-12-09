@@ -87,33 +87,36 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
     windows = platform == "windows"
     home = r"C:\Users\Test User\.brindle" if windows else os.environ["BRINDLE_HOME"]
     monkeypatch.setenv("BRINDLE_HOME", home)
+    # Discovery accepts hex IDs. Build them here so the diff itself cannot name a stray agent.
+    claude, codex, mcp, opencode_id = (f"{value:08x}" for value in range(1, 5))
+    mentioned = tuple(f"{value:08x}" for value in range(5, 8))
 
     def config(aid):
         return json.dumps({"mcpServers": {"brindle": {"env": {
             "BRINDLE_AGENT_ID": aid, "BRINDLE_HOME": home}}}})
 
-    mention = (f'Review this --mcp-config {config("bad1")} and '
-               f'-c mcp_servers.brindle.env={{BRINDLE_AGENT_ID = "bad2", BRINDLE_HOME = {json.dumps(home)}}} '
-               f'or brindle mcp BRINDLE_AGENT_ID=bad3 BRINDLE_HOME={home}')
+    mention = (f"Review this --mcp-config {config(mentioned[0])} and "
+               f"-c mcp_servers.brindle.env={{BRINDLE_AGENT_ID = {json.dumps(mentioned[1])}, "
+               f"BRINDLE_HOME = {json.dumps(home)}}} or brindle mcp BRINDLE_AGENT_ID={mentioned[2]} BRINDLE_HOME={home}")
     rows = {
-        5001: (["claude", "--mcp-config", config("abc1"), mention], []),
-        5002: (["codex", "-c", f'mcp_servers.brindle.env={{BRINDLE_AGENT_ID = "abc2", '
-                               f'BRINDLE_HOME = {json.dumps(home)}}}', mention], []),
+        5001: (["claude", "--mcp-config", config(claude), mention], []),
+        5002: (["codex", "-c", f"mcp_servers.brindle.env={{BRINDLE_AGENT_ID = {json.dumps(codex)}, "
+                               f"BRINDLE_HOME = {json.dumps(home)}}}", mention], []),
         5003: (["/app/bin/python3", "-I", "-B", "-m", "brindle", "mcp"],
-               ["BRINDLE_AGENT_ID=abc3", f"BRINDLE_HOME={home}"]),
+               [f"BRINDLE_AGENT_ID={mcp}", f"BRINDLE_HOME={home}"]),
         5004: (["claude", mention], []),
     }
-    owned = {"abc1": {5001}, "abc2": {5002}, "abc3": {5003}}
+    owned = {claude: {5001}, codex: {5002}, mcp: {5003}}
     if windows:
         from brindle.daemon import winproc
 
         monkeypatch.setattr(procs.pidctl, "WINDOWS", True)
         launch_file = os.path.join(os.path.abspath(home), "launch", "launch-a.json")
         spec = base64.urlsafe_b64encode(launch_file.encode()).decode()
-        launcher = ["python.exe", "-I", "-m", "brindle.tmux", "@brindle_agent", "abc1", "l1", spec]
+        launcher = ["python.exe", "-I", "-m", "brindle.tmux", "@brindle_agent", claude, "l1", spec]
         rows[5005] = (launcher, [])
         rows[5004][0][-1] += " " + " ".join(launcher)
-        owned["abc1"].add(5005)
+        owned[claude].add(5005)
         commands = {subprocess.list2cmdline(argv): argv for argv, _ in rows.values()}
         listing = [{"ProcessId": pid, "ParentProcessId": 1, "CommandLine": subprocess.list2cmdline(argv)}
                    for pid, (argv, _) in rows.items()]
@@ -123,13 +126,13 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
         if os.name != "nt":
             monkeypatch.setattr(winproc, "split_command_line", commands.__getitem__, raising=False)
         listed = procs.windows_table()
-        del owned["abc3"]  # Windows doesn't expose the MCP server's environment.
+        del owned[mcp]  # Windows doesn't expose the MCP server's environment.
     else:
         opencode = json.dumps({"mcp": {"brindle": {"type": "local", "environment": {
-            "BRINDLE_AGENT_ID": "abc4", "BRINDLE_HOME": home}}}})
+            "BRINDLE_AGENT_ID": opencode_id, "BRINDLE_HOME": home}}}})
         rows[5005] = (["/opt/bin/opencode", "--prompt", "Review the branch"], [f"OPENCODE_CONFIG_CONTENT={opencode}"])
         rows[5006] = (["/bin/sh", "-c", "echo inherited"], [f"OPENCODE_CONFIG_CONTENT={opencode}"])
-        owned["abc4"] = {5005}
+        owned[opencode_id] = {5005}
         raw = {pid: tuple(("\0".join(fields) + "\0").encode() for fields in row) for pid, row in rows.items()}
         monkeypatch.setattr(procs, "PROC", tmp_path)
         if platform == "linux":
@@ -147,7 +150,7 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
             monkeypatch.setattr(process_probe, "_read", lambda pid, **kw: (1, *raw[pid]))
         listed = procs._read_table()
 
-    assert procs.agent_pids(set(owned) | {"bad1", "bad2", "bad3"}, procs=listed) == owned
+    assert procs.agent_pids(set(owned).union(mentioned), procs=listed) == owned
     assert procs.all_agent_ids(listed) == set(owned)
     assert procs.root_agent(listed[5004]) is None
 
