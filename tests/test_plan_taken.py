@@ -558,6 +558,78 @@ def test_a_release_that_fails_here_after_the_stop_hands_the_stopped_tasks_back(d
     assert len(told) == 1 and stopped.branch in told[0]
 
 
+@pytest.mark.parametrize("crash", ["before sending", "never landed", "accepted", "sent just now"])
+def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db, session, library, checkout,
+                                                                             monkeypatch, crash):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    replay, real_server, asked = ad._call, po._server, []
+    holds = ownership("release") if crash == "accepted" else mine(ownership("build"))   # the server's block after
+
+    def design_holds(method, path, body=None, **kw):
+        if path.endswith("/design"):
+            asked.append(path)
+            return 200, {"rev": 1, "ownership": holds}
+        return replay(method, path, body, **kw)
+    monkeypatch.setattr(ad, "_call", design_holds)
+
+    def dies(*a, **kw):             # brindle ends here: no error handling of its own runs
+        if crash == "accepted":
+            real_server(*a, **kw)   # the server took the release; its answer never came back
+        raise Crash
+    monkeypatch.setattr(po, "_report_first" if crash == "before sending" else "_server", dies)
+    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    # What the crash left: the stopped task handed on (queued), nothing told, the release recorded unfinished.
+    if crash == "before sending":   # at the daemon's start: nothing was sent, so the Library isn't asked
+        po.recover_releases(db, network=False)
+    else:                           # the background pass, once the request's time is up (or, just sent, before)
+        po.recover_releases(db, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
+    p = plans._row(db, pid)
+    states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
+    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    left = db.conn.execute("SELECT step FROM plan_releases WHERE plan_id=?", (pid,)).fetchall()
+    if crash == "sent just now":    # the request may still be in the server's hands: nothing done yet
+        assert (states, told, len(left)) == (["queued"], [], 1)
+        return
+    assert left == [] and bool(asked) == (crash != "before sending")
+    if crash == "accepted":         # taken by the server: the work goes on with the next builder, not back here
+        assert p["state"] == po.TAKEN and states == ["queued"]
+    else:
+        assert p["state"] != po.TAKEN and states == ["cancelled"]
+    assert len([t for t in told if ws.branch in t]) == 1     # the supervisor learns which worker, on which branch
+
+
+def test_a_second_release_while_one_is_under_way_is_refused_and_a_sweep_leaves_it_alone(db, session, library,
+                                                                                       checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    real_server, seen = po._server, []
+    marker = "SELECT token, step, at FROM plan_releases WHERE plan_id=?"
+
+    def pressed_again_meanwhile(*a, **kw):
+        held = tuple(db.conn.execute(marker, (pid,)).fetchone())
+        try:
+            po.release(db, "doc", stop_workers=True)
+            seen.append(None)
+        except ServiceError as e:
+            seen.append(e.code)
+        po.recover_releases(db, now=time.time() + auth.TIMEOUT)    # the background pass, as it runs
+        seen.append(tuple(db.conn.execute(marker, (pid,)).fetchone()) == held)
+        return real_server(*a, **kw)
+    monkeypatch.setattr(po, "_server", pressed_again_meanwhile)
+    po.release(db, "doc", stop_workers=True)
+    p = plans._row(db, pid)
+    assert seen == [po.RELEASE_RUNNING, True]
+    assert [c[1] for c in library].count("release") == 1 and p["state"] == po.TAKEN
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["queued"]
+    assert db.conn.execute(marker, (pid,)).fetchone() is None
+
+
 def test_a_release_after_a_refused_progress_report_is_answered_by_the_server(db, session, library, checkout,
                                                                              monkeypatch):
     boss, _ = session
