@@ -1788,19 +1788,11 @@ def owned_by(agent: str) -> str:
 
 def send_keys_to_agent(pane: str, agent: str, *keys: str, server: object = _THIS_SERVER) -> bool:
     """Send ``keys`` after checking that ``pane`` is live and tagged for ``agent``.
-    tmux checks and sends in one command. psmux checks the packed pane id,
-    which is tied to its session, immediately before sending to it."""
+    tmux checks and sends in one command."""
+    if isinstance(DIALECT, Psmux):
+        return False   # psmux splits the check from the send
     if not re.fullmatch(r"%\d+", pane) or not re.fullmatch(r"[\w.-]+", agent):
         return False
-    if isinstance(DIALECT, Psmux):
-        # The if-shell format can see the active pane instead of its target.
-        # Query the target explicitly and require its id as well as its tag.
-        fmt = f"#{{pane_id}}\t#{{pane_dead}}\t#{{{AGENT_TAG}}}"
-        owner = _tmux("display-message", "-p", "-t", pane, fmt, server=server, check=False)
-        if owner.returncode != 0 or owner.stdout.rstrip("\r\n") != f"{pane}\t0\t{agent}":
-            return False
-        send_keys(pane, *keys, server=server)
-        return True
     sent = f"brindle-sent-{agent}"
     then = f"{shlex.join(['send-keys', '-t', pane, *keys])} ; {shlex.join(['display-message', '-p', sent])}"
     proc = _tmux("if-shell", "-F", "-t", pane, owned_by(agent), then, server=server)

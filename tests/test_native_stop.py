@@ -5,15 +5,17 @@ turn as the stop, ignoring the rest."""
 from __future__ import annotations
 
 import shlex
+import signal
 import sys
+import threading
 
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import tmux
+from brindle import paths, tmux, wake_event
 from brindle.daemon.app import build_app
-from brindle.db import Agent, Workspace
-from brindle.native.runner import Stop
+from brindle.db import NATIVE_STOP_EVENT, Agent, Workspace
+from brindle.native.runner import Stop, _stop_event
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -89,3 +91,103 @@ def test_runner_takes_one_ctrl_c_per_turn_and_none_between_turns():
         stop.handle(2, None)            # a second one while the first is taken: ignored
     with stop.turn(), pytest.raises(KeyboardInterrupt):
         stop.handle(2, None)            # the next turn can be stopped again
+
+
+@pytest.mark.variant("a Windows Stop in flight must stay bound to the turn it started against")
+def test_windows_stop_refuses_a_turn_replaced_during_delivery(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(tmux, "DIALECT", tmux.Psmux())
+    monkeypatch.setattr(tmux, "current_server", lambda: None)
+    db.add_workspace(Workspace("ws", str(tmp_path), "ws", "worktree", "ws", "main", str(tmp_path), None, "ws", 1))
+    pane = "%300002"
+    db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", pane, None, 1.0))
+    db.set_mark("n1", NATIVE_STOP_EVENT, "original")
+    panes = tmux.PaneSnapshot(None)
+    panes[pane] = True
+    panes.tags[pane] = {tmux.AGENT_TAG: "n1"}
+
+    def change_turn(*args, **kwargs):
+        db.set_mark("n1", NATIVE_STOP_EVENT, "replacement")
+        return panes
+
+    pending = {"replacement"}
+
+    def signal_turn(token):
+        if token not in pending:
+            return False
+        pending.remove(token)
+        return True
+
+    def replace_at_signal(token):
+        db.set_mark("n1", NATIVE_STOP_EVENT, "later")
+        pending.remove("replacement")
+        pending.add("later")
+        return signal_turn(token)
+
+    keys = []
+    monkeypatch.setattr(wake_event, "set_event", signal_turn)
+    monkeypatch.setattr(tmux, "send_keys_to_agent", lambda *args, **kwargs: keys.append(args) or True)
+    with TestClient(build_app(TOKEN)) as client:
+        monkeypatch.setattr(tmux, "list_panes", change_turn)
+        refused = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert refused.status_code == 200 and refused.json()["stopped"] is False
+        assert pending == {"replacement"}
+
+        monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
+        monkeypatch.setattr(wake_event, "set_event", replace_at_signal)
+        refused = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert refused.status_code == 200 and refused.json()["stopped"] is False
+        assert pending == {"later"}
+
+        monkeypatch.setattr(wake_event, "set_event", signal_turn)
+        stopped = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert stopped.status_code == 200 and stopped.json()["stopped"] is True
+        assert not pending and not keys
+
+
+@pytest.mark.variant("retiring an unrequested Windows Stop event must not interrupt its turn or the next turn")
+def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch):
+    if sys.platform != "win32":
+        events = {}
+
+        def create(name):
+            events[name] = threading.Event()
+            return name
+
+        def set_event(name):
+            event = events.get(name)
+            if event is None:
+                return False
+            event.set()
+            return True
+
+        monkeypatch.setattr(wake_event, "create", create)
+        monkeypatch.setattr(wake_event, "set_event", set_event)
+        monkeypatch.setattr(wake_event, "wait", lambda name, seconds: events[name].wait(seconds))
+        monkeypatch.setattr(wake_event, "close", events.pop)
+        monkeypatch.setattr(paths, "windows", lambda: True)
+
+    db.add_workspace(Workspace("ws", "/repo", "ws", "worktree", "ws", "main", "/repo", None, "ws", 1))
+    db.add_agent(Agent("n1", "ws", "dev", "native", None, "handoff", "processing", "%3", None, 1.0))
+    interrupted = threading.Event()
+    raised = threading.Event()
+    raise_signal = signal.raise_signal
+
+    def raise_and_notify(signum):
+        raise_signal(signum)
+        raised.set()
+
+    monkeypatch.setattr(signal, "raise_signal", raise_and_notify)
+    previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+    try:
+        with _stop_event(db, "n1"):
+            old = db.mark("n1", NATIVE_STOP_EVENT)
+            assert old and wake_event.set_event(old)
+            assert raised.wait(3) and interrupted.is_set()
+        assert db.mark("n1", NATIVE_STOP_EVENT) is None
+
+        interrupted.clear()
+        with _stop_event(db, "n1"):
+            assert not wake_event.set_event(old)
+        assert not interrupted.is_set()
+    finally:
+        signal.signal(signal.SIGINT, previous)
