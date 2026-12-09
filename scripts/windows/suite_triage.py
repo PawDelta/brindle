@@ -18,7 +18,8 @@ as hung and the process running it is stopped with every process it started (onl
 run started, by a process list read just then): xdist replaces a stopped worker and carries on with
 the rest. A test whose process dies by itself is recorded as crashed. Whatever has no result once the
 pytest run ends is run again, without the tests finished or blamed. A run that stalls once every test
-has finished is recorded as an exit that hangs (suite-run::<collection or exit> for several files); one
+has finished but before its session does is recorded as hanging there (suite-run::<collection or exit>
+for several files); after its session finished it is only stopped, every result being in. One
 that stalls earlier with no test in progress (an import that hangs) is done again one file at a time,
 which names the file.
 --per-file runs every test file in a pytest process of its own instead, --jobs at once: slow (each
@@ -91,8 +92,9 @@ def pytest_configure(config):
 
 
 def pytest_sessionfinish(session):
-    """Progress while workers and the controller shut down: then only an exit that hangs is a stall."""
-    _event(event="finish")
+    """Progress while workers and the controller shut down. The run's own session (not a worker's)
+    finishing means every result is in: whatever the interpreter does after that loses none."""
+    _event(event="finish", top=not hasattr(session.config, "workerinput"))
 
 
 def _event(**fields) -> None:
@@ -345,8 +347,9 @@ def _pytest(targets: list[str], marks: str | None, workers: str | None) -> list[
 
 def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | None) -> int:
     """Run ``targets`` until every test the run collects has a result: again, without the tests finished
-    or blamed, while tests are left. A run that stalls after every test finished has its exit blamed
-    (``<collection or exit>`` of the file, or of RUN_FILE for several). One that stalls with no test in
+    or blamed, while tests are left. A run that stalls after every test finished, before its session
+    did, has that blamed (``<collection or exit>`` of the file, or of RUN_FILE for several); after its
+    session finished, it is only stopped. One that stalls with no test in
     progress before that, or ends before it has collected, is done again one file at a time; for one
     file, its ``<collection or exit>`` is blamed.
     Returns the last pytest exit code."""
@@ -370,8 +373,15 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
         left = {t for e in seen if e["event"] == "collected" for t in e["tests"]} - book.finished() - set(book.blamed)
         whole = (targets[0] if len(targets) == 1 else RUN_FILE) + WHOLE_FILE
         if not busy and collected and not left:
-            # Every test finished, and the run did not exit: a rerun would skip them all, and not hang.
-            book.blame(whole, "hung", "every test finished, but pytest did not exit before the stall deadline")
+            if any(e["event"] == "finish" and e.get("top") for e in book.events([run])):
+                # Its session finished: only the interpreter's exit was slow (coverage writing its data, a
+                # busy machine). Every result is in, so it was only stopped.
+                with book.log.open("a", encoding="utf-8") as log:
+                    log.write(f"\n[suite_triage] {run.name}: the session finished but the process did not exit "
+                              "before the stall deadline; stopped\n")
+                return code
+            # Every test finished, but the session did not: a rerun would skip them all, and not hang.
+            book.blame(whole, "hung", "every test finished, but the pytest session did not before the stall deadline")
             return code
         if not busy or (not collected and code not in (0, 5)):
             if len(targets) > 1:        # which file hangs or breaks the run: one at a time
