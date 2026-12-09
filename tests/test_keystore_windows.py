@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from brindle import pidctl, private_file, spawn
-from brindle.keystore import CredentialError, FileStore
+from brindle.keystore import CredentialError, FileStore, _decode
 from brindle.service.errors import from_exception
 
 SECRET = "refresh-token-0123456789abcd"
@@ -40,7 +40,7 @@ class _FakeAcls:
         monkeypatch.setattr(private_file, "WINDOWS", True)     # its ACL calls, faked here
         for name, fake in (("_windows_create", self.create), ("_windows_make_dir", self.make_dir),
                            ("_windows_acl", self.read), ("_windows_protect", self.protect),
-                           ("_windows_open_no_link", self.open_no_link)):
+                           ("_windows_open_no_link", self.open_no_link), ("_windows_replace", os.replace)):
             monkeypatch.setattr(private_file, name, fake, raising=False)
 
     @staticmethod
@@ -173,3 +173,16 @@ def test_a_store_whose_acl_cannot_be_read_is_refused(tmp_path, acls, monkeypatch
     for use in (store.load, lambda: store.save(CREDS)):
         with pytest.raises(CredentialError):
             use()
+
+
+@pytest.mark.variant("on Windows the save is refused while a load that doesn't share delete has the file open")
+def test_a_sign_in_is_saved_while_another_thread_loads_the_store(tmp_path):
+    # The daemon reads the credentials all the time; a sign-in, refresh or org switch writes them.
+    store = FileStore(tmp_path / "pro")
+    old = {"refresh_token": "old"}
+    store.save(old)
+    fd = private_file.open_no_link(store.path, os.O_RDONLY)     # as load opens it
+    with os.fdopen(fd, "r", encoding="ascii") as reader:
+        store.save(CREDS)
+        assert _decode(reader.read()) == old                     # what it opened
+    assert store.load() == CREDS

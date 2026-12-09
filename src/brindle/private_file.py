@@ -500,7 +500,11 @@ def _windows_open_no_link(path: str, flags: int) -> int:
     else:
         disposition = _OPEN_EXISTING
     kernel32, _ = _windows_libraries()
-    handle = kernel32.CreateFileW(path, access, _SHARE_READ_WRITE, None, disposition, _NORMAL | _REPARSE_ITSELF, None)
+    # A reader shares delete too, as POSIX has it: a file replaced (``replace``) or removed
+    # while it is read goes, and the reader keeps what it opened. Without it the writer of a
+    # file read all the time (Pro's credentials, the entitlement cache) is refused at random.
+    share = _SHARE_ALL if access == _GENERIC_READ else _SHARE_READ_WRITE
+    handle = kernel32.CreateFileW(path, access, share, None, disposition, _NORMAL | _REPARSE_ITSELF, None)
     if handle == ctypes.c_void_p(-1).value:     # INVALID_HANDLE_VALUE
         raise _error()
 

@@ -70,10 +70,9 @@ _CODEX_PLAN_NAMES = frozenset({
     "codex", "default", "all", "workspace", "organization", "org", "team", "enterprise", "seat",
 })
 # Stored with a recorded limit (record_limit): what may lift it early.
-_LIMIT_AT = "limit_at"          # when it was recorded
+_LIMIT_AT = "limited_at"        # when it was recorded
 _LIMIT_MODEL = "limit_model"    # the model that hit it; None: unknown
-_LIMIT_ROOM = "limit_room"      # whether the usage reading stored then showed room; None: no reading
-_LIMIT_META = (_LIMIT_AT, _LIMIT_MODEL, _LIMIT_ROOM)
+_LIMIT_META = (_LIMIT_AT, _LIMIT_MODEL)
 _HOLDS = "model_holds"          # [{name, until, at}]: a limit kept on its model only (note_success)
 
 
@@ -269,17 +268,22 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
         # even across independent CLI limit errors so re-reading an unchanged
         # rollout never renews relative window resets or inferred cooldowns.
         entry["event_seen"] = old["event_seen"]
+    overruled = _number(old.get("limit_overruled")) or 0
     if limited_until is not None:
-        entry.update(limit_meta or {})
-    elif keep_limit and (_number(old.get("limited_until")) or 0) > now and not (
-            windows is not None and old.get(_LIMIT_ROOM) is False
-            and _room(Quota(provider, windows, overage_unlimited=unlimited), now) is True):
-        # A reading lifts a recorded limit only when the one stored as it was
-        # recorded showed no room and this one does: a reading that already
-        # showed room then proves nothing.
-        entry["limited_until"] = old["limited_until"]
-        entry.update({k: old[k] for k in _LIMIT_META if k in old})
+        entry[_LIMIT_AT] = now
+        entry.update(limit_meta or {})   # record_limit's own time and the model that hit it
+        if overruled > now:
+            # Refused again after a reading said there was room: readings don't speak for this limit.
+            entry["limit_firm"] = True
+    elif keep_limit and (_number(old.get("limited_until")) or 0) > now:
+        if windows and _reading_overrules(provider, windows, bool(unlimited), old, now):
+            entry["limit_overruled"] = old["limited_until"]
+        else:
+            entry.update({k: old[k] for k in ("limited_until", "limit_firm", *_LIMIT_META) if k in old})
+    if "limit_overruled" not in entry and overruled > now:
+        entry["limit_overruled"] = old["limit_overruled"]
     if limited_until is not None or keep_limit:
+        # A limit kept on one model only (note_success) is no reading's to lift.
         holds = _live_holds(old, now)
         if holds:
             entry[_HOLDS] = holds
@@ -298,41 +302,39 @@ def _limit_store_key(provider: str, *, repo_root: str | None = None,
     return subscription_usage.limit_key(provider), True
 
 
+LIMIT_SETTLE_SECONDS = 15 * 60   # a reading this soon after a refusal may be from before it
+
+
+def _reading_overrules(provider: str, windows: list[Window], unlimited: bool, old: dict, now: float) -> bool:
+    """Whether a usage reading taken now says a recorded limit error no longer holds: every
+    window it reports has room, well after the refusal. Once per limit: one the provider
+    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends."""
+    if old.get("limit_firm") or now - (_number(old.get(_LIMIT_AT)) or 0) < LIMIT_SETTLE_SECONDS:
+        return False
+    live = [w for w in windows if w.resets_at is None or w.resets_at > now]
+    if not live or any(w.name is not None and w.used >= 100.0 for w in live):
+        return False
+    return effective_windows(Quota(provider, live, overage_unlimited=unlimited), now=now)[1] is None
+
+
 def record_limit(provider: str, cfg: RepoConfig | None = None, *, now: float | None = None,
                  until: float | None = None, repo_root: str | None = None,
                  env: dict[str, str] | None = None, model: str | None = None) -> float:
     """The provider just refused work on its limit: it's unavailable until
     ``until`` (when the error gave a future reset time) or for the repo's
     ``limit_cooldown_minutes`` (default 300 for Antigravity). Stored with it,
-    for ``note_success`` and ``record`` to lift it early on evidence dated
-    after it: when it was recorded, the ``model`` that hit it ("" or None:
-    unknown), and whether the usage reading stored then showed room."""
+    for ``note_success`` and a later reading (``_reading_overrules``) to lift
+    it early on evidence dated after it: when it was recorded and the
+    ``model`` that hit it ("" or None: unknown)."""
     cur = time.time() if now is None else now
     minutes = getattr(cfg, "limit_cooldown_minutes", None) or DEFAULT_COOLDOWN_MINUTES.get(
         provider, FALLBACK_COOLDOWN_MINUTES)
     parsed_until = _number(until)
     target = parsed_until if parsed_until is not None and parsed_until > cur else cur + minutes * 60
-    key, subscription = _limit_store_key(provider, repo_root=repo_root, env=env)
-    room = None
-    reading_key = subscription_usage.cache_key(provider) if subscription else None
-    entry = _load().get(reading_key) if reading_key else None
-    if isinstance(entry, dict):
-        room = _room(_live(provider, _from_entry(provider, entry), cur), cur)
-    meta = {_LIMIT_AT: cur, _LIMIT_MODEL: model or None, _LIMIT_ROOM: room}
+    key, _ = _limit_store_key(provider, repo_root=repo_root, env=env)
+    meta = {_LIMIT_AT: cur, _LIMIT_MODEL: model or None}
     record(provider, None, limited_until=target, source="limit error", identity_key=key, limit_meta=meta)
     return target
-
-
-def _room(q: Quota, now: float) -> bool | None:
-    """Whether the plan windows of reading ``q`` show room (True), show none
-    (False), or show nothing current (None). A recorded limit isn't a reading
-    and is not looked at."""
-    if not any(w.name is None for w in q.windows):
-        return None
-    serving, plan_limited, _ = effective_windows(q, now=now)
-    if plan_limited is not None or any(w.used >= 100.0 for w in serving):
-        return False
-    return True if serving else None
 
 
 def _live_holds(entry: dict, now: float) -> list[dict]:
@@ -429,7 +431,7 @@ def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
             if hold:
                 holds.append({"name": limit_model, "until": until, "at": at})
             e["limited_until"] = None
-            for k in _LIMIT_META:
+            for k in (*_LIMIT_META, "limit_firm"):
                 e.pop(k, None)
             lifted = at
     kept = [h for h in holds if not (began_at > float(h["at"]) and _cap_applies(h["name"], model))]

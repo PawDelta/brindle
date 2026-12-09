@@ -49,6 +49,34 @@ def test_review_choice_passes_over_a_limited_providers_reviewer(db, repo, clock,
     assert note is not None and "review.claude-sonnet.high" in note
 
 
+def test_a_later_usage_reading_with_room_lifts_a_recorded_limit_once(brindle_home, monkeypatch):
+    """Regression 2026-12-06: a limit error recorded with a reset days away kept every Claude worker
+    out ("Claude limit reached") while the status line read 40% used."""
+    from brindle import subscription_usage
+
+    monkeypatch.setattr(subscription_usage, "identity", lambda: "someone")
+    at = [NOW]
+    monkeypatch.setattr(time, "time", lambda: at[0])
+    room = [quota.Window(40, NOW + 4 * DAY, 10080)]
+    reading = lambda windows: quota.record("claude", windows, source="status line", keep_limit=True)  # noqa: E731
+
+    quota.record_limit("claude", now=NOW, until=NOW + 3 * DAY)
+    at[0] = NOW + 60            # a reading this close may be from before the refusal
+    reading(room)
+    assert quota.get("claude").limited_until == NOW + 3 * DAY
+    at[0] = NOW + HOUR
+    reading([quota.Window(100, NOW + 4 * DAY, 10080)])      # a full window agrees with the refusal
+    assert quota.get("claude").limited_until == NOW + 3 * DAY
+    reading(room)
+    assert quota.get("claude").limited_until is None
+
+    # Refused again after a reading said there was room: readings don't speak for this limit.
+    quota.record_limit("claude", now=at[0], until=NOW + 3 * DAY)
+    at[0] += HOUR
+    reading(room)
+    assert quota.get("claude").limited_until == NOW + 3 * DAY
+
+
 def test_routing_checks_the_cap_on_the_effective_model(repo, brindle_home, clock, available, monkeypatch):
     # No model field: the model comes from the profile's GEMINI_MODEL.
     for name, model in (("gemini-pro", "gemini-3-pro"), ("gemini-flash", "gemini-3-flash")):
@@ -284,22 +312,3 @@ def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkey
 
     assert (health.limit("antigravity", "gemini-3-pro", now=later).state,
             health.limit("antigravity", "gemini-3-flash", now=later).state) == ("limited", "ok")
-
-
-@pytest.mark.parametrize("before,expected", [
-    pytest.param(quota.Window(40, NOW + DAY, 10080), "limited", id="room before and after proves nothing",
-                 marks=pytest.mark.variant("regression 2026-12-06: readings with room throughout must not "
-                                           "lift a limit any reading with room would")),
-    pytest.param(quota.Window(100, NOW + HOUR, 300), "ok", id="full then room lifts it"),
-])
-def test_quota_cooldown_lifts_on_a_reading_only_after_a_full_one(health, monkeypatch, before, expected):
-    from brindle import subscription_usage
-
-    monkeypatch.setattr(subscription_usage, "identity", lambda: "someone")
-    monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
-    quota.record("claude", [before])
-    quota.record_limit("claude", now=NOW - HOUR)
-
-    quota.record("claude", [quota.Window(10, NOW + 5 * HOUR, 300)], source="status line", keep_limit=True)
-
-    assert health.limit("claude").state == expected
