@@ -2,7 +2,8 @@
 
 The code-level design of team chat in brindle: the daemon and the desktop app. The design itself
 is in the team-chat plan, which is kept private and is not copied here. The server half, with
-every route, payload and table, is `docs/design/team-chat/server.md` in pawdelta-web (card d1).
+every route, payload and table, is `server.md` in the server repository, pawdelta-web, in its
+own team-chat design folder (card d1). It is not a file of this repository.
 The interface reference is the clickable mock-up beside this file, `mock.html`, which
 `check_team_chat.py` checks. Decisions taken while writing this are in `decisions.md`, and the
 dependency check is in `preflight.md`.
@@ -141,11 +142,11 @@ its checkpoints and runs them.
 | UC-61 | Mute from the channel header; a direct mention still shows on the muted channel | `channel`, `sidebar` | c2 | J1 |
 | UC-62 | Pause notifications holds system notifications and sounds; the Inbox number and the sidebar marks still update; what arrived is shown when Pause ends | `notifications`, `sidebar` | c2 | J1 |
 | UC-63 | A channel linked to Slack shows the linked mark in its header and the Slack pop-up; a message from Slack shows under the person's name tagged "via Slack"; unlinking clears the mark | `slack` | b2 | J5 |
-| UC-64 | The Slack card in Settings › Integrations connects and disconnects; a link per channel | `slack` | b2 | J5 |
+| UC-64 | The Slack card in Settings::Integrations connects and disconnects; a link per channel | `slack` | b2 | J5 |
 | UC-65 | In a native session's drawn view, a teammate's note is a card "Told by @maya" that stays in view when its turn folds; the folded line notes what the supervisor did after the note | `session` view | s3; s2 for the sender | J2 |
 | UC-66 | In a Claude Code session (the terminal form), a teammate's note arrives as one delivered line tagged with the sender | `session` view | s2 | J2 |
 | UC-67 | A channel whose linked repository has no sessions of David's (`# billing`) shows Active work's empty line | `channel`, `active-work` | s3 | J2 |
-| UC-68 | Under Outside agents in Settings › Organization, each agent's row shows its grants for chat, Library, rules and learnings (none, read, or read and propose) | `org-settings` | a3 | J4 |
+| UC-68 | Under Outside agents in Settings::Organization, each agent's row shows its grants for chat, Library, rules and learnings (none, read, or read and propose) | `org-settings` | a3 | J4 |
 | UC-69 | A session switched to private uploads nothing and does not show in Active work | `active-work` | s2 | J2 |
 | UC-70 | The first time people work under one root Git address, a card suggests a channel; it is created only when someone accepts | `sidebar` | c1 | J2 |
 | UC-71 | A supervisor's name in a message shows its chip (owner, tag, goal); a person's name shows the person card | `channel` | s3 | J2 |
@@ -170,7 +171,7 @@ its checkpoints and runs them.
 | UC | Use case | Screen | Card | Journey |
 |---|---|---|---|---|
 | UC-90 | A permission request is published as an event in the session's log; the path for an answer arriving from off the machine is reserved and refuses for now, so the machine's hold stays the only authority | none | s2 | J2 |
-| UC-91 | With the org's work-requests setting off (the default), an agent's work request is refused and nothing reaches the Inbox; switched on in Settings › Organization, it arrives | `org-settings`, `inbox` | a3; r2 for the switch | J4 |
+| UC-91 | With the org's work-requests setting off (the default), an agent's work request is refused and nothing reaches the Inbox; switched on in Settings::Organization, it arrives | `org-settings`, `inbox` | a3; r2 for the switch | J4 |
 | UC-92 | With Team chat switched off for the org, the sidebar's Channels and Direct messages groups are gone and the daemon's chat routes refuse | `org-settings` | r2 | J6 |
 
 ### 1.7 Coverage
@@ -869,7 +870,7 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` | `ChatConvDTO` |
 | `POST /v1/chat/slack/users/link`, `DELETE /v1/chat/slack/users/me` | b2 | | `{"url"}` or `{"unlinked": true}` |
 
-The chat switches in Settings › Organization (r2) are not new routes: they save through the
+The chat switches in Settings::Organization (r2) are not new routes: they save through the
 existing `PUT /v1/org-settings` (`src/brindle/daemon/org_settings.py`), which r2 teaches the
 chat setting names and which forwards them to the server's chat settings route.
 
@@ -1377,15 +1378,19 @@ messages"):
 
 ## 6. "Phase 0 must also settle": item by item
 
-The plan's list has eleven items. Each has a heading here; where an item is the server's, the
-heading points to the section of server.md that settles it and says what brindle builds to.
+The plan's list has eleven items, numbered 1 to 11; headings 6.1 to 6.11 below take them in
+the plan's order, one each (checked against the plan's list when this was written). Where an
+item is the server's, the heading points to the section of server.md that settles it and
+says what brindle builds to.
 
 ### 6.1 Every contract, including component props
 
-The server's: server.md, "Settle 1: every contract". brindle's: section 5 above. Routes
-between daemon and app, 5.6; the client's view of each server contract, 5.2; the cache and
-sequence resume, 5.3 and 5.4; the outbox, 5.5; the store slice and live updates, 5.7;
-component props, 5.8; Inbox shapes, 5.9; the local verbs, 5.10.
+The server's: server.md, "Settle 1: every contract" (route paths, payloads, table keys, the
+event shape, "The hosted tools' argument schemas" and "The `propose` body per area").
+brindle's: section 5 above. Routes between daemon and app, 5.6; the client's view of each
+server contract, 5.2; the cache's table keys and sequence resume, 5.3 and 5.4; the outbox,
+5.5; the local event shape, the store slice and live updates, 5.7; component props, 5.8;
+Inbox shapes, 5.9; the local verbs' argument schemas, 5.10.
 
 **The sign-off points of server.md, "For the contract sign-off with d2".**
 
@@ -1484,26 +1489,31 @@ are marked there "part b"). Every file in those lists not marked (new) is on thi
 The one test is written by part c, marked, and fails with the not-built marker until the card
 is built; "checks also" are further named tests the card must also make pass, from the plan's
 "checks also" for that card. A pytest test is named `path::function`; a vitest test is named
-`path › test title`.
+`path::test title`.
 
 | Card | The one failing test | Checks also |
 |---|---|---|
 | f3 | `tests/test_chat_link.py::test_f3_offline_device_resumes_from_its_last_sequence_once_in_order` (fake transport, fake clock) | `tests/test_plan_outbox.py::test_f3_a_chat_send_goes_through_the_plan_outbox`; `tests/test_chat_link.py::test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted`; `tests/test_chat_link.py::test_f3_a_session_type_conversation_is_cached_with_no_schema_change`; integration: `scripts/team_chat_e2e.py --card f3` (a message from one device reaches a second; the real-transport thread check) |
-| c1 | `tests/test_routes_chat.py::test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced` | `app/src/screens/Chat/Chat.test.tsx › c1 a message arriving by event shows in the open channel without a reload`; `app/src/screens/Chat/Chat.test.tsx › c1 a reply opens in the thread panel`; `tests/test_kb.py` keeps passing with the shared query helper |
-| c2 | `app/src/screens/Chat/ChatMarks.test.tsx › c2 a mention raises the Inbox number, marks the channel and notifies; an ordinary message, a muted channel, a non-member mention and pause each behave as specified` | `app/src/screens/Inbox/InboxQueue.test.tsx › c2 each chat Inbox kind renders from its shape`; `tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed`; `app/src/screens/Inbox/notify.test.ts › c2 pause holds a notification and raises it when the pause ends`; journey: `app/e2e/chat.e2e.ts` |
+| c1 | `tests/test_routes_chat.py::test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced` | `app/src/screens/Chat/Chat.test.tsx::c1 a message arriving by event shows in the open channel without a reload`; `app/src/screens/Chat/Chat.test.tsx::c1 a reply opens in the thread panel`; `tests/test_kb.py` keeps passing with the shared query helper |
+| c2 | `app/src/screens/Chat/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an ordinary message, a muted channel, a non-member mention and pause each behave as specified` | `app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape`; `tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed`; `app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the pause ends`; journey: `app/e2e/chat.e2e.ts` |
 | s2 | `tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_private_session_uploads_nothing` | `tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list`; `tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved`; `tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame` |
-| s3 | `app/src/screens/Session/Native/Conversation.test.tsx › s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons` | `app/src/screens/Chat/ActiveWork.test.tsx › s3 Active work lists a teammate's session`; `› s3 Tell and Check status work from a row`; `› s3 the chip shows the tag and the goal`; `› s3 a tag rename leaves earlier messages unchanged`; `app/src/screens/Session/Native/turns.test.ts › s3 a told card is not folded with its turn` |
+| s3 | `app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons` | `app/src/screens/Chat/ActiveWork.test.tsx::s3 Active work lists a teammate's session`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 Tell and Check status work from a row`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 the chip shows the tag and the goal`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 a tag rename leaves earlier messages unchanged`; `app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn` |
 | l2 | `tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy` | `tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library`; `tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload`; integration: `scripts/team_chat_e2e.py --card l2` (a decision recorded on one machine is found in the Library from another) |
-| r2 | `app/src/screens/Library/libraryStages.test.ts › r2 a card moved within its column keeps its place after reload and a drop on another column is refused` | `app/src/screens/Knowledge/KnowledgeScreen.test.tsx › r2 a suggestion card adds a team rule with a scope`; `app/src/screens/Settings/Organization.test.tsx › r2 the chat switches save`; `tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index`; `tests/test_learned_rules.py::test_r2_findings_upload_with_a_stable_key`; `tests/test_learned_rules.py::test_r2_team_rules_enter_only_through_load_rule_packs`; `app/src/screens/Library/libraryStages.test.ts › r2 the board and Active work link both ways` |
+| r2 | `app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after reload and a drop on another column is refused` | `app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope`; `app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save`; `tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index`; `tests/test_learned_rules.py::test_r2_findings_upload_with_a_stable_key`; `tests/test_learned_rules.py::test_r2_team_rules_enter_only_through_load_rule_packs`; `app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways` |
 | a3 | `tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason` | `tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says` (one parametrized table through the real hook entry: a read outside the worktree, a write without `write_files`, a push, an install, a fetch, an unknown command, a worker of the session); `tests/test_work_requests.py::test_a3_a_second_accept_starts_nothing`; `tests/test_work_requests.py::test_a3_a_missing_preset_entry_is_written_back` |
-| b2 | `app/src/screens/Chat/Slack.test.tsx › b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack` | `app/src/screens/Settings/Integrations.test.tsx › b2 the Slack card connects and disconnects`; `app/src/screens/Chat/Slack.test.tsx › b2 unlinking a channel clears its mark` |
-| z1 | `scripts/team_chat_e2e.py --all` (every `UC` of section 1 against the real server code and a real local store, with no skip; writes `docs/design/team-chat/e2e-report.md`), run by `scripts/team_chat_check.py --final` | `tests/test_team_chat_check.py::test_z1_no_stub_and_no_marker_remain`; `tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable` (z1 adds it; the file is otherwise c1's and c1 is merged by then) |
+| b2 | `app/src/screens/Chat/Slack.test.tsx::b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack` | `app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects`; `app/src/screens/Chat/Slack.test.tsx::b2 unlinking a channel clears its mark` |
+| z1 | `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip` (every `UC` of section 1 against the real server code and a real local store; writes `docs/design/team-chat/e2e-report.md`), run by `scripts/team_chat_check.py --final` | `tests/test_team_chat_check.py::test_z1_no_stub_and_no_marker_remain`; `tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable` (z1 adds it; the file is otherwise c1's and c1 is merged by then) |
 
-z1's one test is a script and not a pytest test because it needs the server repository's code
-beside this one (the path in the environment variable `BRINDLE_SERVER_REPO`), which the
-public test run does not have. Without that variable the script exits with a message and a
-non-zero status, and `--final` fails: it does not skip. The AWS run waits for access, as the
-plan says.
+z1's one test is a pytest function inside the journey driver, `scripts/team_chat_e2e.py`,
+and not under `tests/`. It needs the server repository's code beside this one (the path in
+the environment variable `BRINDLE_SERVER_REPO`), which the public test run does not have.
+The normal run collects only `tests` (`testpaths` in `pyproject.toml`), so it never sees
+this function; the checker runs it by its node id (`python -m pytest
+scripts/team_chat_e2e.py::test_z1_…`), which pytest collects because the file is named. So
+it needs no marker, and none is left behind when z1 removes the markers. Without the
+variable the function fails with a message, and `--final` fails: it does not skip. The same
+function is what `scripts/team_chat_e2e.py --all` runs from the command line. The AWS run
+waits for access, as the plan says.
 
 Unit tests use fakes and a fake clock: the fake transport and fake `ChatApi` live in the test
 files of f3 and are imported by later Python tests; the app's tests use
@@ -1550,7 +1560,7 @@ server repository's.
 | Flag | Checks |
 |---|---|
 | `--phase N` with `N` one of `0`, `1`, `2`, `3`, `4`, `5`, `A`, `B` | For each card of the phase: every file in its list exists; no `NotBuilt("<card>"` remains in any file; its one test and its checks-also carry no `team_chat`, `skip`, `skipif` or `xfail` marker, call no `pytest.skip`, `xfail` or `importorskip`, use no `teamChat(`, `.skip`, `.todo` or `.runIf`, and pass with nothing skipped |
-| `--final` | Every phase's checks; no `NotBuilt(` anywhere outside the two stub modules; nothing imports them; no `team_chat` marker or `teamChat(` use left; then `scripts/team_chat_e2e.py --all` |
+| `--final` | Every phase's checks; no `NotBuilt(` anywhere outside the two stub modules; nothing imports them; no `team_chat` marker or `teamChat(` use left; then z1's one test by its node id (section 7) |
 | `--list` | Prints the card table |
 
 - Phases: `0` the scaffold's own test (`tests/test_team_chat_check.py`: the card table at the

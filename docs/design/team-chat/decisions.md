@@ -169,12 +169,17 @@ Decisions taken alone while writing sections 5 to 8 of spec.md, after reading se
 `tests/test_work_requests.py` (a3) and `Slack.test.tsx` (b2) to the file lists. Rejected: putting
 them in existing shared test files. Why: no test file then needs a merge order.
 
-**D-27. z1's one test is a script, and it fails without the server repository.**
-- Chose: `scripts/team_chat_e2e.py --all`, run by `scripts/team_chat_check.py --final`, with the
-  server code's path in `BRINDLE_SERVER_REPO`; without it the script exits non-zero.
-- Rejected: a pytest test that skips when the server code is absent.
+**D-27. z1's one test is a pytest function in the journey driver, outside `tests/`, and it fails
+without the server repository.**
+- Chose: `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`,
+  run by `scripts/team_chat_check.py --final` by its node id, with the server code's path in
+  `BRINDLE_SERVER_REPO`; without it the function fails.
+- Rejected: a test under `tests/` that skips when the server code is absent; a test under `tests/`
+  kept behind the `team_chat` marker for ever.
 - Why: this repository is public and the server's is not, so the public test run cannot have it; a
-  skip would let the final gate pass with nothing run.
+  skip would let the final gate pass with nothing run. The normal run collects only `tests`
+  (`testpaths`), so a function in `scripts/` is never collected by it and needs no marker, which z1
+  removes at the end.
 
 **D-28. The seven local verbs are named `team_…`.**
 - Chose: `team_search`, `team_read`, `team_list`, `team_propose`, `team_post_message`,
