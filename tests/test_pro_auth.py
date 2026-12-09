@@ -243,6 +243,69 @@ def test_entitlement_refetch_backs_off_until_a_success(store, backend):
     assert fetches() == n + 1
 
 
+@pytest.mark.parametrize("failing", ["POST /token/refresh", "GET /entitlement"])
+def test_token_rotation_backs_off_with_the_fetch(store, backend, failing):
+    """With the access token expired, a background refresh sends no rotation while a wait
+    lasts, whichever request failed. A failed rotation starts a wait of its own (an
+    unreachable server still reads as unreachable, and the stored entitlement is served);
+    a rotation that works doesn't end the entitlement's wait, which keeps doubling across
+    access-token expiries. A person's explicit refresh is never held back."""
+    clock = Clock()
+    now = int(clock())
+    stored = sign(backend.key, claims(iat=now - 3000, exp=now + 600))    # due for renewal, still valid
+    store.save({**seed(store, backend, entitlement=stored), "access_expires_at": clock() - 1})
+    client = auth.Client(BASE, backend)
+    rotate, served = backend.routes["POST /token/refresh"], backend.routes["GET /entitlement"]
+
+    def short_lived(form, headers):
+        status, body = rotate(form, headers)
+        return status, {**body, "expires_in": 10}      # expired again before each wait ends
+
+    if failing == "POST /token/refresh":
+        backend.routes[failing] = [TransportError("down", network=auth.NETWORK_OFFLINE)]
+        step = (1, 0)
+    else:
+        backend.routes["POST /token/refresh"] = short_lived
+        backend.routes[failing] = [(503, {"error": "unavailable"})]
+        step = (1, 1)
+
+    def sent():
+        return backend.paths().count("POST /token/refresh"), backend.paths().count("GET /entitlement")
+
+    def refresh(**kw):
+        with pytest.raises(AuthError) as e:
+            auth.refresh(client, store, now=clock(), **kw)
+        return e.value
+
+    def after(n):
+        return n[0] + step[0], n[1] + step[1]
+
+    refresh()
+    assert sent() == step
+    held = refresh()
+    assert sent() == step                      # asked again at once: nothing is sent
+    if failing == "POST /token/refresh":
+        assert isinstance(held, TransportError) and held.network == auth.NETWORK_OFFLINE
+        assert license.current(store=store, client=client, now=clock()).plan == "pro"
+        assert sent() == step
+    first = auth.ENTITLEMENT_BACKOFF_FIRST
+    for wait in (first, 2 * first, 4 * first):
+        n = sent()
+        clock.t += wait - 1
+        refresh()
+        assert sent() == n                     # still waiting, though the access token expired
+        clock.t += 1
+        refresh()
+        assert sent() == after(n)
+    n = sent()
+    clock.t += 10
+    refresh(explicit=True)
+    assert sent() == after(n)
+    backend.routes["POST /token/refresh"], backend.routes["GET /entitlement"] = rotate, served
+    clock.t += auth.ENTITLEMENT_BACKOFF_MOST
+    assert auth.refresh(client, store, now=clock()).plan == "pro"
+
+
 @pytest.mark.variant("race: competing refreshers must reread the rotated credentials instead of revoking the session")
 def test_two_concurrent_refreshers_spend_the_refresh_token_once(tmp_path, backend):
     """Two processes (here: threads with their own store objects and lock file
