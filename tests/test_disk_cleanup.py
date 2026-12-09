@@ -23,7 +23,7 @@ from brindle.cli import app
 from brindle.daemon import routes_actions
 from brindle.db import Agent
 
-from conftest import sh
+from git_lines import sh
 from git_snapshots import fast_host_tools, repo, restore_or_build, workspaces_once  # noqa: F401  (fixtures)
 
 DAY = 86400
