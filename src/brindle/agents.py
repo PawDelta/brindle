@@ -289,6 +289,15 @@ REVIEWER_TOOLS = ("submit_review", "report_result", "workspace_diff", "read_mess
 LIGHT_WORKER_TOOLS = ("report_result", "handover_note", "submit_plan", "read_messages", "send_message", "workspace_diff",
                       "decisions", "kb_search", "who_is_working", "read_analysis_doc", "edit_analysis_doc",
                       "record_decision", "publish_visual", "wait_on")
+# With lean_worker_context, a medium or heavy worker's brindle tools: a light
+# worker's, and the daemon-owned jobs a long command may run as.
+WORKER_TOOLS = (*LIGHT_WORKER_TOOLS, "run_job", "job_status", "kill_job")
+# With lean_worker_context, the only Claude Code built-in tools a worker or
+# reviewer loads (--tools): the rest (agent view, cron, plan mode, worktrees,
+# design sync, skills, subagents ...) is no part of a brindle task. Names this
+# Claude Code doesn't have are ignored.
+LEAN_BUILTIN_TOOLS = ("Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit",
+                      "Monitor", "TaskStop", "WebSearch", "WebFetch")
 _WORKER_MODES = ("handoff", "handoff_detached", "assign")
 
 
@@ -338,12 +347,32 @@ def short_lived_tools(agent: Agent, ws: Workspace) -> tuple[str, ...] | None:
     return None
 
 
+def lean_worker_context(ws: Workspace) -> bool:
+    """The repo's ``lean_worker_context`` setting (off unless turned on)."""
+    from brindle.config import load_repo_config
+
+    try:
+        return bool(load_repo_config(ws.repo_root).lean_worker_context)
+    except ValueError:
+        return False
+
+
+def role_tools(agent: Agent, ws: Workspace, lean: bool | None = None) -> tuple[str, ...] | None:
+    """The brindle tools ``agent`` loads: a short-lived role's
+    (short_lived_tools), and with ``lean`` (the lean_worker_context setting,
+    read if not given) every other worker's too; None keeps them all."""
+    keep = short_lived_tools(agent, ws)
+    if keep is None and agent.mode in _WORKER_MODES and (lean_worker_context(ws) if lean is None else lean):
+        return WORKER_TOOLS
+    return keep
+
+
 def _agy_neighbour_needs_more(db: DB, agent: Agent, ws: Workspace, keep: tuple[str, ...]) -> bool:
     """Whether another agy agent at work in ``ws``'s checkout (a reviewer's
     worker, say) uses brindle tools ``keep`` leaves out: agy reads its MCP
     tool list from the checkout (antigravity.install), shared by both."""
     return any(other.id != agent.id and other.provider == "antigravity" and alive_or_starting(other)
-               and short_lived_tools(other, ws) != keep
+               and role_tools(other, ws) != keep
                for other in db.list_agents(ws.id))
 
 
@@ -370,7 +399,7 @@ def agy_tools_to_hide(agent_id: str, hidden: list[str] | None) -> list[str] | No
         ws = db.get_workspace(agent.workspace_id) if agent else None
         if agent is None or ws is None:
             return None
-        return None if _agy_neighbour_needs_more(db, agent, ws, short_lived_tools(agent, ws)) else hidden
+        return None if _agy_neighbour_needs_more(db, agent, ws, role_tools(agent, ws)) else hidden
     finally:
         db.conn.close()
 
@@ -1227,7 +1256,9 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
             brief = (review_brief(ws, branch_review=bool(agent.review_sha)) if agent.mode == "review"
                      else worker_brief(ws, is_review_profile(agent.profile, ws.repo_root)))
             profile = replace(profile, prompt=f"{profile.prompt.strip()}\n\n{brief}".strip())
-        keep = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
+        short = short_lived_tools(agent, ws) if cfg.prompt_cache_prefix else None
+        lean = cfg.lean_worker_context and (agent.mode in _WORKER_MODES or agent.mode == "review")
+        keep = role_tools(agent, ws, lean=True) if lean else short
         if keep is not None:
             try:
                 hidden = _hidden_brindle_tools(keep)
@@ -1236,7 +1267,15 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                 hidden = None
             # agy's tool list is the checkout's: agy_tools_to_hide checks its
             # neighbours again as the launch writes it.
-            profile = replace(profile, hidden_brindle_tools=hidden, short_cache=True)
+            profile = replace(profile, hidden_brindle_tools=hidden, short_cache=short is not None)
+        if lean:
+            # lean_worker_context: only brindle's MCP server (no claude.ai
+            # connectors, plugins' or the person's servers) and the built-in
+            # tools a task uses, so the tool list is small and the same from
+            # the first call on (connectors attaching later rewrote the cache).
+            profile = replace(profile, strict_mcp=True, builtin_tools=list(LEAN_BUILTIN_TOOLS))
+        if cfg.prompt_suggestions_off:
+            profile = replace(profile, prompt_suggestions_off=True)
     with _launch_step("profile_session_guidance_s"):
         autopilot_on = db.get_autopilot(agent.id) is not None
         if autopilot_on:
@@ -3768,6 +3807,61 @@ def unread_notice(db: DB, messages: list) -> str:
             f"(from {', '.join(senders)}). Call read_messages.")
 
 
+# With supervisor_notice_text, a message longer than this reaches the
+# supervisor cut, with its id for the rest: Claude Code previews a hook's text
+# past 10,000 characters, and a notice can carry several messages.
+NOTICE_TEXT_LIMIT = 2000
+
+
+def _notice_text(db: DB, agent: Agent) -> bool:
+    """The repo's ``supervisor_notice_text`` setting, for ``agent``'s workspace."""
+    from brindle.config import load_repo_config
+
+    ws = db.get_workspace(agent.workspace_id)
+    try:
+        return bool(ws and load_repo_config(ws.repo_root).supervisor_notice_text)
+    except ValueError:
+        return False
+
+
+def notice_body(message) -> str:
+    """A held message as a text notice delivers it: whole, or cut at
+    NOTICE_TEXT_LIMIT, and always with its id, so two messages alike never
+    read the same (Claude Code drops a peer message identical to the last)."""
+    body = message.body
+    if len(body) <= NOTICE_TEXT_LIMIT:
+        return f"{body}\n\n(message_id={message.id})"
+    return (body[:NOTICE_TEXT_LIMIT].rstrip() +
+            f"\n… (cut; full text: read_messages(message_id={message.id}))")
+
+
+def _push_held(db: DB, agent: Agent) -> str:
+    """With ``supervisor_notice_text``: ``agent``'s unread held messages
+    themselves, each from its own sender as a worker gets them, instead of
+    a notice to call read_messages. db.push_held marks each read and queues
+    its copy in one step, so a message arriving meanwhile is never left
+    behind a notice that doesn't cover it; each arrival pushes what is
+    unread then. "queued" when nothing went now (another arrival's call
+    pushed it, or the hand-over waits for the next flush)."""
+    def render(m) -> str:
+        text = format_message(db, notice_body(m), m.sender_id)
+        if agent.provider == "antigravity":
+            from brindle.antigravity import format_delivered_message
+            text = format_delivered_message(text)
+        return text
+
+    outcome = "delivered"
+    pushed = db.push_held(agent.id, render)
+    for message_id, text, sender_id in pushed:
+        try:
+            sent = _hand_over(db, agent, message_id, text, sender_id)
+        except (AgentError, tmux.TmuxError):
+            sent = "queued"   # it stays queued for the next flush, as _send_message leaves it
+        if sent == "queued":
+            outcome = "queued"
+    return outcome if pushed else "queued"
+
+
 def one_line(db: DB, message_id: int, body: str, sender_id: str | None) -> str:
     """A message as the single line a supervisor sees: sender, head line (the
     first line of ``body``) and how to fetch the rest."""
@@ -3824,6 +3918,8 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
+        if _notice_text(db, agent):
+            return _push_held(db, agent)
         claimed = db.claim_notice(agent.id)
         if claimed is None:
             return "queued"
@@ -4816,7 +4912,11 @@ def _notify_report(db: DB, parent: Agent) -> None:
     from brindle import identity_lock
 
     try:
-        if _holds_for(db, parent):
+        if _holds_for(db, parent) and _notice_text(db, parent):
+            if is_alive(parent):
+                identity_lock.ensure(get(db, parent.id))
+                _push_held(db, parent)
+        elif _holds_for(db, parent):
             claimed = db.claim_notice(parent.id) if is_alive(parent) else None
             if claimed is not None:
                 try:

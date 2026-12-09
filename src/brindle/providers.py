@@ -2165,6 +2165,12 @@ class ClaudeCode(Provider):
             # A short-lived agent (agents.short_lived_tools) finishes within
             # minutes: the 5-minute prompt cache costs less to write.
             settings["env"]["FORCE_PROMPT_CACHING_5M"] = "1"
+        if p.prompt_suggestions_off:
+            # Claude Code's own switches for the prompt-suggestion call it makes
+            # after every turn (an extra request nobody in a pane reads): the
+            # promptSuggestionEnabled setting and its environment variable.
+            settings["promptSuggestionEnabled"] = False
+            settings["env"]["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"] = "false"
         argv = [claude_binary()]
         if p.headless:
             # One turn per process; brindle's headless runner (agents.run_headless)
@@ -2176,7 +2182,9 @@ class ClaudeCode(Provider):
         # Chrome. Run from brindle, macOS holds that against brindle's engine.
         # /chrome still works: once it turns the setting on, this flag is left
         # off from the next launch.
-        if not (claude_chrome_chosen(p.env) if ctx.chrome_chosen is None else ctx.chrome_chosen):
+        if p.builtin_tools is not None or not (claude_chrome_chosen(p.env) if ctx.chrome_chosen is None
+                                               else ctx.chrome_chosen):
+            # A lean worker (builtin_tools) has no use for Claude in Chrome's tools either.
             argv.append("--no-chrome")
         argv += [
             "--settings", json.dumps(settings),
@@ -2199,6 +2207,10 @@ class ClaudeCode(Provider):
             argv.append("--strict-mcp-config")
         if ctx.mode == "doc_question":
             argv += ["--tools", ""]
+        elif p.builtin_tools is not None:
+            # Only these built-ins' schemas go in the request (Claude Code 2.1.340:
+            # the init event lists just them, and unknown names are ignored).
+            argv += ["--tools", ",".join(p.builtin_tools)]
         if p.setting_sources:
             argv += ["--setting-sources", ",".join(p.setting_sources)]
         if p.effort:

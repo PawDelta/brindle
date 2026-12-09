@@ -4293,6 +4293,30 @@ class DB:
                               sender_id=sender_id)
         return message_id
 
+    def push_held(self, agent_id: str, render) -> list[tuple[int, str, str | None]]:
+        """Every unread held message for ``agent_id``, in one transaction marked
+        read and queued to be pushed as ``render(message)`` from its own sender
+        (supervisor_notice_text): no other path can read it in between, and
+        the held row keeps the full text for read_messages(message_id=...).
+        Returns (queued id, text, sender) for each, oldest first."""
+        out = []
+        with self.tx() as c:
+            rows = c.execute(
+                "SELECT * FROM inbox WHERE agent_id=? AND held=1 AND delivered_at IS NULL ORDER BY id",
+                (agent_id,),
+            ).fetchall()
+            now = time.time()
+            for row in rows:
+                message = _load(Message, row)
+                text = render(message)
+                c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (now, message.id))
+                cur = c.execute("INSERT INTO inbox (agent_id, sender_id, body, created_at) VALUES (?,?,?,?)",
+                                (agent_id, message.sender_id, mask(text), now))
+                out.append((int(cur.lastrowid), text, message.sender_id))
+        for message_id, _, sender_id in out:
+            bus.publish_agent(self, "message.queued", agent_id, message_id=message_id, sender_id=sender_id)
+        return out
+
     def mark_delivered(self, message_id: int) -> None:
         with self.tx() as c:
             c.execute("UPDATE inbox SET delivered_at=? WHERE id=?", (time.time(), message_id))
