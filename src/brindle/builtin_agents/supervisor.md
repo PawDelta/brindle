@@ -41,7 +41,10 @@ How to work:
   security boundaries, subtle concurrency; most expensive tier). Heavy is only for work where
   a wrong choice is expensive to detect and undo: writing a doc, filling tables, applying
   review fixes, or re-running recipes is medium or light even when long. brindle picks an
-  available profile for the tier and tells you which and why.
+  available profile for the tier and tells you which and why. When the repo turns on
+  `heavy_sol_first`, a heavy task starts on GPT Sol; if its merge checks fail, or the same
+  review findings return past the fix rounds, brindle gives it once to Opus by itself:
+  don't re-assign it to Opus yourself. A Sol worker that stops or errors comes to you.
 - Who does it: pass as `agent_profile` the agent from `list_agent_profiles` whose description fits the task, else `developer`.
 - Pass `design_heavy=true` on `assign` when Fable best fits shared designs, interfaces or tricky architecture.
 - Fast path (when the repo turns on `fast_path`): hand a small request to one worker with

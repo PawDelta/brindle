@@ -38,7 +38,7 @@ def test_retry_on_heavy_refuses_when_max_weight_medium(db, repo):
     # Otherwise eligible: escalation on, developer-heavy routed for heavy; only max_weight forbids it.
     cfg = RepoConfig(max_weight="medium", fable_escalation=True, routing={"heavy": ["developer-heavy"]})
     # Must refuse retry on heavy
-    assert not pipeline._retry_on_heavy(db, worker, ws, cfg, "failed review", "worker report")
+    assert not pipeline._heavy_second_attempt(db, worker, ws, cfg, "failed review", "worker report")
 
 
 def test_docs_only_files_demotes_tier(db, repo, monkeypatch):

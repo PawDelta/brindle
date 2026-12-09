@@ -325,6 +325,17 @@ def worker_pool(cfg, repo_root: str, tier: str, ceiling: str | None = None) -> l
     return names
 
 
+def heavy_lead(cfg, tier: str) -> str | None:
+    """The profile a ``tier`` task starts on ahead of the table's order, or
+    None: GPT Sol for a heavy task when the repo turns on ``heavy_sol_first``
+    and the owner hasn't pinned the heavy order."""
+    from brindle.worker_models import HEAVY_SOL_FIRST
+
+    if tier != "heavy" or not getattr(cfg, "heavy_sol_first", False) or cfg.routing_locked.get(tier):
+        return None
+    return HEAVY_SOL_FIRST
+
+
 def _weight(w: str) -> str:
     return {"reasoning": "advanced", "complex": "advanced"}.get(w, w)
 
@@ -385,7 +396,7 @@ def workers(cfg, repo_root: str, tier: str, *, gate=None, ceiling: str | None = 
     pool = worker_pool(cfg, repo_root, tier, ceiling)
     own = set(autopilot.tier_order(cfg, tier))
     found = run(tier, pool, why_not, repo_root=repo_root, kind=kind, after=after, weights=weights,
-                pinned=bool(cfg.routing_locked.get(tier)),
+                pinned=bool(cfg.routing_locked.get(tier)), lead=heavy_lead(cfg, tier),
                 beyond=None if full else sum(1 for n in pool if n in own))
     found.policy_refused = refused
     return found

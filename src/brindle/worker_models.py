@@ -37,6 +37,11 @@ TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
     "advanced": ("dev.claude-fable", "dev.claude-opus", "dev.gemini"),
 }
 
+# The repo setting ``heavy_sol_first``: a heavy task starts on GPT Sol, and a
+# failed one gets one second attempt on the head of the heavy list above
+# (brindle.cascade.heavy_lead, brindle.pipeline.heavy_escalation_enabled).
+HEAVY_SOL_FIRST = "dev.gpt"
+
 
 @dataclass(frozen=True)
 class Model:

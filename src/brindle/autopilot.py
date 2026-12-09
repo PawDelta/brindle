@@ -1159,8 +1159,10 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         return None, False, f"every {weight} candidate was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
-    if locked:
-        pick, reason = None, None   # the owner pinned this tier (or the agent's own order): learning never overrides it
+    if locked or (own_order is None and remaining[0] == cascade.heavy_lead(cfg, weight)):
+        # The owner pinned this tier (or the agent's own order), or heavy_sol_first
+        # starts a heavy task on Sol: learning never overrides it.
+        pick, reason = None, None
     else:
         # The cascade's order (the measured table, on the goal's weights) is
         # the pick without hosted learning, and the default the learner must

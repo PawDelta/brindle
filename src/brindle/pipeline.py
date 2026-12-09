@@ -1639,6 +1639,11 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
     if cfg.review_stall_stop and worker.pipeline == "reviewing" \
             and (worker.pipeline_rounds or 0) + 1 > cfg.review_rounds \
             and _review_stalled(db, ws, reviewer):
+        # As in _send_back: findings that need the supervisor go to it, not to another model.
+        if _sol_first_worker(cfg, worker) and not has_supervisor_action(summary) and _heavy_second_attempt(
+                db, worker, ws, cfg, f"the same review findings returned past {cfg.review_rounds} fix "
+                f"round(s): {summary}", worker.result or ""):
+            return True, False   # heavy_sol_first: Opus gets its one go before the supervisor
         db.update_agent(worker.id, pipeline=None)
         _escalate(db, ws, worker)
         if db.claim_review_cap_notice(ws.id, stalled=True):
@@ -1701,7 +1706,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
         current = db.get_agent(worker.id) or worker
         if not agents.is_alive(current) and agents.reopen_worker(db, current, ws, fix):
             return
-    if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
+    if not needs_sup and _heavy_second_attempt(db, worker, ws, cfg,
                        f"the {what} still asked for changes after {rounds - 1} fix round(s): "
                        f"{summary}", report):
         return
@@ -1882,7 +1887,7 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
             # ready again when the resolver merges; this is no failed merge.
             db.update_agent(worker.id, pipeline="sync_wait", merge_failed=None)
             return text
-        if text.startswith("Not merged. ") and _retry_on_heavy(db, worker, ws, cfg, text, report):
+        if text.startswith("Not merged. ") and _heavy_second_attempt(db, worker, ws, cfg, text, report):
             return text   # the checks failed: a stronger model gets one go at it
         db.update_agent(worker.id, pipeline=None, merge_failed=text)
         _escalate(db, ws, worker)
@@ -1956,6 +1961,21 @@ def fable_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
     return not any(env.get(k) not in (None, "", "0", "false") for k in CLOUD_ENV)
 
 
+def heavy_escalation_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
+    """Whether a failed heavy task of ``worker``'s may get its one second
+    attempt on ``ESCALATION_PROFILE``: always when ``heavy_sol_first`` started it on Sol
+    (Opus after Sol fails is that setting's promise), else as ``fable_enabled``."""
+    return _sol_first_worker(cfg, worker) or fable_enabled(cfg, worker, ws)
+
+
+def _sol_first_worker(cfg: RepoConfig, worker: Agent) -> bool:
+    """Whether ``worker`` runs on the profile ``heavy_sol_first`` starts heavy tasks on."""
+    from brindle import cascade
+
+    sol = cascade.heavy_lead(cfg, "heavy")
+    return sol is not None and canonical(worker.profile or "") == sol
+
+
 def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, task: str,
                     done_when: str | None, state: str, busy: str) -> None:
     """Queue a branch's follow-up worker (the heavy second attempt, a conflict resolver) in
@@ -1968,14 +1988,15 @@ def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, t
                   waiting=busy, pipeline=state)
 
 
-def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
+def _heavy_second_attempt(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
                     report: str) -> bool:
     """A heavy task's worker failed (it cannot resume fixing the review's
-    findings, or the checks fail): start ``developer-heavy`` on the same
+    findings, or the checks fail): start ``ESCALATION_PROFILE`` on the same
     branch, once, instead of handing the branch to a person. False when the
-    task isn't heavy, Fable isn't enabled, this was already the retry, or no
-    worker could start; the caller then escalates as before."""
-    if worker.profile == ESCALATION_PROFILE or not fable_enabled(cfg, worker, ws):
+    task isn't heavy, a second attempt isn't enabled (``heavy_escalation_enabled``),
+    this was already the second attempt, or no worker could start; the caller
+    then escalates as before."""
+    if canonical(worker.profile) == ESCALATION_PROFILE or not heavy_escalation_enabled(cfg, worker, ws):
         return False
     if why.startswith(f"Not merged. {gates.CHECKS_TIMED_OUT}"):
         return False   # checks that timed out say nothing about the code: nothing to fix
