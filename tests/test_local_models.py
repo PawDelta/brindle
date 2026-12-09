@@ -67,9 +67,11 @@ SERVE = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', '
 
 
 @pytest.fixture
-def fake_serve(real_process_table):
+def fake_serve():
     """A process whose command line reads like `ollama serve`, leading its own
-    process group with a child standing in for the model runner."""
+    process group with a child standing in for the model runner. The machine's
+    process list stays faked (conftest's process_table): telling and stopping
+    the server brindle started reads that one process, never the list."""
     import subprocess
     import sys
     import time
@@ -100,14 +102,15 @@ def _group_gone(pgid: int, timeout: float = 5.0) -> bool:
     import subprocess
     import time
 
-    from brindle import pidctl, procs
+    from brindle import pidctl
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pidctl.WINDOWS:
             # No process group there: the server's tree, as the server and what it started
-            # (a child keeps its parent's id after the parent ends).
-            if not any(q.pid == pgid or q.ppid == pgid for q in procs.table().values()):
+            # (a child keeps its parent's id after the parent ends), from Windows' own snapshot.
+            parents = pidctl._windows_parents(pidctl._kernel32())
+            if not any(pid == pgid or ppid == pgid for pid, ppid in parents.items()):
                 return True
         else:
             out = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True).stdout
@@ -128,6 +131,34 @@ def test_stop_unused_stops_the_server_and_its_runner_when_no_session_uses_it(db,
     assert _group_gone(p.pid)
     assert serve.started_servers() == {}
     assert not serve.pids_path().exists()
+
+
+def test_stop_unused_on_windows_stops_the_server_when_the_process_list_does_not_answer(db, monkeypatch):
+    # CI run 48308559836: PowerShell's list of every process (procs.windows_table) didn't answer in
+    # 30 s on a loaded runner, so the server brindle started could never be told, nor stopped. Windows'
+    # own calls for that one process tell it by its command line and birth, and end it and its runners.
+    from brindle import pidctl, procs
+
+    began = 134_000_000_000_000_000     # Windows' ticks
+    monkeypatch.setattr(pidctl, "WINDOWS", True)
+    monkeypatch.setattr(pidctl, "windows_began", lambda pid: began)
+    monkeypatch.setattr(pidctl, "windows_command_line",
+                        lambda pid: (began, '"C:\\Ollama\\ollama.exe" serve'), raising=False)
+
+    def unlisted():
+        raise procs.Unlisted("Windows' process list can't be read: timed out after 30.0 seconds")
+
+    monkeypatch.setattr(procs, "windows_table", unlisted)
+    monkeypatch.setattr(procs, "table", unlisted)
+    ended = []
+    monkeypatch.setattr(pidctl, "windows_end",
+                        lambda owned, listed=None, without=frozenset(): ended.append((owned, listed)) or 2)
+    serve.record_started("http://localhost:11434", 4242)
+    monkeypatch.setattr(serve, "hosts_in_use", lambda db: set())
+    assert len(serve.stop_unused(db)) == 1
+    # By its birth (microseconds, as birth_of records it), with all it has started.
+    assert ended == [({4242: began // 10}, ())]
+    assert serve.started_servers() == {}
 
 
 @pytest.mark.parametrize("is_ollama", [
