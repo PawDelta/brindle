@@ -2,7 +2,6 @@
 
 import ctypes
 import errno
-import json
 import struct
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -89,23 +88,17 @@ def test_caller_pane_snapshot_proves_ownership_when_expired_but_never_clears(mon
     assert peer._pane_owners({31}) == set() and len(jobs) == 2
 
 
-_CLI_AGENT = "ab" + "1"
-_SPARE_AGENT = "ab" + "2"
-_SHELL_AGENT = "agent-x3"
-_CONFIG = json.dumps({"mcpServers": {"brindle": {"env": {
-    "BRINDLE_AGENT_ID": _CLI_AGENT, "BRINDLE_HOME": "/h"}}}})
+_CONFIG = '{"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "ab1", "BRINDLE_HOME": "/h"}}}}'
 _TREE = {p.pid: p for p in [
-    procs.Proc(300, 1, f"claude --mcp-config {_CONFIG}", argv=("claude", "--mcp-config", _CONFIG),
-               env={"BRINDLE_AGENT_ID": _CLI_AGENT}),
-    procs.Proc(400, 1, "claude daemon run", env={"BRINDLE_AGENT_ID": _CLI_AGENT}),
-    procs.Proc(500, 400, f"claude --mcp-config {_CONFIG}", argv=("claude", "--mcp-config", _CONFIG)),
+    procs.Proc(300, 1, f"claude --mcp-config {_CONFIG} HOME=/u BRINDLE_AGENT_ID=ab1"),
+    procs.Proc(400, 1, "claude daemon run HOME=/u BRINDLE_AGENT_ID=ab1"),   # started by ab1, detached
+    procs.Proc(500, 400, f"claude --mcp-config {_CONFIG} HOME=/u"),   # ab1's session the daemon hosts
     procs.Proc(510, 500, "/bin/zsh -c make HOME=/u"),
     procs.Proc(511, 510, "curl --unix-socket daemon.sock HOME=/u"),
     procs.Proc(600, 400, "claude --bg-spare HOME=/u"),
-    procs.Proc(601, 600, "python -m brindle mcp", argv=("python", "-m", "brindle", "mcp"),
-               env={"BRINDLE_AGENT_ID": _SPARE_AGENT, "BRINDLE_HOME": "/h"}),
+    procs.Proc(601, 600, "python -m brindle mcp HOME=/u BRINDLE_AGENT_ID=ab2 BRINDLE_HOME=/h"),
     procs.Proc(610, 600, "curl --unix-socket daemon.sock HOME=/u"),
-    procs.Proc(700, 1, "-zsh", env={"BRINDLE_AGENT_ID": _SHELL_AGENT}),
+    procs.Proc(700, 1, "-zsh HOME=/u BRINDLE_AGENT_ID=ab3"),
     procs.Proc(710, 700, "curl --unix-socket daemon.sock HOME=/u"),   # dropped the variable
     procs.Proc(800, 400, "claude HOME=/u"),     # a person's session the daemon hosts
     procs.Proc(810, 800, "curl --unix-socket daemon.sock HOME=/u"),
@@ -115,14 +108,19 @@ _TREE = {p.pid: p for p in [
 
 
 @pytest.mark.parametrize("caller,agent", [
-    (511, _CLI_AGENT),   # under a daemon-hosted session, outside any pane
-    (610, _SPARE_AGENT),   # under the pre-started spare that owns the MCP server
-    pytest.param(710, _SHELL_AGENT, marks=pytest.mark.variant("caller identity must resolve from an ancestor's environment without a pane")),
+    (511, "ab1"),   # under a daemon-hosted session, outside any pane
+    (610, "ab2"),   # under the pre-started spare that owns ab2's MCP server
+    pytest.param(710, "ab3", marks=pytest.mark.variant("caller identity must resolve from an ancestor's environment without a pane")),
     (810, None),    # the daemon's environment belongs to whoever started it
-    pytest.param(730, _SHELL_AGENT, marks=pytest.mark.variant("a daemon-like command line cannot hide the caller's owning ancestor")),
+    pytest.param(730, "ab3", marks=pytest.mark.variant("a daemon-like command line cannot hide the caller's owning ancestor")),
 ])
 def test_caller_ancestry_finds_agents_without_a_pane(monkeypatch, caller, agent):
     monkeypatch.setenv("BRINDLE_HOME", "/h")
+    for pid in (300, 500):
+        monkeypatch.setattr(_TREE[pid], "argv", ("claude", "--mcp-config", _CONFIG))
+    for pid, owner in ((300, "ab1"), (400, "ab1"), (601, "ab2"), (700, "ab3")):
+        monkeypatch.setattr(_TREE[pid], "env", {"BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": "/h"})
+    monkeypatch.setattr(_TREE[601], "argv", ("python", "-m", "brindle", "mcp"))
     monkeypatch.setattr(procs, "table", lambda: pytest.fail("caller read the full process table"))
     monkeypatch.setattr(probe, "process", lambda pid, **kw: _TREE.get(pid))
     monkeypatch.setattr(probe, "executable", lambda pid: "/opt/claude/versions/2.1.0")

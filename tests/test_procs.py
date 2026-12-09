@@ -91,9 +91,9 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
     claude, codex, mcp, opencode_id = (f"{value:08x}" for value in range(1, 5))
     mentioned = tuple(f"{value:08x}" for value in range(5, 8))
 
-    def config(aid):
+    def config(owner):
         return json.dumps({"mcpServers": {"brindle": {"env": {
-            "BRINDLE_AGENT_ID": aid, "BRINDLE_HOME": home}}}})
+            "BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": home}}}})
 
     mention = (f"Review this --mcp-config {config(mentioned[0])} and "
                f"-c mcp_servers.brindle.env={{BRINDLE_AGENT_ID = {json.dumps(mentioned[1])}, "

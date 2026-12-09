@@ -28,23 +28,21 @@ def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch,
     home = r"C:\Users\me\.brindle"
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("BRINDLE_HOME", home)
-    stray_id = "ab" + "c123"
-    mcp = {"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": stray_id, "BRINDLE_HOME": home}}}}
-    argv = ["claude.exe", "--mcp-config", json.dumps(mcp)]
-    if os.name != "nt":
-        monkeypatch.setattr(winproc, "split_command_line", lambda cmd: argv)
+    mcp = {"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "abc123", "BRINDLE_HOME": home}}}}
     rows = [{"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python -m brindle doctor"},
             {"ProcessId": 4, "ParentProcessId": 0, "CommandLine": None},
             {"ProcessId": 4242, "ParentProcessId": 1,
-             "CommandLine": subprocess.list2cmdline(argv)}]
+             "CommandLine": subprocess.list2cmdline(["claude.exe", "--mcp-config", json.dumps(mcp)])}]
 
     def answers(code, out):
         monkeypatch.setattr(spawn, "read", lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, ""))
 
+    if os.name != "nt":
+        monkeypatch.setattr(winproc, "split_command_line", lambda cmd: ["claude.exe", "--mcp-config", json.dumps(mcp)])
     answers(0, json.dumps(rows))
     [stray] = doctor._process_check(db)
     assert stray.level == doctor.WARN
-    assert stray_id in stray.detail and "4242" in stray.detail
+    assert "abc123" in stray.detail and "4242" in stray.detail
     answers(1, "")     # no list at all must not read as no leftovers
     [unread] = doctor._process_check(db)
     assert unread.level == doctor.WARN

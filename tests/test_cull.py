@@ -24,10 +24,12 @@ def launch_as(agent_id, *, argv_config=True, env_only=False):
         env_block = {"BRINDLE_AGENT_ID": agent_id}
         if os.environ.get("BRINDLE_HOME"):
             env_block["BRINDLE_HOME"] = os.environ["BRINDLE_HOME"]
-        args.extend(["--mcp-config", json.dumps({"mcpServers": {"brindle": {"env": env_block}}})])
+        args.append(json.dumps({"mcpServers": {"brindle": {"env": env_block}}}))
     env = {**os.environ}
     if env_only:
         env["BRINDLE_AGENT_ID"] = agent_id
+    if argv_config:
+        args.insert(-1, "--mcp-config")
     proc = subprocess.Popen(args, env=env, start_new_session=True)
     # Reaped the moment it exits: on macOS an unreaped child still answers
     # kill(0), so procs.terminate would wait out its whole grace period.
@@ -134,11 +136,14 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
     monkeypatch.setattr(tmux, "kill_session", lambda *a, **k: None)
     # The chat's CLI and its child, as procs.table lists them (stopping a real
     # one is test_sweep_stops_processes_of_paused_agents).
-    table = {900001: _cli(900001, 1),
+    config = json.dumps({"mcpServers": {"brindle": {"env": {
+        "BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]}}}})
+    table = {900001: procs.Proc(900001, 1, f"claude --mcp-config {config}"),
              900002: procs.Proc(900002, 900001, "python -m pytest")}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     stand_in_for_stopping(monkeypatch, stopped)
+    table[900001].argv = ("claude", "--mcp-config", config)
     cull.sweep(db)
     assert sorted(stopped) == [900001, 900002]
     a = db.get_agent(CULL_AGENT)
@@ -541,11 +546,13 @@ def live_pane(ws, agent_id):
 def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     here = tmux.current_server()
     pane = "%1"
-    add(db, ws, CULL_AGENT, status="processing", tmux_window=pane, tmux_server=here)
-    table = {1: procs.Proc(1, 0, "init"), 11: _cli(11, 1)}
+    add(db, ws, "abc12345", status="processing", tmux_window=pane, tmux_server=here)
+    config = json.dumps({"BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]})
+    table = {1: procs.Proc(1, 0, "init"), 11: procs.Proc(11, 1, f"claude --mcp-config {config}")}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
+    table[11].argv = _cli_argv_from_env(config)
 
     def panes(server=None):
         snapshot = tmux.PaneSnapshot(server or tmux.current_server())
@@ -581,13 +588,15 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     add(db, ws, "w1", result="done", tmux_window="%0")
     add(db, ws, "w2", status="processing", tmux_window="%1")
     # A row an older brindle made (no tmux_server) counts as the default server's.
-    add(db, ws, CULL_AGENT, status="processing", tmux_window="%2")
+    add(db, ws, "abc12345", status="processing", tmux_window="%2")
     with db.tx() as c:
-        c.execute("UPDATE agents SET tmux_server=NULL WHERE id=?", (CULL_AGENT,))
-    table = {1: procs.Proc(1, 0, "init"), 11: _cli(11, 1)}
+        c.execute("UPDATE agents SET tmux_server=NULL WHERE id='abc12345'")
+    config = json.dumps({"BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]})
+    table = {1: procs.Proc(1, 0, "init"), 11: procs.Proc(11, 1, f"claude --mcp-config {config}")}
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
+    table[11].argv = _cli_argv_from_env(config)
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", other_server)
     # Its own (default) server would be the user's real tmux: stand in for it
     # and record which server was asked.
@@ -796,18 +805,16 @@ def test_stale_after_zero_keeps_workers(db, ws, repo, monkeypatch):
     assert db.get_agent("w1").dismissed_at is None
 
 
-def _cli(pid, ppid):
-    config = json.dumps({"mcpServers": {"brindle": {"env": {
-        "BRINDLE_AGENT_ID": CULL_AGENT, "BRINDLE_HOME": os.environ["BRINDLE_HOME"]}}}})
-    argv = ("claude", "--mcp-config", config)
-    return procs.Proc(pid, ppid, " ".join(argv), argv=argv)
-
-
 @pytest.mark.variant("A shared credential-bearing command string must not cause the Claude daemon to be killed with its worker")
 def test_the_daemon_is_never_included():
-    cli = _cli(11, 10)
-    daemon = ("/usr/bin/claude", "daemon", "run", "--spawned-by", cli.argv[-1])
+    config = json.dumps({"BRINDLE_AGENT_ID": "abc12345", "BRINDLE_HOME": os.environ["BRINDLE_HOME"]})
     t = {1: procs.Proc(1, 0, "init"),
-         10: procs.Proc(10, 1, " ".join(daemon), argv=daemon),
-         11: cli}
+         10: procs.Proc(10, 1, f"/usr/bin/claude daemon run --spawned-by {config}"),
+         11: procs.Proc(11, 10, f"claude --mcp-config {config}")}
+    t[11].argv = _cli_argv_from_env(config)
     assert procs.agent_pids([CULL_AGENT], procs=t)[CULL_AGENT] == {11}
+
+
+def _cli_argv_from_env(env_json):
+    config = {"mcpServers": {"brindle": {"env": json.loads(env_json)}}}
+    return "claude", "--mcp-config", json.dumps(config)
