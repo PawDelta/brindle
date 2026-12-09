@@ -2659,7 +2659,7 @@ def session_paused(db: DB, a: Agent) -> bool:
 
 
 def pause(db: DB, root_id: str, *, stop_procs: bool = True,
-          stop_local_models: bool = True) -> list[Agent]:
+          stop_local_models: bool = True, own_exit: bool = False) -> list[Agent]:
     """Stop a supervisor and everything it started, keeping their work.
 
     Worktrees, branches, queued messages and each CLI's own session stay; the
@@ -2674,7 +2674,15 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     another session is about to start and would only start it again.
 
     Records every status first and closes windows last: this can run inside
-    one of the windows it closes (see _pause_when_done)."""
+    one of the windows it closes (see _pause_when_done).
+
+    Where whose process is whose can't be told (procs.Unlisted, Windows), a
+    pause stops nothing, closes nothing and puts the statuses back as they
+    were, so no agent is left recorded paused with its window running, and
+    raises. ``own_exit``: the chat's own exit (ended), which nobody waits on
+    and which a second exit couldn't redo: its windows close all the same
+    (psmux ends each pane's process tree with it), and what outlives them is
+    left to the next cull, which stops paused agents' processes."""
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
@@ -2687,7 +2695,15 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_procs:
         from brindle import procs
 
-        procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        try:
+            procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        except procs.Unlisted:
+            if not own_exit:
+                _unrecord_pause(db, closing)
+                raise
+            log.warning("brindle: session %s's chat exited and its processes can't be listed: "
+                        "closing its windows anyway, leaving what outlives them to the next cull",
+                        root_id, exc_info=True)
     else:   # left to a cull: it ends what the close orphans from this note
         _hand_off_panes(windows)
     # The sidebar follows the person around, so it may not be sitting in any
@@ -2752,6 +2768,7 @@ class Closing:
     sessions: set[str]          # their workspaces' tmux sessions
     root_session: str | None    # the chat's own
     repo_root: str | None
+    recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -2791,21 +2808,30 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     # begun commits first (so its window is among those closed), and none follows.
     supervisor_state.cancel(db, root_id)
     agents, paused, sessions = tree(db, root_id), [], set()
+    recorded: dict[str, tuple[str, str]] = {}
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
             sessions.add(ws.tmux_session)
         # Its own SubagentStop hooks will never fire once its process stops.
         db.end_native_subagents(a.id)
-        if finished_reporting(a):
-            db.set_status(a.id, "done")
-        else:
-            db.set_status(a.id, "paused")
+        status = "done" if finished_reporting(a) else "paused"
+        db.set_status(a.id, status)
+        if a.status != status:
+            recorded[a.id] = (a.status, status)
+        if status == "paused":
             paused.append(a)
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None)
+                   root_ws.repo_root if root_ws else None, recorded)
+
+
+def _unrecord_pause(db: DB, closing: Closing) -> None:
+    """Undo _record_pause's statuses for a pause that closed nothing: each
+    agent goes back to what it was, unless something has moved it on since."""
+    for agent_id, (before, status) in closing.recorded.items():
+        db.set_status(agent_id, before, only_if=status)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:
@@ -3523,7 +3549,7 @@ def ended(db: DB, agent_id: str) -> None:
         agent = db.get_agent(agent_id)
     if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
         return
-    pause(db, agent_id)
+    pause(db, agent_id, own_exit=True)
 
 
 def ended_at_launch(db: DB, agent: Agent) -> bool:
