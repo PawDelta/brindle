@@ -90,14 +90,14 @@ renames, docs, config, wording and pure glue need no new tests.
 - Find a provider's config per OS with `provider_homes.effective_home(provider)`; brindle's own files live under `config.brindle_home()`. Never hardcode `~/.config`. gcloud's application default credentials are at `CLOUDSDK_CONFIG` if set, else `%APPDATA%\gcloud` on Windows and `~/.config/gcloud` elsewhere (#610).
 - Run a repo's check, setup or teardown line through `spawn.shell_line`, never a `/bin/sh` list; cmd.exe is the shell there.
 - Write a check or done_when that cmd.exe runs: no `;`, `$VAR`, single quotes, `VAR=x cmd`, `test`, `[ ... ]` or `! cmd`. Chain with `&&` or use `python -c "..."`. `spawn.check_refusal` refuses a POSIX-only check; `test -f` in a milestone check failed on #610.
-- Start every program through `spawn.start`, `spawn.read` or `spawn.action`, with its full path to the `.cmd` or `.exe`: a bare name fails with WinError 2 (#610) and must resolve through PATHEXT first.
+- Start every program through `spawn.start`, `spawn.read`, `spawn.action` or `spawn.detach`, with its full path to the `.cmd` or `.exe`: on Windows a bare name fails with WinError 2 (#610), so resolve it through PATHEXT first.
 - Import `fcntl`, `termios`, `pty`, `tty`, `pwd`, `grp`, `resource` and use `os.getuid`, `os.killpg` or `signal.SIGHUP` only behind `pidctl.WINDOWS`, or with a `# posix-only: <reason>` line; `scripts/check_posix_only.py` enforces it.
 - Check whether a process is alive with `pidctl.probe` or `pidctl.exists`: `terminate`, `kill` and `kill_tree` each end the process. `kill_tree` reaches the POSIX process group, or on Windows the descendants it can find by parent; never `os.kill` with a POSIX signal.
 - Write a private file with `private_file.write_text` (new temp file beside it, then replaced); a file mode such as `chmod 0600` does nothing on Windows.
 - Read a shared file with `private_file.open_shared` and replace it with `private_file.replace`: a plain `os.replace` is refused while a reader has it open (a sign-in write broke on #643).
 - Lock a file with `filelock.locked` or `filelock.held`, never `fcntl.flock` directly: fcntl does not exist on Windows.
-- Match a permission or glob pattern with `paths.match_key(path, pattern=True)`, as `permissions.py` does; `paths.same` and `paths.key` are for folder identity only.
-- Address a tmux pane through `tmux.list_panes` and the `tmux.pane_*` helpers: psmux pane IDs repeat across sessions on Windows, so a bare pane ID is not unique.
+- Normalize a path with `paths.match_key(path)`, and pass `pattern=True` only for a glob rule, as `permissions.py` does; `match_key` normalizes and does not match, and `paths.same` and `paths.key` are for folder identity only.
+- Look up a tmux or psmux pane within its own session: `tmux.tagged_panes(session, key)` and `tmux.pane_session`. `tmux.list_panes` keys by bare pane ID across all sessions, and psmux pane IDs repeat, so use it only where IDs are unique.
 - Write script and git input with `newline="\n"` and UTF-8, and print only ASCII to the console: the Windows VM's console speaks cp1252 (`git.py` writes sh scripts with `newline="\n"`).
 - Give a test that needs a database `DB(":memory:")`, and never make per-row on-disk commits in a loop: a test making ~1,400 on-disk SQLite commits passed the 60-second hang cutoff on a busy Windows runner.
 - Skip a test on Windows only when the feature does not exist there by design, with the reason in the skip; `tests/conftest.py` `_windows_sh()` shows how a test finds a POSIX `sh` on Windows.
