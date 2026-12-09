@@ -64,11 +64,10 @@ from __future__ import annotations
 import json
 import os
 import re
-import tempfile
 import time
 from pathlib import Path
 
-from brindle import redact
+from brindle import private_file, redact
 from brindle.redact import mask_data
 
 VERSION = 1
@@ -226,7 +225,7 @@ class DeltaBuffer:
                 break
             kept.append(line)
             total += len(line)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        fd, tmp = private_file.create_temp(self.path.parent, self.path.name + ".")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.writelines(reversed(kept))
