@@ -9,11 +9,11 @@
    in the view that holds the records (DocsView), by Library document: a card that changes column,
    or a board re-listed under a scope, keeps them. */
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { UNOWNED, type AnalysisDocDetail, type DaemonClient, type Job, type Plan, type PlanHandOver } from "../../api/client";
 import { DaemonError } from "../../api/errors";
 import { speaksOwnership } from "../../api/engine";
-import type { PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
+import type { DesignTaskDTO, PlanLastReleaseDTO, PlanOwnershipDTO, PlanOwnershipReplyDTO, SharePersonDTO } from "../../api/schema";
 import { button, field, main, quiet } from "../../components/ui";
 import { libraryChanged, useLibraryChanges } from "../../store/libraryReader";
 import { StoreContext } from "../../store/useStore";
@@ -299,9 +299,11 @@ function OwnershipSignIn({ signIn }: { signIn(): Promise<Job> }) {
 
 /* The actions the server allows this viewer, each as the mock places them, and, on an approved or
    building plan, the line that says why it offers nothing. One request at a time per plan. */
-export function OwnershipActions({ docId, ownership, rev, means, approved }: {
+export function OwnershipActions({ docId, ownership, rev, means, approved, tasks }: {
   docId: string;
   ownership: PlanOwnershipDTO;
+  /* The plan's tasks, which name the workers a release stopped. */
+  tasks?: DesignTaskDTO[] | null;
   /* The judged revision Build claims. */
   rev?: number | null;
   means: Ownership;
@@ -327,6 +329,10 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
     wasBusy.current = busy;
   }, [busy, refused]);
 
+  // A worker by its task's title, by its id only where no title is known.
+  const named = (ids: string[]) => ids.map((id, i) => (
+    <Fragment key={id}>{i > 0 && ", "}<span data-worker={id}>{tasks?.find((t) => t.id === id)?.title || id}</span></Fragment>
+  ));
   const can = ownership.can ?? {};
   const state = ownershipState(ownership);
   const mine = isMine(ownership, viewer);
@@ -415,10 +421,16 @@ export function OwnershipActions({ docId, ownership, rev, means, approved }: {
       {stopped && (
         <span role="status" data-state="workers-stopped" className="grid basis-full gap-0.5">
           {stopped.saved.length > 0 && (
-            <span data-field="work-saved" data-workers={stopped.saved.join(" ")}>{`Uncommitted edits saved on their branch: ${stopped.saved.join(", ")}.`}</span>
+            <span data-field="work-saved" data-workers={stopped.saved.join(" ")}>Uncommitted edits saved on their branch: {named(stopped.saved)}.</span>
           )}
           {stopped.trashed.length > 0 && (
-            <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">{`Uncommitted edits couldn't be committed and went to the trash: ${stopped.trashed.join(", ")}.`}</span>
+            <>
+              <span data-field="work-trashed" data-workers={stopped.trashed.join(" ")} className="text-sap">Uncommitted edits couldn't be committed and went to the trash: {named(stopped.trashed)}.</span>
+              {/* brindle keeps trashed worktrees: the CLI lists them and puts one back. */}
+              <span data-field="trash-restore" className="text-ink-3">
+                To get them back, find them with <code>brindle trash list</code>, then run <code>brindle trash restore &lt;id&gt;</code>.
+              </span>
+            </>
           )}
           {stopped.left.length > 0 && (
             <span data-field="worktrees-left" className="text-sap">
@@ -478,7 +490,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   /* The plan's last release as this strip shows it: the reader's timeline names an admin's reason from it. */
   onLastRelease?(release: PlanLastReleaseDTO | null): void;
 }) {
-  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string } | null>(null);
+  const [read, setRead] = useState<{ docId: string; ownership: PlanOwnershipDTO | null; rev: number | null; stage: string; tasks?: DesignTaskDTO[] } | null>(null);
   const recorded = read?.docId === docId ? read.ownership : null;
   const means = useOwnership(client, repo, () => recorded);
   // An action here asks the Library again (libraryChanged): this strip reads the plan again with it.
@@ -486,7 +498,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
   useEffect(() => {
     if (!means) return;
     let live = true;
-    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, rev: d.design?.rev ?? null, stage: stageOfDetail(docId, d) }), () => {});
+    client.doc(docId, repo).then((d) => live && setRead({ docId, ownership: d.design?.ownership ?? null, rev: d.design?.rev ?? null, stage: stageOfDetail(docId, d), tasks: d.tasks }), () => {});
     return () => { live = false; };
     // Read again when the gate opens or the Library changes, not on every new `means`.
   }, [client, docId, repo, !!means, changes]);
@@ -526,7 +538,7 @@ export function ReaderOwnership({ client, docId, repo, onActive, localState, onL
           <OwnerLine ownership={ownership} viewer={viewer} />
         </>
       )}
-      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} rev={read.rev} means={means} approved={approved} />}
+      {footer && <OwnershipActions key={docId} docId={docId} ownership={ownership} rev={read.rev} means={means} approved={approved} tasks={read.tasks} />}
     </div>
   );
 }
