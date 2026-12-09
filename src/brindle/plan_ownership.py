@@ -298,7 +298,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
     one transaction: its visual and row with ``origin``, its revision (source ``import``), its
     version (building, at the Library's revision), its ``plan_shares`` row (owner: the builder,
-    in ``org_id``) and the author's picks as its confirmed votes. Each decision's pick is the
+    in ``org_id``) and the author's picks as its verdict and the author's votes. Each decision's pick is the
     option whose ``view["decisions"][i]["votes"]`` include ``ownership["author"]["id"]`` (the
     author's vote), never ``confirmed``, which is the viewer's own vote. The builder's import of
     the same revision, still live (``_imported``), answers its plan. Returns the plan id."""
@@ -355,8 +355,11 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
                       (vid, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
             c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, org_id)"
                       " VALUES (?,?,?,?,1,?)", (vid, doc_id, me, view["rev"], org_id))
+            # The author's votes, as a teammate's: a PERSON vote is this person's own, which a sync sends
+            # under their account (_send_votes). The picks the build follows are the verdict's.
             c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
-                          " VALUES (?,?,?,?,1,?)", [(vid, d, plan_docs.PERSON, o, now) for d, o in picks.items()])
+                          " VALUES (?,?,?,?,1,?)",
+                          [(vid, d, plan_docs.TEAMMATE + author, o, now) for d, o in picks.items()])
             plan_docs.record_event(c, vid, f"built:{build.get('at')}", "built", me, now, rev=1, version=1)
             shared_docs._remember(db, vid, view, connection=c)
             review = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (vid,)).fetchone()[0])
@@ -1098,8 +1101,11 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     Library may still hold one running (``_library_may_show_running``), since it refuses the release
     (409 ``task_running``) while its last report shows one. A report that doesn't land refuses the
     release here (503 ``progress_unsent``), nothing sent; releasing again reports and releases. When the
-    Library refused this claim's progress for good (403: not the current build), the release goes on
-    and the server answers it for itself (a repeat of a release that landed is answered as one)."""
+    Library refused this claim's progress for good (403: not the current build) or refused this body
+    (422, ``plan_progress.REFUSED``: sending it again gets the same answer, so a 503 would refuse
+    every release after it), the release goes on and the server answers it for itself: a repeat of a
+    release that landed is answered as one, and a release it refuses (409 ``task_running`` while the
+    last report it took shows a worker running) is a definite refusal, the stopped workers handed back."""
     from brindle import plan_progress
 
     if not stopped and not _library_may_show_running(db, plan_id):
@@ -1109,7 +1115,7 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     share = plan_progress._share(db, plan_id)
     claim = plan_progress.claim_of(share[1]) if share else None
     row = plan_progress._row(db, plan_id, claim) if claim is not None else None
-    if row is not None and row["stopped"]:
+    if row is not None and (row["stopped"] or row["owed"] == plan_progress.REFUSED):
         return
     raise ServiceError(PROGRESS_UNSENT, "The workers are stopped, but brindle couldn't tell the Library, so the "
                        "plan wasn't released. Try again in a moment.", 503)
@@ -1134,8 +1140,9 @@ def _refuse_known(review: dict, action: str, body: dict, members: Collection[str
                            404)
 
 
-def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: ServiceError) -> None:
-    """A release or assign definitely refused (``_give_up``): the build stays here, so each worker
+def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception) -> None:
+    """A release or assign definitely refused, by the Library or failed on this machine before it was
+    sent (``_give_up``): the build stays here, so each worker
     stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
     that never reached the server and was sent again) is no longer handed on (the card, the reader and
     the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
@@ -1155,8 +1162,9 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
         if cleared:
             named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
                      for w in cleared]
-            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} was refused by the "
-                    f"Library ({refused.code}), so the build is still yours. These workers were stopped for it and "
+            code = getattr(refused, "code", None) or type(refused).__name__
+            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} didn't go through "
+                    f"({code}), so the build is still yours. These workers were stopped for it and "
                     f"are not running: {', '.join(named)}. What they committed is on their branches.")
             trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
             if trashed:
@@ -1193,9 +1201,10 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
     repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
     repeated release as a repeat. A definite refusal once workers were stopped (the server's
-    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat) hands their tasks back
-    (``_handed_back``) and is passed on; a report or request that never reached the server keeps
-    them handed on, for the release sent again."""
+    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat), or any failure on this
+    machine after the stop and before the report (a stop that fails, a worker still running, a push
+    refused), hands their tasks back (``_handed_back``) and is passed on; a report or request that
+    never reached the server keeps them handed on, for the release sent again."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
@@ -1220,37 +1229,42 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
                            workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     left: list[str] = []
-    for w in running:
-        # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
-        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
-        try:
-            outcome = _stop(db, w["task"], left)
-        except Exception:
-            # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
-            with db.tx() as c:
-                c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
-                          "handed_on=?", (plan_id, w["id"], w["task"].id))
-            raise
-        if outcome:
-            edits[outcome].append(w["id"])
-    if running:
-        work = _work(db, p)
-        if any(w["state"] in RUNNING for w in work):
-            raise _still_running()
-    if unpushed and push:
-        try:
-            git.push(where, ws.branch)
-        except git.GitError as e:
-            raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
-                               workers=[w["id"] for w, _ in unpushed]) from e
-        done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
-    review = _loads(row["review"])
-    before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
-    done |= {w for w in before or [] if isinstance(w, str)}
-    done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
-    branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
-    if any(w["state"] in RUNNING for w in _work(db, p)):
-        raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
+    try:
+        for w in running:
+            # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
+            _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
+            try:
+                outcome = _stop(db, w["task"], left)
+            except Exception:
+                # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
+                with db.tx() as c:
+                    c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
+                              "handed_on=?", (plan_id, w["id"], w["task"].id))
+                raise
+            if outcome:
+                edits[outcome].append(w["id"])
+        if running:
+            work = _work(db, p)
+            if any(w["state"] in RUNNING for w in work):
+                raise _still_running()
+        if unpushed and push:
+            try:
+                git.push(where, ws.branch)
+            except git.GitError as e:
+                raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
+                                   workers=[w["id"] for w, _ in unpushed]) from e
+            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
+        review = _loads(row["review"])
+        before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
+        done |= {w for w in before or [] if isinstance(w, str)}
+        done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
+        branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
+        if any(w["state"] in RUNNING for w in _work(db, p)):
+            raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
+    except Exception as e:
+        # Failed here, nothing sent: the build stays here, so the workers stopped for it are handed back.
+        _handed_back(db, p, action, edits, e)
+        raise
     order = [w["id"] for w in work]
     body = {**body, "done": [i for i in order if i in done],
             "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}
@@ -1558,8 +1572,9 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
     has the rest done (``build_from_board``, which skips each step done: the import, the
     brief). It never starts a supervisor (``new_session=False``): a Build stopped before it
     made one waits for the person to press Build again, the card showing the build claimed,
-    not started. An import the person closed (its session or the plan) is left closed: only
-    their Build imports afresh. Never raises: the next sync or a Build pressed again tries
+    not started. An import of that revision this account made and the person closed (its
+    session or the plan) is left closed: only their Build imports afresh. A copy it released
+    (``taken``) or another account's import doesn't count. Never raises: the next sync or a Build pressed again tries
     again."""
     build = block.get("build") if isinstance(block, dict) else None
     by = build.get("by") if isinstance(build, dict) else None
@@ -1570,9 +1585,11 @@ def resume_import(db, doc_id: str, block: Any, *, client=None, store=None) -> No
         return
     pid = _imported(db.conn, doc_id, me, build["rev"])
     if pid is None and db.conn.execute(
-            "SELECT 1 FROM plans WHERE json_extract(origin, '$.doc_id')=? AND json_extract(origin, '$.rev')=?",
-            (doc_id, build["rev"])).fetchone() is not None:
-        return          # imported, then closed by the person (its session or the plan): only a Build starts afresh
+            "SELECT 1 FROM plans p JOIN plan_shares s ON s.plan_id=p.id JOIN agents a ON a.id=p.root_id"
+            " WHERE json_extract(p.origin, '$.doc_id')=? AND json_extract(p.origin, '$.rev')=? AND s.owner=?"
+            " AND p.state<>? AND (p.state IN ('closed','cancelled') OR a.dismissed_at IS NOT NULL)",
+            (doc_id, build["rev"], me, TAKEN)).fetchone() is not None:
+        return          # this account imported it, then closed it (its session or the plan): only a Build starts afresh
     if pid is not None and db.conn.execute(
             "SELECT 1 FROM plans p JOIN agents a ON a.id=p.root_id WHERE p.id=? AND a.task=?",
             (pid, BUILDER_TASK.format(doc_id=doc_id))).fetchone() is None:
