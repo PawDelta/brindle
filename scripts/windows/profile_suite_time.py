@@ -270,11 +270,19 @@ def pytest_unconfigure(config):
 
 # --- the driver -------------------------------------------------------------------------------
 
+_TEMP: str | None = None       # --temp
+
+
 def _environment(ci_path: bool) -> dict[str, str]:
     env = dict(os.environ)
     here = str(Path(__file__).resolve().parent)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (here, env.get("PYTHONPATH")) if p)
     env["BRINDLE_TEST_DURATION_LIMIT"] = "0"
+    if _TEMP:
+        # pytest's base folder (pytest-of-<user>) is shared by every pytest run of the user, which
+        # removes the older ones' trees: give this run its own.
+        Path(_TEMP).mkdir(parents=True, exist_ok=True)
+        env.update(TMPDIR=_TEMP, TEMP=_TEMP, TMP=_TEMP)
     if ci_path:
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if p and not GIT_BIN.search(p))
     return env
@@ -331,10 +339,45 @@ def _windows_job():
     return lambda proc: kernel.AssignProcessToJobObject(job, int(proc._handle)), read
 
 
+def _system_times() -> tuple[float, float] | None:
+    """(busy, total) CPU seconds of the whole machine, all cores, since boot (Windows only)."""
+    if not WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    idle, kernel, user = (wintypes.FILETIME() for _ in range(3))
+    ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+    value = lambda t: (t.dwHighDateTime << 32 | t.dwLowDateTime) / 1e7  # noqa: E731
+    total = value(kernel) + value(user)          # kernel time includes idle time
+    return total - value(idle), total
+
+
+class Load:
+    """What else the machine did during a measurement: on Windows the share of all cores busy over the
+    window and the cores' worth of it that the measured processes did not use; elsewhere the load
+    average at both ends."""
+
+    def __init__(self) -> None:
+        self.began, self.times = time.perf_counter(), _system_times()
+        self.loadavg = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+
+    def end(self, own_cpu: float) -> dict:
+        found: dict = {}
+        if self.times:
+            busy, total = _system_times()
+            busy, total = busy - self.times[0], total - self.times[1]
+            wall = time.perf_counter() - self.began
+            found = {"busy_pct": round(100 * busy / total, 1) if total else None,
+                     "others_cores": round(max(0.0, busy - own_cpu) / wall, 2) if wall else None}
+        if self.loadavg is not None:
+            found.update(loadavg_start=round(self.loadavg, 2), loadavg_end=round(os.getloadavg()[0], 2))
+        return found
+
+
 def run_measured(command: list[str], env: dict[str, str], output) -> dict:
     """Run to the end; wall seconds and the CPU seconds of the process and every descendant it reaped
     (on Windows every descendant at all, and how many processes there were)."""
-    began = time.perf_counter()
+    began, load = time.perf_counter(), Load()
     proc = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
     if WINDOWS:
         assign, read = _windows_job()
@@ -345,7 +388,7 @@ def run_measured(command: list[str], env: dict[str, str], output) -> dict:
         _, status, usage = os.wait4(proc.pid, 0)
         proc.returncode = os.waitstatus_to_exitcode(status)
         found = {"cpu": usage.ru_utime + usage.ru_stime, "cpu_user": usage.ru_utime, "cpu_kernel": usage.ru_stime}
-    return {"exit": proc.returncode, "wall": time.perf_counter() - began, **found}
+    return {"exit": proc.returncode, "wall": time.perf_counter() - began, **found, "load": load.end(found["cpu"])}
 
 
 def profile_file(file: str, scratch: Path, ci_path: bool, uv: bool) -> dict:
@@ -409,7 +452,7 @@ def run(args) -> int:
     target = Path(args.out).resolve()
     scratch = target.with_suffix(".files")
     scratch.mkdir(parents=True, exist_ok=True)
-    began = time.time()
+    began, load = time.time(), Load()
     with ThreadPoolExecutor(args.jobs) as pool:
         results = []
         for found in pool.map(lambda f: profile_file(f, scratch, args.ci_path, args.uv), args.files):
@@ -424,7 +467,8 @@ def run(args) -> int:
             if value is not None:
                 totals[f"file_{key}"] = totals.get(f"file_{key}", 0) + value
     report = {"machine": _machine(), "jobs": args.jobs, "ci_path": args.ci_path, "uv": args.uv,
-              "elapsed": time.time() - began, "phase_totals": totals, "files": results}
+              "elapsed": time.time() - began, "load": load.end(totals.get("file_cpu", 0)),
+              "phase_totals": totals, "files": results}
     target.write_text(json.dumps(_rounded(report), indent=1) + "\n", encoding="utf-8")
     return 0
 
@@ -450,26 +494,41 @@ def modes(args) -> int:
     base = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--no-header", "--tb=line"]
     found: dict = {"machine": _machine(), "jobs": args.jobs, "files": args.files}
     for repeat in range(args.repeat):
-        began = time.perf_counter()
+        def per_file_processes() -> dict:
+            began, load = time.perf_counter(), Load()
 
-        def one(file: str) -> dict:
-            log = scratch / (file.replace("/", "__") + f".{repeat}.log")
+            def one(file: str) -> dict:
+                log = scratch / (file.replace("/", "__") + f".{repeat}.log")
+                with log.open("wb") as output:
+                    measured = run_measured([*base, file], env, output)
+                return {"file": file, **measured, "summary": _summary(log)}
+
+            with ThreadPoolExecutor(args.jobs) as pool:
+                per_file = list(pool.map(one, args.files))
+            a = {"wall": time.perf_counter() - began, "cpu": sum(f["cpu"] for f in per_file),
+                 "processes": sum(f.get("processes", 0) for f in per_file) or None, "per_file": per_file}
+            a["load"] = load.end(a["cpu"])
+            return a
+
+        def one_xdist_run() -> dict:
+            log = scratch / f"xdist.{repeat}.log"
             with log.open("wb") as output:
-                measured = run_measured([*base, file], env, output)
-            return {"file": file, **measured, "summary": _summary(log)}
+                b = run_measured([*base, "-n", str(args.jobs), *args.files], env, output)
+            b["summary"] = _summary(log)
+            return b
 
-        with ThreadPoolExecutor(args.jobs) as pool:
-            per_file = list(pool.map(one, args.files))
-        a = {"wall": time.perf_counter() - began, "cpu": sum(f["cpu"] for f in per_file),
-             "processes": sum(f.get("processes", 0) for f in per_file) or None, "per_file": per_file}
-        log = scratch / f"xdist.{repeat}.log"
-        with log.open("wb") as output:
-            b = run_measured([*base, "-n", str(args.jobs), *args.files], env, output)
-        b["summary"] = _summary(log)
+        # Alternate which goes first, so a load that drifts doesn't favour one side every time.
+        if repeat % 2:
+            b = one_xdist_run()
+            a = per_file_processes()
+        else:
+            a = per_file_processes()
+            b = one_xdist_run()
+        a["order"], b["order"] = (2, 1) if repeat % 2 else (1, 2)
         found.setdefault("per_file_processes", []).append(_rounded(a))
         found.setdefault("one_xdist_run", []).append(_rounded(b))
-        print(f"repeat {repeat}: per-file wall {a['wall']:.1f}s cpu {a['cpu']:.1f}s | "
-              f"xdist wall {b['wall']:.1f}s cpu {b['cpu']:.1f}s", flush=True)
+        print(f"repeat {repeat}: per-file wall {a['wall']:.1f}s cpu {a['cpu']:.1f}s load {a['load']} | "
+              f"xdist wall {b['wall']:.1f}s cpu {b['cpu']:.1f}s load {b['load']}", flush=True)
     target.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8")
     return 0
 
@@ -664,6 +723,37 @@ def compare(args) -> int:
     for f in a["files"]:
         other = files_b.get(f["file"], {})
         print(f"{f['file']:40} {f['wall']:9.1f} {other.get('wall', 0):9.1f} {other.get('wall', 0) / f['wall']:7.1f}")
+
+    def launches(report: dict) -> dict[tuple[str, str], list[float]]:
+        found: dict[tuple[str, str], list[float]] = {}
+        for f in report["files"]:
+            for phase, kinds in f.get("launches", {}).items():
+                for kind, row in kinds.items():
+                    have = found.setdefault((phase, kind), [0, 0.0, 0.0, 0])
+                    for i, value in enumerate(row):
+                        have[i] += value
+        return found
+
+    print("\nprocess launches: count, seconds starting, seconds until reaped (a | b)")
+    la, lb = launches(a), launches(b)
+    for key in sorted(set(la) | set(lb)):
+        x, y = la.get(key, [0, 0, 0, 0]), lb.get(key, [0, 0, 0, 0])
+        print(f"{key[0]:9} {key[1]:7} {x[0]:6.0f} {x[1]:7.1f} {x[2]:7.1f} | {y[0]:6.0f} {y[1]:7.1f} {y[2]:7.1f}")
+
+    def fs(report: dict) -> dict[str, list[float]]:
+        found: dict[str, list[float]] = {}
+        for f in report["files"]:
+            for op, row in f.get("fs", {}).get("all", {}).items():
+                have = found.setdefault(op, [0, 0.0])
+                have[0] += row[0]
+                have[1] += row[1]
+        return found
+
+    print("\ntemporary folders: calls, seconds (a | b)")
+    fa, fb = fs(a), fs(b)
+    for op in sorted(set(fa) | set(fb)):
+        x, y = fa.get(op, [0, 0]), fb.get(op, [0, 0])
+        print(f"{op:14} {x[0]:6.0f} {x[1]:7.1f} | {y[0]:6.0f} {y[1]:7.1f}")
     return 0
 
 
@@ -697,7 +787,11 @@ def main() -> int:
     comparing = commands.add_parser("compare")
     comparing.add_argument("a")
     comparing.add_argument("b")
+    for sub in (running, both, cache, profiling):
+        sub.add_argument("--temp", help="the tests' temporary folder (TMPDIR, TEMP, TMP), this run's own")
     args = parser.parse_args()
+    global _TEMP
+    _TEMP = getattr(args, "temp", None) and str(Path(args.temp).resolve())
     return {"run": run, "modes": modes, "bytecode": bytecode, "micro": micro, "cprofile": cprofile,
             "compare": compare}[args.command](args)
 
