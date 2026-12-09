@@ -198,6 +198,8 @@ def test_401_on_a_fresh_looking_access_token_rotates_once(store, backend):
     assert backend.paths() == ["GET /entitlement", "POST /token/refresh", "GET /entitlement"]
 
 
+@pytest.mark.variant("an entitlement fetch that keeps failing: its wait doubles to the cap and a success resets "
+                     "it; the rotation rows reach the same lines with a token renewal in front")
 def test_entitlement_refetch_backs_off_until_a_success(store, backend):
     """After a failed entitlement fetch, a background refresh sends nothing until a wait
     has passed; the wait doubles up to a cap, a person's explicit refresh is never held
@@ -244,7 +246,9 @@ def test_entitlement_refetch_backs_off_until_a_success(store, backend):
 
 
 @pytest.mark.parametrize("failing", [
-    "POST /token/refresh",
+    pytest.param("POST /token/refresh", marks=pytest.mark.variant(
+        "a token renewal that can't reach the server starts a wait of its own and still reads as offline; "
+        "the entitlement test reaches the same wait lines through a failing fetch")),
     pytest.param("POST /token/refresh malformed", marks=pytest.mark.variant(
         "a renewal answered with no usable token pair: the server is failing, so it must start a wait like an "
         "outage; other tests reach the same malformed-answer line without counting what is sent next")),
