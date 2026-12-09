@@ -270,8 +270,10 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
         entry["event_seen"] = old["event_seen"]
     overruled = _number(old.get("limit_overruled")) or 0
     if limited_until is not None:
-        entry[_LIMIT_AT] = now
-        entry.update(limit_meta or {})   # record_limit's own time and the model that hit it
+        # record_limit's own time and the model that hit it. A limit stored
+        # without them (the Codex rollout's) carries no evidence for a success
+        # or a reading to lift it on.
+        entry.update(limit_meta or {})
         if overruled > now:
             # Refused again after a reading said there was room: readings don't speak for this limit.
             entry["limit_firm"] = True
@@ -308,8 +310,10 @@ LIMIT_SETTLE_SECONDS = 15 * 60   # a reading this soon after a refusal may be fr
 def _reading_overrules(provider: str, windows: list[Window], unlimited: bool, old: dict, now: float) -> bool:
     """Whether a usage reading taken now says a recorded limit error no longer holds: every
     window it reports has room, well after the refusal. Once per limit: one the provider
-    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends."""
-    if old.get("limit_firm") or now - (_number(old.get(_LIMIT_AT)) or 0) < LIMIT_SETTLE_SECONDS:
+    repeats after that (``limit_firm``; a cap the reading doesn't show) stands until it ends,
+    and so does one stored without ``record_limit``'s evidence (the Codex rollout's)."""
+    at = _number(old.get(_LIMIT_AT))
+    if old.get("limit_firm") or at is None or now - at < LIMIT_SETTLE_SECONDS:
         return False
     live = [w for w in windows if w.resets_at is None or w.resets_at > now]
     if not live or any(w.name is not None and w.used >= 100.0 for w in live):
@@ -344,6 +348,12 @@ def _live_holds(entry: dict, now: float) -> list[dict]:
         return []
     return [h for h in holds if isinstance(h, dict) and isinstance(h.get("name"), str) and h["name"]
             and (_number(h.get("until")) or 0) > now and _number(h.get("at")) is not None]
+
+
+def same_model(a: str | None, b: str | None) -> bool:
+    """Whether model ids ``a`` and ``b`` name the same model: "gpt-5" is not
+    "gpt-5-mini". An unknown model ("" or None) is no model's."""
+    return bool(a and b) and a.strip().lower() == b.strip().lower()
 
 
 def _hold_windows(entry: dict, now: float) -> list[Window]:
@@ -409,9 +419,8 @@ def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
     """``note_success``'s change to the stored entry ``e``, made in place.
     ``only_at``: True lifts whichever limit ``e`` holds; a time, only a limit
     recorded then; None, no limit (holds only). Returns whether ``e``
-    changed and when the limit it lifted was recorded (None: none)."""
-    from brindle.provider_health import _cap_applies
-
+    changed and when the limit it lifted was recorded (None: none). Models
+    are compared by id (``same_model``), not as a cap name."""
     lifted = None
     holds = _live_holds(e, now)
     until = _number(e.get("limited_until"))
@@ -426,7 +435,7 @@ def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
             lift, hold = not limit_model and not model, False
         else:
             lift = True
-            hold = not _cap_applies(limit_model, model)
+            hold = not same_model(limit_model, model)
         if lift:
             if hold:
                 holds.append({"name": limit_model, "until": until, "at": at})
@@ -434,7 +443,7 @@ def _apply_success(e: dict, began_at: float, model: str | None, now: float, *,
             for k in (*_LIMIT_META, "limit_firm"):
                 e.pop(k, None)
             lifted = at
-    kept = [h for h in holds if not (began_at > float(h["at"]) and _cap_applies(h["name"], model))]
+    kept = [h for h in holds if not (began_at > float(h["at"]) and same_model(h["name"], model))]
     changed = lifted is not None or len(kept) != len(holds)
     if changed:
         if kept:
@@ -1628,8 +1637,8 @@ def refresh_codex(home: Path | None = None) -> bool:
     has_live = any(w.resets_at is None or w.resets_at > now for w in windows)
     if limited_until is not None and limited_until > now:
         # The provider's own reported limit, with its reset: stored without
-        # record_limit's evidence, so no success or reading lifts it early
-        # (every re-read of the rollout would put it back anyway).
+        # record_limit's evidence (no limited_at), so no success or reading
+        # lifts it early (every re-read of the rollout would put it back anyway).
         record("codex", windows, limited_until=limited_until, source="codex rollout",
                overage_unlimited=overage_unlimited, event_seen=observed)
         return True

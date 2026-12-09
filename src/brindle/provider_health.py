@@ -240,6 +240,14 @@ def _cap_applies(name: str, model: str | None) -> bool:
     return bool(words) and all(w in flat for w in words)
 
 
+def _window_applies(w: quota.Window, model: str | None) -> bool:
+    """Whether the one-model window ``w`` is ``model``'s: a reading's cap by
+    its name, a held limit (named by the model id that hit it) by that id."""
+    if w.held:
+        return quota.same_model(w.name, model)
+    return w.name is not None and _cap_applies(w.name, model)
+
+
 def _projected_full(readings: list, now: float) -> bool:
     live = [r for r in readings if isinstance(r, list) and len(r) == 3
             and (_num(r[0]) or 0) > now - PROJECTION_SPAN_SECONDS]
@@ -278,7 +286,7 @@ def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
     if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env):
         # A limit error kept on its model only (quota.note_success) is no
         # subscription window: it holds that model on any route.
-        held = [w for w in q.windows if w.held and _cap_applies(w.name or "", model)]
+        held = [w for w in q.windows if w.held and _window_applies(w, model)]
         if not held:
             return None
         w = max(held, key=lambda w: w.resets_at or 0)
@@ -296,7 +304,7 @@ def _windows_state(provider: str, model: str | None, now: float, entry: dict,
     if q.limited_until is not None and q.limited_until > now:
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
     serving_plan, plan_limited_until, has_overage_buffer = quota.effective_windows(q, now=now)
-    caps = [w for w in q.windows if w.name is not None and _cap_applies(w.name, model)
+    caps = [w for w in q.windows if _window_applies(w, model)
             and (w.resets_at is None or w.resets_at > now)]
     full_caps = [w for w in caps if w.used >= FULL_PERCENT and w.resets_at is not None]
     if plan_limited_until is not None or full_caps:

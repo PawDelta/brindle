@@ -226,37 +226,47 @@ def _agy_profiles(repo):
     for name, model in (("gemini-pro", "gemini-3-pro"), ("gemini-flash", "gemini-3-flash")):
         _profile(repo, name, f"---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: {model}\n---\n")
     _profile(repo, "gemini-default", "---\nextends: developer\nprovider: antigravity\n---\n")
+    _profile(repo, "gpt-mini", "---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: gpt-5-mini\n---\n")
 
 
-@pytest.mark.parametrize("limit_model,profile,began,pro,flash,default", [
-    pytest.param("gemini-3-pro", "gemini-pro", NOW - HOUR / 2, "ok", "ok", "ok",
+@pytest.mark.parametrize("limit_model,profile,began,pro,flash,default,other", [
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - HOUR / 2, "ok", "ok", "ok", None,
                  id="same model after the limit lifts it",
                  marks=pytest.mark.variant("regression 2026-12-06: a named model's later success must lift "
                                            "the limit that model hit")),
-    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok",
+    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok", None,
                  id="another model after the limit holds only the limit's model",
                  marks=pytest.mark.variant("the Stop hook's success on another model, from a limit the "
                                            "stop-failure hook recorded")),
-    pytest.param("gemini-3-pro", "gemini-pro", NOW - 2 * HOUR, "limited", "limited", "limited",
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - 2 * HOUR, "limited", "limited", "limited", None,
                  id="a turn begun before the limit proves nothing",
                  marks=pytest.mark.variant("a success from a turn begun before the limit must not lift it")),
-    pytest.param(None, "gemini-flash", NOW - HOUR / 2, "limited", "limited", "limited",
+    pytest.param(None, "gemini-flash", NOW - HOUR / 2, "limited", "limited", "limited", None,
                  id="unknown_model limit outlasts a named model's success",
                  marks=pytest.mark.variant("the CLI's default may be another model than the one that "
                                            "succeeded")),
-    pytest.param("gemini-3-pro", "gemini-default", NOW - HOUR / 2, "limited", "limited", "limited",
+    pytest.param("gemini-3-pro", "gemini-default", NOW - HOUR / 2, "limited", "limited", "limited", None,
                  id="unknown_model success leaves a named limit whole",
                  marks=pytest.mark.variant("the CLI's default may be the limit's own model, so its "
                                            "success neither lifts nor narrows the limit")),
-    pytest.param(None, "gemini-default", NOW - HOUR / 2, "ok", "ok", "ok",
+    pytest.param(None, "gemini-default", NOW - HOUR / 2, "ok", "ok", "ok", None,
                  id="unknown_model success lifts an unknown_model limit",
                  marks=pytest.mark.variant("the same default model's success lifts its limit")),
+    pytest.param("gpt-5", "gpt-mini", NOW - HOUR / 2, "ok", "ok", "ok", ("gpt-5", "limited"),
+                 id="similar_named_model success leaves the limit's model held",
+                 marks=pytest.mark.variant("PR 644 review: a gpt-5-mini success read as gpt-5's (cap-name "
+                                           "match) and lifted gpt-5's limit with no hold")),
+    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok",
+                 ("gemini-3-pro-preview", "ok"),
+                 id="similar_named_model is not limited by another model's hold",
+                 marks=pytest.mark.variant("PR 644 review: a hold on gemini-3-pro limited "
+                                           "gemini-3-pro-preview (cap-name match)")),
 ])
 def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, limit_model, profile, began,
-                                                         pro, flash, default):
+                                                         pro, flash, default, other):
     """Regression 2026-12-06: a limit recorded with no reset time held every
     model of the provider for five hours after credits were added, though
-    turns were completing again."""
+    turns were completing again. ``other``: one more (model, state) to check."""
     _agy_profiles(repo)
     quota.record_limit("antigravity", now=NOW - HOUR, model=limit_model)
     ws = workspaces.adopt_root(db, str(repo))
@@ -268,6 +278,8 @@ def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, limit
     assert (health.limit("antigravity", "gemini-3-pro").state,
             health.limit("antigravity", "gemini-3-flash").state,
             health.limit("antigravity", None).state) == (pro, flash, default)
+    if other is not None:
+        assert health.limit("antigravity", other[0]).state == other[1]
 
 
 def test_quota_cooldown_concurrent_limit_survives_a_lift(health, monkeypatch):

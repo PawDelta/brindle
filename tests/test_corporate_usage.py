@@ -279,6 +279,9 @@ def test_codex_corporate_rollout_parses_individual_limit_model_cap_credits_and_s
     expected_deadline = NOW + quota.FALLBACK_COOLDOWN_MINUTES * 60
     health = provider_health.limit("codex", now=NOW)
     assert health.state == provider_health.LIMITED and health.until == expected_deadline
+    # The provider's own reported limit: a later turn on the CLI's default model doesn't lift it.
+    quota.note_success("codex", began_at=NOW + 60, now=NOW + 120)
+    assert provider_health.limit("codex", now=NOW + 120).state == provider_health.LIMITED
 
     clock[0] = NOW + DAY
     assert not quota.refresh_codex()
