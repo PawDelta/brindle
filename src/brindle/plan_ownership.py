@@ -169,7 +169,8 @@ class Origin(TypedDict):
     built_at: int       # when this machine's Build claimed it: the server's build.at, whole seconds
     from_owner: str | None   # account id that owned it before the Build; None when unassigned
     done: list[str]     # workers the previous builder merged (its release's ``done``): merged here too
-                        # (``with_handover``), and carried on by this builder's release; absent: none
+                        # (``with_handover``), and carried on by this builder's release; absent: none.
+                        # Ids of the imported split: a revision here follows their work (``follow_work``)
 
 
 # -- the board's actions --------------------------------------------------------------------
@@ -783,12 +784,43 @@ def _refuse_secret_note(note: Any) -> None:
         visuals._refuse_secrets([("your note", note)])
 
 
-def inherited_done(db, plan_id: str) -> set[str]:
-    """The workers of imported plan ``plan_id`` that the builder before this one merged
-    (``Origin.done``); none for a plan written here."""
+def inherited_done(db, plan_id: str, split: list[dict]) -> set[str]:
+    """The workers of ``split`` (a split of imported plan ``plan_id``) doing the work the builder
+    before this one merged (``Origin.done``, ``follow_work``); none for a plan written here."""
     row = db.conn.execute("SELECT origin FROM plans WHERE id=?", (plan_id,)).fetchone()
     done = _loads(row["origin"]).get("done") if row else None
-    return {w for w in done or [] if isinstance(w, str)} if isinstance(done, list) else set()
+    return follow_work(db, plan_id, done, split) if isinstance(done, list) else set()
+
+
+def _work_key(w: dict) -> tuple:
+    """What a split worker's work is, whatever its id: its title, files and test."""
+    files = w.get("files") if isinstance(w.get("files"), list) else []
+    title, test = w.get("title"), w.get("test")
+    return (title.strip() if isinstance(title, str) else "", tuple(sorted(f for f in files if isinstance(f, str))),
+            test.strip() if isinstance(test, str) else "")
+
+
+def follow_work(db, plan_id: str, ids: Any, split: list[dict]) -> set[str]:
+    """The ids, in ``split``, of the work that workers ``ids`` of imported plan ``plan_id`` name in
+    the split it was imported with (the Library revision a previous builder's ``done`` is about):
+    a revision here may give that work another id, or reuse its id for other work. The work is
+    the worker's title, files and test (``_work_key``); an id the imported split doesn't have is
+    matched by itself."""
+    row = db.conn.execute("SELECT split FROM plan_revisions WHERE plan_id=? AND source=? ORDER BY rev LIMIT 1",
+                          (plan_id, IMPORT)).fetchone()
+    imported = {w["id"]: w for w in (json.loads(row["split"]) if row else []) if isinstance(w, dict)}
+    out: set[str] = set()
+    for i in ids or []:
+        if not isinstance(i, str):
+            continue
+        if i not in imported:
+            out |= {i} & {w["id"] for w in split}
+            continue
+        key = _work_key(imported[i])
+        same = [w["id"] for w in split if w["id"] not in out and _work_key(w) == key]
+        if same:
+            out.add(i if i in same else same[0])
+    return out
 
 
 def card_tasks(db, doc_id: str) -> list[dict] | None:
@@ -816,7 +848,7 @@ def with_handover(db, p: dict, board: list[dict]) -> list[dict]:
     hand the build on (``plan_task_work.handed_on``) is queued, unfinished, not cancelled: the
     Library ships a build once every worker is merged or cancelled, and this one's work goes on
     with the next builder."""
-    done = inherited_done(db, p["id"])
+    done = inherited_done(db, p["id"], board)
     handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
         "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
     out = []
@@ -1420,10 +1452,10 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
 def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, stop_workers: bool,
                    push: bool | None, members: Collection[str] | None, client=None, store=None) -> dict:
     """``_give_up``'s steps, under its record ``token``."""
-    from brindle import git, plans
+    from brindle import git, plan_progress, plans
 
     p = plans._row(db, plan_id)
-    row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    row = db.conn.execute("SELECT doc_id, owner, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
     try:
         _refuse_known(_loads(row["review"]), action, body, members)
     except ServiceError as e:
@@ -1470,9 +1502,13 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
                                    workers=[w["id"] for w, _ in unpushed]) from e
             done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
         review = _loads(row["review"])
-        before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
-        done |= {w for w in before or [] if isinstance(w, str)}
-        done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
+        last = review["last_release"] if isinstance(review.get("last_release"), dict) else {}
+        before = [w for w in last.get("done") or [] if isinstance(w, str)]
+        built = plan_progress._built_split(db, p)
+        by = last.get("by") if isinstance(last.get("by"), dict) else {}
+        # A release from here names this machine's own workers; another builder's, the imported split's.
+        done |= set(before) if by.get("id") == row["owner"] else follow_work(db, plan_id, before, built)
+        done |= inherited_done(db, plan_id, built) - {w["id"] for w in work if w["task"] is not None}
         branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
         if any(w["state"] in RUNNING for w in _work(db, p)):
             raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
