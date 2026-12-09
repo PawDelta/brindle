@@ -159,7 +159,13 @@ class RepoConfig:
     # repo brief) leads its prompt and the per-task text follows; reviewers and light
     # workers get only the brindle tools their role uses and the 5-minute prompt cache.
     prompt_cache_prefix: bool = True
-    review_rounds: int = 2            # suggested fix-round cap; notify the supervisor once, then keep fixing
+    # Cost experiments from the Commit0 efficiency review; each is off until measured.
+    heavy_sol_first: bool = False          # heavy pieces start on Sol; Opus only after Sol fails
+    lean_worker_context: bool = False      # workers and reviewers load only the tools their role uses
+    prompt_suggestions_off: bool = False   # turn off Claude Code's untranscribed per-turn suggestion call
+    supervisor_notice_text: bool = False   # a supervisor's wake notice carries the message text
+    rereport_skips_checks: bool = False    # a re-report at an unchanged commit doesn't rerun the checks
+    review_rounds: int = 2           # suggested fix-round cap; notify the supervisor once, then keep fixing
     review_stall_stop: bool = True     # past the cap, hand repeated findings to the supervisor
     # Retry a failed heavy task once on dev.claude-opus (Opus) before asking the supervisor.
     # None: on, except where the worker runs on a cloud account (Bedrock, Vertex, Foundry),
@@ -534,7 +540,8 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "long_command_alert_after", "waiting_state", "wait_ceiling_minutes",
                 "idle_supervisor_days", "superseded_after",
                 "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path",
-                "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "overlap",
+                "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "heavy_sol_first", "lean_worker_context",
+                "prompt_suggestions_off", "supervisor_notice_text", "rereport_skips_checks", "overlap",
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
                 "auto_merge_default_branch", "auto_merge_session_prs", "delete_merged_branches", "shared_cargo_target", "delegation", "max_weight", "sidebar", "pr_footer", "plan_first", "learning",
                 "learning_candidates", "limit_cooldown_minutes", "message_delivery", "permission_policy",
