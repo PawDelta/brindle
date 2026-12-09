@@ -1814,11 +1814,12 @@ def _reconcile_key_consent(db: DB, t: Task, caller_ws: Workspace) -> None:
 
 def worker_consents(db: DB, repo_root: str | None = None, *, task_id: str | None = None):
     """The preflight actions of workers still queued for consent."""
+    root = paths.sql_arg(repo_root) if repo_root is not None else None
     return db.conn.execute(
         "SELECT t.id, t.caller_id, c.item FROM task_worker_consents c JOIN tasks t ON t.id=c.task_id "
-        "WHERE t.state IN ('pending', 'held') AND (? IS NULL OR t.repo_root=?) "
+        f"WHERE t.state IN ('pending', 'held') AND (? IS NULL OR {paths.sql_same('t.repo_root')}) "
         "AND (? IS NULL OR t.id=?) ORDER BY t.created_at",
-        (repo_root, repo_root, task_id, task_id),
+        (root, root, task_id, task_id),
     ).fetchall()
 
 
