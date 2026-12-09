@@ -187,14 +187,20 @@ def test_rereport_reuses_checks_until_setup_regenerates_an_output(db, reported_b
     assert runs == ["first environment", "second environment"]
 
 
-def test_rereport_runs_changed_checks_with_a_live_reviewer(db, repo, reported_branch, monkeypatch):
+@pytest.mark.parametrize("early_verdict, replacement_passes", [
+    (False, False),
+    pytest.param(True, False, marks=pytest.mark.variant("an early approval cannot abort failing replacement checks")),
+    pytest.param(True, True, marks=pytest.mark.variant("a passing replacement releases the earlier approval")),
+])
+def test_rereport_runs_changed_checks_with_a_live_reviewer(
+        db, repo, reported_branch, monkeypatch, early_verdict, replacement_passes):
     create, _, run_helpers = reported_branch
     ws = create(True)
     commands = []
 
     def check(db, ws, cmd, *args, **kwargs):
         commands.append(cmd)
-        return cmd == "suite", "check output"
+        return cmd == "suite" or replacement_passes, "check output"
 
     monkeypatch.setattr(gates, "run_checked", check)
     monkeypatch.setattr(agents, "spawn", fake_spawn)
@@ -209,7 +215,18 @@ def test_rereport_runs_changed_checks_with_a_live_reviewer(db, repo, reported_br
     settings.write_text(json.dumps({**cfg, "checks": ["finish-line"]}))
     git.run(["commit", "-qam", "change checks"], repo)
     agents.report_result(db, "worker", "done")
+    if early_verdict:
+        monkeypatch.setattr(agents, "finish_review_later", lambda *args: None)
+        monkeypatch.setattr(agents, "close_later", lambda *args: None)
+        agents.submit_review(db, reviewer.id, True, "approved")
+        agents.finish_review(db, reviewer.id, ws.id)
+        assert db.get_agent("worker").pipeline == "reviewing"
     run_helpers(ws)
 
     assert commands == ["suite", "finish-line"]
-    assert db.get_agent("worker").pipeline == "fixing"
+    assert db.get_agent("worker").pipeline == (None if replacement_passes else "fixing")
+    assert [agent.id for agent in db.list_agents(ws.id) if agent.mode == "review"] == [reviewer.id]
+    if replacement_passes:
+        pending = db.pending_count("boss")
+        agents.finish_review(db, reviewer.id, ws.id)
+        assert db.pending_count("boss") == pending

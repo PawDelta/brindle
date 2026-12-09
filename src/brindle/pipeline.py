@@ -59,7 +59,7 @@ import os
 import re
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import PurePosixPath
 
 from brindle import (
@@ -76,6 +76,8 @@ log = logging.getLogger(__name__)
 PIPED_MODES = ("assign", "handoff_detached")
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
 REPORT_CHECKS = "pipeline-report-checks"
+REPORT_CHECKS_PASSED = "pipeline-report-checks-passed"
+REPORT_REPLAYED_VERDICT = "pipeline-report-replayed-verdict"
 
 
 def enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
@@ -270,13 +272,14 @@ def unacted_verdict(db: DB, ws: Workspace, worker: Agent, head: str, now: float)
             or now - review.created_at < UNACTED_AFTER
             or review_running(ws.id)):
         return None
-    if review.approved:
-        try:
-            cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
-        except ValueError:
-            cfg = RepoConfig()
-        if second_review_pending(db, cfg, worker, ws):
-            return None
+    try:
+        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+    except ValueError:
+        cfg = RepoConfig()
+    if _defer_report_verdict(db, worker, reviewer_of(db, review), cfg):
+        return None
+    if review.approved and second_review_pending(db, cfg, worker, ws):
+        return None
     return review
 
 
@@ -598,10 +601,47 @@ def live_reviewer_checks_current(db: DB, ws: Workspace, sha: str, cfg: RepoConfi
     if report is None or not cfg.rereport_skips_checks:
         return True
     worker = piped_worker(db, ws)
-    if worker is None or worker.reviewing_since != report:
+    if worker is None or worker.reviewing_since != report or report_checks_pending(db, worker, sha, cfg):
         return False
     summary = previous_report_checks(db, worker, ws, sha, cfg=cfg)
     return bool(summary and not gates.summary_failed(summary))
+
+
+def report_checks_pending(db: DB, worker: Agent, sha: str, cfg: RepoConfig) -> bool:
+    return bool(cfg.rereport_skips_checks and cfg.checks and worker.reviewing_since is not None
+                and db.mark(worker.id, REPORT_CHECKS_PASSED) != f"{worker.reviewing_since!r}\n{sha}")
+
+
+def _defer_report_verdict(db: DB, worker: Agent, reviewer: Agent, cfg: RepoConfig) -> bool:
+    return bool(reviewer.review_sha and worker.reviewing_since is not None
+                and reviewer.created_at < worker.reviewing_since
+                and report_checks_pending(db, worker, reviewer.review_sha, cfg))
+
+
+def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, since: float, slot: str) -> bool:
+    """Mark the claim's checks passed and apply a standing verdict that arrived while they ran."""
+    with merge_lock(ws.id):
+        worker = piped_worker(db, ws)
+        if worker is None or worker.pipeline != "reviewing" or worker.reviewing_since != since:
+            return True   # the helper has lost its claim
+        if gates.head(ws) != sha or not report_checks_pending(db, worker, sha, cfg):
+            return False
+        db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}")
+        review = gates.verdict(db, ws.id, sha)
+        if review is None or not review.reviewer_id or review.created_at < since:
+            return False
+        reviewer = reviewer_of(db, review)
+        if reviewer.created_at >= since:
+            return False
+        if review.approved and second_review_pending(db, cfg, worker, ws):
+            # Keep the verdict for this slot and let a missing slot start its review.
+            return any(_slot(r.review_slot, ws.repo_root) == slot for r in gates.standing_reviews(db, ws.id, sha))
+        _, ready = _on_review(db, reviewer, ws, bool(review.approved), review.summary or "")
+        if db.get_agent(reviewer.id):
+            db.set_mark(reviewer.id, REPORT_REPLAYED_VERDICT, str(review.id))
+    if ready:
+        agents.drain_later(ws.repo_root, ws.base_branch)
+    return True
 
 
 def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None,
@@ -639,7 +679,8 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False   # nothing to review or merge: the report goes straight to the supervisor
     sha = gates.head(ws)
     review = gates.verdict(db, ws.id, sha)
-    if review is not None and not review.approved:
+    if (review is not None and not review.approved
+            and not _defer_report_verdict(db, worker, reviewer_of(db, review), cfg)):
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
         # when the worker reports again with a different explanation.
@@ -696,12 +737,13 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
     if warm and not cfg.rereport_skips_checks:
         agents.warm_checks(ws)
     # Before the review helper starts: it reads this report's claim (see review_claim).
-    report = time.time()
-    claim = dict(pipeline="reviewing", reviewing_since=report, merge_failed=None)
-    if not db.outbox_deliver(outbox_id, agent_fields=claim):
-        return True   # this report was handled already: its claim and review stand
-    if cfg.rereport_skips_checks or db.mark(worker.id, REPORT_CHECKS):
-        db.set_mark(worker.id, REPORT_CHECKS, None)
+    with merge_lock(ws.id) if cfg.rereport_skips_checks and cfg.checks else nullcontext():
+        report = time.time()
+        claim = dict(pipeline="reviewing", reviewing_since=report, merge_failed=None)
+        if not db.outbox_deliver(outbox_id, agent_fields=claim):
+            return True   # this report was handled already: its claim and review stand
+        if cfg.rereport_skips_checks or db.mark(worker.id, REPORT_CHECKS):
+            db.set_mark(worker.id, REPORT_CHECKS, None)
     if worker.reviewing_since is None and report > worker.created_at:
         with db.tx() as c:
             bus.record_stage(c, time.strftime("%Y-%m-%d", time.gmtime(report)), ws.repo_root,
@@ -872,7 +914,8 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
             else:
                 request_key = agents._review_choice(db, ws, first, cfg, parent_id=parent_id)[0]
                 live = agents._live_reviewer(db, ws, sha, request_key)
-            if live or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since)):
+            if ((live and not report_checks_pending(db, current, sha, cfg))
+                    or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since))):
                 return False
         except agents.AgentError:
             pass   # _start_review reports an unavailable reviewer through the usual escalation
@@ -1613,6 +1656,8 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
     the branch is now ready to merge (so the caller drains)."""
     # Read under the lock: an earlier verdict may have merged the branch, or
     # handed it to the supervisor, while this one waited.
+    if db.mark(reviewer.id, REPORT_REPLAYED_VERDICT):
+        return True, False
     if _settled(db, ws):
         worker = piped_worker(db, ws)
         if worker is not None and worker.pipeline:
@@ -1628,6 +1673,8 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
         cfg = RepoConfig()
+    if _defer_report_verdict(db, worker, reviewer, cfg):
+        return True, False
     if not worker.pipeline:
         # #217: a worker that never reported (no brindle connection, say)
         # whose branch the supervisor had reviewed itself. Its approval is
