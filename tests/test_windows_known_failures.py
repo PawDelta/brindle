@@ -233,6 +233,7 @@ def test_a_shared_exit_hang_names_a_file(tmp_path, monkeypatch, a_alone, blamed)
     assert book.blamed == [blamed + triage.WHOLE_FILE]
 
 
+@pytest.mark.variant("the startup grace is one max() on the deadline line every _watch runs: only a slow start shows it")
 def test_a_slow_start_is_not_taken_for_a_stall(tmp_path, monkeypatch):
     triage = _triage()
     clock = SimpleNamespace(now=0.0)
