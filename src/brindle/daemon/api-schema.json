@@ -1,5 +1,5 @@
 {
-  "api_version": "1.0",
+  "api_version": "1.1",
   "models": {
     "AccountDTO": {
       "$defs": {
@@ -4156,6 +4156,17 @@
           "default": null,
           "title": "Thread Id"
         },
+        "to_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PersonDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "url": {
           "anyOf": [
             {
@@ -7027,6 +7038,147 @@
       "title": "PlanAnswerDTO",
       "type": "object"
     },
+    "PlanAssignedDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "How the current owner got the plan, when it was by assignment.",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/PlanPersonDTO"
+        }
+      },
+      "required": [
+        "by",
+        "at"
+      ],
+      "title": "PlanAssignedDTO",
+      "type": "object"
+    },
+    "PlanBuildDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        }
+      },
+      "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "integer"
+        },
+        "by": {
+          "$ref": "#/$defs/PlanPersonDTO"
+        },
+        "last_heard": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Heard"
+        },
+        "merged": {
+          "default": 0,
+          "title": "Merged",
+          "type": "integer"
+        },
+        "rev": {
+          "title": "Rev",
+          "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "state": {
+          "enum": [
+            "claimed",
+            "building",
+            "shipped"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "total": {
+          "default": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "state",
+        "rev"
+      ],
+      "title": "PlanBuildDTO",
+      "type": "object"
+    },
     "PlanCommentDTO": {
       "properties": {
         "section": {
@@ -8115,7 +8267,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -8143,7 +8295,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"
@@ -8855,7 +9008,8 @@
             "writing",
             "superseded",
             "cancelled",
-            "closed"
+            "closed",
+            "taken"
           ],
           "title": "State",
           "type": "string"
@@ -10173,6 +10327,116 @@
       "title": "PlanGateRowDTO",
       "type": "object"
     },
+    "PlanLastReleaseDTO": {
+      "$defs": {
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
+        "PlanReleaseBranchDTO": {
+          "description": "Unfinished work a released build left on its machine's branch.",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "pushed": {
+              "title": "Pushed",
+              "type": "boolean"
+            },
+            "worker": {
+              "title": "Worker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "worker",
+            "name",
+            "pushed"
+          ],
+          "title": "PlanReleaseBranchDTO",
+          "type": "object"
+        }
+      },
+      "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "integer"
+        },
+        "branches": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PlanReleaseBranchDTO"
+          },
+          "title": "Branches",
+          "type": "array"
+        },
+        "by": {
+          "$ref": "#/$defs/PlanPersonDTO"
+        },
+        "done": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Done",
+          "type": "array"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "by",
+        "at"
+      ],
+      "title": "PlanLastReleaseDTO",
+      "type": "object"
+    },
     "PlanOfferDTO": {
       "$defs": {
         "PlanOfferMilestoneDTO": {
@@ -10323,6 +10587,811 @@
       "title": "PlanOptionDTO",
       "type": "object"
     },
+    "PlanOwnerDTO": {
+      "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "member": {
+          "default": true,
+          "title": "Member",
+          "type": "boolean"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Since"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "PlanOwnerDTO",
+      "type": "object"
+    },
+    "PlanOwnershipCanDTO": {
+      "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
+      "properties": {
+        "admin_release": {
+          "default": false,
+          "title": "Admin Release",
+          "type": "boolean"
+        },
+        "assign": {
+          "default": false,
+          "title": "Assign",
+          "type": "boolean"
+        },
+        "build": {
+          "default": false,
+          "title": "Build",
+          "type": "boolean"
+        },
+        "release": {
+          "default": false,
+          "title": "Release",
+          "type": "boolean"
+        },
+        "take": {
+          "default": false,
+          "title": "Take",
+          "type": "boolean"
+        }
+      },
+      "title": "PlanOwnershipCanDTO",
+      "type": "object"
+    },
+    "PlanOwnershipDTO": {
+      "$defs": {
+        "PlanAssignedDTO": {
+          "description": "How the current owner got the plan, when it was by assignment.",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            }
+          },
+          "required": [
+            "by",
+            "at"
+          ],
+          "title": "PlanAssignedDTO",
+          "type": "object"
+        },
+        "PlanBuildDTO": {
+          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "last_heard": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Heard"
+            },
+            "merged": {
+              "default": 0,
+              "title": "Merged",
+              "type": "integer"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "state": {
+              "enum": [
+                "claimed",
+                "building",
+                "shipped"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "total": {
+              "default": 0,
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "by",
+            "at",
+            "state",
+            "rev"
+          ],
+          "title": "PlanBuildDTO",
+          "type": "object"
+        },
+        "PlanLastReleaseDTO": {
+          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "branches": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanReleaseBranchDTO"
+              },
+              "title": "Branches",
+              "type": "array"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "done": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Done",
+              "type": "array"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            }
+          },
+          "required": [
+            "by",
+            "at"
+          ],
+          "title": "PlanLastReleaseDTO",
+          "type": "object"
+        },
+        "PlanOwnerDTO": {
+          "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "member": {
+              "default": true,
+              "title": "Member",
+              "type": "boolean"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanOwnerDTO",
+          "type": "object"
+        },
+        "PlanOwnershipCanDTO": {
+          "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
+          "properties": {
+            "admin_release": {
+              "default": false,
+              "title": "Admin Release",
+              "type": "boolean"
+            },
+            "assign": {
+              "default": false,
+              "title": "Assign",
+              "type": "boolean"
+            },
+            "build": {
+              "default": false,
+              "title": "Build",
+              "type": "boolean"
+            },
+            "release": {
+              "default": false,
+              "title": "Release",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanOwnershipCanDTO",
+          "type": "object"
+        },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
+        "PlanReleaseBranchDTO": {
+          "description": "Unfinished work a released build left on its machine's branch.",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "pushed": {
+              "title": "Pushed",
+              "type": "boolean"
+            },
+            "worker": {
+              "title": "Worker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "worker",
+            "name",
+            "pushed"
+          ],
+          "title": "PlanReleaseBranchDTO",
+          "type": "object"
+        }
+      },
+      "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
+      "properties": {
+        "assigned": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanAssignedDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "author": {
+          "$ref": "#/$defs/PlanPersonDTO"
+        },
+        "awaiting_owner_sync": {
+          "default": false,
+          "title": "Awaiting Owner Sync",
+          "type": "boolean"
+        },
+        "build": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanBuildDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "can": {
+          "$ref": "#/$defs/PlanOwnershipCanDTO"
+        },
+        "last_release": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanLastReleaseDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanOwnerDTO"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "author",
+        "owner",
+        "can"
+      ],
+      "title": "PlanOwnershipDTO",
+      "type": "object"
+    },
+    "PlanOwnershipReplyDTO": {
+      "$defs": {
+        "PlanAssignedDTO": {
+          "description": "How the current owner got the plan, when it was by assignment.",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            }
+          },
+          "required": [
+            "by",
+            "at"
+          ],
+          "title": "PlanAssignedDTO",
+          "type": "object"
+        },
+        "PlanBuildDTO": {
+          "description": "The build claim. ``by`` is always the owner. ``merged`` / ``total`` / ``last_heard`` /\n``session`` (the building supervisor's agent id) come from the progress the building\nmachine published for this claim (``at``, whole seconds, echoed unchanged as its ``claim``).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "last_heard": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Heard"
+            },
+            "merged": {
+              "default": 0,
+              "title": "Merged",
+              "type": "integer"
+            },
+            "rev": {
+              "title": "Rev",
+              "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "state": {
+              "enum": [
+                "claimed",
+                "building",
+                "shipped"
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "total": {
+              "default": 0,
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "by",
+            "at",
+            "state",
+            "rev"
+          ],
+          "title": "PlanBuildDTO",
+          "type": "object"
+        },
+        "PlanLastReleaseDTO": {
+          "description": "The last build given up: the split workers already merged (``done``) and the branches\nof unfinished ones, for the next builder. ``note`` is the releaser's own; ``reason`` is\nset only by an admin release (whose ``note`` is None).",
+          "properties": {
+            "at": {
+              "title": "At",
+              "type": "integer"
+            },
+            "branches": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/PlanReleaseBranchDTO"
+              },
+              "title": "Branches",
+              "type": "array"
+            },
+            "by": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "done": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Done",
+              "type": "array"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Note"
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reason"
+            }
+          },
+          "required": [
+            "by",
+            "at"
+          ],
+          "title": "PlanLastReleaseDTO",
+          "type": "object"
+        },
+        "PlanOwnerDTO": {
+          "description": "The plan's owner. ``member``: still a member of the organization. ``since``: when\nthey became the owner (server time, whole seconds).",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "member": {
+              "default": true,
+              "title": "Member",
+              "type": "boolean"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanOwnerDTO",
+          "type": "object"
+        },
+        "PlanOwnershipCanDTO": {
+          "description": "What this viewer may do to the plan now, worked out by the server from the same\nchecks its routes enforce: the app shows these actions and holds no rules of its own.",
+          "properties": {
+            "admin_release": {
+              "default": false,
+              "title": "Admin Release",
+              "type": "boolean"
+            },
+            "assign": {
+              "default": false,
+              "title": "Assign",
+              "type": "boolean"
+            },
+            "build": {
+              "default": false,
+              "title": "Build",
+              "type": "boolean"
+            },
+            "release": {
+              "default": false,
+              "title": "Release",
+              "type": "boolean"
+            },
+            "take": {
+              "default": false,
+              "title": "Take",
+              "type": "boolean"
+            }
+          },
+          "title": "PlanOwnershipCanDTO",
+          "type": "object"
+        },
+        "PlanOwnershipDTO": {
+          "description": "A shared plan's ownership block (the Library's design detail ``ownership``): its author,\nits owner (None: unassigned), the build claim and the last release. ``awaiting_owner_sync``:\napproved before ownership existed, and locked until its owner's upgraded app syncs it.",
+          "properties": {
+            "assigned": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanAssignedDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "author": {
+              "$ref": "#/$defs/PlanPersonDTO"
+            },
+            "awaiting_owner_sync": {
+              "default": false,
+              "title": "Awaiting Owner Sync",
+              "type": "boolean"
+            },
+            "build": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanBuildDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "can": {
+              "$ref": "#/$defs/PlanOwnershipCanDTO"
+            },
+            "last_release": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanLastReleaseDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanOwnerDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "author",
+            "owner",
+            "can"
+          ],
+          "title": "PlanOwnershipDTO",
+          "type": "object"
+        },
+        "PlanPersonDTO": {
+          "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+          "properties": {
+            "id": {
+              "title": "Id",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "title": "PlanPersonDTO",
+          "type": "object"
+        },
+        "PlanReleaseBranchDTO": {
+          "description": "Unfinished work a released build left on its machine's branch.",
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "pushed": {
+              "title": "Pushed",
+              "type": "boolean"
+            },
+            "worker": {
+              "title": "Worker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "worker",
+            "name",
+            "pushed"
+          ],
+          "title": "PlanReleaseBranchDTO",
+          "type": "object"
+        }
+      },
+      "description": "The daemon's answer to a board action (take, assign, build, release, admin release):\nthe plan's ownership block as the Library left it. A Build also names the local plan it\nimported and the session it started. A release or assign that stopped workers names those whose\nuncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the\ntrash because that commit couldn't be made (``work_trashed``), and the paths of the stopped\nworkers' worktrees it left in place because something was in them (``worktrees_left``).",
+      "properties": {
+        "ownership": {
+          "$ref": "#/$defs/PlanOwnershipDTO"
+        },
+        "plan_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Id"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "work_saved": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Work Saved",
+          "type": "array"
+        },
+        "work_trashed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Work Trashed",
+          "type": "array"
+        },
+        "worktrees_left": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Worktrees Left",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ownership"
+      ],
+      "title": "PlanOwnershipReplyDTO",
+      "type": "object"
+    },
     "PlanPausedDTO": {
       "description": "\"Building paused\" (plans.pause_notice): version ``version`` was building when a new\ndraft (now ``draft_rev``; None once the next version is asked) opened, so the plan's\nqueued work waits. ``ways_out``: build the next version (ask, approve, build), or discard\nthe draft so ``version`` resumes.",
       "properties": {
@@ -10359,6 +11428,32 @@
         "ways_out"
       ],
       "title": "PlanPausedDTO",
+      "type": "object"
+    },
+    "PlanPersonDTO": {
+      "description": "A person on a shared plan's ownership block (brindle.plan_ownership): an account id\nand the name the Library knows them by.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "PlanPersonDTO",
       "type": "object"
     },
     "PlanPolicyOpenDTO": {
@@ -10461,6 +11556,30 @@
       "title": "PlanPolicyWaiverDTO",
       "type": "object"
     },
+    "PlanReleaseBranchDTO": {
+      "description": "Unfinished work a released build left on its machine's branch.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "pushed": {
+          "title": "Pushed",
+          "type": "boolean"
+        },
+        "worker": {
+          "title": "Worker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "name",
+        "pushed"
+      ],
+      "title": "PlanReleaseBranchDTO",
+      "type": "object"
+    },
     "PlanReplyDTO": {
       "properties": {
         "at": {
@@ -10537,7 +11656,7 @@
       "type": "object"
     },
     "PlanRevisionDTO": {
-      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+      "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
       "properties": {
         "at": {
           "title": "At",
@@ -10565,7 +11684,8 @@
             "edit",
             "suggestion",
             "restore",
-            "draft"
+            "draft",
+            "import"
           ],
           "title": "Source",
           "type": "string"
@@ -10972,7 +12092,8 @@
             "edit",
             "suggestion",
             "restore",
-            "draft"
+            "draft",
+            "import"
           ],
           "title": "Source",
           "type": "string"
@@ -11911,7 +13032,8 @@
                 "writing",
                 "superseded",
                 "cancelled",
-                "closed"
+                "closed",
+                "taken"
               ],
               "title": "State",
               "type": "string"
@@ -12841,7 +13963,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -12869,7 +13991,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"
@@ -17968,7 +19091,7 @@
           "type": "object"
         },
         "PlanRevisionDTO": {
-          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), or a new draft opened from a version (``draft``, the\nversion's text unchanged); ``changed``, the sections it changed.",
+          "description": "One revision of a plan: the supervisor's proposal, the person's edit\nor accepted suggestion, a teammate's text from the Library (``author``\nis teammate:<sub>), a new draft opened from a version (``draft``, the\nversion's text unchanged), or a teammate's approved plan this machine built\nfrom the Library board (``import``); ``changed``, the sections it changed.",
           "properties": {
             "at": {
               "title": "At",
@@ -17996,7 +19119,8 @@
                 "edit",
                 "suggestion",
                 "restore",
-                "draft"
+                "draft",
+                "import"
               ],
               "title": "Source",
               "type": "string"
@@ -18779,7 +19903,8 @@
             "writing",
             "superseded",
             "cancelled",
-            "closed"
+            "closed",
+            "taken"
           ],
           "title": "State",
           "type": "string"
@@ -20320,6 +21445,26 @@
     {
       "method": "GET",
       "path": "/v1/library/designs/{id}/access"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/admin-release"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/assign"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/build"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/release"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/library/designs/{id}/ownership/take"
     },
     {
       "method": "GET",

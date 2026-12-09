@@ -2818,14 +2818,39 @@ def upstream_error(e: BaseException) -> ServiceError:
 
                     message = f"The Library refused this: {redact.mask(e.reason.strip())}"
                 return ServiceError(code or "upstream", message, e.status, **facts)
+            if e.status < 400:
+                _log_unexplained(e)
             status, message = _LIBRARY_ERRORS[500 if e.status >= 500 else 502]
             return ServiceError(code or "upstream", message, status, **facts)
         if e.revoked or code in _LIBRARY_SIGN_IN_CODES:
             code = "signed_out"
         if not isinstance(e, TransportError) or code == "airgap":
+            if code not in _LIBRARY_ERRORS:
+                _log_unexplained(e)
             status, message = _LIBRARY_ERRORS.get(code, _LIBRARY_ERRORS[502])
             return ServiceError(code or "upstream", message, status)
+    _log_unexplained(e)
     return ServiceError("upstream", _LIBRARY_ERRORS[502][1], 502)
+
+
+def _log_unexplained(e: BaseException) -> None:
+    """Say in the daemon log why a Library request got the generic 502 answer:
+    each exception's type down the cause chain, with the (masked) message of a
+    transport or sign-in error, whose words auth writes itself. Any other
+    message may quote the document it was reading (a validation error does), so
+    only its type is logged."""
+    from brindle import redact
+    from brindle.pro.analysis_docs import Refused
+    from brindle.pro.auth import AuthError
+
+    chain, seen = [], set()
+    while e is not None and id(e) not in seen and len(chain) < 4:
+        seen.add(id(e))
+        said = f": {redact.mask(str(e))[:300]}" if isinstance(e, AuthError) \
+            else f": HTTP {e.status}" if isinstance(e, Refused) else ""
+        chain.append(type(e).__name__ + said)
+        e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+    log.warning("Library request failed: %s", " <- ".join(chain))
 
 
 def docs_org_api(method: str, tail: str, body: dict | None = None, *, repo: str | None = None,

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
-import { DocumentHistory, type HistoryClient } from "./DocHistory";
+import { DocumentHistory, LastRelease, type HistoryClient } from "./DocHistory";
 
 afterEach(cleanup);
 
@@ -121,4 +121,29 @@ it("discards out-of-order revision responses and responses for a document that w
   view.rerender(<DocumentHistory client={client} planId="two" latest={4} onCompare={onCompare} />);
   await act(async () => pending.get(2)!(comparison(2)));
   expect(onCompare.mock.calls.filter(([value]) => value)).toHaveLength(1);
+});
+
+it("lists the plan changing hands, and an admin's reason on the release the Library last recorded", async () => {
+  // plan_ownership's lines: built from the board, passed to Jon, back here, released twice (the second by an admin).
+  const owned: DocHistoryEntry[] = [
+    { id: "built:1796000000", kind: "built", actor: "u_priya", at: 10, rev: 1, version: 1 },
+    { id: "taken:1796000200:approved", kind: "passed", actor: "teammate:u_jon", at: 11, rev: 1, version: null },
+    { id: "returned:1796000300", kind: "returned", actor: "person", at: 12, rev: 1, version: null },
+    { id: "taken:1796000350:approved", kind: "released", actor: "person", at: 13, rev: 1, version: null },
+    { id: "taken:1796000400:approved", kind: "released", actor: "teammate:u_alex", at: 14, rev: 1, version: null },
+  ];
+  const client: HistoryClient = { planHistory: async () => ({ events: owned }), planRevisionChanges: async (_, rev) => comparison(rev) };
+  const names: Record<string, string> = { u_jon: "Jon", u_alex: "Alex" };
+  render(
+    <LastRelease.Provider value={{ by: { id: "u_alex", name: "Alex" }, at: 1796000400, note: null, done: [], branches: [], reason: "Sam has left the team." }}>
+      <DocumentHistory client={client} planId="doc" latest={1} nameOf={(sub) => names[sub] ?? sub} />
+    </LastRelease.Provider>,
+  );
+  await settle();
+  const lines = [...screen.getByTestId("doc-history").querySelectorAll("li")];
+  expect(lines.map((li) => li.dataset.kind)).toEqual(["released", "released", "returned", "passed", "built"]);
+  // Not revisions: nothing to view or restore.
+  expect(screen.getByTestId("doc-history").querySelectorAll("button")).toHaveLength(0);
+  expect(lines.map((li) => li.querySelector("b")?.textContent)).toEqual(["Alex", "you", "You", "Jon", "You"]);
+  expect(lines.map((li) => li.textContent?.includes("Sam has left the team."))).toEqual([true, false, false, false, false]);
 });

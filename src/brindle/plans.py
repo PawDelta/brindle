@@ -325,6 +325,26 @@ def close_with_session(db: DB, root_id: str, dismissed_at: float | None = None) 
         plan_docs._changed(db, get(db, row["id"]), row["rev"])
 
 
+def reopen_with_session(db: DB, root_id: str) -> None:
+    """Continuing session ``root_id`` (its chat launched again) reopens the plan that closed
+    with it, if that is still the session's newest plan, in the state it had: being written
+    (no revision yet), sent back (the person's redirect is its decision), else open. The work
+    close_with_session held stays held for the supervisor's decision. Rows closed before
+    this existed reopen the same way: the state is read from the row, never stored apart."""
+    from brindle import plan_docs
+
+    with db.tx() as c:
+        row = c.execute("SELECT id, rev, decision, state FROM plans WHERE root_id=? ORDER BY created_at DESC LIMIT 1",
+                        (root_id,)).fetchone()
+        if row is None or row["state"] != CLOSED:
+            return
+        sent_back = row["decision"] is not None and json.loads(row["decision"]).get("approved") is False
+        state = WRITING if not row["rev"] else "redirected" if sent_back else "open"
+        c.execute("UPDATE plans SET state=?, updated_at=? WHERE id=? AND state=?",
+                  (state, time.time(), row["id"], CLOSED))
+    plan_docs._changed(db, get(db, row["id"]), row["rev"])
+
+
 def open_plan(db: DB, root_id: str) -> dict | None:
     """Session ``root_id``'s plan the person hasn't approved yet, if any."""
     row = db.conn.execute(f"SELECT id FROM plans WHERE root_id=? AND state IN ({','.join('?' * len(HOLDING))}) "
@@ -856,7 +876,8 @@ def _board(db: DB, p: dict) -> list[dict]:
             if results:
                 w["test_state"] = "passing" if max(results, key=lambda r: r[0])[1] else "failing"
         out.append(w)
-    return out
+    from brindle import plan_ownership
+    return plan_ownership.with_handover(db, p, out)     # a build handed from one builder to the next
 
 
 def doc_tasks(db: DB, doc_id: str) -> list[dict] | None:
@@ -1790,6 +1811,9 @@ def decide(db: DB, plan_id: str, rev: Any, approved: bool, picks: Any = None, co
                                 (p["id"], rev)).fetchone() is not None and _approve_in(c, db, p, approves, at, version)
             if claimed:
                 c.execute("UPDATE plans SET decision=?, updated_at=? WHERE id=?", (record, at, p["id"]))
+                from brindle import plan_ownership
+
+                plan_ownership.cast_picks(c, p, picks, rev, at)     # a shared plan's picks reach the Library (F1)
         else:
             claimed = c.execute(
                 "UPDATE plans SET state=?, decision=?, updated_at=? WHERE id=? AND rev=? AND state='open'"
@@ -2289,6 +2313,9 @@ def approve_version(db: DB, plan_id: str, version: Any, *, approval: Any, now: f
             c.execute("UPDATE plan_versions SET state=?, approved_at=? WHERE plan_id=? AND version=? AND state=?",
                       (V_APPROVED, at, p["id"], n, V_ASKING))
             plan_docs.record_event(c, p["id"], f"verdict:{v['rev']}", "sign_off", plan_docs.PERSON, at, rev=v["rev"])
+            from brindle import plan_ownership
+
+            plan_ownership.cast_picks(c, p, plan_docs.confirmed(db, p), v["rev"], at)  # F1: the person's votes kept
         elif v["state"] != V_APPROVED:
             raise ServiceError("decided", f"version {n} is already {v['state']}", 409)
     if approved:
@@ -2347,6 +2374,9 @@ def build(db: DB, plan_id: str, version: Any, *, approval: Any, now: float | Non
     at = time.time() if now is None else now
     archived: list[int] = []
     paused = None
+    from brindle import plan_ownership
+
+    plan_ownership.claim_at_build(db, p["id"], n, expected_hold=expected_hold)  # the Library's claim first (use case 19)
     with plan_docs.revision_guard(db, p["id"]), db.tx() as c:
         # Validate and claim under the write lock: a draft, ask or another Build may have landed meanwhile.
         p = _row(db, p["id"])

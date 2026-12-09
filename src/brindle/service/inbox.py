@@ -387,6 +387,8 @@ def _dismiss_key(item: InboxItemDTO) -> str:
     # not bring back a row dismissed before it.
     data.pop("inbox_group", None)
     data.pop("read", None)
+    if item.kind not in inbox_team.OWNERSHIP:
+        data.pop("to_person", None)     # added with the ownership notices
     if item.kind not in inbox_team.NEW_KINDS and not (item.kind == inbox_team.CHANGES and item.item_key):
         for k in ("from_person", "item_key", "thread_id", "excerpt", "signoff"):
             data.pop(k, None)
@@ -825,7 +827,7 @@ def _team_items(db: DB, owner: str | None, approved: set) -> list[InboxItemDTO]:
     it would say it twice."""
     if owner is None:
         return []
-    return [item for item in inbox_team.items(owner)
+    return [item for item in inbox_team.items(owner, db)
             if not (item.kind == inbox_team.PROGRESS and item.doc in approved)
             and (item.kind != inbox_team.CHANGES or not _superseded_team_change(db, owner, item))]
 

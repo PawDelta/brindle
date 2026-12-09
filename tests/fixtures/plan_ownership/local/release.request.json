@@ -1,0 +1,2 @@
+{"method": "POST", "path": "/v1/library/designs/doc_plan1/ownership/release",
+ "body": {"note": "w3 is half done on its branch, pushed.", "stop_workers": true, "expected_owner": "u_priya"}}
