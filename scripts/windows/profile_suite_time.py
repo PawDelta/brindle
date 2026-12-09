@@ -270,10 +270,24 @@ def _set_phase(phase: str) -> None:
         _REC.phase = phase
 
 
+def _time_sqlite() -> None:
+    """Time brindle's own database calls (its connection class), recorded as the fs op "sqlite": on
+    Windows each commit flushes SQLite's log to disk, which costs far more there than on macOS."""
+    try:
+        from brindle import db
+    except ImportError:
+        return
+    for name in ("execute", "executemany", "executescript", "commit"):
+        method = getattr(db._Connection, name)
+        if not hasattr(method, "__wrapped__"):
+            setattr(db._Connection, name, _timed_fs("sqlite", method))
+
+
 def pytest_sessionstart(session):
     if _REC:
         _REC.marks["session_start"] = time.time()
         _set_phase("collect")
+        _time_sqlite()
 
 
 def pytest_collection_finish(session):
