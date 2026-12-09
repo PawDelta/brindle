@@ -1,0 +1,93 @@
+import json
+
+import pytest
+
+from brindle import agents, gates, git, workspaces
+from test_merge_order import add, fake_spawn, repo, worktree  # noqa: F401
+
+
+@pytest.fixture
+def reported_branch(db, repo, monkeypatch):
+    root = workspaces.adopt_root(db, str(repo))
+    add(db, root, "boss", "interactive", "supervisor")
+    helpers = []
+    monkeypatch.setattr(agents, "_detach", helpers.append)
+
+    def create(skip):
+        (repo / ".brindle").mkdir(exist_ok=True)
+        (repo / ".brindle" / "config.json").write_text(json.dumps({
+            "pipeline": True, "checks": ["suite"], "rereport_skips_checks": skip,
+        }))
+        git.run(["add", ".brindle/config.json"], repo)
+        git.run(["commit", "-qm", "configure checks"], repo)
+        ws = worktree(db, repo, "feat", files={"feature.py": "x = 1\n"})
+        add(db, ws, "worker", "assign", parent="boss", status="paused")
+        return ws
+
+    def run_helpers(ws):
+        for argv in helpers:
+            if "_review-after-checks" in argv:
+                report = float(argv[argv.index("--report") + 1])
+                agents.review_after_checks(db, "boss", ws, argv[argv.index("--profile") + 1],
+                                           request_id=argv[argv.index("--request-id") + 1], report=report)
+        helpers.clear()
+
+    return create, helpers, run_helpers
+
+
+@pytest.mark.parametrize("skip, advance, different_report, runs", [
+    (True, False, True, 1),
+    pytest.param(True, False, False, 1, marks=pytest.mark.variant("identical reports fold into the outbox receipt")),
+    pytest.param(False, False, True, 2, marks=pytest.mark.variant("opt-out repeats the failed check")),
+    pytest.param(True, True, True, 2, marks=pytest.mark.variant("a different commit invalidates the check result")),
+])
+def test_rereport_after_failed_checks(db, reported_branch, monkeypatch, skip, advance, different_report, runs):
+    create, helpers, run_helpers = reported_branch
+    ws = create(skip)
+    check_runs = []
+
+    def fail_check(*args, **kwargs):
+        sha = gates.head(ws)
+        check_runs.append(sha)
+        return False, f"failure from {sha}"
+
+    monkeypatch.setattr(gates, "run_checked", fail_check)
+
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    assert db.get_agent("worker").pipeline == "fixing"
+    first_sha = check_runs[0]
+
+    if advance:
+        git.run(["commit", "--allow-empty", "-qm", "new commit"], ws.path)
+    reply = agents.report_result(db, "worker", "another report" if different_report else "done")
+    if runs == 1:
+        assert helpers == []
+        assert f"failure from {first_sha}" in reply
+        assert db.get_agent("worker").pipeline_rounds == 1
+    run_helpers(ws)
+    assert check_runs == [first_sha, gates.head(ws)][:runs]
+
+
+def test_rereport_preserves_queued_checks_and_reuses_their_pass(db, reported_branch, monkeypatch):
+    create, helpers, run_helpers = reported_branch
+    ws = create(True)
+    check_runs = []
+
+    def pass_check(*args, **kwargs):
+        check_runs.append(gates.head(ws))
+        return True, ""
+
+    monkeypatch.setattr(gates, "run_checked", pass_check)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+
+    agents.report_result(db, "worker", "done")
+    claim = db.get_agent("worker").reviewing_since
+    agents.report_result(db, "worker", "still done")
+    assert db.get_agent("worker").reviewing_since == claim
+    run_helpers(ws)
+
+    reply = agents.report_result(db, "worker", "all done")
+    assert "PASS `suite`" in reply
+    assert helpers == [] and check_runs == [gates.head(ws)]
+    assert len([agent for agent in db.list_agents(ws.id) if agent.mode == "review"]) == 1

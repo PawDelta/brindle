@@ -68,11 +68,13 @@ from brindle import (
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
 from brindle.db import DB, Agent, Review, Workspace
+from brindle.redact import mask
 
 log = logging.getLogger(__name__)
 
 PIPED_MODES = ("assign", "handoff_detached")
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
+REPORT_CHECKS = "pipeline-report-checks"
 
 
 def enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> bool:
@@ -232,6 +234,8 @@ def on_checks_failed(db: DB, ws: Workspace, sha: str, since: float | None, summa
             cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         except (git.GitError, ValueError):
             return
+        if cfg.rereport_skips_checks:
+            db.set_mark(worker.id, REPORT_CHECKS, f"{sha}\n{mask(summary)}")
         _send_back(db, ws, worker, cfg, summary, False,
                    subject="The repo's checks on your branch", verb="failed", what="checks",
                    sender_id=None)
@@ -546,20 +550,47 @@ def _report_only(worker: Agent, ws: Workspace) -> bool:
     return not git.dirty_files(ws.path, tracked_only=True)
 
 
-def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None) -> bool:
+def remember_passing_checks(db: DB, ws: Workspace, sha: str, since: float | None, summary: str) -> None:
+    worker = piped_worker(db, ws)
+    if worker is not None and worker.pipeline == "reviewing" and worker.reviewing_since == since:
+        db.set_mark(worker.id, REPORT_CHECKS, f"{sha}\n{mask(summary)}")
+
+
+def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
+                           cfg: RepoConfig | None = None) -> str | None:
+    cached = db.mark(worker.id, REPORT_CHECKS)
+    if not sha or not cached:
+        return None
+    checked_sha, _, summary = cached.partition("\n")
+    if sha != checked_sha:
+        return None
+    try:
+        cfg = cfg or load_repo_config(ws.repo_root, branch=ws.base_branch)
+    except ValueError:
+        return None
+    if enabled(cfg, worker, ws) and cfg.rereport_skips_checks and cfg.checks:
+        return f"Checks already ran for this commit.\n\n{summary}"
+    return None
+
+
+def on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int | None = None,
+              *, warm: bool = False) -> bool | str:
     """Start the review of a reported branch. Returns whether the pipeline
-    took the report (so the caller doesn't forward it to the supervisor)."""
+    took the report, or the previous checks to return to the worker."""
     with agents.review_dispatch_lock(ws.id):
         if outbox_id is None:
             row = agents._receive_report(db, worker.id, ws, result)
             db.outbox_accept(row["id"], worker.id, row["payload"])
             outbox_id = row["id"]
-        return _on_report(db, worker, ws, result, outbox_id)
+        return _on_report(db, worker, ws, result, outbox_id, warm=warm)
 
 
-def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int) -> bool:
+def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int,
+               *, warm: bool = False) -> bool | str:
     row = db.outbox_get(outbox_id)
     if row["state"] in ("delivered", "superseded"):
+        if previous := previous_report_checks(db, worker, ws, row["head"]):
+            return previous
         return bool(row["delivery"] and row["delivery"].startswith("review "))
     if row["fallback"] is not None:
         _report_fallback(db, worker, ws, result, row)
@@ -575,7 +606,8 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
         return False
     if _report_only(worker, ws):
         return False   # nothing to review or merge: the report goes straight to the supervisor
-    review = gates.verdict(db, ws.id, gates.head(ws))
+    sha = gates.head(ws)
+    review = gates.verdict(db, ws.id, sha)
     if review is not None and not review.approved:
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
@@ -600,6 +632,20 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
             _escalate(db, ws, worker)
             agents._notify_supervisor(db, parent)
         return True
+    if cfg.rereport_skips_checks and cfg.checks and sha == row["head"]:
+        if previous := previous_report_checks(db, worker, ws, sha, cfg):
+            db.outbox_deliver(outbox_id, nothing=True)
+            return previous
+        if (since := review_claim(db, ws)) is not None:
+            # A report with new wording must leave the existing check helper's claim intact.
+            claimed = db.conn.execute(
+                "SELECT head FROM report_outbox WHERE agent_id=? AND delivery=?",
+                (worker.id, f"review {since}"),
+            ).fetchone()
+            if (claimed and claimed["head"] == sha
+                    and (review_running(ws.id) or time.time() - since < agents.LAUNCH_GRACE)):
+                db.outbox_deliver(outbox_id, nothing=True)
+                return f"Checks are already running for {ws.branch} at {sha[:8]}."
     dirty = git.dirty_files(ws.path, tracked_only=True)   # untracked scratch files don't travel with the branch
     if dirty:
         shown = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
@@ -614,11 +660,15 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
             _escalate(db, ws, worker)
             agents._notify_supervisor(db, parent)
         return True
-    # Before the check run starts: it reads this report's claim (see review_claim).
+    if warm and not cfg.rereport_skips_checks:
+        agents.warm_checks(ws)
+    # Before the review helper starts: it reads this report's claim (see review_claim).
     report = time.time()
     claim = dict(pipeline="reviewing", reviewing_since=report, merge_failed=None)
     if not db.outbox_deliver(outbox_id, agent_fields=claim):
         return True   # this report was handled already: its claim and review stand
+    if cfg.rereport_skips_checks:
+        db.set_mark(worker.id, REPORT_CHECKS, None)
     if worker.reviewing_since is None and report > worker.created_at:
         with db.tx() as c:
             bus.record_stage(c, time.strftime("%Y-%m-%d", time.gmtime(report)), ws.repo_root,

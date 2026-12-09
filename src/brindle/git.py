@@ -1354,7 +1354,24 @@ def unlanded_pr_commits(path: str | Path, target: str, head: str,
             (line.partition("\0") for line in log.split("\n") if line)]
 
 
-def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
+def worktree_git_dir(path: str | Path) -> Path:
+    try:
+        return _git_dirs(path, require_file_refs=False)[0]
+    except _Unreadable:
+        return Path(out(["rev-parse", "--absolute-git-dir"], path))
+
+
+def untracked_files(path: str | Path) -> set[str]:
+    return {line[3:] for line in _status_lines(path, tracked_only=False) if line.startswith("?? ")}
+
+
+def dirty_files(path: str | Path, tracked_only: bool = False, *,
+                ignore_untracked: frozenset[str] = frozenset()) -> list[str]:
+    return [line[3:] for line in _status_lines(path, tracked_only) if line and not _bookkeeping(line)
+            and (not line.startswith("?? ") or line[3:] not in ignore_untracked)]
+
+
+def _status_lines(path: str | Path, tracked_only: bool) -> list[str]:
     # Deliberately not out(): it strips, and porcelain's status field is two
     # columns whose first is blank when a change is not staged. " M app.py"
     # arrives as "M app.py", and the three-character slice then eats the first
@@ -1362,7 +1379,7 @@ def dirty_files(path: str | Path, tracked_only: bool = False) -> list[str]:
     # which is why this survived.
     untracked = "no" if tracked_only else "all"
     proc = run(["status", "--porcelain", f"--untracked-files={untracked}"], path)
-    return [line[3:] for line in proc.stdout.splitlines() if line and not _bookkeeping(line)]
+    return proc.stdout.split("\n")
 
 
 # Autopilot moves a hand-written .brindle/goals.md to the session's own

@@ -31,7 +31,7 @@ from typing import Callable
 # be running from the very worktree ``remove`` deletes (a reviewer's `uv run`
 # in it), and a module first imported after that can't be found, which left
 # the row behind.
-from brindle import build_caches, disk, git, history, paths, rewind, services, spawn, tmux
+from brindle import build_caches, disk, filelock, git, history, paths, rewind, services, spawn, tmux
 from brindle.config import (
     PORT_BLOCK_SIZE,
     PORT_RANGE_START,
@@ -110,6 +110,7 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         if found:
             bases.insert(0, found)
     env = workspace_env(ws, cfg)
+    before = _setup_snapshot(ws.path) if cfg.setup else None
     log: list[str] = []
     for cmd in cfg.setup:
         cloned = build_caches.clone_node_modules(cmd, ws.path, bases)
@@ -120,7 +121,49 @@ def run_setup_commands(ws: Workspace, cfg: RepoConfig, *, anyway: bool = False) 
         log.append(result.log)
         if not result.ok:
             return SetupResult(False, "\n".join(log).strip())
+    _remember_setup_files(ws.path, before)
     return SetupResult(True, "\n".join(log).strip())
+
+
+def _setup_snapshot(path: str) -> set[str] | None:
+    try:
+        return git.untracked_files(path)
+    except git.GitError:
+        return None
+
+
+def _read_setup_files(manifest: Path) -> frozenset[str]:
+    try:
+        return frozenset(manifest.read_text(encoding="utf-8").split("\n"))
+    except (OSError, UnicodeError):
+        return frozenset()
+
+
+def _remember_setup_files(path: str, before: set[str] | None) -> None:
+    if before is None:
+        return
+    try:
+        added = git.untracked_files(path) - before
+        if not added:
+            return
+        manifest = git.worktree_git_dir(path) / "brindle-setup-files"
+        with filelock.locked(manifest.with_suffix(".lock")):
+            files = _read_setup_files(manifest) | added
+            with tempfile.NamedTemporaryFile(dir=manifest.parent, delete=False) as temporary:
+                tmp = Path(temporary.name)
+            try:
+                tmp.write_text("\n".join(sorted(files)), encoding="utf-8")
+                tmp.replace(manifest)
+            finally:
+                tmp.unlink(missing_ok=True)
+    except (git.GitError, OSError, UnicodeError):
+        log.debug("couldn't record files created by setup in %s", path, exc_info=True)
+
+
+def check_dirty_files(ws: Workspace) -> list[str]:
+    """Files outside the checked commit, allowing this worktree's setup files."""
+    setup = _read_setup_files(git.worktree_git_dir(ws.path) / "brindle-setup-files")
+    return git.dirty_files(ws.path, ignore_untracked=setup)
 
 
 @contextmanager
@@ -317,7 +360,11 @@ def setup_admitted(commands: list[str], cwd: str, env: dict[str, str], repo_root
     why = None if anyway or not commands else disk.low_disk(repo_root)
     if why is not None:
         return SetupResult(False, f"{why}; setup not run (`brindle setup --anyway` runs it now)", why)
-    return run_commands(commands, cwd, env)
+    before = _setup_snapshot(cwd) if commands else None
+    result = run_commands(commands, cwd, env)
+    if result.ok:
+        _remember_setup_files(cwd, before)
+    return result
 
 
 def live_workers(db: DB, ws: Workspace) -> list:

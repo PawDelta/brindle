@@ -148,6 +148,23 @@ def test_untracked_file_the_check_would_see_blocks_the_merge(db, repo, session):
     assert milestone(db, "Fixture present").status != "passed"
 
 
+def test_setup_files_allow_milestone_merge_but_later_untracked_files_block_it(db, repo, session):
+    goal, part, log = session
+    goal(("Check build", ran(log, "generated/env.txt")))
+    ws = part("feat-a", {"app.py": "print('a')\n"}, "Check build")
+    setup = py("from pathlib import Path; p = Path('generated'); p.mkdir(); (p / 'env.txt').touch()")
+    assert workspaces.run_setup_commands(ws, RepoConfig(setup=[setup]), anyway=True).ok
+    scratch = Path(ws.path) / "generated" / "scratch.txt"
+    scratch.touch()
+
+    pipeline.merge(db, db.get_agent("boss"), ws)
+    assert db.merged_sha(ws.id) is None and runs(log) == 0
+
+    scratch.unlink()
+    pipeline.merge(db, db.get_agent("boss"), ws)
+    assert db.merged_sha(ws.id) is not None and runs(log) == 1
+
+
 def test_rejection_recorded_while_the_milestone_check_runs_blocks_the_merge(db, repo, session, monkeypatch):
     goal, part, log = session
     (repo / ".brindle" / "config.json").write_text(json.dumps(

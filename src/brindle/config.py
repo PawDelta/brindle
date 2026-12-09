@@ -164,7 +164,7 @@ class RepoConfig:
     lean_worker_context: bool = False      # workers and reviewers load only the tools their role uses
     prompt_suggestions_off: bool = False   # turn off Claude Code's untranscribed per-turn suggestion call
     supervisor_notice_text: bool = False   # a supervisor's wake notice carries the message text
-    rereport_skips_checks: bool = False    # a re-report at an unchanged commit doesn't rerun the checks
+    rereport_skips_checks: bool = False    # return the previous checks when a worker reports the same commit again
     review_rounds: int = 2           # suggested fix-round cap; notify the supervisor once, then keep fixing
     review_stall_stop: bool = True     # past the cap, hand repeated findings to the supervisor
     # Retry a failed heavy task once on dev.claude-opus (Opus) before asking the supervisor.

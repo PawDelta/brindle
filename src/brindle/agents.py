@@ -4844,8 +4844,12 @@ def report_result(db: DB, agent_id: str, result: str, forward: bool = True,
     # The report goes through the outbox (db.report_outbox): received, then
     # accepted into agents.result, then delivered. Each step is one
     # transaction, and a repeat call resumes at the step the last one reached.
+    from brindle import pipeline
+
     row = _receive_report(db, agent.id, ws, result)
     if row["state"] in ("delivered", "superseded"):
+        if ws and (previous := pipeline.previous_report_checks(db, agent, ws, row["head"])):
+            return previous
         return "result already recorded"
     first = bool(row["is_first"])
     if row["state"] in ("received", "rejected"):
@@ -4976,10 +4980,14 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
     if ws and agent.mode in ("handoff", "handoff_detached", "assign"):
         if first:
             pipeline.note_reported(db, ws, agent)
-        warm_checks(ws)
-        if forward and pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id):
+        took = (pipeline.on_report(db, agent, ws, forwarded, outbox_id=outbox_id, warm=True)
+                if forward else False)
+        if isinstance(took, str):
+            return took
+        if took:
             return ("result recorded. brindle is having your branch reviewed; it will merge it, "
                     "or send you the review's findings to fix.")
+        warm_checks(ws)
         if forward:
             try:
                 no_commits = not git.ahead_behind(ws.path, workspaces.require_base(ws))[1]
@@ -6236,6 +6244,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                               "failure; no review was started. Request the review "
                                               "again once the machine is quieter.")
                     return None
+                if text and cfg.rereport_skips_checks and since is not None:
+                    pipeline.remember_passing_checks(db, ws, sha, since, text)
                 piped = caller or pipeline.piped_worker(db, ws)
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
