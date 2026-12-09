@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
@@ -16,10 +17,11 @@ from starlette.testclient import TestClient
 from brindle import agents, git, plan_docs, plan_progress, plans, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, shared_docs
+from brindle.pro import auth, license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
@@ -556,6 +558,97 @@ def test_a_release_that_fails_here_after_the_stop_hands_the_stopped_tasks_back(d
     assert p["state"] != po.TAKEN
     assert states["b" if failure == "push" else "a"] == "cancelled"     # stopped here, not queued for a next builder
     assert len(told) == 1 and stopped.branch in told[0]
+
+
+def background_pass(db, monkeypatch, now: float | None = None) -> None:
+    """The background pass (``shared_docs.sync_open``) for this account, signed in to a Team Library,
+    with its other sends (saves, unshares, the reader's queue) left out."""
+    monkeypatch.setattr(shared_docs, "save_owed", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_docs, "_send_unshares", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_reader, "drain_pending", lambda *a, **kw: None)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (client, store))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(
+        sub="me", org_id=None, in_grace=False, features=frozenset((ad.FEATURE, shared_docs.TEAM_FEATURE))))
+    shared_docs.sync_open(db, now=now)
+
+
+@pytest.mark.parametrize("crash", ["before sending", "never landed", "accepted", pytest.param(
+    "sent just now", marks=pytest.mark.variant(
+        "a request sent less than its time ago may still land: the pass must wait, not read 'still ours' as refused; "
+        "on base nothing is ever recovered, so this row's waiting looks the same there"))])
+def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db, session, library, checkout,
+                                                                             monkeypatch, crash):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    replay, real_server, asked = ad._call, po._server, []
+    holds = ownership("release") if crash == "accepted" else mine(ownership("build"))   # the server's block after
+
+    def design_holds(method, path, body=None, **kw):
+        if path.endswith("/design"):
+            asked.append(path)
+            return 200, {"rev": 1, "ownership": holds}
+        return replay(method, path, body, **kw)
+    monkeypatch.setattr(ad, "_call", design_holds)
+
+    def dies(*a, **kw):             # brindle ends here: no error handling of its own runs
+        if crash == "accepted":
+            real_server(*a, **kw)   # the server took the release; its answer never came back
+        raise Crash
+    monkeypatch.setattr(po, "_report_first" if crash == "before sending" else "_server", dies)
+    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    # What the crash left: the stopped task handed on (queued), nothing told, the release recorded unfinished.
+    if crash == "before sending":   # the daemon starts again: nothing was sent, so the Library isn't asked
+        lifecycle._recover_jobs()
+    else:                           # the background pass, once the request's time is up (or, just sent, before)
+        background_pass(db, monkeypatch, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
+    p = plans._row(db, pid)
+    states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
+    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    left = "SELECT step FROM plan_releases WHERE plan_id=?"
+    if crash == "sent just now":    # the request may still be in the server's hands: nothing done yet
+        assert (states, told) == (["queued"], [])
+        assert len(db.conn.execute(left, (pid,)).fetchall()) == 1   # kept for a later pass
+        return
+    if crash == "accepted":         # taken by the server: the work goes on with the next builder, not back here
+        assert p["state"] == po.TAKEN and states == ["queued"]
+    else:
+        assert p["state"] != po.TAKEN and states == ["cancelled"]
+    assert len([t for t in told if "schema" in t and ws.branch in t]) == 1   # which worker, on which branch
+    assert crash != "before sending" or asked == []      # nothing was sent: the Library isn't asked
+    assert db.conn.execute(left, (pid,)).fetchall() == []
+
+
+@pytest.mark.variant("a press and a background pass while a release is under way leave its record alone; base has "
+                     "no record, so this can only fail there on the missing table")
+def test_a_second_release_while_one_is_under_way_is_refused_and_a_sweep_leaves_it_alone(db, session, library,
+                                                                                       checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    real_server, seen = po._server, []
+    marker = "SELECT token, step, at FROM plan_releases WHERE plan_id=?"
+
+    def pressed_again_meanwhile(*a, **kw):
+        held = tuple(db.conn.execute(marker, (pid,)).fetchone())
+        try:
+            po.release(db, "doc", stop_workers=True)
+            seen.append(None)
+        except ServiceError as e:
+            seen.append(e.code)
+        po.recover_releases(db, now=time.time() + auth.TIMEOUT)    # the background pass, as it runs
+        seen.append(tuple(db.conn.execute(marker, (pid,)).fetchone()) == held)
+        return real_server(*a, **kw)
+    monkeypatch.setattr(po, "_server", pressed_again_meanwhile)
+    po.release(db, "doc", stop_workers=True)
+    p = plans._row(db, pid)
+    assert seen == [po.RELEASE_RUNNING, True]
+    assert [c[1] for c in library].count("release") == 1 and p["state"] == po.TAKEN
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["queued"]
+    assert db.conn.execute(marker, (pid,)).fetchone() is None
 
 
 def test_a_release_after_a_refused_progress_report_is_answered_by_the_server(db, session, library, checkout,

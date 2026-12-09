@@ -1882,6 +1882,20 @@ CREATE TABLE IF NOT EXISTS plan_task_work (
     handed_on TEXT,
     PRIMARY KEY (plan_id, worker_id)
 );
+-- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
+-- process running it (pid, and its birth as procs.birth_of reads it), the request's token, and
+-- the step it reached (stopping: nothing sent yet; sending: the request may reach the server,
+-- since at). Deleted when the request is answered; one left behind by a process that died is
+-- finished by plan_ownership.recover_releases.
+CREATE TABLE IF NOT EXISTS plan_releases (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    action TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    birth TEXT,
+    step TEXT NOT NULL,
+    at REAL NOT NULL
+);
 """
 
 

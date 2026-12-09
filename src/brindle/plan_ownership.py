@@ -80,6 +80,8 @@ PROGRESS_UNSENT = "progress_unsent"           # local only, 503: release or assi
                                               # workers were stopped (or reported running) and whose progress
                                               # report didn't reach the Library: nothing released; sent again,
                                               # it reports and releases
+RELEASE_RUNNING = "release_running"           # local only, 409: release or assign of a build while another
+                                              # release or assign of it is still under way (plan_releases)
 # TAKEN (409, extra holder and since) is also the server's code for a take that lost.
 
 # Refusals every server route may give (fixtures common.<code>.json); the server's
@@ -103,8 +105,9 @@ REFUSALS: dict[str, tuple[str, ...]] = {
     SYNC: (FORBIDDEN,),
 }
 # Refusals the daemon gives before it calls the server, by local route.
-LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,), ASSIGN: (UNPUSHED, PROGRESS_UNSENT),
-                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT)}
+LOCAL_REFUSALS: dict[str, tuple[str, ...]] = {BUILD: (NOT_CLONED,),
+                                              ASSIGN: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING),
+                                              RELEASE: (UNPUSHED, PROGRESS_UNSENT, RELEASE_RUNNING)}
 # What a refusal carries besides its code and text, by code.
 REFUSAL_EXTRA = {TAKEN: ("holder", "since"), CLAIMED: ("holder", "since"), AWAITING_OWNER_SYNC: ("holder",),
                  STALE: ("rev",), NOT_A_VERSION: ("rev",), INVALID_REQUEST: ("fields",), CONFLICT: ("ownership",)}
@@ -1147,39 +1150,230 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
     that never reached the server and was sent again) is no longer handed on (the card, the reader and
     the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
     once, in the transaction that clears them, which workers were stopped and on which branches."""
-    from brindle import agents, bus, plans
+    from brindle import plans
 
-    kept = _kept(db, p["id"])
-    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
-        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
-    stopped = [w for w in _work(db, p)
-               if w["task"] is not None and w["state"] == "cancelled" and handed.get(w["id"]) == w["task"].id]
-    root, queued = p["root_id"], None
+    stopped = _stopped_to_hand_on(db, p)
+    queued = None
     with db.tx() as c:
         cleared = [w for w in stopped if c.execute(
             "UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
             (p["id"], w["id"], w["task"].id)).rowcount]
         if cleared:
-            named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
-                     for w in cleared]
             code = getattr(refused, "code", None) or type(refused).__name__
             text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} didn't go through "
                     f"({code}), so the build is still yours. These workers were stopped for it and "
-                    f"are not running: {', '.join(named)}. What they committed is on their branches.")
+                    f"are not running: {_named(db, p, cleared)}. What they committed is on their branches.")
             trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
             if trashed:
                 text += f" Uncommitted edits of {', '.join(trashed)} couldn't be committed and went to the trash."
             text += " Restart them with assign, or release again once the refusal is dealt with."
-            queued = plans._queue_message(c, root, text)
+            queued = plans._queue_message(c, p["root_id"], text)
+    _told(db, p, queued)
+
+
+def _stopped_to_hand_on(db, p: dict) -> list[dict]:
+    """The workers of plan ``p`` (``_work``) whose task a release stopped to hand the build on: cancelled,
+    the task still ``plan_task_work.handed_on``."""
+    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
+        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
+    return [w for w in _work(db, p)
+            if w["task"] is not None and w["state"] == "cancelled" and handed.get(w["id"]) == w["task"].id]
+
+
+def _named(db, p: dict, workers: list[dict]) -> str:
+    """``workers`` of plan ``p`` as the supervisor is told of them: each with its branch."""
+    kept = _kept(db, p["id"])
+    return ", ".join(f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
+                     for w in workers)
+
+
+def _told(db, p: dict, queued: int | None) -> None:
+    """The message ``queued`` for plan ``p``'s supervisor (none: nothing to tell) delivered, the card read again."""
+    from brindle import agents, bus
+
     if queued is None:
         return
+    root = p["root_id"]
     bus.publish_agent(db, "visual.plan_changed", root, visual=p["id"], rev=p["rev"])
     bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
     try:
         agents.flush(db, root)
     except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
-        log.warning("brindle: couldn't tell %s that plan %s's release was refused; it stays queued", root, p["id"],
+        log.warning("brindle: couldn't tell %s what became of plan %s's release; it stays queued", root, p["id"],
                     exc_info=True)
+
+
+# -- a release under way, and one left behind by a process that died ---------------------------
+# Each release or assign of a build held here is recorded while it runs (``plan_releases``): the
+# process running it, the request's token and the step it reached. The tokens of the ones running in
+# this process are in _IN_FLIGHT. A record is taken for one that died only on evidence its process
+# ended (``_live``), never from a record that is missing: ``recover_releases`` then finishes it.
+
+STOPPING, SENDING = "stopping", "sending"   # plan_releases.step: nothing sent yet; the request may reach the server
+INTERRUPTED = "interrupted"     # the code a release that died is handed back with (the supervisor is told it)
+_IN_FLIGHT: set[str] = set()
+_births: dict[int, str | None] = {}
+
+
+def _own_birth() -> str | None:
+    """This process's birth (``procs.birth_of``), read once; None when it can't be read."""
+    import os
+
+    from brindle import procs
+
+    pid = os.getpid()
+    if pid not in _births:
+        try:
+            _births[pid] = procs.birth_of(pid, steady=True)
+        except Exception:  # noqa: BLE001 - recorded without one: its record is then read by its pid alone
+            log.info("brindle: couldn't read this process's start time", exc_info=True)
+            _births[pid] = None
+    return _births[pid]
+
+
+def _live(row) -> bool | None:
+    """Whether the release ``row`` records (``plan_releases``) is still under way: True while its process
+    runs (this one, with the token in _IN_FLIGHT; another, still the process its birth names, or any
+    process with its pid when no birth was recorded); False only on evidence that it ended (this process
+    without the token, no process with its pid, another process with it since); None when that can't be
+    told, which is never taken for an end."""
+    import os
+
+    from brindle import procs
+
+    if row["pid"] == os.getpid() and row["birth"] in (None, _own_birth()):
+        return row["token"] in _IN_FLIGHT
+    try:
+        if row["birth"] is None:
+            return procs.alive(row["pid"])
+        now = procs.birth_of(row["pid"], steady=True)
+        if now == row["birth"]:
+            return True
+        return None if now is None and procs.alive(row["pid"]) else False
+    except Exception:  # noqa: BLE001 - the process list can't be read: unknown
+        log.info("brindle: couldn't tell whether process %s still runs", row["pid"], exc_info=True)
+        return None
+
+
+def _release_running() -> ServiceError:
+    return ServiceError(RELEASE_RUNNING, "This build is already being released or assigned. Wait for that to finish.",
+                        409)
+
+
+def _begin(db, plan_id: str, action: str) -> str:
+    """Record ``action`` (release or assign) of plan ``plan_id``'s build as under way, at step
+    ``stopping``; its token returned. Refused 409 ``release_running`` while another is under way
+    (``_live`` not False: one whose end can't be told counts as running). A record left by one
+    that died is taken over, in one conditional write, so two presses never both proceed."""
+    import os
+    from uuid import uuid4
+
+    old = db.conn.execute("SELECT token, pid, birth FROM plan_releases WHERE plan_id=?", (plan_id,)).fetchone()
+    if old is not None and _live(old) is not False:
+        raise _release_running()
+    token = uuid4().hex
+    _IN_FLIGHT.add(token)       # before the record is written: a sweep never reads it without its token here
+    values = (token, action, os.getpid(), _own_birth(), STOPPING, time.time(), plan_id)
+    try:
+        with db.tx() as c:
+            if old is None:
+                written = c.execute("INSERT OR IGNORE INTO plan_releases (token, action, pid, birth, step, at, plan_id)"
+                                    " VALUES (?,?,?,?,?,?,?)", values).rowcount
+            else:
+                written = c.execute("UPDATE plan_releases SET token=?, action=?, pid=?, birth=?, step=?, at=?"
+                                    " WHERE plan_id=? AND token=?", (*values, old["token"])).rowcount
+    except BaseException:
+        _IN_FLIGHT.discard(token)
+        raise
+    if not written:     # another press recorded one meanwhile
+        _IN_FLIGHT.discard(token)
+        raise _release_running()
+    return token
+
+
+def _step(db, plan_id: str, token: str, step: str) -> None:
+    with db.tx() as c:
+        c.execute("UPDATE plan_releases SET step=?, at=? WHERE plan_id=? AND token=?",
+                  (step, time.time(), plan_id, token))
+
+
+def _end(db, plan_id: str, token: str) -> None:
+    with db.tx() as c:
+        c.execute("DELETE FROM plan_releases WHERE plan_id=? AND token=?", (plan_id, token))
+
+
+def _claim(db, row) -> bool:
+    """Take the record ``row`` of a release that died, if it is still the one read: False when another
+    press or pass took it meanwhile."""
+    with db.tx() as c:
+        return c.execute("DELETE FROM plan_releases WHERE plan_id=? AND token=? AND step=?",
+                         (row["plan_id"], row["token"], row["step"])).rowcount == 1
+
+
+def _went_through(db, p: dict, action: str) -> None:
+    """A release that died after the server accepted it: the workers it stopped stay handed on (they go
+    on with the next builder), and the supervisor, whom its reply never reached, is told which they are."""
+    from brindle import plans
+
+    on = _stopped_to_hand_on(db, p)
+    if not on:
+        return
+    text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} went through on the Library "
+            f"before brindle stopped, so the build is no longer yours. These workers were stopped for it and go on "
+            f"with the next builder: {_named(db, p, on)}. What they committed is on their branches.")
+    with db.tx() as c:
+        queued = plans._queue_message(c, p["root_id"], text)
+    _told(db, p, queued)
+
+
+def _recover(db, row, *, network: bool, now: float, client=None, store=None) -> None:
+    from brindle import plans
+    from brindle.pro import auth
+
+    if _live(row) is not False:
+        return          # still under way, or its end can't be told
+    p = plans._row(db, row["plan_id"])
+    if row["step"] == SENDING:
+        if not network:
+            return      # the server must say whether it landed: the background pass asks it
+        share = db.conn.execute("SELECT doc_id, owner FROM plan_shares WHERE plan_id=?", (p["id"],)).fetchone()
+        if share is None or not share["doc_id"]:
+            return
+        # Asked once the process that sent it is known to have ended: nothing it sent comes after.
+        block = _read_design(share["doc_id"], client=client, store=store).get("ownership")
+        if not isinstance(block, dict) or "owner" not in block:
+            return      # unknown: asked again at the next pass
+        ours = _owner_id(block) == share["owner"]
+        if ours and now - row["at"] < auth.TIMEOUT:
+            return      # the request may still be in the server's hands
+        if not _claim(db, row):
+            return
+        apply_ownership(db, p["id"], block)
+        if not ours:
+            _went_through(db, plans._row(db, p["id"]), row["action"])
+            return
+    elif not _claim(db, row):
+        return
+    _handed_back(db, plans._row(db, p["id"]), row["action"], {SAVED: [], TRASHED: []},
+                 ServiceError(INTERRUPTED, "brindle stopped before the Library answered", 503))
+
+
+def recover_releases(db, *, network: bool = True, now: float | None = None, client=None, store=None) -> None:
+    """Finish each release or assign of a build that a process left behind when it died after stopping
+    workers for it (``plan_releases``; one still under way, or whose end can't be told, is left alone):
+    one that died before its request could reach the server (step ``stopping``) is handed back
+    (``_handed_back``: no task reads queued, the supervisor is told); one that may have reached it
+    (``sending``, and only with ``network``) is asked of the server, its block applied: still this
+    account's, it is handed back the same way, once the request's time is up (``auth.TIMEOUT`` since
+    it was sent); no longer this account's, the server took it, so the stopped workers stay handed on
+    to the next builder and the supervisor is told (``_went_through``). Run at the daemon's start
+    without ``network``, and by the background pass with it. Never raises."""
+    at = time.time() if now is None else now
+    for row in db.conn.execute("SELECT * FROM plan_releases").fetchall():
+        try:
+            _recover(db, row, network=network, now=at, client=client, store=store)
+        except Exception:  # noqa: BLE001 - offline, a plan gone: the next pass looks again
+            log.info("brindle: couldn't finish plan %s's interrupted release", row["plan_id"], exc_info=True)
 
 
 def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, push: bool | None,
@@ -1204,7 +1398,28 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat), or any failure on this
     machine after the stop and before the report (a stop that fails, a worker still running, a push
     refused), hands their tasks back (``_handed_back``) and is passed on; a report or request that
-    never reached the server keeps them handed on, for the release sent again."""
+    never reached the server keeps them handed on, for the release sent again. While it runs it is
+    recorded (``_begin``: refused 409 ``release_running`` while another is under way), with the step
+    it reached, so one that brindle's own end cut short is finished by ``recover_releases``."""
+    from brindle import plans
+
+    plans._row(db, plan_id)
+    token = _begin(db, plan_id, action)
+    try:
+        got = _give_up_steps(db, plan_id, action, body, token, stop_workers=stop_workers, push=push,
+                             members=members, client=client, store=store)
+        _end(db, plan_id, token)
+        return got
+    except Exception:
+        _end(db, plan_id, token)    # answered, or handed back, or kept for the release sent again
+        raise
+    finally:
+        _IN_FLIGHT.discard(token)   # on brindle's own end its record stays, for recover_releases
+
+
+def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, stop_workers: bool,
+                   push: bool | None, members: Collection[str] | None, client=None, store=None) -> dict:
+    """``_give_up``'s steps, under its record ``token``."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
@@ -1270,6 +1485,7 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
             "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}
     try:
         _report_first(db, plan_id, bool(running), client=client, store=store)
+        _step(db, plan_id, token, SENDING)     # from here the request may reach the server
         block = _server(action, row["doc_id"], body, client=client, store=store)
     except ServiceError as e:
         # 402: not entitled, raised before anything was sent (``_call``), as definite as a ``Refused``.
