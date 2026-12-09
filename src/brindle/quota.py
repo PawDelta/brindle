@@ -564,9 +564,6 @@ def headroom(provider: str, cfg: RepoConfig | None = None, repo_root: str | None
     return 100.0 if room is None else room
 
 
-_DEFAULT_HEADROOM = headroom
-
-
 def status(provider: str, repo_root: str | None = None, *, now: float | None = None,
            env: dict[str, str] | None = None) -> str:
     """``"limited"``, ``"ok"``, or ``"unknown"`` for ``provider``'s usage."""

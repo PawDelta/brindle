@@ -46,13 +46,11 @@ usage with more than 20 minutes until the window resets, routing holds new work
 and running workers are asked to save their progress. A model cap applies to
 that model only.
 
-For an earlier worker routing cutoff, set `usage_limit` below its default of
-100%. `limit_headroom` defaults to zero. When set, it reserves that many
-percentage points for heavy, advanced and unknown weights, half as many for
-medium tasks and a quarter as many for light tasks. `limit_cooldown_minutes`
-sets how long a provider that hit its limit counts as unavailable. The reply
-to the supervisor says what was picked and why, or which candidates are waiting
-and when their limits lift.
+Provider health governs quota routing, including in repositories with legacy
+`usage_limit` or `limit_headroom` settings. `limit_cooldown_minutes` sets how
+long a provider that hit its limit counts as unavailable. The reply to the
+supervisor says what was picked and why, or which candidates are waiting and
+when their limits lift.
 
 A `native` profile that runs a local model can also name a backup with
 `fallback:` in its profile (for example `dev.qwen3-coder` falls back to

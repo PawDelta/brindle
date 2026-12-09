@@ -196,6 +196,9 @@ def _status_line_jitter(ph):
     pytest.param(_windows(quota.Window(97, None, 300)), None,
                  "ok", id="an unknown reset is not closing",
                  marks=pytest.mark.variant("a window with no reset time is not treated as closing")),
+    pytest.param(_windows(quota.Window(100, None, 300)), None,
+                 "limited", id="a full plan window with no reset",
+                 marks=pytest.mark.variant("a full serving window blocks routing even without a reset time")),
     pytest.param(_status_line_jitter, None, "ok", id="readings a second apart project nothing",
                  marks=pytest.mark.variant("regression 2026-11-17: 47% then 49% half a second apart read "
                                            "as closing at 49% and offered every supervisor a switch")),

@@ -973,7 +973,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  resolved: tuple[str, str | None] | None = None) -> str | None:
     """Why routing skips profile ``name`` (its provider is in
     ``exclude_providers``, its CLI isn't installed or
-    signed in, its provider is out of headroom, it would break a budget
+    signed in, its provider has a quota or health block, it would break a budget
     (``gate``: a ``brindle.budget.Gate``), it doesn't exist), or None if it's usable."""
     from brindle import quota
 
@@ -1004,8 +1004,7 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     except Exception:  # noqa: BLE001 - never fail routing over a saved connection lookup
         route_env = dict(p.env or {})
     cli = CLI_FOR_PROVIDER.get(p.provider)
-    # One definition of "can take work now" (refused, installed, signed in,
-    # limited, rate limited, erroring, closing); the headroom margin below is routing's own.
+    # Use the same provider availability check as reviewer routing.
     model = resolved[1] if resolved else effective_profile_model(p, repo_root) or None
     health = provider_health.check(p.provider, model=model,
                                    profile=name, repo_root=repo_root, env=route_env, installed=bool(cli))
@@ -1017,23 +1016,8 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
         from brindle import limit_report
 
         return f"{limit_report.wait_reason(health)}, skipped {name}"
-    if p.provider in quota.PROVIDERS:
-        if quota.headroom is quota._DEFAULT_HEADROOM:
-            room = quota.known_headroom(p.provider, cfg, repo_root, env=route_env)
-        else:
-            room = quota.headroom(p.provider, cfg, repo_root)
-        if room is not None:
-            # Reserve enough allowance to finish the expected size of task. Unknown
-            # weights get the full margin; a local server has no usage allowance.
-            margin = (0 if p.provider == "native" else max(0, min(100, cfg.limit_headroom))
-                      * {"light": 0.25, "medium": 0.5}.get(weight, 1))
-            if room <= 100 - cfg.usage_limit + margin:
-                label = quota.NAMES.get(p.provider, p.provider)
-                if p.provider == "native":
-                    return f"local model server not answering, skipped {name}"
-                if room <= 0:
-                    return f"{label} limit reached, skipped {name}"
-                return f"{label} at {100 - room:.0f}%, skipped {name}"
+    if p.provider == "native" and quota.headroom(p.provider, cfg, repo_root) <= 0:
+        return f"local model server not answering, skipped {name}"
     return None
 
 
@@ -1138,8 +1122,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
     order, remaining = found.pool, found.order
     own = set(own_order if own_order is not None else tier_order(cfg, weight))
     over = {n: why for n, why in found.skipped if why.startswith("over budget")}
-    # The tier's own reasons, as before; the rest of the pool's only once the tier is out.
-    in_tier = not remaining or any(n in own for n in remaining)
+    # When the tier is out, include fallback reasons even if the entire pool is blocked.
+    in_tier = any(n in own for n in remaining)
     skipped = [why for n, why in found.skipped if n in own or not in_tier]
     if over and decision is not None:
         if not remaining:

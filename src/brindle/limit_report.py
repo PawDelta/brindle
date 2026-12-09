@@ -63,10 +63,12 @@ def when(ts: float | None) -> str:
 
 def wait_reason(health: provider_health.Health) -> str:
     """A routing refusal with the reset or cooldown end when known."""
+    if health.state in (provider_health.CLOSING, provider_health.LIMITED):
+        if health.until is None:
+            return f"{health.reason}, reset time unknown"
+        return f"{health.reason}, resets at {when(health.until)}"
     if health.until is None:
         return health.reason
-    if health.state in (provider_health.CLOSING, provider_health.LIMITED):
-        return f"{health.reason}, resets at {when(health.until)}"
     return f"{health.reason} until {when(health.until)}"
 
 

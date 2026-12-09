@@ -1,9 +1,11 @@
+import json
 import time
 
 import pytest
 
-from brindle import agents, cascade, limit_report, provider_health, providers, quota, subscription_usage, workspaces
-from brindle.config import RepoConfig
+from brindle import (agents, autopilot, cascade, limit_report, provider_health, providers, quota, subscription_usage,
+                     workspaces)
+from brindle.config import RepoConfig, load_repo_config
 from brindle.db import Agent
 
 NOW = 1_800_000_000.0
@@ -26,6 +28,7 @@ def claude(db, repo, monkeypatch):
     monkeypatch.setattr(providers, "unusable", unavailable)
     monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
     monkeypatch.setattr("brindle.local_setup.memory_problem", lambda profile: None)
+    (repo / ".brindle").mkdir(exist_ok=True)
     ws = workspaces.adopt_root(db, str(repo))
     db.add_agent(Agent("worker", ws.id, WORKER, "claude", None,
                        "assign", "processing", "@1", None, NOW))
@@ -45,12 +48,16 @@ def _usage(used, *caps):
     quota.record("claude", [quota.Window(used, RESET, 300), *caps], source="status line")
 
 
-def test_workers_route_near_limit_with_only_claude_available(claude):
+def test_workers_route_near_limit_with_only_claude_available(claude, repo):
     ws, _ = claude
+    (repo / ".brindle" / "config.json").write_text(json.dumps({
+        "routing": {"heavy": [WORKER, "dev.gpt"]}, "routing_locked": {"heavy": True},
+        "usage_limit": 90, "limit_headroom": 10,
+    }))
     _usage(92, quota.Window(100, RESET, 10080, "Opus"))
     assert quota.fullest(quota.get("claude")).used == 92
     _review(ws)
-    found = _route(ws)
+    found = cascade.workers(load_repo_config(repo), ws.repo_root, "heavy")
     assert found.first == WORKER, found.skipped
 
 
@@ -98,3 +105,29 @@ def test_quota_block_names_the_waiting_work_and_reset(claude):
     quota.record_limit("claude", until=RESET)
     assert provider_health.check("claude").state == provider_health.LIMITED
     assert_waiting(RESET)
+
+
+def test_exhausted_worker_routing_reports_the_fallback_reset(claude, db, repo):
+    ws, _ = claude
+    (repo / ".brindle" / "config.json").write_text(json.dumps({
+        "routing": {"heavy": ["dev.gpt"], "medium": [WORKER]}, "exclude_providers": ["native"],
+    }))
+    quota.record_limit("claude", until=RESET)
+
+    with pytest.raises(autopilot.AutopilotError) as blocked:
+        autopilot.choose_profile(db, "worker", ws.repo_root, task="Implement feature", weight="heavy")
+
+    reason = str(blocked.value)
+    assert "dev.gpt" in reason and WORKER in reason and limit_report.when(RESET) in reason
+
+
+def test_exhausted_reviewer_routing_reports_the_fallback_reset(claude, db):
+    ws, _ = claude
+    cfg = RepoConfig(review_profile="review.gpt", reviewer_fallbacks=[REVIEWER], routing_locked={"reviewer": True})
+    quota.record_limit("claude", until=RESET)
+
+    with pytest.raises(agents.AgentError) as blocked:
+        agents._review_choice(db, ws, None, cfg)
+
+    reason = str(blocked.value)
+    assert "review.gpt" in reason and REVIEWER in reason and limit_report.when(RESET) in reason

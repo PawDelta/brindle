@@ -132,8 +132,8 @@ class RepoConfig:
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
     check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
-    usage_limit: int = 100             # optional earlier cutoff for worker routing
-    limit_headroom: float = 0         # percentage points reserved for a heavy task; medium uses half, light a quarter
+    usage_limit: int = 100             # legacy routing setting kept for config compatibility
+    limit_headroom: float = 0          # legacy routing setting kept for config compatibility
     limit_cooldown_minutes: int | None = None  # how long a provider that hit its limit counts as unavailable (default 300 for Antigravity)
     graphify: bool | None = None       # point agents at graphify-out/graph.json (None: if it's there)
     graphify_auto_refresh: bool = True  # rebuild untracked code maps automatically; queries work when false

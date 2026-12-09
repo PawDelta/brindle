@@ -211,6 +211,8 @@ def _windows_state(provider: str, model: str | None, now: float, q: quota.Quota)
             return Health(LIMITED, plan_limited_until, f"{label} limit reached")
         w = max(full_caps, key=lambda w: w.resets_at)
         return Health(LIMITED, w.resets_at, f"{label} {w.name} limit reached")
+    if any(w.used >= FULL_PERCENT for w in serving_plan):
+        return Health(LIMITED, reason=f"{label} limit reached")
     # Each window on its own: one that lifts within CLOSING_MIN_RESET_SECONDS
     # (or whose reset is unknown) is waited for, and never hides another.
     # Included plan windows do not warn ``closing`` while paid/unlimited overage
