@@ -1,5 +1,4 @@
 import base64
-import json
 import os
 import signal
 import subprocess
@@ -254,6 +253,27 @@ def test_nothing_is_ended_on_windows_when_the_process_list_fails(db, machine):
     assert errors.from_exception(told.value).code == "busy"
     assert machine.kernel.ended == machine.closed == []
     assert db.get_agent("a1").dismissed_at is None
+
+
+@pytest.mark.parametrize("own_exit", [
+    True,   # the chat's own exit: its windows close (psmux ends their trees), the session is paused
+    pytest.param(False, marks=pytest.mark.variant("a pause nobody's exit asked for closes nothing, and "
+                                                  "must not leave the agents recorded paused")),
+])
+def test_a_pause_whose_windows_process_list_fails_leaves_no_agent_paused_with_its_window_open(
+        db, machine, monkeypatch, own_exit):
+    machine.code = 1
+    monkeypatch.setattr(tmux, "kill_session", machine.closed.append)
+    if own_exit:
+        agents.ended(db, "a1")      # brindle _ended
+        assert "%7" in machine.closed
+        assert db.get_agent("a1").status == "paused"
+    else:
+        with pytest.raises(procs.Unlisted):
+            agents.pause(db, "a1")
+        assert machine.closed == []
+        assert db.get_agent("a1").status == "idle"
+    assert machine.kernel.ended == []
 
 
 def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):
