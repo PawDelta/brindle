@@ -240,16 +240,6 @@ def record(provider: str, windows: list[Window] | None = None, *,
         entry["limit_overruled"] = old["limit_overruled"]
     data[key] = entry
     _save(data)
-    if windows is not None:
-        w = fullest(Quota(provider, windows, overage_unlimited=unlimited), now=now)
-        if w is not None:
-            # The readings the provider-health projection of a closing window runs on.
-            from brindle import provider_health
-
-            try:
-                provider_health.record_reading(provider, w.used, w.resets_at, key=key)
-            except OSError:
-                pass
 
 
 LIMIT_SETTLE_SECONDS = 15 * 60   # a reading this soon after a refusal may be from before it

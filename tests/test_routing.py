@@ -230,7 +230,7 @@ def test_assign_reply_names_the_pick_and_stores_the_weight(db, repo, boss, monke
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     monkeypatch.setattr(quota, "headroom",
                         lambda provider, cfg=None, repo_root=None: 7.0 if provider == "codex" else 100.0)
-    config(repo, pipeline=False)
+    config(repo, pipeline=False, usage_limit=90)
     out = asyncio.run(mcp_server.assign(task="do A", branch="feat-a", weight="medium"))
     assert "Started worker" in out
     route = next(line for line in out.splitlines() if "→" in line)

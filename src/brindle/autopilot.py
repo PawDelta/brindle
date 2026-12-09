@@ -1014,7 +1014,9 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     if health.state == provider_health.NOT_INSTALLED:
         return f"{cli} isn't installed, skipped {name}"
     if not health.ok:
-        return f"{health.reason}, skipped {name}"
+        from brindle import limit_report
+
+        return f"{limit_report.wait_reason(health)}, skipped {name}"
     if p.provider in quota.PROVIDERS:
         if quota.headroom is quota._DEFAULT_HEADROOM:
             room = quota.known_headroom(p.provider, cfg, repo_root, env=route_env)
@@ -3200,13 +3202,6 @@ def _pause_provider(db: DB, root_id: str, provider: str, resets_at: float, why: 
                         usage_paused_ids=json.dumps([a.id for a in stopped]),
                         note=note + ".", nudges=0)
     return [a.id for a in stopped]
-
-
-# Near the limit (``usage_limit``, 90% by default) nothing is stopped: routing
-# only stops giving that provider new work (``_unavailable``), and workers
-# already on it are asked to save their work if it is about to cut off
-# (brindle.checkpoint). Workers are paused only once the limit is reached
-# (``limit_reached``).
 
 
 def usage_resume(db: DB, root_id: str, now: float | None = None) -> str | None:

@@ -117,8 +117,8 @@ describe("the sidebar's weekly usage reading", () => {
     const usage = await screen.findByTestId("usage");
     expect(screen.getByRole("tab", { name: "Usage" }).getAttribute("aria-selected")).toBe("true");
     await waitFor(() => expect(scrolled.mock.contexts).toContain(usage));
-    // Near now means 97% (provider_health.CLOSING_PERCENT), past brindle's 90% stop line.
-    expect(within(usage).getByRole("article", { name: "Claude" }).getAttribute("data-state")).toBe("stop");
+    // Near means 97% (provider_health.CLOSING_PERCENT).
+    expect(within(usage).getByRole("article", { name: "Claude" }).getAttribute("data-state")).toBe("warn");
   });
 
   it("keeps the selected session provider reading in the pill without repeating its model", async () => {
