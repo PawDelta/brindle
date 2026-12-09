@@ -18,6 +18,7 @@ stub table names the task that wrote each one.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any, TypedDict
 
 from brindle.service.errors import ServiceError
@@ -127,14 +128,27 @@ def request(action: str, doc_id: str, body: dict[str, Any] | None = None) -> dic
             "body": {k: v for k, v in (body or {}).items() if v is not None}}
 
 
+class Refused(ServiceError):
+    """A definite refusal the server answered with (``refusal``: a 4xx, not 408 or 429): the request
+    reached it and it changed nothing. Not a failure before an answer (the network, the sign-in) nor
+    a server or gateway error (5xx, 408, 429), which may come after the write landed: then the same
+    request is sent again (spec 5.3)."""
+
+
+# Statuses that answer nothing about the write: it may have landed, so it is sent again.
+UNSETTLED = (408, 429)
+
+
 def refusal(status: int, resp: dict[str, Any]) -> ServiceError:
     """The server's refusal of an ownership write as the daemon's error to the app:
     the same status and code, its text as the message, and the extra fields its code
-    carries (``REFUSAL_EXTRA``), so the loser of a race is shown who won."""
+    carries (``REFUSAL_EXTRA``), so the loser of a race is shown who won. ``Refused`` only
+    when it is definite (a 4xx other than ``UNSETTLED``)."""
     code = resp.get("error") if isinstance(resp.get("error"), str) and resp.get("error") else "http"
     text = resp.get("error_description")
     extra = {k: resp[k] for k in REFUSAL_EXTRA.get(code, ()) if k in resp}
-    return ServiceError(code, text if isinstance(text, str) and text.strip() else f"HTTP {status}", status, **extra)
+    kind = Refused if 400 <= status < 500 and status not in UNSETTLED else ServiceError
+    return kind(code, text if isinstance(text, str) and text.strip() else f"HTTP {status}", status, **extra)
 
 
 # -- stored shapes --------------------------------------------------------------------------
@@ -167,7 +181,8 @@ def take(db, doc_id: str, *, client=None, store=None) -> dict:
 
 
 def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool | None = None,
-           expected_owner: str | None = None, client=None, store=None) -> dict:
+           expected_owner: str | None = None, members: Collection[str] | None = None, client=None,
+           store=None) -> dict:
     """The person's Assign on the board: POST assign ``{to, expected_owner?}``, and the block
     applied to a local copy of the plan, if one links the document. The server checks ``to``
     (422 without it) and ``expected_owner``, the owner the app showed (409 ``conflict`` with
@@ -176,13 +191,16 @@ def assign(db, doc_id: str, to: str, *, stop_workers: bool = False, push: bool |
     ``to`` as ``release_build`` gathers it (``stop_workers``, ``push`` as there). A plan
     still ``awaiting_owner_sync`` that this account owns is synced first (``sync_owner``). A
     ``to`` that names nobody is refused here (422 ``invalid_request``), before anything is
-    synced, stopped or pushed."""
+    synced, stopped or pushed. ``members``: the account ids the caller already holds as the
+    members of the plan's org (``share_account``), or None when it holds none: of a build given
+    up, a ``to`` not among them is refused (404 ``not_found``) before anything is stopped."""
     if not isinstance(to, str) or not to.strip():
         raise ServiceError(INVALID_REQUEST, "Say who to assign this plan to.", 422, fields=["to"])
     body = {"to": to, "expected_owner": expected_owner}
     pid = _synced_first(db, doc_id, client=client, store=store)
     if pid is not None and _holds_build(db, pid) and to != _share_owner(db, pid):
-        return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, client=client, store=store)
+        return _give_up(db, pid, ASSIGN, body, stop_workers=stop_workers, push=push, members=members,
+                        client=client, store=store)
     block = _server(ASSIGN, doc_id, body, client=client, store=store)
     _apply(db, doc_id, block, client=client, store=store)
     return _reply(block)
@@ -717,6 +735,15 @@ def _local(db, doc_id: str) -> str | None:
     return row["id"] if row else None
 
 
+def share_account(db, doc_id: str) -> tuple[str, str] | None:
+    """``(account, org)`` of the share of the local copy linking ``doc_id``: the account that shared
+    it and the org it was shared from, whose members an assign's ``members`` names; None with no
+    local copy or no org recorded."""
+    pid = _local(db, doc_id)
+    row = db.conn.execute("SELECT owner, org_id FROM plan_shares WHERE plan_id=?", (pid,)).fetchone() if pid else None
+    return (row["owner"], row["org_id"]) if row is not None and row["org_id"] else None
+
+
 def _holds_build(db, plan_id: str) -> bool:
     """Whether this machine holds plan ``plan_id``'s build: its share's account is the stored
     claim's builder and the copy is still live."""
@@ -1093,10 +1120,66 @@ def _still_running() -> ServiceError:
                         409)
 
 
-def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, push: bool | None, client=None,
-             store=None) -> dict:
+def _refuse_known(review: dict, action: str, body: dict, members: Collection[str] | None) -> None:
+    """The server's refusals this machine can already tell before a build is given up, so nothing is
+    stopped for a request it would refuse: an ``expected_owner`` that is not the owner of the block
+    stored here (409 ``conflict``; sent without the block, which the card reads again), and an
+    assignee who is not among ``members`` (404 ``not_found``). What isn't known (no block stored, no
+    directory held) refuses nothing: the server decides."""
+    expected = body.get("expected_owner")
+    if expected is not None and "owner" in review and expected != (_owner_id(review) or UNOWNED):
+        raise ServiceError(CONFLICT, "This plan changed hands since you read it.", 409)
+    if action == ASSIGN and members is not None and body.get("to") not in members:
+        raise ServiceError(NOT_FOUND, "They aren't a member of this plan's org, so it can't be assigned to them.",
+                           404)
+
+
+def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: ServiceError) -> None:
+    """A release or assign definitely refused (``_give_up``): the build stays here, so each worker
+    stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
+    that never reached the server and was sent again) is no longer handed on (the card, the reader and
+    the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
+    once, in the transaction that clears them, which workers were stopped and on which branches."""
+    from brindle import agents, bus, plans
+
+    kept = _kept(db, p["id"])
+    handed = {r["worker_id"]: r["handed_on"] for r in db.conn.execute(
+        "SELECT worker_id, handed_on FROM plan_task_work WHERE plan_id=? AND handed_on IS NOT NULL", (p["id"],))}
+    stopped = [w for w in _work(db, p)
+               if w["task"] is not None and w["state"] == "cancelled" and handed.get(w["id"]) == w["task"].id]
+    root, queued = p["root_id"], None
+    with db.tx() as c:
+        cleared = [w for w in stopped if c.execute(
+            "UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND handed_on=?",
+            (p["id"], w["id"], w["task"].id)).rowcount]
+        if cleared:
+            named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
+                     for w in cleared]
+            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} was refused by the "
+                    f"Library ({refused.code}), so the build is still yours. These workers were stopped for it and "
+                    f"are not running: {', '.join(named)}. What they committed is on their branches.")
+            trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
+            if trashed:
+                text += f" Uncommitted edits of {', '.join(trashed)} couldn't be committed and went to the trash."
+            text += " Restart them with assign, or release again once the refusal is dealt with."
+            queued = plans._queue_message(c, root, text)
+    if queued is None:
+        return
+    bus.publish_agent(db, "visual.plan_changed", root, visual=p["id"], rev=p["rev"])
+    bus.publish_agent(db, "message.queued", root, message_id=queued, sender_id=None)
+    try:
+        agents.flush(db, root)
+    except Exception:  # noqa: BLE001 - it stays queued: the supervisor gets it at its next turn
+        log.warning("brindle: couldn't tell %s that plan %s's release was refused; it stays queued", root, p["id"],
+                    exc_info=True)
+
+
+def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, push: bool | None,
+             members: Collection[str] | None = None, client=None, store=None) -> dict:
     """Give up the build this machine holds (F4), its callers having checked what they send:
-    refused while a worker runs (409 ``task_running``) unless ``stop_workers``; a merge not on
+    refused first where this machine can tell the server would refuse it (``_refuse_known``: a
+    changed owner, an assignee who isn't a member); refused while a worker runs (409
+    ``task_running``) unless ``stop_workers``; a merge not on
     the remote yet refused (409 ``unpushed``) while ``push`` is None, before anything is stopped
     or pushed; each running worker's branch kept, then the worker stopped (its branch stays, its
     uncommitted edits committed on it or, failing that, trashed: ``_stop``), and refused again if
@@ -1109,11 +1192,19 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     (``work_trashed``), and the worktrees left because something was in them (``worktrees_left``:
     a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
     repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
-    repeated release as a repeat."""
+    repeated release as a repeat. A definite refusal once workers were stopped (the server's
+    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat) hands their tasks back
+    (``_handed_back``) and is passed on; a report or request that never reached the server keeps
+    them handed on, for the release sent again."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
     row = db.conn.execute("SELECT doc_id, review FROM plan_shares WHERE plan_id=?", (plan_id,)).fetchone()
+    try:
+        _refuse_known(_loads(row["review"]), action, body, members)
+    except ServiceError as e:
+        _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e)     # an earlier press may have stopped workers
+        raise
     work = _work(db, p)
     running = [w for w in work if w["state"] in RUNNING]
     if running and not stop_workers:
@@ -1163,8 +1254,14 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     order = [w["id"] for w in work]
     body = {**body, "done": [i for i in order if i in done],
             "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}
-    _report_first(db, plan_id, bool(running), client=client, store=store)
-    block = _server(action, row["doc_id"], body, client=client, store=store)
+    try:
+        _report_first(db, plan_id, bool(running), client=client, store=store)
+        block = _server(action, row["doc_id"], body, client=client, store=store)
+    except ServiceError as e:
+        # 402: not entitled, raised before anything was sent (``_call``), as definite as a ``Refused``.
+        if isinstance(e, Refused) or e.http_status == 402:
+            _handed_back(db, p, action, edits, e)
+        raise
     apply_ownership(db, plan_id, block)
     return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED], "worktrees_left": left}
 
