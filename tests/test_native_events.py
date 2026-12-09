@@ -9,7 +9,6 @@ from io import BytesIO
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
-import pytest
 from starlette.testclient import TestClient
 
 from brindle import private_file, usage
@@ -246,16 +245,12 @@ def _held_open(monkeypatch, path):
     monkeypatch.setattr(private_file, "replace", lambda src, dst: refused(dst) or safe_replace(src, dst))
 
 
-@pytest.mark.parametrize("max_bytes", [
-    pytest.param(events.DELTA_MAX_BYTES, id="emptied-when-the-reply-lands"),
-    pytest.param(300, id="cut-to-its-newest-half"),
-])
-def test_a_turn_goes_on_while_its_streamed_text_is_held_open(tmp_path, monkeypatch, max_bytes):
-    # The daemon follows the sidecar while the agent writes it: on Windows, removing or
-    # replacing it then failed the agent's turn.
+def test_a_turn_goes_on_while_its_streamed_text_is_held_open(tmp_path, monkeypatch):
+    # The daemon follows the sidecar while the agent writes it: on Windows, cutting it
+    # (past max_bytes) or removing it (the reply landed) then failed the agent's turn.
     path = tmp_path / "n1.jsonl"
     log = events.EventLog(path)
-    log.deltas.max_bytes = max_bytes
+    log.deltas.max_bytes = 300
     log.record("turn_start", content="go")
     _held_open(monkeypatch, events.deltas_path(path))
     for _ in range(10):
