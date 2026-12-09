@@ -1098,8 +1098,11 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     Library may still hold one running (``_library_may_show_running``), since it refuses the release
     (409 ``task_running``) while its last report shows one. A report that doesn't land refuses the
     release here (503 ``progress_unsent``), nothing sent; releasing again reports and releases. When the
-    Library refused this claim's progress for good (403: not the current build), the release goes on
-    and the server answers it for itself (a repeat of a release that landed is answered as one)."""
+    Library refused this claim's progress for good (403: not the current build) or refused this body
+    (422, ``plan_progress.REFUSED``: sending it again gets the same answer, so a 503 would refuse
+    every release after it), the release goes on and the server answers it for itself: a repeat of a
+    release that landed is answered as one, and a release it refuses (409 ``task_running`` while the
+    last report it took shows a worker running) is a definite refusal, the stopped workers handed back."""
     from brindle import plan_progress
 
     if not stopped and not _library_may_show_running(db, plan_id):
@@ -1109,7 +1112,7 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     share = plan_progress._share(db, plan_id)
     claim = plan_progress.claim_of(share[1]) if share else None
     row = plan_progress._row(db, plan_id, claim) if claim is not None else None
-    if row is not None and row["stopped"]:
+    if row is not None and (row["stopped"] or row["owed"] == plan_progress.REFUSED):
         return
     raise ServiceError(PROGRESS_UNSENT, "The workers are stopped, but brindle couldn't tell the Library, so the "
                        "plan wasn't released. Try again in a moment.", 503)
@@ -1134,8 +1137,9 @@ def _refuse_known(review: dict, action: str, body: dict, members: Collection[str
                            404)
 
 
-def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: ServiceError) -> None:
-    """A release or assign definitely refused (``_give_up``): the build stays here, so each worker
+def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception) -> None:
+    """A release or assign definitely refused, by the Library or failed on this machine before it was
+    sent (``_give_up``): the build stays here, so each worker
     stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
     that never reached the server and was sent again) is no longer handed on (the card, the reader and
     the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
@@ -1155,8 +1159,9 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
         if cleared:
             named = [f"{w['id']} ({_branch_of(db, w['task'], (kept.get(w['id']) or {}).get('branch')) or 'no branch'})"
                      for w in cleared]
-            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} was refused by the "
-                    f"Library ({refused.code}), so the build is still yours. These workers were stopped for it and "
+            code = getattr(refused, "code", None) or type(refused).__name__
+            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} didn't go through "
+                    f"({code}), so the build is still yours. These workers were stopped for it and "
                     f"are not running: {', '.join(named)}. What they committed is on their branches.")
             trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
             if trashed:
@@ -1193,9 +1198,10 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
     repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
     repeated release as a repeat. A definite refusal once workers were stopped (the server's
-    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat) hands their tasks back
-    (``_handed_back``) and is passed on; a report or request that never reached the server keeps
-    them handed on, for the release sent again."""
+    ``Refused``, a 402 not entitled, or ``_refuse_known`` of a repeat), or any failure on this
+    machine after the stop and before the report (a stop that fails, a worker still running, a push
+    refused), hands their tasks back (``_handed_back``) and is passed on; a report or request that
+    never reached the server keeps them handed on, for the release sent again."""
     from brindle import git, plans
 
     p = plans._row(db, plan_id)
@@ -1220,37 +1226,42 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
                            workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
     left: list[str] = []
-    for w in running:
-        # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
-        _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
-        try:
-            outcome = _stop(db, w["task"], left)
-        except Exception:
-            # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
-            with db.tx() as c:
-                c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
-                          "handed_on=?", (plan_id, w["id"], w["task"].id))
-            raise
-        if outcome:
-            edits[outcome].append(w["id"])
-    if running:
-        work = _work(db, p)
-        if any(w["state"] in RUNNING for w in work):
-            raise _still_running()
-    if unpushed and push:
-        try:
-            git.push(where, ws.branch)
-        except git.GitError as e:
-            raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
-                               workers=[w["id"] for w, _ in unpushed]) from e
-        done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
-    review = _loads(row["review"])
-    before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
-    done |= {w for w in before or [] if isinstance(w, str)}
-    done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
-    branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
-    if any(w["state"] in RUNNING for w in _work(db, p)):
-        raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
+    try:
+        for w in running:
+            # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
+            _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
+            try:
+                outcome = _stop(db, w["task"], left)
+            except Exception:
+                # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
+                with db.tx() as c:
+                    c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
+                              "handed_on=?", (plan_id, w["id"], w["task"].id))
+                raise
+            if outcome:
+                edits[outcome].append(w["id"])
+        if running:
+            work = _work(db, p)
+            if any(w["state"] in RUNNING for w in work):
+                raise _still_running()
+        if unpushed and push:
+            try:
+                git.push(where, ws.branch)
+            except git.GitError as e:
+                raise ServiceError(UNPUSHED, f"The session branch couldn't be pushed: {e}", 409,
+                                   workers=[w["id"] for w, _ in unpushed]) from e
+            done |= {w["id"] for w, sha in unpushed if sha and _on_remote(ws, sha)}
+        review = _loads(row["review"])
+        before = review["last_release"].get("done") if isinstance(review.get("last_release"), dict) else None
+        done |= {w for w in before or [] if isinstance(w, str)}
+        done |= inherited_done(db, plan_id) - {w["id"] for w in work if w["task"] is not None}  # the builder before's
+        branches = _branches(db, p, ws, work, {w["id"] for w, _ in unpushed} - done)
+        if any(w["state"] in RUNNING for w in _work(db, p)):
+            raise _still_running()      # a held task let go meanwhile: what was gathered is out of date
+    except Exception as e:
+        # Failed here, nothing sent: the build stays here, so the workers stopped for it are handed back.
+        _handed_back(db, p, action, edits, e)
+        raise
     order = [w["id"] for w in work]
     body = {**body, "done": [i for i in order if i in done],
             "branches": sorted(branches, key=lambda b: order.index(b["worker"]))}

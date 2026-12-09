@@ -13,7 +13,7 @@ from time import monotonic
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, plan_docs, plan_progress, plans, visual_offers, workspaces
+from brindle import agents, git, plan_docs, plan_progress, plans, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
 from brindle.daemon.app import build_app
@@ -500,6 +500,77 @@ def test_an_assign_refused_after_the_stop_hands_the_stopped_tasks_back_and_tells
     assert e.value.code == ("not_entitled" if answers[-1] == "not entitled" else po.NOT_FOUND)   # passed on unchanged
     assert states == ["cancelled"]              # stopped here, not queued for a next builder
     assert len(told) == 1 and ws.branch in told[0]
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param("push", id="local_failure_after_the_stop-push", marks=pytest.mark.variant(
+        "the session branch can't be pushed once the worker was stopped (409 unpushed)")),
+    pytest.param("still running", id="local_failure_after_the_stop-still_running", marks=pytest.mark.variant(
+        "a second worker is still running after the stop (409 task_running): the first, stopped, is handed back")),
+    pytest.param("stop fails", id="local_failure_after_the_stop-stop_fails", marks=pytest.mark.variant(
+        "the second worker's stop raises: the first, already stopped, is handed back")),
+    pytest.param("started meanwhile", id="local_failure_after_the_stop-started_meanwhile", marks=pytest.mark.variant(
+        "a worker starts while the branches are gathered (409 task_running): the stopped one is handed back")),
+])
+def test_a_release_that_fails_here_after_the_stop_hands_the_stopped_tasks_back(db, session, library, checkout,
+                                                                               monkeypatch, failure):
+    boss, _ = session
+    pid = built_here(db, boss, [{"id": w, "title": w} for w in "ab"])
+    a = launch(db, pid, "a", checkout)
+    stopped, push = a, None
+    if failure == "push":           # a merged on this machine only, b running: b is the one stopped
+        merge_and_clean_up(db, a, "a")
+        stopped, push = launch(db, pid, "b", checkout), True
+
+        def rejected(*args, **kw):
+            raise git.GitError("rejected")
+        monkeypatch.setattr(git, "push", rejected)
+    elif failure == "started meanwhile":
+        real_branches = po._branches
+
+        def b_starts(*args, **kw):
+            got = real_branches(*args, **kw)
+            launch(db, pid, "b", checkout)
+            return got
+        monkeypatch.setattr(po, "_branches", b_starts)
+    else:
+        launch(db, pid, "b", checkout)
+        real_stop = po._stop
+
+        def b_wont_stop(db_, task, left):
+            if task.id == "t_a":
+                return real_stop(db_, task, left)
+            if failure == "stop fails":
+                raise ServiceError("busy", "this task is starting", 409)
+            return None
+        monkeypatch.setattr(po, "_stop", b_wont_stop)
+    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
+    with pytest.raises(ServiceError):
+        po.release(db, "doc", stop_workers=True, push=push)
+    assert "release" not in [c[1] for c in library]
+    p = plans._row(db, pid)
+    states = dict((w["id"], w["state"]) for w in po.with_handover(db, p, plans._board(db, p)))
+    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    assert p["state"] != po.TAKEN
+    assert states["b" if failure == "push" else "a"] == "cancelled"     # stopped here, not queued for a next builder
+    assert len(told) == 1 and stopped.branch in told[0]
+
+
+def test_a_release_after_a_refused_progress_report_is_answered_by_the_server(db, session, library, checkout,
+                                                                             monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    replay = ad._call
+
+    def progress_refused(method, path, body=None, **kw):     # the Library won't take this body, every time
+        if path.endswith("/progress"):
+            return 422, {"error": "invalid_request"}
+        return replay(method, path, body, **kw)
+    monkeypatch.setattr(ad, "_call", progress_refused)
+    po.release(db, "doc", stop_workers=True)
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
 
 
 def test_a_release_that_cannot_remove_a_stopped_workers_worktree_still_releases_and_leaves_it(
