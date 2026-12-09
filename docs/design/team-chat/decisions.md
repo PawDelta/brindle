@@ -141,3 +141,135 @@ Change then Save for everyone, and the app's board card with a position number a
 **D-22. Permission request buttons.** The mock-up's Deny, Allow once and Allow under a question, with
 a quiet Later, are what the plan settled after the review; the app's existing `PermissionCard`
 wording and order are kept (UC-24).
+
+## Card d2, part b (the contracts)
+
+Decisions taken alone while writing sections 5 to 8 of spec.md, after reading server.md.
+
+**D-24. The stub convention mirrors the server's, with a second marker for the app.**
+- Chose: `src/brindle/chat_stub.py` with `NotBuilt(card, what)` as a `ServiceError` (501
+  `not_built`); `app/src/chatStub.ts` with the same class for the app; the pytest marker
+  `team_chat("<card>")` deselected unless `TEAM_CHAT_CHECK=1`; for vitest a `teamChat("<card>")`
+  wrapper around `describe`; `scripts/team_chat_check.py` with the server script's flags and exit
+  codes.
+- Rejected: `xfail` or `skip` on the not-yet-passing tests; one Python-only marker.
+- Why: a skipped or expected-failure test passes the normal checks for ever if nobody removes it.
+  A marker the checker greps for cannot be forgotten. Half the cards are app-only, so the app needs
+  its own marker and its own stub error.
+
+**D-25. The one failing test of an app-only card is a vitest test; of a daemon card, pytest.**
+- Chose: c2, s3, r2 and b2 name a vitest test; f3, c1, s2, l2 and a3 a pytest test. c1's is at the
+  daemon (the real cache and outbox with a fake server), with the app's half as "checks also".
+- Rejected: a pytest test for every card.
+- Why: the plan's test for c2, s3, r2 and b2 is about what a screen shows, and those cards change
+  little or no Python. c1's "shows once" and "found only when synced" are decided in the daemon.
+
+**D-26. Every card's one test lives in a file only that card changes.** Part b added
+`ChatMarks.test.tsx` (c2), `ActiveWork.test.tsx` (s3), `tests/test_chat_library.py` (l2),
+`tests/test_work_requests.py` (a3) and `Slack.test.tsx` (b2) to the file lists. Rejected: putting
+them in existing shared test files. Why: no test file then needs a merge order.
+
+**D-27. z1's one test is a pytest function in the journey driver, outside `tests/`, and it fails
+without the server repository.**
+- Chose: `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`,
+  run by `scripts/team_chat_check.py --final` by its node id, with the server code's path in
+  `BRINDLE_SERVER_REPO`; without it the function fails.
+- Rejected: a test under `tests/` that skips when the server code is absent; a test under `tests/`
+  kept behind the `team_chat` marker for ever.
+- Why: this repository is public and the server's is not, so the public test run cannot have it; a
+  skip would let the final gate pass with nothing run. The normal run collects only `tests`
+  (`testpaths`), so a function in `scripts/` is never collected by it and needs no marker, which z1
+  removes at the end.
+
+**D-28. The seven local verbs are named `team_…`.**
+- Chose: `team_search`, `team_read`, `team_list`, `team_propose`, `team_post_message`,
+  `team_send_work_request`, `team_request_status`, one function each in a new
+  `src/brindle/chat_verbs.py`, registered in the MCP server and the native tool list.
+- Rejected: the hosted names as they are (`search`, `read`, `list`).
+- Why: brindle's local tools already include `kb_search`, `decisions`, `read_messages` and
+  `send_message`; bare `search` and `read` beside them invite the wrong call. server.md already
+  names `team_search`, `team_read` and `team_list` as its fallback, so the two sides can converge.
+
+**D-29. A supervisor acts on a work request through `team_request_status`.**
+- Chose: an optional `action` argument (`question`, `answer`, `complete`, `fail`, `reject`) on the
+  seventh verb; the daemon refuses it from a session the request does not concern and never sends
+  `accept`.
+- Rejected: an eighth verb.
+- Why: server.md's matrix lets a supervisor take those actions, and the plan fixes the verbs at
+  seven. The hosted schema for outside agents is unchanged.
+
+**D-30. The restricted preset is a session preset, not a fifth personal preset (replaces D-15).**
+- Chose: `SESSION_PRESETS` in `src/brindle/permissions.py`, apart from `PRESETS`; the session's
+  preset is an entry in the person's permission store keyed by the session's root id, looked up
+  inside `decide` and `decide_all` from the `session` argument every caller already passes.
+- Rejected: a fifth entry in `PRESETS` (D-15); a keyword passed by each call site; a database mark
+  read by each caller.
+- Why: `PRESETS` is what Settings offers a person, and `restricted` must never be pickable or
+  replace their own. There are about a dozen calls of the decision in four modules; a lookup inside
+  the decision covers all of them and any added later, where a keyword per call site can be missed.
+  `decide` has no database handle, and it already reads the store.
+
+**D-31. a3's file list changed.** Out: `src/brindle/spawn.py`, `tests/test_spawn.py`,
+`src/brindle/daemon/routes_actions.py`. In: `src/brindle/service/sessions.py`,
+`src/brindle/pro/session_log.py`, `tests/test_work_requests.py`. Why: `spawn.py` launches job
+processes and knows nothing of sessions or presets (checked in the code); the session start is
+`service.sessions.start`; the Settings preset route does not change under D-30.
+
+**D-32. A restricted session runs only on a provider brindle's permission decision covers.**
+- Chose: the accept route picks such a provider, or refuses locally and leaves the request
+  `submitted`. Requested of server.md as R4.
+- Rejected: starting on the person's default whatever it is.
+- Why: a preset brindle cannot enforce is not a preset.
+
+**D-33. The device id is derived from the install's existing signing key.**
+- Chose: the first 32 hex characters of the SHA-256 of the Ed25519 public key in
+  `src/brindle/pro/audit_chain.py`.
+- Rejected: a new random id in a new file.
+- Why: brindle has no device id today (checked). server.md wants both an id and that public key;
+  deriving one from the other means one secret, one file, and an id that cannot drift from the key.
+
+**D-34. The repository address is `normalize_remote` in lower case, or nothing.**
+- Chose: the whole address lower-cased; a repository whose address does not match server.md's
+  pattern has no address and its sessions are private.
+- Rejected: sending a hash for odd addresses.
+- Why: `normalize_remote` lower-cases only the host, and server.md asks for the whole. A session the
+  server cannot place by repository must not be shown.
+
+**D-35. The pooled finding key.**
+- Chose: 32 hex characters from the repository address and an anchor: the rule id when the group is
+  tied to a rule, a pooled key the grouping matched, else the normalised title. Requested of
+  server.md as R1: a read of a repository's pooled keys and summaries.
+- Rejected: a hash of the finding's text.
+- Why: review prose differs on every machine; the same problem only gets the same key if the second
+  machine can see the first's. Without R1 the fallback still pools findings tied to a named rule.
+
+**D-36. The masked marker is `"masked": 1` beside `"v": 1`** (R2). The native event schema has no
+such field today; the uploader adds it after masking again. Rejected: treating `v` alone as the
+marker, which says nothing about masking.
+
+**D-37. One `chat.changed` bus event with a `what` field, and no text in it.** Rejected: one event
+kind per change. Why: the plan allows one bus event; a thin payload keeps message text out of the
+event log and makes the app read from the daemon's cache, so there is one path for content.
+
+**D-38. The outbox gains a `kind` column and a `deliver_chat` function; the plan path is not
+rewritten.** Rejected: folding chat into `deliver`. Why: `deliver` carries the plan's search for an
+unconfirmed thread, which chat does not need because the server answers a repeated idempotency key
+with the first result. Sharing the table, the lock and the states is the reuse; the plan's own
+behaviour does not change.
+
+**D-39. Three local routes wait for the server** (create a conversation, change the handle, accept
+a request); every other write is queued. Why: each of the three has nothing to show until the
+server has answered (an id, a refusal of a taken handle, the preset to start under).
+
+**D-40. A canceled request or a revoked agent does not stop the local session by the server's
+word.** The owner is told in the Inbox and stops it themselves. Why: the plan gives Stop to the
+owner alone, and a remote event that stops local work is a remote control path.
+
+**D-41. The generated API schema files are shared files with an order** (`api-schema.json`,
+`schema.ts`): the later card regenerates after it rebases. Part a mentioned them without an order.
+
+**D-42. Use-case ids.** Requested of server.md as R3 that the final report use spec.md's `UC-nn`
+ids, with the server's numbers kept beside them.
+
+**D-43. `routes_chat.py` and `dto.py` were added to l2's and r2's lists**, since section 5.6 gives
+both cards routes of their own (files, Library links, the board order, the suggestion decision).
