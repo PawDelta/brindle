@@ -269,7 +269,7 @@ def _deliver_after_read(path, owner, doc, client, store, observed) -> None:
 
 def drain_pending(db, owner, client, store):
     """Deliver a signed-in reviewer's changes on the daemon's shared-plan sync pass."""
-    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND state='waiting' "
+    docs = db.conn.execute("SELECT doc FROM plan_outbox WHERE owner=? AND kind='plan' AND state='waiting' "
                            "GROUP BY doc ORDER BY min(seq)", (owner,)).fetchall()
     for row in docs:
         key = (db.path, owner, row["doc"])

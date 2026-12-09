@@ -1601,6 +1601,31 @@ async def stop_live_docs(manager) -> None:
         log.warning("brindle: the live relay links didn't close cleanly", exc_info=True)
 
 
+def start_chat_link(state):
+    """Team chat's link to the server (pro.chat_link), beside the live docs' relay links and failing
+    soft the same way: it waits for a signed-in account, and is None if it couldn't start."""
+    from brindle.pro import chat_link
+
+    try:
+        link = chat_link.AccountLink()
+        link.start()
+    except Exception:  # noqa: BLE001 - chat between machines is never worth the daemon
+        log.warning("brindle: the Team chat link didn't start", exc_info=True)
+        return None
+    state.chat_link = link
+    return link
+
+
+async def stop_chat_link(link) -> None:
+    """Close the chat link on the way out; unsent messages wait in the outbox for the next daemon."""
+    if link is None:
+        return
+    try:
+        await link.stop()
+    except Exception:  # noqa: BLE001
+        log.warning("brindle: the Team chat link didn't close cleanly", exc_info=True)
+
+
 def _exit(sig, frame) -> None:
     raise SystemExit(0)
 
@@ -1731,6 +1756,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
         hook = asyncio.create_task(asyncio.to_thread(_keep_codex_hook))   # an update may have changed it
         retheme = asyncio.create_task(asyncio.to_thread(_retheme_sessions))   # so may the theme
         live = start_live_docs(activity.state)
+        chat = start_chat_link(activity.state)
         try:
             await server.serve(sockets=socks)
         finally:
@@ -1744,6 +1770,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 resumer.cancel()
             began = time.monotonic()
             try:
+                await stop_chat_link(chat)
                 await stop_live_docs(live)
             finally:
                 live_docs_close_ms = (time.monotonic() - began) * 1000

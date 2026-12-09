@@ -7,19 +7,20 @@ delivery socket, content by a fetch by sequence into the device cache (``brindle
 ``live_docs._bearer``. Card f3 builds the link; each later card fills its own ``ChatApi``
 methods (section 3.1).
 
-Built for Phase 0's thin slice (scripts/team_chat_e2e.py), and listed in decisions.md:
-``channel``, ``ChatApi.events``, ``ChatApi.send``, ``ChatTransport``, ``ChatLink.follow``,
-``ChatLink.handle``, ``ChatLink.on_thin_event``, ``ChatLink.catch_up`` and ``ChatLink.stop``.
-The reconnecting loop, the bootstrap, resume after a drop and the person log are f3's.
+``AccountLink`` is what the daemon starts (``start_chat_link`` in ``daemon/lifecycle.py``): the
+link for whoever is signed in. Writes leave through the outbox (``plan_outbox.deliver_chat``),
+one row per idempotency key, in order per conversation.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from brindle import chat_cache
@@ -29,13 +30,16 @@ from brindle.pro import live_docs
 
 PAGE = 100          # events per catch-up page (section 5.3)
 
+log = logging.getLogger(__name__)
+
 
 class ChatError(RuntimeError):
     """A server refusal: the server's code (``not_a_member``, ``chat_off``, ...) and status."""
 
-    def __init__(self, status: int, code: str, message: str = "") -> None:
+    def __init__(self, status: int, code: str, message: str = "", reply: dict | None = None) -> None:
         super().__init__(f"{code} (HTTP {status}){': ' + message if message else ''}")
         self.status, self.code = status, code
+        self.reply = reply or {}
 
 
 def channel(org: str, conv: str) -> str:
@@ -70,18 +74,38 @@ class ChatApi:
                                     headers={"X-Brindle-Device-Id": self._device()})
         if status >= 400:
             code = reply.get("error") if isinstance(reply.get("error"), str) else f"http_{status}"
-            raise ChatError(status, code, str(reply.get("error_description") or ""))
+            raise ChatError(status, code, str(reply.get("error_description") or ""), reply)
         return reply
 
     # f3
+    def device_id(self) -> str:
+        return self._device()
+
+    def base(self) -> str:
+        """The server's base address (``https://host/api/brindle/v1``)."""
+        from brindle.pro import analysis_docs
+
+        client, _store = (self._session or analysis_docs._session)()
+        return client.base
+
     def bootstrap(self) -> dict:
-        raise NotBuilt("f3", "chat_link.ChatApi.bootstrap")
+        return self._call("GET", "")
 
     def register_device(self) -> None:
-        raise NotBuilt("f3", "chat_link.ChatApi.register_device")
+        """The device record's public key: the install's Ed25519 key, the one the device id is made from."""
+        import base64
+        import platform
+
+        from brindle.pro import audit_chain
+
+        public = audit_chain.public_key_hex()
+        if not public:
+            raise RuntimeError("this install has no signing key")
+        self._call("PUT", "/device", {"device_id": self._device(), "name": platform.node()[:64] or "brindle",
+                                      "public_key": base64.b64encode(bytes.fromhex(public)).decode("ascii")})
 
     def person_events(self, after: int) -> dict:
-        raise NotBuilt("f3", "chat_link.ChatApi.person_events")
+        return self._call("GET", f"/me/events?{urllib.parse.urlencode({'after': int(after)})}")
 
     def events(self, conv: str, after: int, limit: int = PAGE) -> dict:
         query = urllib.parse.urlencode({"after": int(after), "limit": int(limit)})
@@ -90,6 +114,13 @@ class ChatApi:
     def send(self, conv: str, send: dict) -> dict:
         """Called only by the outbox (section 5.5); ``send`` carries its ``idempotency_key``."""
         return self._call("POST", f"/conversations/{conv}/messages", send)
+
+    def outbox_send(self, conv: str, tail: str, body: dict) -> dict:
+        """One outbox row's server call, by its tail below the conversation (section 5.5). Each card
+        that writes a kind of row adds its tails here."""
+        if tail == "/messages":
+            return self.send(conv, body)
+        raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
     def page(self, conv: str, before: int | None = None, limit: int = 50) -> dict:
@@ -279,93 +310,334 @@ class ChatTransport:
 # -- the link ---------------------------------------------------------------------------------------
 
 
+OFF = ("chat_off", "entitlement_required")     # the bootstrap's answers that mean Team chat is off here
+REFUSED_CLOSE = (4429,)     # the delivery socket's close code for too many connections: not a drop
+RECHECK = 300.0             # seconds before a refused, switched-off or signed-out link checks again
+AT_ONCE = 4                 # conversations catching up at once (section 5.3)
+DAY = 86400.0               # the retention sweep runs at start and once a day
+_REMOVED = object()         # a fetched page says the person left the conversation
+
+
 class ChatLink:
-    """One per daemon (section 5.3): ``start`` is called by ``start_chat_link`` in
-    ``daemon/lifecycle.py`` beside the live docs manager (card f3)."""
+    """One per daemon and account (section 5.3), started by ``start_chat_link`` in
+    ``daemon/lifecycle.py`` beside the live docs manager.
+
+    Every cache read and write runs in order on one database thread of the link's own, so a fetched
+    page and a removal never interleave; every server call runs in a worker thread. A page asked for
+    before the conversation was removed (its epoch has moved on) is discarded, and an event at or
+    below ``have`` is skipped, so a late or repeated answer never overwrites newer state."""
 
     def __init__(self, api: ChatApi, transport: Any, *, db_factory: Callable[[], DB] = DB,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time,
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
         self.api, self.transport = api, transport
         self.org = api.org
-        self._db_factory, self._clock = db_factory, clock
+        self._db_factory, self._clock, self._wait = db_factory, clock, wait
+        self._cache: DB | None = None
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="brindle-chat-cache")
         self._conn: live_docs.Connection | None = None
-        self._subs: dict[str, str] = {}             # subscription id -> conversation
+        self._subs: dict[str, str] = {}             # subscription id -> conversation ("" for the person)
+        self._numbered = 0
         self.subscribed: set[str] = set()           # conversations the socket confirmed
+        self.members: set[str] = set()              # conversations the person is in, as the last bootstrap said
+        self._gen = 0                               # moves on when the whole cache is deleted
+        self._epoch: dict[str, int] = {}            # moves on when one conversation's cache is deleted
         self._catching: dict[str, asyncio.Task] = {}
         self._again: set[str] = set()                # conversations whose head rose during a catch-up
-        self.stats = {"thin": 0, "fetches": 0, "applied": 0}
+        self._gate: tuple[Any, asyncio.Semaphore] | None = None
+        self._person: asyncio.Task | None = None
+        self._person_again = False
+        self._tasks: set[asyncio.Task] = set()
+        self._task: asyncio.Task | None = None
+        self._stopping = False
+        self._retained_at: float | None = None
+        self._delivery: dict = {}
+        self.me: dict = {}
+        self.off: str | None = None                 # the bootstrap's code while Team chat is off
+        self.live = False                           # connected and subscribed
+        self._connected = False                     # connected since the last backoff
+        self.calls = 0                              # server calls in flight
+        self.stats = {"thin": 0, "fetches": 0, "applied": 0, "person": 0}
 
-    async def _db(self, fn: Callable[..., Any], *args: Any) -> Any:
+    async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """``fn(db, *args, **kwargs)`` on the link's database thread."""
         def call() -> Any:
-            db = self._db_factory()
-            try:
-                chat_cache.ensure(db)
-                return fn(db, *args)
-            finally:
-                db.conn.close()
-        return await asyncio.to_thread(call)
+            if self._cache is None:
+                self._cache = self._db_factory()
+            return fn(self._cache, *args, **kwargs)
+
+        return await asyncio.get_running_loop().run_in_executor(self._pool, call)
+
+    async def _server(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """A blocking server call, in a worker thread under the client's own limit (section 5.1)."""
+        self.calls += 1
+        try:
+            return await asyncio.to_thread(fn, *args)
+        finally:
+            self.calls -= 1
+
+    def _publish(self, db: DB, what: str, **fields: Any) -> None:
+        """One thin ``chat.changed`` bus event (section 5.7): what changed, never its text."""
+        from brindle import bus
+
+        bus.publish(db, "chat.changed", org=self.org, what=what, **{k: v for k, v in fields.items() if v is not None})
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        task = asyncio.get_running_loop().create_task(self._quietly(coro))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    @staticmethod
+    async def _quietly(coro: Awaitable[Any]) -> None:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001 - the next connect reads everything again
+            log.debug("brindle: a chat link step failed", exc_info=True)
 
     # f3: the reconnecting loop and what it reads after each connect
     def start(self) -> None:
-        raise NotBuilt("f3", "chat_link.ChatLink.start")
+        self._task = asyncio.get_running_loop().create_task(self.run())
 
     async def run(self) -> None:
-        raise NotBuilt("f3", "chat_link.ChatLink.run")
+        """Connect, live, drop, wait, connect again. A refusal the server names is not a drop: the link
+        waits ``RECHECK`` and checks again, and never gives up until the daemon stops."""
+        failures = 0
+        while not self._stopping:
+            refused = False
+            try:
+                refused = await self.resume() in REFUSED_CLOSE
+            except ChatError as e:
+                if e.code in OFF:
+                    await self.switched_off(e.code)
+                    refused = True
+                else:
+                    log.debug("brindle: the chat server refused the link: %s", e)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - unknown is not off: nothing is deleted, the link tries again
+                log.debug("brindle: the chat link dropped", exc_info=True)
+            if self._stopping:
+                return
+            if refused:
+                failures = 0
+                await self._wait(RECHECK)
+                continue
+            if self._connected:     # it was live: the backoff starts again
+                failures = 0
+                self._connected = False
+            await self._wait(live_docs.BACKOFF[min(failures, len(live_docs.BACKOFF) - 1)])
+            failures += 1
 
-    async def resume(self) -> None:
-        raise NotBuilt("f3", "chat_link.ChatLink.resume")
-
-    async def on_person_event(self, event: dict) -> None:
-        raise NotBuilt("f3", "chat_link.ChatLink.on_person_event")
-
-    # built for the slice
-    async def follow(self, url: str, convs: list[str]) -> None:
-        """Connect to ``url``, subscribe to each conversation and apply what arrives until the socket
-        closes or ``stop`` is called."""
-        conn = await self.transport.connect(url)
+    async def resume(self) -> int | None:
+        """One connection's life: the bootstrap (removals first), the socket and its subscriptions, a
+        catch-up for each conversation behind its head, the person log and the outbox; then thin events
+        until the socket closes. Returns the socket's close code."""
+        await self.refresh()
+        conn = await self.transport.connect(self._address(self._delivery))
         self._conn = conn
+        self._connected = True
         try:
-            for n, conv in enumerate(convs, 1):
-                sub = f"c{n}"
-                self._subs[sub] = conv
-                await conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": channel(self.org, conv)}))
+            if self.me.get("sub"):
+                await self._subscribe("", person_channel(self.org, str(self.me["sub"])))
+            rows = await self._db(chat_cache.convs, self.org)
+            for row in rows:
+                if row["conv"] in self.members:
+                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+            self.live = True
+            await self._db(self._publish, "state")
+            for row in rows:        # the newest event first: the others wait their turn in that order
+                if row["conv"] in self.members and int(row["head"]) > int(row["have"]):
+                    self._kick(row["conv"])
+            await self.read_person_log()
+            await self.drain_outbox()
             while (text := await conn.recv()) is not None:
                 await self.handle(text)
+            return getattr(conn, "closed_code", None)
         finally:
-            self._conn = None
+            self._conn, self.live = None, False
             self._subs.clear()
             self.subscribed.clear()
+            pending = [t for t in (*self._catching.values(), self._person, *self._tasks) if t and not t.done()]
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    async def refresh(self) -> None:
+        """Read the bootstrap: every conversation it no longer lists (or lists as ended) is deleted from
+        the cache before anything is fetched for it, the rest are saved, and when the socket is up the
+        new ones are subscribed to and caught up. Registers the device once per sign-in and key."""
+        boot = await self._server(self.api.bootstrap)
+        self.off = None
+        self.me = boot.get("me") if isinstance(boot.get("me"), dict) else {}
+        self._delivery = boot.get("delivery") if isinstance(boot.get("delivery"), dict) else {}
+        rows = [r for r in boot.get("conversations") or [] if isinstance(r, dict) and isinstance(r.get("conv"), str)]
+        members = {r["conv"] for r in rows if not r.get("ended_at")}
+        for conv in self.members - members:
+            self._moved_on(conv)
+        self.members = members
+        for conv in await self._db(self._save, boot):
+            await self._unsubscribe(conv)
+        await self._register_device()
+        await self._retain()
+        if self._conn is not None:
+            for row in await self._db(chat_cache.convs, self.org):
+                if row["conv"] in self.members and row["conv"] not in self._subs.values():
+                    await self._subscribe(row["conv"], channel(self.org, row["conv"]))
+                    if int(row["head"]) > int(row["have"]):
+                        self._kick(row["conv"])
+
+    def _save(self, db: DB, boot: dict) -> list[str]:
+        gone = chat_cache.save_bootstrap(db, self.org, boot)
+        if chat_cache.person(db, self.org, "cursor") is None:
+            # A first start reads the person log from now: the bootstrap already says where it stands.
+            chat_cache.set_person(db, self.org, "cursor", int(self.me.get("head") or 0))
+        for conv in gone:
+            self._publish(db, "conv", conv=conv)
+        self._publish(db, "state")
+        return gone
+
+    async def switched_off(self, code: str) -> None:
+        """Team chat is off here, or the plan lost it: the whole cache goes (section 5.15)."""
+        self.off = code
+        self.members.clear()
+        self._gen += 1
+
+        def forget(db: DB) -> None:
+            chat_cache.forget_org(db, self.org)
+            self._publish(db, "state")
+
+        await self._db(forget)
+
+    async def _register_device(self) -> None:
+        sub = self.me.get("sub")
+        if not sub:
+            return
+        try:
+            marker = f"{sub}:{await self._server(self.api.device_id)}"
+            if await self._db(chat_cache.person, self.org, "device_registered") == marker:
+                return
+            await self._server(self.api.register_device)
+            await self._db(chat_cache.set_person, self.org, "device_registered", marker)
+        except Exception:  # noqa: BLE001 - the next connect registers it
+            log.debug("brindle: the chat device isn't registered yet", exc_info=True)
+
+    async def _retain(self) -> None:
+        """The organization's retention, at start and once a day, with no server call."""
+        now = self._clock()
+        if self._retained_at is not None and now - self._retained_at < DAY:
+            return
+        self._retained_at = now
+
+        def sweep(db: DB) -> None:
+            if chat_cache.apply_retention(db, self.org, chat_cache.person(db, self.org, "retention_days"), now):
+                self._publish(db, "message")
+
+        await self._db(sweep)
+
+    def _address(self, delivery: dict) -> str:
+        """The delivery socket's address: the bootstrap's, made absolute on the server's own host."""
+        url = str(delivery.get("url") or "")
+        if "://" not in url:
+            parts = urllib.parse.urlsplit(self.api.base())
+            url = f"{parts.scheme}://{parts.netloc}{url}"
+        return url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+
+    async def _subscribe(self, conv: str, path: str) -> None:
+        if self._conn is None or conv in self._subs.values():
+            return
+        self._numbered += 1
+        sub = f"s{self._numbered}"
+        self._subs[sub] = conv
+        await self._conn.send(json.dumps({"type": "subscribe", "id": sub, "channel": path}))
+
+    async def _unsubscribe(self, conv: str) -> None:
+        self.subscribed.discard(conv)
+        for sub in [s for s, c in self._subs.items() if c == conv]:
+            del self._subs[sub]
+            if self._conn is not None:
+                try:
+                    await self._conn.send(json.dumps({"type": "unsubscribe", "id": sub}))
+                except OSError:
+                    pass
 
     async def handle(self, text: str) -> None:
         try:
             frame = json.loads(text)
         except ValueError:
             return
-        kind = frame.get("type")
+        if not isinstance(frame, dict):
+            return
+        kind, sub = frame.get("type"), frame.get("id")
         if kind == "data" and isinstance(frame.get("event"), dict):
             await self.on_thin_event(frame["event"])
-        elif kind == "subscribe_success" and frame.get("id") in self._subs:
-            self.subscribed.add(self._subs[frame["id"]])
+        elif kind == "subscribe_success" and sub in self._subs and self._subs[sub]:
+            self.subscribed.add(self._subs[sub])
+        elif kind == "subscribe_error" and sub in self._subs:
+            # The server ended a subscription: the bootstrap says whether the person is still a member.
+            self.subscribed.discard(self._subs.pop(sub))
+            self._spawn(self.refresh())
 
     async def on_thin_event(self, event: dict) -> None:
         """A thin event has no content and is never shown: it raises ``head`` and starts a catch-up,
-        at most one in flight per conversation."""
-        if event.get("org") != self.org or not event.get("conv") or not isinstance(event.get("seq"), int):
+        at most one in flight per conversation. One for a sequence the cache has changes nothing."""
+        if event.get("org") != self.org or not isinstance(event.get("seq"), int):
             return
-        conv = str(event["conv"])
+        if event.get("person") is not None:
+            if event["person"] == self.me.get("sub"):
+                self.stats["person"] += 1
+                self._kick_person()
+            return
+        conv = event.get("conv")
+        if not isinstance(conv, str) or conv not in self.members:
+            return
         self.stats["thin"] += 1
-        await self._db(chat_cache.note_head, self.org, conv, event["seq"])
+        head, have = await self._db(self._note, conv, event["seq"])
+        if head > have:
+            self._kick(conv)
+        await self._retain()
+
+    def _note(self, db: DB, conv: str, seq: int) -> tuple[int, int]:
+        head = chat_cache.note_head(db, self.org, conv, seq)
+        return head, int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
+
+    def _moved_on(self, conv: str) -> None:
+        self.members.discard(conv)
+        self._epoch[conv] = self._epoch.get(conv, 0) + 1
+        self._again.discard(conv)
+
+    def _epoch_of(self, conv: str) -> tuple[int, int]:
+        return self._gen, self._epoch.get(conv, 0)
+
+    def _kick(self, conv: str) -> None:
         running = self._catching.get(conv)
-        if running is None or running.done():
-            self._catching[conv] = asyncio.get_running_loop().create_task(self.catch_up(conv))
-        else:
+        if running is not None and not running.done():
             self._again.add(conv)       # the running catch-up may have read the head before this one
+            return
+        self._catching[conv] = asyncio.get_running_loop().create_task(self._catch_up_in_turn(conv))
+
+    def _turn(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._gate is None or self._gate[0] is not loop:
+            self._gate = (loop, asyncio.Semaphore(AT_ONCE))
+        return self._gate[1]
+
+    async def _catch_up_in_turn(self, conv: str) -> int:
+        async with self._turn():
+            try:
+                return await self.catch_up(conv)
+            except ChatError as e:
+                if e.code == "not_a_member" or e.status == 404:
+                    await self.drop(conv)
+                else:
+                    log.debug("brindle: catching up %s was refused: %s", conv, e)
+            except Exception:  # noqa: BLE001 - unknown: nothing is deleted, the next connect catches up
+                log.debug("brindle: catching up %s failed", conv, exc_info=True)
+        return 0
 
     async def catch_up(self, conv: str) -> int:
-        """``events(after=have)`` while ``more`` or ``have < head``; each page applied in one transaction
-        that moves ``have``. Returns how many events were applied."""
+        """``events(after=have)`` while ``have < head``; each page applied in one transaction that moves
+        ``have``. Returns how many events were applied."""
         applied = 0
-        while True:
+        while conv in self.members:
+            epoch = self._epoch_of(conv)
             row = await self._db(chat_cache.conv_row, self.org, conv) or {}
             have, head = int(row.get("have") or 0), int(row.get("head") or 0)
             if have >= head:
@@ -373,21 +645,198 @@ class ChatLink:
                     self._again.discard(conv)
                     continue
                 return applied
-            page = await asyncio.to_thread(self.api.events, conv, have, PAGE)
+            page = await self._server(self.api.events, conv, have, PAGE)
             self.stats["fetches"] += 1
-            got = await self._db(lambda db: chat_cache.apply_events(db, self.org, conv, page.get("events") or [],
-                                                                    head=int(page.get("head") or 0)))
+            got = await self._db(self._apply, conv, epoch, page)
+            if got is _REMOVED:
+                await self.drop(conv)
+                return applied
+            if not got:     # discarded (the conversation moved on), or a gap in the page
+                return applied
             applied += got
             self.stats["applied"] += got
-            if not got and not page.get("more"):
-                return applied
+        return applied
+
+    def _apply(self, db: DB, conv: str, epoch: tuple[int, int], page: dict) -> Any:
+        """A fetched page, unless the conversation was removed since it was asked for."""
+        if self._epoch_of(conv) != epoch or conv not in self.members:
+            return 0
+        events = [e for e in page.get("events") or [] if isinstance(e, dict) and isinstance(e.get("seq"), int)]
+        mine = [e for e in events if e.get("t") == "member" and e.get("sub") == self.me.get("sub")]
+        if mine and max(mine, key=lambda e: e["seq"]).get("change") != "added":
+            return _REMOVED
+        got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
+                                      floor=int(page.get("floor") or 0))
+        if got:
+            row = chat_cache.conv_row(db, self.org, conv) or {}
+            self._publish(db, "message", conv=conv, seq=row.get("have"))
+        return got
+
+    async def drop(self, conv: str) -> None:
+        """The person left or was removed: nothing more is fetched for the conversation, and its cache
+        is deleted before anything else happens to it (section 5.15)."""
+        self._moved_on(conv)
+        await self._unsubscribe(conv)
+
+        def forget(db: DB) -> None:
+            chat_cache.forget_conv(db, self.org, conv)
+            self._publish(db, "conv", conv=conv)
+
+        await self._db(forget)
+
+    def _kick_person(self) -> None:
+        if self._person is not None and not self._person.done():
+            self._person_again = True
+            return
+        self._person = asyncio.get_running_loop().create_task(self._quietly(self.read_person_log()))
+
+    async def read_person_log(self) -> None:
+        """The person log from the stored cursor, each event applied in order and the cursor moved past
+        it; what arrived meanwhile is read before it returns."""
+        while True:
+            self._person_again = False
+            cursor = int(await self._db(chat_cache.person, self.org, "cursor") or 0)
+            page = await self._server(self.api.person_events, cursor)
+            events = sorted((e for e in page.get("events") or []
+                             if isinstance(e, dict) and isinstance(e.get("seq"), int) and e["seq"] > cursor),
+                            key=lambda e: e["seq"])
+            for event in events:
+                await self.on_person_event(event)
+                await self._db(chat_cache.set_person, self.org, "cursor", int(event["seq"]))
+            if not (page.get("more") and events) and not self._person_again:
+                return
+
+    async def on_person_event(self, event: dict) -> None:
+        """One event of the person log: a membership, another device's read marker, the Inbox, a work
+        request or the profile."""
+        kind, conv = event.get("t"), event.get("conv")
+        if kind == "member" and isinstance(conv, str):
+            if event.get("change") == "added":
+                await self.refresh()
+            else:
+                await self.drop(conv)
+        elif kind == "read" and isinstance(conv, str) and not event.get("thread"):
+            def read(db: DB) -> None:
+                if chat_cache.set_read(db, self.org, conv, int(event.get("read_seq") or 0),
+                                       int(event.get("mentions") or 0)):
+                    self._publish(db, "read", conv=conv)
+
+            await self._db(read)
+        elif kind == "inbox":
+            from brindle import bus, inbox_team
+
+            await self._db(lambda db: bus.publish(db, inbox_team.CHANGED))
+        elif kind in ("request", "profile"):
+            await self._db(self._publish, "request" if kind == "request" else "state")
+
+    # the outbox (section 5.5)
+    async def drain_outbox(self) -> None:
+        """Every conversation with a waiting chat row, oldest first."""
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/"):
+            conv = doc.split("/", 1)[1]
+            if "/" not in conv:     # a session's rows (<org>/s/<root>) have their own sender
+                await self.deliver(conv)
+
+    async def deliver(self, conv: str, item: tuple[str, str, dict] | None = None, kind: str = "chat") -> list[dict]:
+        """``item`` (``client_id``, ``tail``, ``body``) written to the outbox, then the conversation's
+        waiting rows sent in order. On ``chat_busy`` it waits the time the server named and sends the
+        same row again. Returns the rows still to show the person."""
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub") or (await self._db(chat_cache.person, self.org, "me") or {}).get("sub")
+        if not owner:
+            raise RuntimeError("Team chat has not read who is signed in yet")
+        doc = f"{self.org}/{conv}"
+
+        def send(item: Any) -> dict:
+            db = self._db_factory()
+            try:
+                return plan_outbox.deliver_chat(db, owner, doc, lambda tail, body: self.api.outbox_send(conv, tail, body),
+                                                item=item, kind=kind)
+            finally:
+                db.conn.close()
+
+        while True:
+            result = await self._server(send, item)
+            item = None
+            await self._db(self._publish, "pending", conv=conv)
+            if result["busy"] is None or self._stopping:
+                return result["rows"]
+            await self._wait(result["busy"])
 
     async def stop(self) -> None:
+        self._stopping = True
         conn, self._conn = self._conn, None
         if conn is not None:
             try:
                 await conn.close(live_docs.CLOSE_CLEAN)
             except OSError:
                 pass
-        for task in self._catching.values():
+        tasks = [t for t in (self._task, self._person, *self._catching.values(), *self._tasks) if t and not t.done()]
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        def close() -> None:
+            if self._cache is not None:
+                self._cache.conn.close()
+                self._cache = None
+
+        await asyncio.get_running_loop().run_in_executor(self._pool, close)
+        self._pool.shutdown(wait=False)
+
+
+# -- the daemon's link, for whoever is signed in ----------------------------------------------------
+
+
+def signed_in_org() -> str | None:
+    """The signed-in account's organization, or None: signed out, not entitled, or air-gapped."""
+    from brindle.pro import analysis_docs as ad
+
+    try:
+        return str(ad.require_entitlement().org_id or "") or None
+    except Exception:  # noqa: BLE001 - no account here: no chat link
+        return None
+
+
+class AccountLink:
+    """The daemon's chat link (``state.chat_link``): it waits for a signed-in account, checking every
+    ``RECHECK`` seconds, then runs one ``ChatLink`` for its organization. As it starts, the cache of
+    any other organization is deleted: the person switched accounts or organizations (section 5.15)."""
+
+    def __init__(self, *, account: Callable[[], str | None] = signed_in_org,
+                 make: Callable[[str], ChatLink] | None = None,
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
+        self._account = account
+        self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport()))
+        self._wait = wait
+        self.link: ChatLink | None = None
+        self._task: asyncio.Task | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.get_running_loop().create_task(self.run())
+
+    async def run(self) -> None:
+        while not (org := await asyncio.to_thread(self._account)):
+            await self._wait(RECHECK)
+        self.link = self._make(org)
+
+        def forget_others(db: DB) -> None:
+            for other in chat_cache.orgs(db):
+                if other != org:
+                    chat_cache.forget_org(db, other)
+
+        await self.link._db(forget_others)
+        await self.link.run()
+
+    async def stop(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        if self.link is not None:
+            await self.link.stop()
