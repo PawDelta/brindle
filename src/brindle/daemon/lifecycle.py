@@ -1362,12 +1362,15 @@ def _jobs_sweep(now: float) -> None:
 
 
 def _recover_jobs() -> None:
-    from brindle import jobs
+    from brindle import jobs, plan_ownership
     from brindle.db import DB
 
     try:
         db = DB()
         try:
+            # A plan release a crash cut short before it was sent; one that may have been sent waits for the
+            # background pass, which asks the Library. Never raises.
+            plan_ownership.recover_releases(db, network=False)
             jobs.recover_jobs_on_startup(db)
         finally:
             db.conn.close()
