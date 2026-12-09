@@ -393,6 +393,7 @@ def test_stopping_the_last_worker_of_a_build_with_one_merged_releases_it_unshipp
     assert [t["state"] for t in po.card_tasks(db, "doc")] == ["queued", "queued"]
 
 
+@pytest.mark.variant("the worker whose own stop fails loses its mark too; the hand-back rows cover the ones stopped before it")
 def test_a_release_whose_stop_fails_leaves_a_later_cancel_reading_as_one(db, session, library, checkout,
                                                                          monkeypatch):
     boss, _ = session
