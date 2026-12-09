@@ -238,6 +238,8 @@ def on_checks_failed(db: DB, ws: Workspace, sha: str, since: float | None, summa
             cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
         except (git.GitError, ValueError):
             return
+        if cfg.rereport_skips_checks:
+            db.set_mark(worker.id, REPORT_CHECKS_PASSED, None)
         _send_back(db, ws, worker, cfg, summary, False,
                    subject="The repo's checks on your branch", verb="failed", what="checks",
                    sender_id=None)
@@ -555,17 +557,26 @@ def _report_only(worker: Agent, ws: Workspace) -> bool:
     return not git.dirty_files(ws.path, tracked_only=True)
 
 
-def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None) -> str | None:
-    """Identify the check commands, scope, and current checkout inputs.
-
-    The report outbox binds the commit separately. Check results can be
-    reused only when the checkout has no changes beyond its verified setup.
-    """
+def report_check_definition(ws: Workspace, cfg: RepoConfig | None = None) -> str | None:
+    """Identify the check commands and their effective scope."""
     try:
         cfg = cfg or load_repo_config(ws.repo_root, branch=ws.base_branch)
         if not cfg.pipeline or not cfg.rereport_skips_checks:
             return None
         merge_base = git.out(["merge-base", ws.base_branch, "HEAD"], ws.path) if ws.base_branch else None
+    except (git.GitError, ValueError):
+        return None
+    config = json.dumps([cfg.checks, cfg.check_timeout, cfg.scoped_checks, cfg.scoped_checks_max_files,
+                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base], sort_keys=True)
+    return hashlib.sha256(config.encode()).hexdigest()
+
+
+def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None, *, definition: str | None = None) -> str | None:
+    """Identify the check definition and the checkout files it may read."""
+    definition = definition or report_check_definition(ws, cfg)
+    if not definition:
+        return None
+    try:
         dirty, setup_outputs = workspaces.check_files(ws)
         state = "clean"
         untracked = {}
@@ -583,18 +594,18 @@ def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None) -> str | N
                                  for args in (["--cached", "HEAD"], [])]
     except (git.GitError, ValueError):
         return None
-    config = json.dumps([cfg.checks, cfg.check_timeout, cfg.scoped_checks, cfg.scoped_checks_max_files,
-                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base, setup_outputs,
-                         untracked, tracked_diffs],
-                        sort_keys=True)
-    return f"{hashlib.sha256(config.encode()).hexdigest()}.{state}"
+    checkout = json.dumps([setup_outputs, untracked, tracked_diffs], sort_keys=True)
+    return f"{definition}.{hashlib.sha256(checkout.encode()).hexdigest()}.{state}"
 
 
-def remember_report_checks(db: DB, ws: Workspace, sha: str, since: float, inputs: str, summary: str) -> None:
+def remember_report_checks(db: DB, ws: Workspace, sha: str, since: float, inputs: str | None, summary: str) -> None:
     worker = piped_worker(db, ws)
-    if (worker is not None and worker.pipeline == "reviewing" and worker.reviewing_since == since
-            and inputs.endswith(".clean") and inputs == report_check_inputs(ws) and gates.head(ws) == sha):
+    if worker is None or worker.pipeline != "reviewing" or worker.reviewing_since != since:
+        return
+    if inputs and inputs.endswith(".clean") and inputs == report_check_inputs(ws) and gates.head(ws) == sha:
         db.set_mark(worker.id, REPORT_CHECKS, f"{sha}\n{inputs}\n{mask(summary)}")
+    else:
+        db.set_mark(worker.id, REPORT_CHECKS, None)
 
 
 def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
@@ -656,7 +667,8 @@ def _record_deferred_verdict(db: DB, worker: Agent, review_id: int) -> None:
 
 
 def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, since: float,
-                          *, checked_slot: str | None = None, checked_inputs: str | None = None) -> bool | None:
+                          *, checked_slot: str | None = None, checked_inputs: str | None = None,
+                          checked_definition: str | None = None) -> bool | None:
     """Apply an earlier standing verdict when the claim has passed checks and is active.
 
     A check helper supplies its slot and inputs on a pass. Session resume
@@ -667,10 +679,18 @@ def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, sinc
         worker = piped_worker(db, ws)
         if worker is None or worker.pipeline != "reviewing" or worker.reviewing_since != since:
             return True   # the helper has lost its claim
-        inputs = report_check_inputs(ws)
-        passed = checked_inputs if checked_slot is not None else _passed_report_inputs(db, worker, sha)
-        if gates.head(ws) != sha or not passed or passed != inputs:
+        definition = report_check_definition(ws)
+        if gates.head(ws) != sha or (checked_slot is not None and definition != checked_definition):
             return None
+        inputs = report_check_inputs(ws, definition=definition) if definition else None
+        passed = checked_inputs if checked_slot is not None else _passed_report_inputs(db, worker, sha)
+        if not passed or passed != inputs:
+            if checked_slot is None:
+                return None
+            # A fresh pass can start its own review even when the command
+            # wrote files. Only a stable pass can release an older verdict.
+            db.set_mark(worker.id, REPORT_CHECKS_PASSED, None)
+            return False
         if checked_slot is not None:
             db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}\n{passed}")
         review = gates.verdict(db, ws.id, sha)

@@ -6215,8 +6215,9 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                             else _live_reviewer(db, ws, sha, profile))
                 if existing:
                     return None
-            inputs = (pipeline.report_check_inputs(ws, cfg)
-                      if cfg.rereport_skips_checks and since is not None else None)
+            piped_checks = cfg.rereport_skips_checks and since is not None
+            definition = pipeline.report_check_definition(ws, cfg) if piped_checks else None
+            inputs = pipeline.report_check_inputs(ws, definition=definition) if definition else None
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6247,10 +6248,10 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     continue   # moved while waiting for the lock: check the new commit
                 failed = bool(summary and gates.summary_failed(summary))
                 inconclusive = bool(summary and gates.summary_timed_out(summary))
-                if inputs and (failed or inconclusive) and inputs != pipeline.report_check_inputs(ws):
+                if definition and definition != pipeline.report_check_definition(ws):
                     cfg = workspaces.config_for(db, ws)
                     continue
-                if text and inputs and since is not None and not inconclusive:
+                if text and piped_checks and since is not None and not inconclusive:
                     pipeline.remember_report_checks(db, ws, sha, since, inputs, text)
                 if failed:
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
@@ -6262,20 +6263,25 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                               "failure; no review was started. Request the review "
                                               "again once the machine is quieter.")
                     return None
-                piped = caller or pipeline.piped_worker(db, ws)
-                if summary and cfg.rereport_skips_checks and since is not None:
+                worker = pipeline.piped_worker(db, ws)
+                replacement = {}
+                if summary and piped_checks and since is not None:
                     applied = pipeline.resume_report_verdict(db, ws, cfg, sha, since,
-                                                             checked_slot=slot, checked_inputs=inputs)
+                                                             checked_slot=slot, checked_inputs=inputs,
+                                                             checked_definition=definition)
                     if applied is None:
                         cfg = workspaces.config_for(db, ws)
                         continue
                     if applied:
                         return None
+                    if worker and pipeline.report_checks_pending(db, ws, worker, sha, cfg):
+                        replacement["replace_before"] = since
+                piped = caller or worker
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
                 try:
                     return request_review(db, caller, ws, None if auto_profile else profile, focus, cfg, check_summary=text,
-                                          second=second, slot=slot, expected_sha=sha)
+                                          second=second, slot=slot, expected_sha=sha, **replacement)
                 except ReviewHeadMoved:
                     continue
         pipeline.on_moved_during_checks(db, ws)
@@ -6317,16 +6323,19 @@ def _milestone_context(db: DB, worker: Agent | None) -> str:
 def request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                    focus: str | None = None, cfg: RepoConfig | None = None,
                    check_summary: str | None = None, second: bool = False,
-                   *, slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
+                   *, slot: str | None = None, expected_sha: str | None = None,
+                   replace_before: float | None = None) -> Agent | None:
     """Start or reuse a review, replacing an MCP-broken reviewer once. None
     while another dispatcher is still starting this commit's reviewer.
     ``expected_sha``: the commit ``check_summary`` is for; ``ReviewHeadMoved``
-    when the branch has left it."""
+    when the branch has left it. ``replace_before`` keeps an older reviewer
+    of the same commit from holding a slot that needs a fresh review."""
     # Serialize hook recovery with explicit requests, including the interval
     # between stopping the broken reviewer and publishing its replacement.
     with review_dispatch_lock(ws.id):
+        replacement = {"replace_before": replace_before} if replace_before is not None else {}
         return _request_review(db, caller, ws, profile, focus, cfg, check_summary, second, slot,
-                               expected_sha)
+                               expected_sha, **replacement)
 
 
 class ReviewHeadMoved(AgentError):
@@ -6396,7 +6405,8 @@ def _review_context(db: DB, ws: Workspace, worker: Agent | None, files: list[str
 def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None,
                     focus: str | None, cfg: RepoConfig | None,
                     check_summary: str | None, second: bool = False,
-                    slot: str | None = None, expected_sha: str | None = None) -> Agent | None:
+                    slot: str | None = None, expected_sha: str | None = None,
+                    *, replace_before: float | None = None) -> Agent | None:
     """Start a reviewer in a worker's workspace right away. Its verdict is
     recorded for the merge gate and forwarded to ``caller`` as a message.
     ``profile`` picks the reviewer profile; None uses
@@ -6433,7 +6443,7 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         raise ReviewHeadMoved(f"{ws.branch} moved off {expected_sha[:8]} before its reviewer started")
     failed = None
     for old in db.list_agents(ws.id):
-        if old.mode != "review" or old.result is not None:
+        if old.mode != "review" or old.result is not None or old.dismissed_at is not None:
             continue
         matching = db.review_slot(old.id) == slot if automatic else _same_profile(old.profile, profile, ws.repo_root)
         if old.review_sha == sha and matching:
@@ -6449,6 +6459,14 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
         if old.review_sha == sha:
             if not matching:
                 continue   # another profile's review of this commit (a second review): keep both
+            if replace_before is not None and old.created_at < replace_before:
+                current = db.get_agent(old.id)
+                if (current is not None and current.workspace_id == ws.id and current.review_sha == sha
+                        and current.result is None and current.dismissed_at is None):
+                    if gates.head(ws) != sha:
+                        raise ReviewHeadMoved(f"{ws.branch} moved off {sha[:8]} before its reviewer started")
+                    close(db, current.id)
+                continue
             return old   # one reviewer per workspace and commit
         close(db, old.id)   # a new commit replaces the reviewer of the old one
     if failed:
@@ -6645,7 +6663,7 @@ def _live_claim(db: DB, held: tuple) -> Agent | str | None:
     unconfirmed pane blocks reassignment and surfaces its startup failure."""
     agent_id, claimed_at = held
     holder = db.get_agent(agent_id) if agent_id else None
-    if holder is not None and holder.result is None:
+    if holder is not None and holder.result is None and holder.dismissed_at is None:
         if _review_startup_ready(db, holder) and not holder.unreported_noted and alive_or_starting(holder):
             return holder
     if agent_id is None and time.time() - claimed_at < LAUNCH_GRACE:

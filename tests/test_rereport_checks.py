@@ -190,6 +190,56 @@ def test_rereport_reuses_checks_until_setup_regenerates_an_output(db, reported_b
     assert runs == ["first environment", "second environment"]
 
 
+@pytest.mark.parametrize("passed", [
+    False,
+    pytest.param(True, marks=pytest.mark.variant("a passing check that leaves output still starts review")),
+])
+def test_report_handles_checks_that_write_untracked_output(db, reported_branch, monkeypatch, passed):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    output = Path(ws.path) / "test-output.log"
+
+    def check(*args, **kwargs):
+        with output.open("a") as log:
+            log.write("ran\n")
+        return passed, "check output"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    assert output.read_text().splitlines() == ["ran"]
+    assert db.get_agent("worker").pipeline == ("reviewing" if passed else "fixing")
+    assert any(agent.mode == "review" for agent in db.list_agents(ws.id)) == passed
+    if passed:
+        reviewer, = [agent for agent in db.list_agents(ws.id) if agent.mode == "review"]
+        db.update_agent(reviewer.id, review_sha=gates.head(ws))
+        monkeypatch.setattr(agents, "finish_review_later", lambda *args: None)
+        monkeypatch.setattr(agents, "close_later", lambda *args: None)
+        agents.report_result(db, "worker", "another report")
+        agents.submit_review(db, reviewer.id, True, "approved")
+        agents.finish_review(db, reviewer.id, ws.id)
+        pending = db.pending_count("boss")
+        run_helpers(ws)
+
+        assert output.read_text().splitlines() == ["ran", "ran"]
+        assert db.get_agent("worker").pipeline == "reviewing"
+        assert db.pending_count("boss") == pending
+        fresh, = [agent for agent in db.list_agents(ws.id) if agent.mode == "review" and agent.id != reviewer.id]
+
+        db.update_agent(fresh.id, review_sha=gates.head(ws))
+        monkeypatch.setattr(agents, "alive_or_starting", lambda agent: agent.id == fresh.id)
+        monkeypatch.setattr(agents, "close", lambda db, agent_id: db.update_agent(agent_id, dismissed_at=1.0))
+        agents.report_result(db, "worker", "report while review is live")
+        run_helpers(ws)
+
+        assert output.read_text().splitlines() == ["ran", "ran", "ran"]
+        assert db.get_agent(fresh.id).dismissed_at is not None
+        assert any(agent.mode == "review" and agent.result is None and agent.dismissed_at is None
+                   for agent in db.list_agents(ws.id))
+
+
 @pytest.mark.parametrize("verdict_at, replacement_passes, pause", [
     (None, False, False),
     pytest.param("after", False, False, marks=pytest.mark.variant("an early approval cannot abort failing replacement checks")),
