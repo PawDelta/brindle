@@ -17,9 +17,9 @@ import type { AppStore } from "../store/store";
 import { useGoal } from "../screens/Session/GoalPanel";
 import { useSessionDiff } from "../screens/Session/review";
 import { GoalPanel, SessionGoal } from "../screens/Session/GoalPanel";
-import { isPaused } from "../store/overview";
+import { pausedNow } from "../store/overview";
 import { useCloseSession, useSessions } from "../store/sessions";
-import { useStore } from "../store/useStore";
+import { useAppState, useStore } from "../store/useStore";
 import { useRef, useState } from "react";
 
 export interface SessionContextProps {
@@ -53,7 +53,9 @@ function Context({ client, session, route, navigate, openUrl, style }: Pick<Sess
   const { root, repo } = session;
   const row = feed.find(root);
   const goal = useGoal(client, repo, root, store);
-  const paused = row ? isPaused(row) : false;
+  // Paused as the session bar and the sidebar row read it: the row, or the snapshot's root.
+  const rootAgent = useAppState((s) => s.workspaces.flatMap((ws) => ws.agents ?? []).find((a) => a.id === root) ?? null);
+  const paused = row ? pausedNow(row, rootAgent) : false;
   const closeSession = useCloseSession(navigate);
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);

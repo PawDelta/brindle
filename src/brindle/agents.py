@@ -33,7 +33,7 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import ANSWERED_PERMISSION_PANE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import ANSWERED_PERMISSION_PANE, NATIVE_RECOVERY, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -445,7 +445,9 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = _named_launch_profile(agent, ws, agent.profile).env
+            # A composed role's env lines win over its model profile's, as
+            # the launch prompt does (a held worker's consent names its key).
+            profile_env = _base_launch_profile(agent, ws).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -669,8 +671,14 @@ def spawn(
     launched: Callable[[], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
+    route=None,
+    carried: dict[str, str] | None = None,
 ) -> Agent:
-    """Start an agent in ``ws``. ``defer_launch``: return once the agent's row
+    """Start an agent in ``ws``. ``route``: a native supervisor's effective
+    route, resolved and validated at session start (native.supervisor):
+    recorded on its row before the launch, deferred or not, and run as
+    recorded. ``carried``: that route's key values as checked then, for its
+    pane (in memory only). ``defer_launch``: return once the agent's row
     exists and start its CLI on a thread of its own (a launch that fails marks
     the agent failed and says why, see _launch_deferred, instead of raising: the
     caller has answered by then). ``milestone``: the title of the goal milestone a
@@ -765,12 +773,19 @@ def spawn(
     )
     if review_launch is not None:
         agent._review_launch = review_launch
+    if route is not None:
+        agent._native_route = route
+        agent._carried_keys = dict(carried or {})
     with provider_homes.using(agent.provider, agent.config_home):
-        composed = {"profile": _profile_for(db, agent, ws)} if agent_name else {}
+        composed = {"profile": _profile_for(db, agent, ws)} if agent_name or route is not None else {}
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
     db.add_agent(agent)
+    if route is not None:
+        from brindle.native import supervisor as native_supervisor
+
+        native_supervisor.record_choice(db, agent_id, route)
     _count_usage(agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions
@@ -790,10 +805,16 @@ def spawn(
                                unfinished[0] if unfinished else None)
             if current:
                 db.set_agent_milestone(agent_id, current)
+    prompt_sender = parent_id if provider.name == "native" and mode in REPORTING_MODES else None
     if person_prompt and raw_task and parent_id is None and mode == "interactive":
-        from brindle import visual_offers
+        if provider.name == "native":
+            from brindle.native.supervisor import PERSON_SENDER
 
-        visual_offers.person_spoke(db, agent, raw_task)
+            prompt_sender = PERSON_SENDER
+        else:
+            from brindle import visual_offers
+
+            visual_offers.person_spoke(db, agent, raw_task)
     if agent.weight:
         db.update_agent(agent_id, weight=agent.weight)
     if plan_first and provider.launches_process and mode in ("handoff", "assign"):
@@ -808,12 +829,17 @@ def spawn(
         from brindle import codemap
         codemap.seed_session(ws.path, ws.repo_root)
     if defer_launch and db.path != ":memory:":
-        threading.Thread(target=copy_context().run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
-            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched)).start()
+        # The deferred launch runs after the request has answered and Deadlines
+        # has stopped its spawn deadline, so never bind the launch thread to it.
+        with processes.after_response():
+            ctx = copy_context()
+        threading.Thread(target=ctx.run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
+            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched),
+            kwargs={"prompt_sender": prompt_sender}).start()
         return agent
     try:
         _launch(db, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                background_setup=background_setup, model_checked=True)
+                background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
     except LaunchPaneUnconfirmed:
         # The pane can still claim its agent row through its launch tag.
         raise
@@ -826,7 +852,8 @@ def spawn(
 
 @processes.after_response()     # the request whose context this thread copied is over, its deadline stopped
 def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None, watch_pane: bool,
-                     background_setup: bool, launched: Callable[[], None] | None = None) -> None:
+                     background_setup: bool, launched: Callable[[], None] | None = None,
+                     *, prompt_sender: str | None = None) -> None:
     """Launch ``agent``'s CLI after its start has answered, on this thread's
     own connection; ``launched`` runs once its window exists. A failure leaves
     the session in view, failed, with ``failed_why`` "launch: <why>" (the session view shows it)."""
@@ -834,7 +861,7 @@ def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None,
     try:
         try:
             _launch(own, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                    background_setup=background_setup, model_checked=True)
+                    background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
             # The status may have been published before the window was registered.
             # Wake snapshot readers once they can see the pane, even if status is unchanged.
             # The pane itself rides along, with its workspace's row: the app shows it from this
@@ -899,15 +926,24 @@ def _pause_when_done(agent_id: str, argv: list[str]) -> list[str]:
     return ["/bin/sh", "-c", script, "brindle-agent", *argv]
 
 
+def _load_agent_profile(agent: Agent, repo_root: str | None):
+    from brindle.profiles import compose
+
+    return compose(agent.agent, agent.profile, repo_root) if agent.agent else load_profile(agent.profile, repo_root)
+
+
 def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     """``agent``'s profile with its guardrails as they apply (cleared, with a
     warning, without the Pro feature: see guardrails.effective); None when
-    it can't be loaded. ``load``: what loads it (default load_profile)."""
+    it can't be loaded. ``load`` overrides profile resolution."""
     from brindle import guardrails
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else _named_launch_profile(agent, ws, agent.profile))
+        if load is None:
+            load = (lambda: _base_launch_profile(agent, ws)) if ws is not None else (
+                lambda: _load_agent_profile(agent, None))
+        return guardrails.effective(load())
     except (KeyError, ProfileError):
         return None
 
@@ -998,6 +1034,10 @@ def _with_supervisor_choice(profile, provider: str, repo_root: str):
     choice = supervisor_choice(repo_root)
     if choice is None or choice.provider != provider:
         return profile
+    if provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        return native_supervisor.supervisor_profile(profile, choice)   # its endpoint whole
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
 
 
@@ -1060,8 +1100,8 @@ def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
     if ws is None or _shared_checks.get() is None:
         with _launch_step("profile_named_s"):
             return load_profile(name, ws.repo_root if ws else None)
-    # Environment policy comes from the recorded profile, including for
-    # agents that compose a separate role onto it for their launch prompt.
+    # The recorded profile alone (no composed role): a role-less launch and
+    # the credential names its api_key_env adds.
     key = ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
     return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
 
@@ -1077,6 +1117,11 @@ def _resolve_launch_profile(span: str, key: tuple, prepare):
 
 
 def _launch_credentials(agent: Agent, ws: Workspace, name: str) -> frozenset[str]:
+    if agent.provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        # A native supervisor's are its route's (its own key's name), not its base profile's.
+        return native_supervisor.credential_names(agent, ws.repo_root)
     if _shared_checks.get() is None:
         return secrets.agent_credentials(agent.provider, name, ws.repo_root)
     try:
@@ -1121,9 +1166,17 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    if agent.profile == SUPERVISOR and agent.mode == "interactive":
+    # A native supervisor runs the route its session start resolved and
+    # recorded (or, before its row exists, holds): no live routing step below
+    # applies to it, nor the refusals tied to them; route_refusal judges it.
+    from brindle.native import supervisor as native_supervisor
+
+    recorded = native_supervisor.recorded_route(db, agent, profile) is not None
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
         with _launch_step("profile_supervisor_choice_s"):
-            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+            choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
+            profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
+                       else _with_supervisor_choice(profile, agent.provider, ws.repo_root))
     with _launch_step("profile_kind_overrides_s"):
         profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
@@ -1216,6 +1269,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
 
     if m is _UNREAD:
         m = managed(ws.repo_root)
+    if recorded:
+        profile = native_supervisor.recorded_route(db, agent, profile)
+        if why := native_supervisor.route_refusal(profile, ws.repo_root, m):
+            raise AgentError(why)
+        return profile
     if m is not None:
         why = managed_models.refusal(m, profile)
         if why:
@@ -1409,7 +1467,12 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
         deny = (*deny, *(n for n in extra if n not in deny))
     # Claude Code's managed settings supply the credential: no stored Claude key.
     no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
-    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **env, **org_env}
+    # A native lead's key as resolved and checked before its session was placed
+    # (service.sessions.start): placing can pause the session whose tmux
+    # environment held it. In memory only, like a stored key; deny still wins.
+    carried = {k: v for k, v in (getattr(agent, "_carried_keys", None) or {}).items()
+               if k in credentials and k not in no_stored}
+    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **carried, **env, **org_env}
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.
@@ -1835,7 +1898,11 @@ def launch_blockers(agent: Agent, ws: Workspace, profile=None, m=_UNREAD, *, ide
     if profile is None:
         return []
     if agent.provider == "native":
-        return preflight.check("native", ws.repo_root, profile=profile)
+        # The worker pane can inherit its key from tmux even when the lead's
+        # MCP subprocess has a filtered environment. Respect the pane's scrub.
+        name = profile.api_key_env
+        env = {name: _effective_window_env(agent, ws, m).get(name, "")} if name else None
+        return preflight.check("native", ws.repo_root, profile=profile, env=env)
     env, org_key, _ = identity or launch_identity(agent, ws, profile, m)
     if keys_only:
         # brindle's own list of the CLI's credentials: never names a repo declares.
@@ -2110,7 +2177,7 @@ def _model_check_key(agent: Agent, ws: Workspace, profile, m) -> tuple:
 
 def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             resume: str | None, watch_pane: bool, background_setup: bool = False,
-            model_checked: bool = False) -> None:
+            model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Serialize reviewer launches with death recovery before running preflight."""
     _gate_check()
     try:
@@ -2129,14 +2196,16 @@ def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     or (resume is not None and alive_or_starting(current))):
                 raise LaunchTaken(f"Reviewer {agent.id}'s launch has already been handled.")
             return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                                   background_setup=background_setup, model_checked=model_checked)
+                                   background_setup=background_setup, model_checked=model_checked,
+                                   prompt_sender=prompt_sender)
     return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                           background_setup=background_setup, model_checked=model_checked)
+                           background_setup=background_setup, model_checked=model_checked,
+                           prompt_sender=prompt_sender)
 
 
 def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     resume: str | None, watch_pane: bool, background_setup: bool = False,
-                    model_checked: bool = False) -> None:
+                    model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Start (or restart) ``agent``'s CLI in a new tmux window of ``ws``.
     In air-gap mode (``brindle.airgap``) only a local profile is launched,
     whatever the mode: a worker, a reviewer, a subagent or the chat itself.
@@ -2163,12 +2232,14 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             db.update_agent(agent.id, config_home=agent.config_home)
     with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                         background_setup=background_setup, model_checked=model_checked, hold=hold)
+                         background_setup=background_setup, model_checked=model_checked, hold=hold,
+                         prompt_sender=prompt_sender)
 
 
 def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
-                     model_checked: bool = False, hold: ExitStack | None = None) -> None:
+                     model_checked: bool = False, hold: ExitStack | None = None,
+                     prompt_sender: str | None = None) -> None:
     with _launch_step("profile_s"):
         with _launch_step("profile_managed_s"):
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
@@ -2236,7 +2307,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
     if agent.headless:
-        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m)
+        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
+                         prompt_sender=prompt_sender)
         return
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
@@ -2412,14 +2484,17 @@ HEADLESS_CONTINUE = (
 
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
-                     resume: str | None, watch_pane: bool, m=_UNREAD) -> None:
+                     resume: str | None, watch_pane: bool, m=_UNREAD,
+                     prompt_sender: str | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, None)
-    elif resume and agent.mode in REPORTING_MODES and agent.result is None:
-        # An interactive chat resumes onto its input box; a headless worker
-        # needs a turn to pick its task back up.
+        db.enqueue(agent.id, prompt, prompt_sender)
+    elif (resume and agent.mode in REPORTING_MODES and agent.result is None
+          and (agent.provider != "native"
+               or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):
+        # A headless worker needs a turn to pick its task back up.
+        # A queued native turn already supplies its input.
         db.enqueue(agent.id, HEADLESS_CONTINUE, None)
     status = "processing" if db.pending_count(agent.id) else "idle"
     db.set_status(agent.id, status)
@@ -3043,12 +3118,15 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
     # provider/profile boundary as agent_env, including repo-local profiles.
     # Include the whole tree: workers may come back during the root's launch.
     # `only` limits launches; the session's shared credentials stay coherent.
+    from brindle.native import supervisor as native_supervisor
+
     needed_keys, named_keys = set(), set()
-    identities = {(a.provider, a.profile, a.workspace_id) for a in tree(db, root_id)}
-    for provider, profile, workspace_id in identities:
-        ws = db.get_workspace(workspace_id)
-        key_env = secrets.profile_key_env(profile, ws.repo_root if ws else None)
-        needed_keys.update(secrets.provider_credentials(provider, key_env))
+    for a in tree(db, root_id):
+        ws = db.get_workspace(a.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        needed_keys.update(native_supervisor.credential_names(a, repo_root, db=db))
+        fields = native_supervisor._recorded(db, a) if a.provider == "native" else None
+        key_env = fields.get("api_key_env") if fields is not None else secrets.profile_key_env(a.profile, repo_root)
         if key_env:
             named_keys.add(key_env)
     # Keep known_names' exclusions and ordering, without touching any store
@@ -3166,8 +3244,9 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
-            prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
-            if ref and _needs_a_turn(db, a):
+            recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
+            prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
+            if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
@@ -3724,15 +3803,21 @@ def render_unread(db: DB, messages: list) -> str:
 
 
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
-                 person: bool = False, fold_visuals: bool = True) -> str:
+                 person: bool = False, fold_visuals: bool = True,
+                 reported_at: float | None = None) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
-    the person running brindle, which is always pushed."""
+    the person running brindle, which is always pushed. ``reported_at``: the
+    message is worker ``sender_id``'s report, or carries it, made then; a
+    drawn lead credits its answer to that worker (db.enqueue)."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
     identity_lock.ensure(agent)
-    if person:
+    from brindle.native import supervisor as native_supervisor
+
+    if person and not native_supervisor.is_native_supervisor(agent):
+        # A native supervisor's runner does this when it claims the message (take_turn_input).
         from brindle import visual_offers
 
         visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
@@ -3752,11 +3837,13 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     # person's own input is always delivered whole.
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
-                         and agent.provider != "shell")
+                         and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
+                         reported_at=reported_at)
 
 
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False) -> str:
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3781,8 +3868,16 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         text = format_delivered_message(text)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
-        # over if a turn is still running.
-        db.enqueue(agent.id, text, sender_id)
+        # over if a turn is still running. A native runner tells the person's
+        # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
+        # the text, all its model reads, is the same either way. A native
+        # supervisor reads ``fold_visuals`` back when it claims the message.
+        if person and agent.provider == "native":
+            from brindle.native.supervisor import PERSON_SENDER
+
+            sender_id = PERSON_SENDER
+        db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
+                   fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:
         _paste_message(db, agent, text, message_lead(db, agent, sender_id))
@@ -4803,7 +4898,7 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
             head = f"Assigned task finished{where}: {first_line(result)}"
         body = condense(head, forwarded)
         if outbox_id is None:
-            send_message(db, agent.parent_id, body, sender_id=agent.id)
+            send_message(db, agent.parent_id, body, sender_id=agent.id, reported_at=time.time())
         elif db.outbox_deliver(outbox_id, message=_report_message(db, parent, body, agent.id)):
             _notify_supervisor(db, parent)   # outside the transaction, from the stored row
         return "result recorded and sent to your supervisor"

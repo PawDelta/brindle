@@ -322,6 +322,9 @@ function applyMessage(state: AppState, m: StreamMessage): AppState {
       };
     case "status":
       return { ...state, org: { bar: m.bar, notices: m.notices } };
+    case "agent_events":
+      // A native agent's steps: its drawn view follows them on a socket of its own (useNativeConversation).
+      return state;
   }
 }
 

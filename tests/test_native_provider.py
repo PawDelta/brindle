@@ -225,15 +225,30 @@ def test_reviewer_cannot_edit_under_dontask(db, ws, local_profile, fake, monkeyp
 
 
 
-def test_endpoint_failure_stops_the_runner(db, ws, local_profile, fake, capfd, monkeypatch):
-    real_client = runner.Client   # the 500s after the 401 are retried, with no backoff waits
-    monkeypatch.setattr(runner, "Client", lambda endpoint, **kw: real_client(endpoint, lambda seconds: None, **kw))
+def test_endpoint_failure_stops_the_runner(db, ws, monkeypatch):
+    from dataclasses import replace
+    from urllib.error import HTTPError
+
+    from brindle.native import client, events
+
+    class Opener:
+        def open(self, request, **kwargs):
+            raise HTTPError(request.full_url, 404, "not found", {}, None)
+
+    profile = replace(load_profile("developer"), provider="native", api="openai",
+                      base_url="https://example.test/v1", model="tiny")
+    monkeypatch.setattr(agents, "_profile_for", lambda *args: profile)
+    monkeypatch.setattr(runner, "ollama_kind", lambda *args: False)
+    monkeypatch.setattr(client, "_opener", Opener)
     native_agent(db, ws)
     db.enqueue("n1", "go", None)
-    fake.replies = [401]
+
     assert run_native(db, "n1", exit_when_idle=True) == 1
-    assert "endpoint failed" in capfd.readouterr().out
-    assert db.get_agent("n1").status == "idle"
+
+    agent = db.get_agent("n1")
+    [failure] = [e for e in events.read(agent.transcript_path)["events"] if e["type"] == "error"]
+    assert failure["kind"] == "ClientError"
+    assert agent.status == "idle"
 
 
 def test_messages_sent_mid_turn_arrive_between_model_calls(db, ws, local_profile, fake):

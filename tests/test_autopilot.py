@@ -1646,10 +1646,9 @@ def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
 
     url, pool, answers = "https://github.com/o/r/pull/391", Deferred(), [None, _rollup("SUCCESS", None)]
     unknown = {"number": 391, "state": "unknown", "done": 0, "total": 0}
-    # A read time older than the cache keeps answers. Not 0.0: the monotonic clock counts from boot, and on a
-    # machine up for less than PR_STATE_TTL (a fresh CI runner) 0.0 is still fresh.
-    OLD = time.monotonic() - 2 * session_review.PR_STATE_TTL
+    now = 1.0
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('boss', 'feat', ?, 1)", (url,))
+    monkeypatch.setattr(session_review, "time", SimpleNamespace(monotonic=lambda: now))
     monkeypatch.setattr(session_review, "_pr_pool", pool)
     monkeypatch.setattr(session_review, "_pr_cache", {})
     monkeypatch.setattr(session_review, "_pr_flights", {})
@@ -1664,7 +1663,7 @@ def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
     session_review.refresh_pr_states(db)
     assert session_review.session_pr_state(db, "boss", url) == unknown and not pool.queue and announced() == 0
     # Once old, the sweep re-reads it without any row asking, and announces the change once.
-    session_review._pr_cache[url] = (OLD, unknown)
+    now += session_review.PR_STATE_TTL
     session_review.refresh_pr_states(db)
     assert len(pool.queue) == 1
     pool.land()
@@ -1674,7 +1673,7 @@ def test_session_pr_state_is_one_shared_cached_read(db, root, monkeypatch):
 
     # A asks while the cache is old and is held up in its DB lookup; B asks, reads and lands meanwhile.
     # A must then find the cache fresh instead of starting a second read.
-    session_review._pr_cache[url] = (OLD, unknown)
+    now += session_review.PR_STATE_TTL
     answers.append(_rollup("SUCCESS"))
 
     class Held:
