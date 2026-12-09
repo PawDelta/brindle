@@ -18,8 +18,10 @@ as hung and the process running it is stopped with every process it started (onl
 run started, by a process list read just then): xdist replaces a stopped worker and carries on with
 the rest. A test whose process dies by itself is recorded as crashed. Whatever has no result once the
 pytest run ends is run again, without the tests finished or blamed. A run that stalls once every test
-has finished but before its session does is recorded as hanging there (suite-run::<collection or exit>
-for several files); after its session finished it is only stopped, every result being in. One
+has finished but before its session does is recorded as hanging there (<file>::<collection or exit>;
+for several files, of the one that hangs when they are done again one at a time, suite-run's when none
+does alone); after its session finished it is only stopped, every result being in. Until a run has
+written anything its deadline is at least 60 seconds, for a slow start. One
 that stalls earlier with no test in progress (an import that hangs) is done again one file at a time,
 which names the file.
 --per-file runs every test file in a pytest process of its own instead, --jobs at once: slow (each
@@ -59,6 +61,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 STALL = 180.0          # seconds a single test may go without finishing
+# Seconds at least that a pytest run has to write its first event (interpreter, plugins, conftest, the
+# first import), whatever the stall: a short stall must not take a busy machine's slow start for a hang.
+STARTUP = 60.0
 EVENTS = "BRINDLE_TRIAGE_EVENTS"
 UNMASK = "BRINDLE_TRIAGE_UNMASK"
 SKIPS = "BRINDLE_TRIAGE_SKIPS"
@@ -314,8 +319,9 @@ def _in_progress(events: list[dict], blamed: list[str]) -> dict[str, int | None]
 def _watch(proc: subprocess.Popen, book: _Book, run: Path) -> bool:
     """Wait for ``proc``, a pytest run, to end. Each time nothing is recorded before the stall deadline,
     stop the processes running the tests in progress and blame those tests: xdist replaces a stopped
-    worker and the run carries on. False when no test was in progress: the whole run is stopped then."""
-    seen, deadline = -1, time.monotonic() + book.stall
+    worker and the run carries on. False when no test was in progress: the whole run is stopped then.
+    Until the run has written anything, the deadline is STARTUP if that is longer than the stall."""
+    seen, deadline = 0, time.monotonic() + max(book.stall, STARTUP)
     while True:
         try:
             proc.wait(1)
@@ -354,15 +360,26 @@ def _pytest(targets: list[str], marks: str | None, workers: str | None) -> list[
     return command
 
 
+def _one_at_a_time(book: _Book, targets: list[str], marks: str | None) -> tuple[int, bool]:
+    """Each of ``targets`` driven alone, to name the file that hangs or breaks their run. Returns the
+    worst exit code and whether any of them was blamed for something."""
+    blamed, code = len(book.blamed), 0
+    for file in targets:
+        code = _worse(code, _drive(book, [file], marks, None))
+    return code, len(book.blamed) > blamed
+
+
 def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | None) -> int:
     """Run ``targets`` until every test the run collects has a result: again, without the tests finished
     or blamed, while tests are left. A run that stalls after every test finished, before its session
-    did, has that blamed (``<collection or exit>`` of the file, or of RUN_FILE for several); after its
-    session finished, it is only stopped. One that stalls with no test in
-    progress before that, or ends before it has collected, is done again one file at a time; for one
-    file, its ``<collection or exit>`` is blamed.
-    Returns the last pytest exit code."""
+    did, has that blamed: ``<collection or exit>`` of the file; for several, of the one that hangs when
+    done again one file at a time, or of RUN_FILE when none does alone. After its session finished, it
+    is only stopped. One that stalls with no test in progress before that, or ends before it has
+    collected, is done again one file at a time; for one file, its ``<collection or exit>`` is blamed.
+    Returns the worst pytest exit code of its runs, so an early run's failure is not lost to a later
+    run of the rest that passes."""
     mine: list[Path] = []
+    worst = 0
     while True:
         finished, blamed = book.finished(), len(book.blamed)
         skips = book.out / f"{book.label}.skips"
@@ -381,7 +398,8 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
         collected = any(e["event"] == "collected" for e in book.events([run]))
         left = {t for e in seen if e["event"] == "collected" for t in e["tests"]} - book.finished() - set(book.blamed)
         whole = (targets[0] if len(targets) == 1 else RUN_FILE) + WHOLE_FILE
-        if not busy and collected and not left:
+        at_exit = not busy and collected and not left
+        if at_exit:
             finish = [e for e in book.events([run]) if e["event"] == "finish" and e.get("top")]
             if finish:
                 # Its session finished: only the interpreter's exit was slow (coverage writing its data, a
@@ -390,26 +408,33 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
                 with book.log.open("a", encoding="utf-8") as log:
                     log.write(f"\n[suite_triage] {run.name}: the session finished but the process did not exit "
                               "before the stall deadline; stopped\n")
-                return finish[-1]["exitstatus"]
-            # Every test finished, but the session did not: a rerun would skip them all, and not hang.
+                return _worse(worst, finish[-1]["exitstatus"])
+        worst = _worse(worst, code)
+        if at_exit:
+            # Every test finished, but the session did not: a rerun would skip them all. Which file's
+            # collection or exit hangs, one at a time (a hang blamed on RUN_FILE could never be listed as
+            # a known failure); the run's own when none hangs alone.
+            if len(targets) > 1:
+                alone, named = _one_at_a_time(book, targets, marks)
+                worst = _worse(worst, alone)
+                if named:
+                    return worst
             book.blame(whole, "hung", "every test finished, but the pytest session did not before the stall deadline")
-            return code
+            return worst
         # A run that recorded no collection is never clean, whatever its exit code says: the plugin wrote nothing.
         if not busy or not collected:
             if len(targets) > 1:        # which file hangs or breaks the run: one at a time
-                for file in targets:
-                    code = _worse(code, _drive(book, [file], marks, None))
-                return code
+                return _worse(worst, _one_at_a_time(book, targets, marks)[0])
             book.blame(whole, "crashed" if busy else "hung",
                        f"pytest process exited {code} before recording a test" if busy
                        else "no progress before the stall deadline")
-            return code
+            return worst
         if not left:
-            return code
+            return worst
         if book.finished() == finished and len(book.blamed) == blamed:     # nothing more would come of a rerun
             for test in sorted(left):
                 book.blame(test, "crashed", f"never ran: pytest exited {code} first")
-            return code
+            return worst
         targets = [f for f in targets if any(t.split("::", 1)[0] == f for t in left)] or targets
 
 

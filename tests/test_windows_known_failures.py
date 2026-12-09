@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import subprocess
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
@@ -166,3 +167,95 @@ def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path,
     listed = tmp_path / "known.txt"
     listed.write_text("tests/test_a.py::test_hangs hangs\n", encoding="utf-8")
     assert known_failures.check(results, listed, tmp_path) == []
+
+
+# --- the driver's runs, scripted: what each pytest run writes, without starting one ----------------
+
+A, B = "tests/test_a.py", "tests/test_b.py"
+
+
+def _triage():
+    """A copy of suite_triage of its own, to patch: under suite_triage.py run, known_failures.suite_triage is the run's plugin."""
+    triage = importlib.util.module_from_spec(TRIAGE)
+    TRIAGE.loader.exec_module(triage)
+    return triage
+
+
+def _ran(*tests: str) -> list[dict]:
+    """The events of a run that collects ``tests`` and runs each to a pass."""
+    return [{"event": "collected", "tests": list(tests)},
+            *({"event": kind, "test": test, "outcome": "passed"} for test in tests for kind in ("start", "result", "end"))]
+
+
+def _scripted(triage, monkeypatch, steps: list[tuple[list[str], list[dict], int, bool]]) -> None:
+    """Stands in for the pytest runs _drive starts, in order: each step's targets, the events its run
+    writes, its exit code and whether it ended by itself (False: stopped at the stall deadline)."""
+    def start(command, env, **_):
+        targets, events, code, ended = steps.pop(0)
+        assert command[3:3 + len(targets)] == targets
+        Path(env[triage.EVENTS]).write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        return SimpleNamespace(pid=0, returncode=code, ended=ended)
+    monkeypatch.setattr(triage, "subprocess", SimpleNamespace(Popen=start, DEVNULL=None, STDOUT=None))
+    monkeypatch.setattr(triage, "_watch", lambda proc, book, run: proc.ended)
+
+
+def test_drive_keeps_the_worst_exit_code_of_its_runs(tmp_path, monkeypatch):
+    triage = _triage()
+    _scripted(triage, monkeypatch, [
+        # An INTERNALERROR after the first test, with no failing test recorded; the rerun of the rest passes.
+        ([A, B], [{"event": "collected", "tests": [f"{A}::test_one", f"{B}::test_two"]}, *_ran(f"{A}::test_one")[1:]], 3, True),
+        ([B], _ran(f"{B}::test_two"), 0, True),
+    ])
+    book = triage._Book(tmp_path, "shared", {}, 60)
+
+    code = triage._drive(book, [A, B], None, None)
+
+    assert book.results(code, triage.RUN_FILE)[f"{triage.RUN_FILE}::<pytest exited 3>"]["outcome"] == "error"
+
+
+@pytest.mark.parametrize("a_alone, blamed", [
+    ([{"event": "collected", "tests": []}], A),     # test_a's exit hangs when it runs alone too
+    # Neither hangs alone: the shared run's own hang, never lost.
+    ([{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}], "suite-run"),
+])
+def test_a_shared_exit_hang_names_a_file(tmp_path, monkeypatch, a_alone, blamed):
+    triage = _triage()
+    session_ends = [{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}]
+    _scripted(triage, monkeypatch, [
+        ([A, B], _ran(f"{A}::test_one", f"{B}::test_two"), -9, False),      # every test ran; the session hangs
+        ([A], a_alone, 5 if len(a_alone) > 1 else -9, len(a_alone) > 1),
+        ([B], session_ends, 5, True),
+    ])
+    book = triage._Book(tmp_path, "shared", {}, 60)
+
+    triage._drive(book, [A, B], None, None)
+
+    assert book.blamed == [blamed + triage.WHOLE_FILE]
+
+
+def test_a_slow_start_is_not_taken_for_a_stall(tmp_path, monkeypatch):
+    triage = _triage()
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(triage, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    stopped = []
+    monkeypatch.setattr(triage, "_stop", lambda pid, root: stopped.append(pid) or True)
+    book = triage._Book(tmp_path, "shared", {}, 5)
+    run = book.new_run()
+
+    class Starting:
+        """A pytest run that writes its first event 30 seconds in, well past the stall, and ends a second later."""
+        pid, returncode = 0, None
+
+        def wait(self, *seconds):
+            if not seconds:
+                return self.returncode
+            clock.now += seconds[0]
+            if clock.now >= 31:
+                self.returncode = 0
+                return 0
+            if clock.now >= 30:
+                run.write_text(json.dumps({"event": "collect"}) + "\n", encoding="utf-8")
+            raise subprocess.TimeoutExpired("pytest", seconds[0])
+
+    assert triage._watch(Starting(), book, run) is True
+    assert stopped == []
