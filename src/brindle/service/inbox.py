@@ -179,24 +179,25 @@ def _sign_in(provider: str) -> InboxActionDTO | None:
 
 
 def _opened_pr(db: DB, root_id: str, branch: str, path: str, base: str | None = None) -> tuple[str, dict | None]:
-    """HEAD and the open PR holding it (``{number, title, url}``): GitHub's last
-    answer, else the open PR brindle recorded for this branch."""
+    """HEAD and the open PR (``{number, title, url}``), preferring the one
+    brindle recorded for this branch."""
     from brindle.daemon import session_review
 
     try:
         head = git.head(path)       # from the git files: every Inbox read asks, for every session
-        opened = (session_review.open_pr_for_head(head, path, root_id)
+        opened = (session_review.open_pr_for_head(db, head, path, root_id)
                   if session_review.head_has_session_work(path, base, head) else None)
     except (git.GitError, OSError):
         head, opened = "", None  # An unavailable checkout must not break the rest of the inbox.
-    if not (opened and opened.get("url")):
-        url = session_review.recorded_open_pr_url(db, root_id, branch,
-                                                 head_missed=session_review.head_pr_known_none(head, path))
-        if url and (number := re.search(r"/pull/(\d+)$", url)):
-            prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
-                                   (root_id, branch)).fetchone()
-            opened = {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
-    return head, opened
+    head_missed = opened == {} or session_review.head_pr_known_none(head, path)
+    url = session_review.recorded_open_pr_url(db, root_id, branch, head_missed=head_missed)
+    if opened and opened["url"] == url:
+        return head, opened
+    if url and (number := re.search(r"/pull/(\d+)$", url)):
+        prep = db.conn.execute("SELECT title FROM session_pr_prep WHERE root_id = ? AND branch = ?",
+                               (root_id, branch)).fetchone()
+        return head, {"url": url, "number": number.group(1), "title": (prep["title"] if prep else "") or ""}
+    return head, opened or None
 
 
 def _pr_generation(db: DB, source: str, state: str | None, *, failure_only: bool = False) -> int:
