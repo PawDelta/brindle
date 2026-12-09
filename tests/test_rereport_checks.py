@@ -175,11 +175,12 @@ def test_check_result_is_revalidated_before_review_starts(db, repo, reported_bra
     assert not any(agent.mode == "review" for agent in db.list_agents(ws.id))
 
 
-@pytest.mark.parametrize("change_during_check", [
-    True,
-    pytest.param(False, marks=pytest.mark.variant("the tree cache already has an old setup's pass before the report")),
+@pytest.mark.parametrize("change", [
+    "during check",
+    pytest.param("setup", marks=pytest.mark.variant("the tree cache already has an old setup's pass before the report")),
+    pytest.param("commit", marks=pytest.mark.variant("a new commit cannot reuse an opted-in pass even with the same tree")),
 ])
-def test_passing_tree_cache_is_scoped_to_the_check_setup(db, reported_branch, monkeypatch, change_during_check):
+def test_passing_tree_cache_is_scoped_to_the_check_inputs(db, reported_branch, monkeypatch, change):
     create, _, run_helpers = reported_branch
     ws = create(True)
     git.exclude_name(ws.path, "setup-env")
@@ -189,22 +190,25 @@ def test_passing_tree_cache_is_scoped_to_the_check_setup(db, reported_branch, mo
 
     def run_command(*args, **kwargs):
         runs.append((Path(ws.path) / "setup-env").read_text())
-        if change_during_check and len(runs) == 1:
+        if change == "during check" and len(runs) == 1:
             assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
-        return runs[-1] == "x", "check output"
+        return len(runs) == 1, "check output"
 
     monkeypatch.setattr(gates, "_run_queued", run_command)
     monkeypatch.setattr(agents, "spawn", fake_spawn)
     agents.report_result(db, "worker", "done")
     run_helpers(ws)
-    if not change_during_check:
-        assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
+    if change != "during check":
+        if change == "commit":
+            git.run(["commit", "--allow-empty", "-qm", "new commit"], ws.path)
+        else:
+            assert workspaces.run_setup_commands(ws, setup, anyway=True).ok
         agents.report_result(db, "worker", "done")
         run_helpers(ws)
 
-    assert runs == ["x", "xx"]
+    assert runs == ["x", "x" if change == "commit" else "xx"]
     assert db.get_agent("worker").pipeline == "fixing"
-    assert sum(agent.mode == "review" for agent in db.list_agents(ws.id)) == (0 if change_during_check else 1)
+    assert sum(agent.mode == "review" for agent in db.list_agents(ws.id)) == (0 if change == "during check" else 1)
 
 
 @pytest.mark.parametrize("change_before_start", [

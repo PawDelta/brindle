@@ -78,8 +78,9 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
     command ran, in case it took long enough for something else to commit or
     leave files behind.
 
-    ``cache_scope`` isolates the result and lock to the caller's check inputs
-    and the worktree environment.
+    ``cache_scope`` isolates cached passes and shared outcomes to the commit,
+    the caller's check inputs, and the worktree environment. The execution
+    lock is shared across scopes.
     ``cancel`` (optional) is polled while waiting for the lock or a slot and
     while the command runs; once it is true the run is given up and
     ``Abandoned`` raised, so a run nobody wants any more frees its slot.
@@ -109,23 +110,27 @@ def _run_checked(db: DB, ws: Workspace, cmd: str, env: dict[str, str], timeout: 
         return True, out
     # A narrowed run (or one given BRINDLE_CHANGED_FILES so a script can narrow itself)
     # is cached by its diff, so its pass never satisfies a full run.
-    ident = run if diff is None else run + "\n" + "\n".join(diff[1])
+    lock_ident = run if diff is None else run + "\n" + "\n".join(diff[1])
     if dirty:
         return _run_queued(db, ws, run, env, timeout, cancel)
+    ident = lock_ident
     full_ident = cmd
+    scope_key = None
     if cache_scope is not None:
-        scope = json.dumps([ws.id, cache_scope, env], sort_keys=True)
-        suffix = "\0" + hashlib.sha256(scope.encode()).hexdigest()
+        scope = json.dumps([ws.id, sha, cache_scope, env], sort_keys=True)
+        scope_key = hashlib.sha256(scope.encode()).hexdigest()
+        suffix = "\0" + scope_key
         ident += suffix
         full_ident += suffix
-    # One run at a time per (workspace, commit, command): a check warmed when
-    # the worker reported, a reviewer's summary and the merge gate can all
-    # want the same result at once; the later ones wait, then reuse it.
+    # The warmer, review helper and merge gate share the execution lock.
+    # Each can reuse only the results for its own inputs.
     tree = git.out(["rev-parse", f"{sha}^{{tree}}"], ws.path)
     if ident != full_ident and (passed := db.get_tree_check(ws.repo_root, tree, full_ident)) is not None and passed["ok"]:
         db.set_check(ws.id, sha, cmd, True, passed["output"] or "")   # the whole check passed: so does any part
         return True, passed["output"] or ""
-    with _check_lock(ws.repo_root, tree, ident, cancel) as result_file:
+    with _check_lock(ws.repo_root, tree, lock_ident, cancel) as result_file:
+        if scope_key is not None:
+            result_file = result_file.with_suffix(f".{scope_key}.result")
         cached = db.get_tree_check(ws.repo_root, tree, ident)
         if cached is not None and cached["ok"]:
             db.set_check(ws.id, sha, cmd, True, cached["output"] or "")
