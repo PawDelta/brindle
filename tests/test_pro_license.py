@@ -307,7 +307,8 @@ def test_features_fail_closed_on_a_forged_token(backend, token, monkeypatch):
         license.current(refresh=False)
 
 
-def test_features_fail_closed_on_a_stolen_entitlement_from_another_issuer(backend, signing_key):
+def test_features_fail_closed_on_a_stolen_entitlement_from_another_issuer(backend, signing_key, monkeypatch):
+    monkeypatch.setattr(auth, "UrllibTransport", lambda: backend)
     logged_in(backend, sign(signing_key, claims(iss="https://evil.test")))
     backend.routes["GET /entitlement"] = [auth.TransportError("down")]
     assert license.features() == frozenset()
