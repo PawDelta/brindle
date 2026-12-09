@@ -202,7 +202,9 @@ def _agy_profiles(repo):
 
 @pytest.mark.parametrize("limit_model,profile,began,pro,flash,default", [
     pytest.param("gemini-3-pro", "gemini-pro", NOW - HOUR / 2, "ok", "ok", "ok",
-                 id="same model after the limit lifts it"),
+                 id="same model after the limit lifts it",
+                 marks=pytest.mark.variant("regression 2026-12-06: a named model's later success must lift "
+                                           "the limit that model hit")),
     pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok",
                  id="another model after the limit holds only the limit's model",
                  marks=pytest.mark.variant("the Stop hook's success on another model, from a limit the "
