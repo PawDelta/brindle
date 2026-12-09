@@ -606,10 +606,13 @@ the app runs `app-release.yml`:
    API by path, all pages. If CI or App is still running it fails as
    pending (its "Checks still pending" step runs). `app-staff-gate.yml`
    (`release_publish.mjs rerun-gate`) runs whenever CI, App or App release
-   completes for a commit pushed to `main`. It re-runs that commit's
-   `staff-gate` job, and with it `release-publish`, once the commit is on
-   `main`, both checks passed, the App release run has finished with its Mac
-   build kept, and the gate failed as pending before those checks finished.
+   completes for a commit on `main` (pushed, or a run dispatched there). It
+   re-runs that commit's `staff-gate` job, and with it `release-publish`,
+   once the commit is on `main`, both checks passed, the App release run has
+   finished with its Mac build kept, and the gate failed as pending, having
+   looked no later than those checks finished. The re-run attempt queues in
+   a concurrency group of its own, so it never cancels a newer commit's
+   pending run.
    It never re-runs a gate that refused, holds no secrets or environment,
    checks out only the default branch, and can only re-run jobs.
 2. The `macos` jobs build both architectures with the app's version set to

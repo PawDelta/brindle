@@ -3,15 +3,16 @@
 # app-release.yml's `staff-gate` looks once, after a main push's staff build:
 # when CI or App is still running for that commit it fails as pending (its
 # "Checks still pending" step ran) and nothing is published. This workflow
-# runs whenever CI, App or App release completes for a commit pushed to main
-# and, through `release_publish.mjs rerun-gate`, re-runs that one job (and
+# runs whenever CI, App or App release completes for a commit on main, pushed
+# or dispatched there (a dispatched CI or App run counts for the gate too), and, through `release_publish.mjs rerun-gate`, re-runs that one job (and
 # with it release-publish, which publishes the kept build) only when:
 #   - the commit is on main;
 #   - the newest CI run (when ci.yml ran) and App run for exactly that commit,
 #     on main, passed (the same check the gate makes, `ciState`);
 #   - the commit's newest App release push run has completed, its Mac build
 #     passed, and its staff-gate failed as pending (never one that refused,
-#     which stays for a person to re-run) before those checks finished.
+#     which stays for a person to re-run), having looked no later than those
+#     checks finished.
 # Whichever of the three workflows finishes last starts the run that acts.
 # The re-run gate checks everything again itself before release-publish runs.
 #
@@ -20,8 +21,8 @@
 # only checkout is the default branch, for release_publish.mjs and the
 # on-main check. The commit (head_sha) is data only: passed through env,
 # checked as 40 hex, used in API queries and `git merge-base`. Runs of a pull
-# request, including a fork's branch named main, never start the job (event
-# and repository). It holds no environment and no secrets, and its token can
+# request, including a fork's branch named main, never start the job (only
+# push and dispatch events, of this repository). It holds no environment and no secrets, and its token can
 # only read contents and re-run Actions jobs: it cannot publish anything.
 name: App staff gate
 
@@ -41,7 +42,7 @@ concurrency:
 jobs:
   rerun-gate:
     if: >-
-      github.event.workflow_run.event == 'push'
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
       && github.event.workflow_run.head_branch == 'main'
       && github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest

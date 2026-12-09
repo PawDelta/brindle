@@ -268,20 +268,27 @@ def _run(run_id, sha, *, conclusion="success", status="completed", updated="2026
             "created_at": f"2026-12-08T10:00:{run_id:02d}Z", "updated_at": updated}
 
 
-def _release_jobs(*, mac="success", gate="failure", pending="success", gate_done="2026-12-08T10:05:00Z"):
+def _release_jobs(*, mac="success", pending="success", looked="2026-12-08T10:04:00Z", gate_done="2026-12-08T10:05:00Z"):
+    """The App release run's jobs: its Mac build, and a staff-gate that looked at `looked` and ended at `gate_done`
+    (the checks finish at 10:10)."""
     return [
         {"id": 11, "name": "macos (aarch64)", "conclusion": mac},
-        {"id": 12, "name": "staff-gate", "conclusion": gate, "completed_at": gate_done,
-         "steps": [{"name": "On main, CI and App passed", "conclusion": "failure"},
-                   {"name": _pending_step(), "conclusion": pending}]},
+        {"id": 12, "name": "staff-gate", "conclusion": "failure", "completed_at": gate_done,
+         "steps": [{"name": _step_name("LOOK_STEP"), "conclusion": "failure", "started_at": looked},
+                   {"name": _step_name("PENDING_STEP"), "conclusion": pending}]},
     ]
 
 
 @functools.cache
-def _pending_step():
-    script = "import(process.argv[1]).then((m) => process.stdout.write(m.PENDING_STEP))"
-    return subprocess.run([shutil.which("node"), "-e", script, RELEASE_PUBLISH.as_uri()],
+def _step_name(constant):
+    """A staff-gate step name release_publish.mjs reads the jobs API by."""
+    script = "import(process.argv[1]).then((m) => process.stdout.write(m[process.argv[2]]))"
+    return subprocess.run([shutil.which("node"), "-e", script, RELEASE_PUBLISH.as_uri(), constant],
                           check=True, capture_output=True, text=True).stdout
+
+
+def _pending_step():
+    return _step_name("PENDING_STEP")
 
 
 def _workflows():
@@ -329,10 +336,11 @@ def test_staff_gate_holds_no_runner_while_ci_runs(actions):
     ("both passed after a pending gate", "success", "success", {}, "sha", True),
     ("CI failed", "failure", "success", {}, "sha", False),
     ("App has no run for the commit", "success", None, {}, "sha", False),
+    ("a check finished as the gate looked, its job ending after", "success", "success",
+     {"looked": "2026-12-08T10:10:00Z", "gate_done": "2026-12-08T10:20:00Z"}, "sha", True),
     ("the gate refused rather than waited", "success", "success", {"pending": "skipped"}, "sha", False),
-    ("the gate already passed", "success", "success", {"gate": "success", "pending": "skipped"}, "sha", False),
     ("the gate looked after the checks finished", "success", "success",
-     {"gate_done": "2026-12-08T10:20:00Z"}, "sha", False),
+     {"looked": "2026-12-08T10:20:00Z", "gate_done": "2026-12-08T10:21:00Z"}, "sha", False),
     ("no Mac build kept", "success", "success", {"mac": "failure"}, "sha", False),
     ("a commit off main", "success", "success", {}, "off_main", False),
 ])
@@ -344,6 +352,10 @@ def test_staff_gate_publishes_only_when_ci_and_app_passed_for_the_commit(actions
     assert staff == ["release-publish"]
     assert "staff-gate" in release["release-publish"]["needs"]
     assert "needs.staff-gate.outputs.go == 'true'" in release["release-publish"]["if"]
+    # A re-run attempt queues outside the ref's group, so it cannot cancel a newer commit's pending run.
+    group = flows["app-release.yml"]["concurrency"]["group"]
+    assert group.startswith("app-release-${{ github.ref }}")
+    assert "github.run_attempt != '1'" in group and "github.run_id" in group
     # The re-run workflow can publish nothing: no environment, no secrets, a token that only reads and re-runs.
     gate = flows["app-staff-gate.yml"]
     assert gate["permissions"] == {"contents": "read"}

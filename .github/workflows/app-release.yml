@@ -172,8 +172,13 @@ on:
 permissions:
   contents: read
 
+# A ref's runs queue one behind another. A re-run attempt (app-staff-gate.yml
+# re-runs a pending staff-gate) gets a group of its own: queued in the ref's
+# group it would cancel a newer commit's pending run, GitHub keeping one
+# pending run per group. release-publish's conditional promote already keeps
+# a re-run publishing beside a newer run from moving the feed back.
 concurrency:
-  group: app-release-${{ github.ref }}
+  group: app-release-${{ github.ref }}${{ github.run_attempt != '1' && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
@@ -266,6 +271,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
+      # Its name is release_publish.mjs's LOOK_STEP: app-staff-gate.yml
+      # reads when it started as when the gate looked.
       - name: On main, CI and App passed
         id: gate
         env:

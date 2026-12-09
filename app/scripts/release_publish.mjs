@@ -43,6 +43,8 @@ const WHEN_RUN = new Set([".github/workflows/ci.yml"]);
 export const RELEASE = ".github/workflows/app-release.yml";
 /** The staff-gate step that runs only when the gate found a check still running: how rerun-gate tells pending from refused. */
 export const PENDING_STEP = "Checks still pending";
+/** The staff-gate step that runs ci-gate: when it started is when the gate looked. */
+export const LOOK_STEP = "On main, CI and App passed";
 const IDENTITY = /^release\.(\d+)\.([0-9a-f]{12})$/;
 
 /**
@@ -172,9 +174,9 @@ function newestRun(runs, sha, events) {
  * App release run: only once the commit is on main and every check passed,
  * the release run (`release`, its newest push run, with `jobs`, its latest
  * attempt's jobs) has completed with its Mac build kept, and its gate failed
- * at PENDING_STEP (a check still running), never one that refused, and before
- * the checks it waited on finished (so a gate that looked after them is never
- * re-run again). `job` is the gate's job id when it re-runs; `reason` says why not.
+ * at PENDING_STEP (a check still running), never one that refused, having
+ * looked (LOOK_STEP started) no later than the checks it waited on finished
+ * (so a gate that looked after them is never re-run again). `job` is the gate's job id when it re-runs; `reason` says why not.
  * @param {{ sha: string, onMain: boolean, workflows: { path: string, runs: any[] }[], release: any, jobs: any[] }} state
  * @returns {{ job: number | null, reason: string }}
  */
@@ -190,13 +192,18 @@ export function rerunDecision({ sha, onMain, workflows, release, jobs }) {
   if (!macs.length || macs.some((j) => j.conclusion !== "success")) return no(`App release run ${release.id} has no successful Mac build`);
   const gate = jobs.find((j) => j.name === "staff-gate");
   if (!gate || gate.conclusion !== "failure") return no(`App release run ${release.id}'s staff-gate is ${gate?.conclusion ?? "missing"}`);
-  if (gate.steps?.find((/** @type {{ name: string }} */ s) => s.name === PENDING_STEP)?.conclusion !== "success") return no(`App release run ${release.id}'s staff-gate refused: not re-run`);
+  /** @param {string} name */
+  const step = (name) => gate.steps?.find((/** @type {{ name: string }} */ s) => s.name === name);
+  if (step(PENDING_STEP)?.conclusion !== "success") return no(`App release run ${release.id}'s staff-gate refused: not re-run`);
   const finished = workflows
     .map((w) => newestRun(w.runs, sha, ["push", "workflow_dispatch"])?.updated_at)
     .filter(Boolean)
     .sort()
     .at(-1);
-  if (!(gate.completed_at < finished)) return no(`App release run ${release.id}'s staff-gate looked after the checks finished`);
+  // When the gate looked (its look step started), not when its job ended: a
+  // check that finished between the look and the job's end still wakes it.
+  const looked = step(LOOK_STEP)?.started_at;
+  if (!looked || !(looked <= finished)) return no(`App release run ${release.id}'s staff-gate looked after the checks finished`);
   return { job: gate.id, reason: `re-running staff-gate (job ${gate.id}) of App release run ${release.id}` };
 }
 
