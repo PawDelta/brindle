@@ -1,20 +1,36 @@
 """Large goals must not feed their completed history into a restart loop."""
 
 import json
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
 
 from brindle import bus, supervisor_state
-from brindle.db import Task
+from brindle.db import DB, Task, Workspace
 from fast_repo import repo, repo_template  # noqa: F401
 from test_efficiency_supervisor import restarting, session, transcript  # noqa: F401
 from test_merge_order import add
 
 
-def test_large_seed_keeps_current_work_before_completed_history(db, session, tmp_path):
-    session(supervisor_state=True)
-    root_ws = db.get_workspace(db.get_agent("boss").workspace_id)
+@pytest.fixture
+def scale_db():
+    # Each synthetic worker creates several standalone transactions. A file-backed
+    # WAL would flush after each one, which can stall the Windows runner.
+    db = DB(":memory:")
+    with closing(db.conn):
+        yield db
+
+
+def test_large_seed_keeps_current_work_before_completed_history(scale_db, tmp_path):
+    db = scale_db
+    root_ws = Workspace(id="root", repo_root=str(tmp_path), name="root", kind="main",
+                        branch="main", base_branch=None, path=str(tmp_path), port_base=None,
+                        tmux_session="scale", created_at=0)
+    db.add_workspace(root_ws)
+    add(db, root_ws, "boss", "interactive", "supervisor", status="processing", task="Make the app greet people")
+    db.add_autopilot("boss")
+    db.update_autopilot("boss", goal="Greet people")
     db.set_milestones("boss", [(f"milestone-{i}: " + "acceptance detail " * 40, "true", None)
                                for i in range(48)])
     for milestone in db.milestones("boss")[:36]:
@@ -89,8 +105,6 @@ def test_fresh_supervisor_does_not_immediately_restart_again(db, restarting, tmp
     assert not supervisor_state.on_turn_end(db, db.get_agent("boss"), payload)
     assert len(calls.detached) == 1 and not db.restart_holding("boss")
     # Suppression survives a new connection, and expires without blocking later restarts.
-    from brindle.db import DB
-
     reopened = DB()
     try:
         assert not supervisor_state.on_turn_end(reopened, reopened.get_agent("boss"), payload)
