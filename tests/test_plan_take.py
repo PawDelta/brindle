@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from brindle import agents, mcp_server, plan_docs, plan_progress, plans, visual_
 from brindle import plan_ownership as po
 from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
+from brindle.pro import license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from test_plan_taken import ownership
 from test_plans import DECISIONS, PLAN, session  # noqa: F401 - session is a fixture
@@ -45,10 +47,36 @@ def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session,
     origin = json.loads(db.conn.execute("SELECT origin FROM plans WHERE id=?", (pid,)).fetchone()["origin"])
     assert (origin["doc_id"], origin["rev"], origin["author"]) == (DOC, 3, "u_maya")
     # The author's approval picks reach the build (F1), not the builder's own vote.
-    assert plan_docs.confirmed(db, plans.get(db, pid)) == {"d1": "repo"}
-    plans.to_dto(db, plans.get(db, pid))        # the app can open it
+    assert plans.to_dto(db, plans.get(db, pid))["verdict"]["picks"] == {"d1": "repo"}     # the app can open it
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert started == ["schema"]
+
+
+def test_an_imported_plan_sync_sends_no_votes(db, session, monkeypatch):
+    boss, _ = session
+    # The builder (Priya) never voted on the Library: the head's ``confirmed``, which is per caller, is null.
+    head = {**VIEW, "decisions": [{**VIEW["decisions"][0], "confirmed": None}], "ownership": ownership("build")}
+    pid = po.import_plan(db, DOC, head, ownership("build"), root_id=boss.id)
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((method, path))
+        return 200, (head if method == "GET" else {})
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(
+        sub="u_priya", org_id="org_1", in_grace=False, features=frozenset((ad.FEATURE, shared_docs.TEAM_FEATURE))))
+    monkeypatch.setattr(shared_docs, "save_owed", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_docs, "_send_unshares", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_reader, "drain_pending", lambda *a, **kw: None)
+    assert shared_docs.sync_open(db) == 1
+    # The author's picks the import keeps are not the builder's votes: none is posted under the builder's account.
+    assert [p for m, p in sent if m == "POST" and p.endswith("/votes")] == []
+    # A vote the builder casts on it is theirs, and is sent.
+    db.conn.execute("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
+                    " VALUES (?, 'd1', ?, 'org', 1, 1.0)", (pid, plan_docs.PERSON))
+    shared_docs.sync_open(db)
+    assert [p for m, p in sent if m == "POST" and p.endswith("/votes")] == [f"/analysis-docs/{DOC}/design/votes"]
 
 
 def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(db, session, monkeypatch):
@@ -227,6 +255,48 @@ def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(
     po.resume_imports(db)
     assert board.sessions == [root]
     assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0] == 1
+
+
+def released(db, first):
+    db.conn.execute("UPDATE plans SET state=? WHERE id=?", (po.TAKEN, first["plan_id"]))
+
+
+def closed_session(db, first):
+    db.update_agent(first["session"], dismissed_at=time.time())
+
+
+@pytest.mark.parametrize("first_by, since", [
+    pytest.param("u_priya", released, marks=pytest.mark.variant(
+        "this account's own released (taken) copy of the revision: the closed check's state clause")),
+    pytest.param("u_jon", closed_session, marks=pytest.mark.variant(
+        "another account's import of the revision, closed: the closed check's owner clause")),
+])
+def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, first_by, since):
+    board.me = first_by
+    first = po.build_from_board(db, DOC, 3)
+    since(db, first)
+    board.me = "u_priya"
+    held, real, replay = {}, po.import_plan, ad._call
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, "import_plan", real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "import_plan", crash_once)
+    with pytest.raises(Crash):                    # Build pressed on the same revision: claimed, its supervisor made
+        po.build_from_board(db, DOC, 3)
+    later = board.sessions[-1]
+    po.resume_imports(db)
+    # Resumed: the plan imported into the supervisor that Build made and briefed once; no session started.
+    pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
+    assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
+    assert pid[0] != first["plan_id"]
 
 
 def closed(db, board, pid, root):
