@@ -488,8 +488,10 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
     """Delete the entries past ``RETENTION``, then the oldest while the
     trash is over ``cap`` (every one when ``empty``); the ids deleted. One a
     process is in (``_occupied``), or that can't be renamed (``_delete``),
-    is kept, and the rest are still looked at. What a deletion stopped part
-    way left (``_DELETING``) goes too."""
+    is kept, and the rest are still looked at; its size no longer counts
+    toward ``cap``, as deleting the others can't free it, and every other
+    entry, down to one trashed moments ago, would go for it. What a deletion
+    stopped part way left (``_DELETING``) goes too."""
     removed = []
     now = time.time() if now is None else now
     with _locked():
@@ -501,10 +503,10 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
             if not (empty or now - entry["removed_at"] > RETENTION or total > cap):
                 continue
             folder = directory() / entry["id"]
-            if _occupied(folder) or not _delete(folder, entry):   # read afresh, right before it goes
-                continue
+            kept = _occupied(folder) or not _delete(folder, entry)   # read afresh, right before it goes
             total -= entry["size"]
-            removed.append(entry["id"])
+            if not kept:
+                removed.append(entry["id"])
         for left in directory().glob(f"*{_DELETING}"):
             if left.is_dir() and not left.is_symlink() and not _occupied(left):
                 _delete(left, None)
