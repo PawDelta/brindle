@@ -7,7 +7,9 @@ from test_sessions import _NoClientTmux, add
 
 
 @pytest.mark.parametrize(("provider", "event", "payload", "screen"), [
-    pytest.param("claude", "stop", {"session_id": "sess-chat"}, "❯ \n? for shortcuts", id="claude-stop"),
+    pytest.param("claude", "stop", {"session_id": "sess-chat"}, "❯ \n? for shortcuts", id="claude-stop",
+                 marks=pytest.mark.variant("Claude's Stop names its session, not its turn: its id must be the "
+                                           "kept turn's, or the Stop and the screen read both release")),
     # Codex's turn-complete names its own turn: the kept turn's id must still win over it.
     pytest.param("codex", "codex-notify", {"type": "agent-turn-complete", "turn-id": "t1", "thread-id": "th"},
                  "› \n  100% context left", id="codex-turn-complete", marks=pytest.mark.variant(
