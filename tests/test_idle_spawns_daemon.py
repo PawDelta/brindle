@@ -126,7 +126,7 @@ def test_an_unchanged_sweep_starts_no_process(db, tmp_path, _repo_template, _ses
     monkeypatch.setattr(agents, "is_alive", lambda a, p=None: panes.get(a.tmux_window, False))
     monkeypatch.setattr(agents, "command_running", lambda db_, a: False)
     monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: None)
-    monkeypatch.setattr(session_review, "open_pr_for_head", lambda sha, cwd, root_id=None: None)
+    monkeypatch.setattr(session_review, "open_pr_for_head", lambda *args: None)
     watch, feed = session_review.ReadinessWatch(), events.Feed(db)
 
     def daemon() -> None:

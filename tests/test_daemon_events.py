@@ -23,7 +23,7 @@ def _open_readiness_prs(db, count):
 def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, outcome="none"):
     import time
     from types import SimpleNamespace
-    from brindle import git, spawn
+    from brindle import git, spawn, workspaces
     from brindle.daemon import routes_actions, session_review as review
     from brindle.db import Agent, Workspace
     private = tmp_path / ".git"
@@ -45,8 +45,8 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
         files = f"{mode} {'d' * 40} 0\t{name}\0" if "--stage" in args else f"{name}\0"
         return SimpleNamespace(stdout=files if args[0] == "ls-files" else "s", returncode=1 if args[0] == "merge-base" else 0)
     monkeypatch.setattr(spawn, "room", lambda: 1)
-    monkeypatch.setattr(review.session_sync, "refresh_drift_flags", lambda db: None)
-    monkeypatch.setattr(review.session_sync, "refresh_idle_sessions", lambda db, fetched_at: None)
+    monkeypatch.setattr(review.session_sync, "refresh_drift_flags", lambda *args: None)
+    monkeypatch.setattr(review.session_sync, "refresh_idle_sessions", lambda *args: None)
     monkeypatch.setattr(git, "run", git_read)
     monkeypatch.setattr(git, "dirty_files", lambda *a, **kw: reads.append("dirty") or (
         [] if tracked.read_text() == "original" else ["src/file.py"]))
@@ -73,14 +73,16 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
     watch.sweep(db)
     assert bus.tail(db, kinds=("session.pr_ready",)) == []
     if outcome == "open":
-        # The lookup finishes between the helper starting it and reading the answer: a supervisor's PR is there.
-        def finishes_meanwhile(sha, cwd, root_id=None):
-            review._head_cache[key] = (time.monotonic(), {"url": "https://github.com/o/r/pull/8", "number": 8})
-        monkeypatch.setattr(review, "open_pr_for_head", finishes_meanwhile)
+        # The previous lookup missed. Its refresh completes during the readiness check.
+        review._head_flights.remove(key)
+        review._head_cache[key] = (time.monotonic() - review.PR_NONE_TTL - 1, [])
+        monkeypatch.setattr(workspaces, "open_pull_requests_at_head",
+                            lambda *args: [{"url": "https://github.com/o/r/pull/8", "number": 8}])
+        monkeypatch.setattr(review._pr_pool, "submit", lambda fn, *args: fn(*args) or SimpleNamespace(done=lambda: True))
     else:
         if outcome == "none":
             db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('s', 's', 'https://github.com/o/r/pull/7', 0)")
-        review._head_cache[key] = (time.monotonic(), {})
+        review._head_cache[key] = (time.monotonic(), [])
     watch.sweep(db)
     said = [e["agent_id"] for e in bus.tail(db, kinds=("session.pr_ready",))]
     assert said == ([] if outcome == "open" else ["s"])   # said once the look answered "none", never for an open PR
@@ -176,7 +178,7 @@ def test_slow_gh_read_has_its_slot(monkeypatch):
     assert seen and seen[0] is not None
 
 
-def test_a_background_pr_lookup_never_outlives_its_test(tmp_path, monkeypatch):
+def test_a_background_pr_lookup_never_outlives_its_test(db, tmp_path, monkeypatch):
     """The Inbox's and goal's look for a PR on a session's HEAD runs on a pool,
     past the read that asked. In a test it must not ask the machine's gh: that
     read GitHub over the network, outlived the test and left reads counted in
@@ -193,13 +195,13 @@ def test_a_background_pr_lookup_never_outlives_its_test(tmp_path, monkeypatch):
     flights, submit = [], review._pr_pool.submit
     monkeypatch.setattr(review._pr_pool, "submit", lambda fn, *args: flights.append(submit(fn, *args)) or flights[-1])
     key = ("a" * 40, str(tmp_path))
-    review.open_pr_for_head(*key)
+    review.open_pr_for_head(db, *key, "root")
     flights[0].result()     # on the base, the hanging gh until its read's deadline stops it
     assert not asked.exists() and spawn.running() == 0
 
 
 @pytest.mark.variant("regression: a no-PR answer cached for 90 s hid a just-opened PR; failed on base")
-def test_a_stale_no_pr_answer_is_asked_again_soon_so_a_new_pr_is_announced(monkeypatch):
+def test_a_stale_no_pr_answer_is_asked_again_soon_so_a_new_pr_is_announced(db, monkeypatch):
     """A supervisor's `gh pr create` right after a read of "no PR on this HEAD":
     the old 90 s belief in that none kept the PR's Inbox card (and its
     notification) back for up to 90 s. A found PR is still believed that long."""
@@ -219,18 +221,18 @@ def test_a_stale_no_pr_answer_is_asked_again_soon_so_a_new_pr_is_announced(monke
         return done
 
     monkeypatch.setattr(review._pr_pool, "submit", run_now)
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd: pr)
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: [pr])
     review._head_cache.clear()
     review._head_flights.clear()
     review._head_changed.clear()
     none_key, found_key = ("a" * 40, "/none"), ("b" * 40, "/found")
-    review._head_cache[none_key] = (clock[0], {})          # read: no PR yet
-    review._head_cache[found_key] = (clock[0], dict(pr))
+    review._head_cache[none_key] = (clock[0], [])          # read: no PR yet
+    review._head_cache[found_key] = (clock[0], [pr])
     clock[0] += 11                                         # between a short and a 90 s belief
-    review.open_pr_for_head(*none_key, "root1")
-    review.open_pr_for_head(*found_key, "root2")
+    review.open_pr_for_head(db, *none_key, "root1")
+    review.open_pr_for_head(db, *found_key, "root2")
     assert looked == [none_key]                            # only the "none" is asked again
-    assert review._head_cache[none_key][1] == pr           # the new PR is found
+    assert review._head_cache[none_key][1] == [pr]         # the new PR is found
     assert review._head_changed == {none_key}              # and announced to the Inbox
     review._head_changed.clear()
 
