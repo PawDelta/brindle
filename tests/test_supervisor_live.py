@@ -128,17 +128,40 @@ def test_an_edit_that_clears_a_live_drafts_lede_keeps_the_plans_title(db, sessio
     assert visuals.get(db, pid)["title"] == title
 
 
-def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, session, sent_back):
+@pytest.fixture
+def doc_template(request, monkeypatch):
+    """The plan's doc template, set before the plan is made: None for the default, else its section titles."""
+    from brindle import doc_templates
+
+    if request.param:
+        monkeypatch.setattr(doc_templates, "default_template", lambda fmt: {
+            "id": "t", "name": "T", "default": True,
+            "sections": [{"title": t, "kind": "text", "required": True} for t in request.param]})
+    return request.param
+
+
+@pytest.mark.parametrize("doc_template", [pytest.param(None, marks=pytest.mark.variant(
+    "a plan that has Open questions: the kept decision re-anchored there was reported as changed decisions")),
+    ["Context"]], indirect=True,
+                         ids=["the default doc", "a template with no Open questions"])
+def test_an_edit_that_passes_no_decisions_reports_none_changed_in_a_draft(db, session, doc_template, sent_back):
+    from brindle import plan_docs
+
     pid = sent_back[0]
     held = plans.get(db, pid)["decisions"]
+    sections = [s["id"] for s in plan_docs.revision(db, pid)["sections"]]
     assert held[0]["section"] == "summary"
+    assert (plan_docs.OPEN_QUESTIONS in sections) == (doc_template is None)
 
-    # Its decision is anchored to the section removed, so it would be re-anchored: not the supervisor's change.
+    # Its decision is anchored to the section removed, so it would be re-anchored (to Open questions, which
+    # a plan without one would be given): not the supervisor's change, in a draft that keeps its sections.
     p = plans.edit(db, session[0], pid, [{"op": "add", "id": "later", "title": "Later", "markdown": "Pick a region."},
                                          {"op": "remove", "id": "summary"}])
 
-    assert "decisions" not in p["draft_write"]["not_applied"]
+    notes = p["draft_write"]["not_applied"]
+    assert "decisions" not in notes and len(notes) == 2      # the section it added, the one it removed: no more
     assert plans.get(db, pid)["decisions"] == held
+    assert [s["id"] for s in plan_docs.revision(db, pid)["sections"]] == sections
     assert _bases(db, pid) == [sent_back[3]]     # an edit reads and writes in one call: it keeps no base
 
 

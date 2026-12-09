@@ -1061,6 +1061,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         # The title the plan shows now (its visual's: a live draft's write renames only that).
         kept_title = plan_docs._current_visual_title(db, plan_id, held["rev"]) or held["title"]
     decisions, split = _decisions(decisions, {s["id"] for s in parts}), _split(split)
+    own_target = False
     if any(d["section"] == plan_docs.OPEN_QUESTIONS for d in decisions) and not any(
             s["id"] == plan_docs.OPEN_QUESTIONS for s in parts):
         # A custom template or an older free-form plan may have no Open questions: unanchored
@@ -1068,6 +1069,9 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         parts = [*parts, {"id": plan_docs.OPEN_QUESTIONS, "title": plan_docs.TITLES[plan_docs.OPEN_QUESTIONS],
                           "kind": "markdown", "markdown": "None.", "caption": None}]
         markdown = plan_docs.render(lede, parts)
+        # Added for decisions the caller never passed (keep): the target is brindle's doing, not
+        # a section the supervisor added, so a live draft's change note leaves it out.
+        own_target = keep and "decisions" not in given
     ask = visuals._text(ask, "ask", visuals.MAX_NOTE)
     title = visuals._text(title, "title", visuals.MAX_TITLE) or kept_title or _title(markdown) or "Plan"
     visuals._refuse_secrets([
@@ -1160,7 +1164,8 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
 
     try:
         if replica is not None:
-            draft_change = plan_docs.supervise(db, current, replica, base, replaced, lede, parts, off_draft)
+            theirs = [s for s in parts if s["id"] != plan_docs.OPEN_QUESTIONS] if own_target else parts
+            draft_change = plan_docs.supervise(db, current, replica, base, replaced, lede, theirs, off_draft)
         with plan_docs.revision_guard(db, plan_id) if plan_id else nullcontext():
             v = visuals.publish(db, caller, title, _page(title, markdown),
                                 visual_id=draft_row["id"] if fill else plan_id, kind="plan",
