@@ -19,6 +19,7 @@ const SCRATCH = `${BRINDLE_HOME}/scratch/notes-20261020-091200`;
 const agent = (a: Partial<AgentDTO> & Pick<AgentDTO, "id" | "status" | "mode">): AgentDTO => ({
   profile: "dev.claude-sonnet",
   provider: "claude",
+  surface: "terminal",
   model: "claude-sonnet-5-5",
   role: "developer",
   model_display: "Claude Sonnet",

@@ -171,6 +171,21 @@ def _setup_items() -> list[InboxItemDTO]:
                          action=InboxActionDTO(method="POST", path="/v1/setup/codex-hook"))]
 
 
+def _worker_consents(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
+    from brindle import preflight, providers, tasks
+
+    out = {}
+    for row in tasks.worker_consents(db, repo_root):
+        item = json.loads(row["item"])
+        if item["id"] == preflight.CLAUDE_ONBOARDING and providers.claude_onboarded():
+            continue
+        root = autopilot.root_of(db, row["caller_id"]) if row["caller_id"] else None
+        key = (root, json.dumps(item["action"]["body"], sort_keys=True))
+        item["action"]["body"]["task_id"] = row["id"]
+        out[key] = InboxItemDTO(kind="setup", reason=item["title"], root_id=root, preflight=item)
+    return list(out.values())
+
+
 def _sign_in(provider: str) -> InboxActionDTO | None:
     """The provider CLI's own sign-in the app can start (routes_actions.provider_login)."""
     from brindle.pro.team_policy import CLI_NAMES
@@ -360,7 +375,7 @@ def _dismiss_key(item: InboxItemDTO) -> str:
         return json.dumps([item.kind, item.visual_id, item.request_id])
     data = item.to_json()
     for k in ("decision_count", "from_name", "file_count", "checks_state", "access_role", "share_role", "pr_head_sha",
-              "visual_kind", "plan_version"):
+              "visual_kind", "preflight", "plan_version"):
         data.pop(k, None)  # enrichment preserves existing dismissal keys
     if item.kind == "visual" and item.reason == "plan is ready":
         data["reason"] = "visual is ready"  # wording used in stored dismissal keys
@@ -384,6 +399,10 @@ def dismissed_keys(db: DB) -> set[str]:
     return {r["key"] for r in db.conn.execute("SELECT key FROM inbox_dismissed")}
 
 
+def _requires_consent(item: InboxItemDTO) -> bool:
+    return item.preflight is not None and item.preflight.kind == "consent"
+
+
 def dismiss_item(db: DB, value: dict) -> dict:
     """Hide this notification only; never answer its underlying request.
 
@@ -394,6 +413,8 @@ def dismiss_item(db: DB, value: dict) -> dict:
         item = InboxItemDTO.model_validate(value)
     except ValueError as e:
         raise ServiceError("invalid", "invalid inbox item", 400) from e
+    if _requires_consent(item):
+        raise ServiceError("conflict", "This worker still needs consent", 409)
     with db.tx() as c:
         c.execute("INSERT OR IGNORE INTO inbox_dismissed (key) VALUES (?)", (_dismiss_key(item),))
     if item.agent_id:
@@ -504,12 +525,13 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                  + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
+                 + _worker_consents(db, repo_root)
                  + _org_blocks(db, repo_root) + _org_notices() + team_items)
     # Requests can outlive the live snapshot (notably document requests).
     # Paused sessions keep theirs, but dismissed/replaced workers do not ask
     # for attention again just because a historical request is still stored.
     hidden = dismissed_keys(db)
-    shown_items = [i for i in all_items if _dismiss_key(i) not in hidden and (not i.agent_id
+    shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
     # A choice visual is where the person answers the session. Fold in its
     # pane or blocked question and the generic card when the agent waits.

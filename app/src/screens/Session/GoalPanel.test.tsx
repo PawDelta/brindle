@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../../App";
 import { ONBOARDED_KEY } from "../../api/providers";
 import { DaemonClient, DaemonError, type AnalysisDoc } from "../../api/client";
-import type { GoalDTO, MilestoneDTO, SessionDTO } from "../../api/schema";
+import type { AgentDTO, GoalDTO, MilestoneDTO, SessionDTO } from "../../api/schema";
 import { createAppStore } from "../../store/store";
 import { BASE_URL, FakeDaemon, TOKEN, flush, gatedConnect } from "../../test/fakeDaemon";
 import { REPO, root } from "../../test/fixtures";
@@ -579,7 +579,7 @@ describe("GoalPanel", () => {
     milestones[2].phase_name = "Ship";
     const daemon = new FakeDaemon({ goal: { ...structuredClone(goal), root_id: APP_ROOT, stage: "working", milestones } });
     const store = createAppStore();
-    const agent = (id: string, milestone: string, status = "processing", extra = {}) => ({ id, profile: "developer", provider: "claude", status, mode: "assign", parent_id: APP_ROOT, milestone, subagents: [], ...extra });
+    const agent = (id: string, milestone: string, status = "processing", extra = {}): AgentDTO => ({ id, profile: "developer", provider: "claude", surface: "terminal", status, mode: "assign", parent_id: APP_ROOT, milestone, subagents: [], ...extra });
     const second = { ...structuredClone(root), id: "proj/feat-b", review_state: "checks running", agents: [agent("w4", "Delta", "idle", { reported: true })] };
     store.dispatch({
       type: "snapshot",

@@ -1319,6 +1319,9 @@ class ProPolicy(PolicyPlugin):
 
 
 CLI_NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Google Antigravity", "opencode": "OpenCode"}
+# What can lead a session, by name: the CLIs, and brindle's own loop, which
+# has no CLI to install or sign in to (so it isn't one of CLI_NAMES's rows).
+PROVIDER_NAMES = {**CLI_NAMES, "native": "brindle's own loop"}
 
 
 def model_refusal(org_id: str, allowed_models: tuple[str, ...] | None, got: str, *,
@@ -1425,7 +1428,7 @@ class Access:
         if self.error:
             return self.error
         if self.allowed_providers is not None and provider not in self.allowed_providers:
-            return (f"org {self.org_id} doesn't allow {CLI_NAMES.get(provider, provider)}; it allows "
+            return (f"org {self.org_id} doesn't allow {PROVIDER_NAMES.get(provider, provider)}; it allows "
                     f"{', '.join(self.allowed_providers) or 'no CLIs'}")
         return self.unrouted.get(provider)
 

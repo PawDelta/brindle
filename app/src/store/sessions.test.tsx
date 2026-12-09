@@ -3,7 +3,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DaemonClient } from "../api/client";
 import { BASE_URL, FakeDaemon, TOKEN, flush, gatedConnect } from "../test/fakeDaemon";
-import { REPO } from "../test/fixtures";
+import { REPO, root } from "../test/fixtures";
 import { useSessions } from "./sessions";
 import { createAppStore } from "./store";
 import { startSync } from "./sync";
@@ -251,5 +251,52 @@ describe("SessionsProvider", () => {
     expect(feed.find("sup1")?.status).toBe("paused");
     expect(feed.sessions[OTHER]).toEqual([]);
     sync.stop();
+  });
+
+  it("never brings back a closed session from a list read begun before its close, while the snapshot still has its root", async () => {
+    const daemon = new FakeDaemon({
+      repos: [{ repo_root: REPO, name: "proj" }],
+      sessions: [{ id: "sup1", workspace_id: "proj", profile: "supervisor", status: "idle", mode: "interactive", created_at: 0, goal: "Ship it" }],
+    });
+    // The lists' answers, held once asked; the close itself answers at once.
+    let hold = false;
+    const pending: (() => void)[] = [];
+    const gated: typeof fetch = async (input, init) => {
+      const response = await daemon.fetch(input, init);
+      if (hold && new URL(String(input)).pathname.endsWith("/sessions")) await new Promise<void>((resolve) => pending.push(resolve));
+      return response;
+    };
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: gated });
+    // A snapshot that lags the close: it still has the session's root.
+    const store = createAppStore();
+    store.dispatch({ type: "snapshot", workspaces: [root] });
+    let feed!: ReturnType<typeof useSessions>;
+    function Probe() {
+      feed = useSessions();
+      return null;
+    }
+    render(inTestContext(<><Probe /></>, { client, store }, { sessions: true }));
+    await waitFor(() => expect(feed.find("sup1")).not.toBeNull());
+
+    // A read begun before the close, answered (still listing it) only after the close is done.
+    hold = true;
+    let read!: Promise<boolean>;
+    act(() => {
+      read = feed.reload();
+    });
+    await waitFor(() => expect(pending.length).toBe(1));
+    let closed!: Promise<void>;
+    act(() => {
+      closed = feed.close("sup1");
+    });
+    await waitFor(() => expect(daemon.data.closed.some((a) => a.id === "sup1")).toBe(true));
+    hold = false;
+    await act(async () => {
+      for (const resolve of pending.splice(0)) resolve();
+      await read;
+      await closed;
+    });
+
+    expect(feed.find("sup1")).toBeNull();
   });
 });
