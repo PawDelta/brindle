@@ -3,8 +3,8 @@ import time
 
 import pytest
 
-from brindle import (agents, autopilot, cascade, limit_report, provider_health, providers, quota, subscription_usage,
-                     workspaces)
+from brindle import (agents, autopilot, budget, cascade, limit_report, policy, profiles, provider_health, providers,
+                     quota, subscription_usage, workspaces)
 from brindle.config import RepoConfig, load_repo_config
 from brindle.db import Agent
 
@@ -107,17 +107,47 @@ def test_quota_block_names_the_waiting_work_and_reset(claude):
     assert_waiting(RESET)
 
 
-def test_exhausted_worker_routing_reports_the_fallback_reset(claude, db, repo):
+@pytest.mark.parametrize("preferred_block", [
+    "unavailable",
+    pytest.param("policy", marks=pytest.mark.variant("the audited policy refusal has its own error return")),
+    pytest.param("budget", marks=pytest.mark.variant("the budget refusal also creates an autopilot block")),
+])
+def test_exhausted_worker_routing_reports_the_fallback_reset(claude, db, repo, monkeypatch, preferred_block):
     ws, _ = claude
-    (repo / ".brindle" / "config.json").write_text(json.dumps({
+    settings = {
         "routing": {"heavy": ["dev.gpt"], "medium": [WORKER]}, "exclude_providers": ["native"],
-    }))
+    }
+    if preferred_block != "unavailable":
+        monkeypatch.setattr(providers, "unusable", lambda provider, env=None:
+                            None if provider in ("codex", "claude") else "not installed")
+    if preferred_block == "policy":
+        class RefuseCodex(policy.PolicyPlugin):
+            def check_assign(self, info):
+                return policy.deny(f"{info.profile} is disallowed") if info.provider == "codex" else policy.allow()
+
+            def check_merge(self, info):
+                return policy.allow()
+
+        monkeypatch.setattr(policy, "plugin", lambda *args: RefuseCodex())
+    if preferred_block == "budget":
+        settings["budget"] = {"task_usd": 1}
+        monkeypatch.setattr(budget, "entitled", lambda: True)
+        monkeypatch.setattr(budget, "estimate", lambda db, root, name, *args:
+                            2 if profiles.load_profile(name, root).provider == "codex" else 0.5)
+        db.add_autopilot("worker")
+    (repo / ".brindle" / "config.json").write_text(json.dumps(settings))
     quota.record_limit("claude", until=RESET)
 
     with pytest.raises(autopilot.AutopilotError) as blocked:
         autopilot.choose_profile(db, "worker", ws.repo_root, task="Implement feature", weight="heavy")
 
     reason = str(blocked.value)
+    if preferred_block == "policy":
+        assert "dev.gpt is disallowed" in reason
+    if preferred_block == "budget":
+        ap = db.get_autopilot("worker")
+        assert ap.state == "blocked"
+        assert limit_report.when(RESET) in ap.note
     assert "dev.gpt" in reason and WORKER in reason and limit_report.when(RESET) in reason
 
 

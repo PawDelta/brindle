@@ -968,6 +968,10 @@ def consider_plan_offer(db: DB, root_id: str) -> None:
 CLI_FOR_PROVIDER = {"claude": "claude", "codex": "codex", "antigravity": "agy", "opencode": "opencode"}
 
 
+class _QuotaWait(str):
+    """A candidate refusal that can lift when its quota or cooldown resets."""
+
+
 def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
                  weight: str | None = None, *, workspace: Workspace | None = None,
                  resolved: tuple[str, str | None] | None = None) -> str | None:
@@ -1015,7 +1019,10 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     if not health.ok:
         from brindle import limit_report
 
-        return f"{limit_report.wait_reason(health)}, skipped {name}"
+        reason = f"{limit_report.wait_reason(health)}, skipped {name}"
+        if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
+            return _QuotaWait(reason)
+        return reason
     if p.provider == "native" and quota.headroom(p.provider, cfg, repo_root) <= 0:
         return f"local model server not answering, skipped {name}"
     return None
@@ -1073,9 +1080,9 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
                      policy: dict | None = None, agent: str | None = None) -> tuple[str | None, bool, str]:
     """(profile, learned, why) for a task of ``weight``; profile is None when
     every candidate for the tier is out. ``decision`` gets the ``baseline``
-    (the pick without learning), and ``over_budget`` (why each candidate was
-    skipped) when a budget was what ruled every one out, or ``demoted_from``
-    when it moved the task to a cheaper candidate. Candidates come from the
+    (the pick without learning). It gets ``over_budget`` and ``quota_waits``
+    when the cascade is exhausted, or ``demoted_from`` when a budget moved
+    the task to a cheaper candidate. Candidates come from the
     cascade (brindle.cascade): the tier, then the rest of the pool when the
     tier has nothing runnable, ordered by the measured table. ``after``:
     profiles this task already ran on (their providers are left out).
@@ -1133,8 +1140,10 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
             if order.index(first) < order.index(remaining[0]):
                 decision["demoted_from"] = first
     if not remaining:
+        if decision is not None:
+            decision["quota_waits"] = [why for why in skipped if isinstance(why, _QuotaWait)]
         if found.policy_refused and decision is not None:
-            # Only policy stood in the way: the delegation is refused (and audited) as policy refuses it.
+            # Audit the policy denial for the candidate that could otherwise have run.
             name = found.policy_refused[0]
             resolved = model_fields(name) if model_fields else None
             d = pol.check_assign(cfg, repo_root, name, task or "", ctx.get("mode", "assign"), files=files,
@@ -1465,15 +1474,18 @@ def choose_profile(db: DB, caller_id: str, repo_root: str, requested: str | None
                 picked, learned, note = _route_by_weight(db, cfg, repo_root, weight, task, files, routed, gate,
                                                          ceiling=ceiling, policy=ctx,
                                                          agent=who, **options)
+            quota_waits = routed.get("quota_waits", ())
             if unavailable or routed.get("over_budget"):
-                message = f"Not started: {unavailable}." if unavailable else budget.refusal(routed["over_budget"])
+                message = (f"Not started: {unavailable}." if unavailable
+                           else budget.refusal(routed["over_budget"], quota_waits=quota_waits))
                 try:
                     need_user(db, root_of(db, caller_id), message)
                 except Exception:  # noqa: BLE001 - no autopilot session: the refusal is the answer
                     pass
                 raise AutopilotError(message)
             if not picked and routed.get("policy_refusal"):
-                raise AutopilotError(f"Not started: the repo's policy refused it: {routed['policy_refusal']}")
+                message = f"Not started: the repo's policy refused it: {routed['policy_refusal']}"
+                raise AutopilotError("\n".join([message, *quota_waits]))
             if not picked:
                 # The cascade checked every profile this task may use: nothing unchecked stands in.
                 where = f"no permissible agent profile under max_weight {ceiling!r}" if ceiling \
