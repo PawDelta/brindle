@@ -8,14 +8,19 @@ Usage, on the Windows machine in a checkout (a development aid for the native Wi
 `run` runs the files in one pytest run under xdist (--workers, default auto: one per core), so brindle
 and the shared fixtures are imported once per worker, then the serial-marked tests in a second run
 without workers, as CI on macOS and Linux does. It writes <results folder>/<file>.json for each test
-file, one result per test. Files that already have one are skipped, so an interrupted run carries on
-where it stopped; --again runs the named files anew. When no test finishes before the stall deadline
+file, one result per test, once both runs have ended (an interrupted shared run leaves none, so the
+next one runs those files again from the start). Files that already have one are skipped (with
+--per-file, written as each file ends, an interrupted run carries on where it stopped); --again runs
+the named files anew. The results fail closed: a test that finished with no result recorded is an
+error, and so is a failing pytest exit with no failing test. When no test finishes before the stall deadline
 (--stall: 180 seconds, for the emulated VM; the CI job gives 60), each test still running is recorded
 as hung and the process running it is stopped with every process it started (only ever processes the
 run started, by a process list read just then): xdist replaces a stopped worker and carries on with
 the rest. A test whose process dies by itself is recorded as crashed. Whatever has no result once the
-pytest run ends is run again, without the tests finished or blamed. A run that stalls with no test in
-progress (an import or an exit that hangs) is done again one file at a time, which names the file.
+pytest run ends is run again, without the tests finished or blamed. A run that stalls once every test
+has finished is recorded as an exit that hangs (suite-run::<collection or exit> for several files); one
+that stalls earlier with no test in progress (an import that hangs) is done again one file at a time,
+which names the file.
 --per-file runs every test file in a pytest process of its own instead, --jobs at once: slow (each
 imports everything anew), for triaging a file alone; CI does not use it. --ci-like hides
 psmux/tmux from PATH and turns core.autocrlf off, as on the windows-latest CI runner. --unmask
@@ -58,6 +63,7 @@ UNMASK = "BRINDLE_TRIAGE_UNMASK"
 SKIPS = "BRINDLE_TRIAGE_SKIPS"
 LEAVE_OUT = "BRINDLE_TRIAGE_LEAVE_OUT"   # known_failures.py run: the known hangs, as clean_id names them
 WHOLE_FILE = "::<collection or exit>"   # the name blamed for a hang or exit outside any test of a file
+RUN_FILE = "suite-run"      # what a shared run's own failures (not any one file's) are filed under
 FAILING = ("failed", "error", "hung", "crashed")
 # Inherited from a pytest run that started the driver (the tests of the driver itself): a run's own.
 XDIST_VARIABLES = ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID", "PYTEST_CURRENT_TEST")
@@ -69,27 +75,31 @@ MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I)
 
 # --- the pytest plugin ------------------------------------------------------------------------
 
-_CONFIG = None
+_PATH: str | None = None     # the events file, read once: a test that changes the environment can't move it
+_RELAYED = False             # xdist's controller: every report it gets is a worker's, already written
 
 
 def pytest_configure(config):
-    global _CONFIG
-    _CONFIG = config
+    """An xdist worker writes a file of its own (lines from processes appending to one file can
+    interleave); xdist's controller writes only that its session finished."""
+    global _PATH, _RELAYED
+    _PATH = os.environ.get(EVENTS) or None
+    worker = getattr(config, "workerinput", None)
+    if _PATH and worker:
+        _PATH = f"{_PATH}-{worker['workerid']}"
+    _RELAYED = not worker and getattr(config.option, "dist", "no") != "no"     # xdist's cmdline_main sets dist
+
+
+def pytest_sessionfinish(session):
+    """Progress while workers and the controller shut down: then only an exit that hangs is a stall."""
+    _event(event="finish")
 
 
 def _event(**fields) -> None:
-    """One line in the events file. An xdist worker writes a file of its own (lines from processes
-    appending to one file can interleave); xdist's controller writes nothing, since every report it
-    gets is a worker's, already written."""
-    path = os.environ.get(EVENTS)
-    if not path:
+    """One line in the events file, when this process has one."""
+    path = _PATH
+    if not path or (_RELAYED and fields["event"] != "finish"):
         return
-    if _CONFIG is not None:
-        worker = getattr(_CONFIG, "workerinput", None)
-        if worker:
-            path = f"{path}-{worker['workerid']}"
-        elif _CONFIG.pluginmanager.has_plugin("dsession"):
-            return
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(fields, default=str) + "\n")
 
@@ -271,12 +281,20 @@ class _Book:
             f.write(json.dumps({"event": "result", "test": test, "outcome": outcome, "seconds": 0,
                                 "error": error, "where": ""}) + "\n")
 
-    def results(self) -> dict[str, dict]:
-        """One result per test: a failure, once reported, stands over a later report."""
+    def results(self, code: int, run: str) -> dict[str, dict]:
+        """One result per test: a failure, once reported, stands over a later report. It fails closed:
+        a test that finished with no result recorded is an error, and so is a pytest exit code that
+        says something failed when no failure was recorded (the error is named after ``run``)."""
         results: dict[str, dict] = {}
-        for e in [*self.events(self.runs), *_events(self.verdicts)]:
+        events = [*self.events(self.runs), *_events(self.verdicts)]
+        for e in events:
             if e["event"] == "result" and not (e["test"] in results and results[e["test"]]["outcome"] != "passed"):
                 results[e["test"]] = {k: v for k, v in e.items() if k not in ("event", "test")}
+        lost = {"outcome": "error", "seconds": 0, "where": ""}
+        for test in sorted({e["test"] for e in events if e["event"] == "end"} - set(results)):
+            results[test] = {**lost, "error": "it finished, but no result of it was recorded"}
+        if code not in (0, 5) and not any(r["outcome"] in FAILING for r in results.values()):
+            results[f"{run}::<pytest exited {code}>"] = {**lost, "error": "pytest failed, but no failing test was recorded"}
         return results
 
 
@@ -327,8 +345,10 @@ def _pytest(targets: list[str], marks: str | None, workers: str | None) -> list[
 
 def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | None) -> int:
     """Run ``targets`` until every test the run collects has a result: again, without the tests finished
-    or blamed, while tests are left. A run that stalls with no test in progress, or ends before it has
-    collected, is done again one file at a time; for one file, its ``<collection or exit>`` is blamed.
+    or blamed, while tests are left. A run that stalls after every test finished has its exit blamed
+    (``<collection or exit>`` of the file, or of RUN_FILE for several). One that stalls with no test in
+    progress before that, or ends before it has collected, is done again one file at a time; for one
+    file, its ``<collection or exit>`` is blamed.
     Returns the last pytest exit code."""
     mine: list[Path] = []
     while True:
@@ -347,16 +367,21 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
         for test in _in_progress(seen, book.blamed):        # a test that took its process down
             book.blame(test, "crashed", f"pytest process exited {code}")
         collected = any(e["event"] == "collected" for e in book.events([run]))
+        left = {t for e in seen if e["event"] == "collected" for t in e["tests"]} - book.finished() - set(book.blamed)
+        whole = (targets[0] if len(targets) == 1 else RUN_FILE) + WHOLE_FILE
+        if not busy and collected and not left:
+            # Every test finished, and the run did not exit: a rerun would skip them all, and not hang.
+            book.blame(whole, "hung", "every test finished, but pytest did not exit before the stall deadline")
+            return code
         if not busy or (not collected and code not in (0, 5)):
             if len(targets) > 1:        # which file hangs or breaks the run: one at a time
                 for file in targets:
                     code = max(code, _drive(book, [file], marks, None))
                 return code
-            book.blame(targets[0] + WHOLE_FILE, "crashed" if busy else "hung",
+            book.blame(whole, "crashed" if busy else "hung",
                        f"pytest process exited {code} before running a test" if busy
                        else "no progress before the stall deadline")
             return code
-        left = {t for e in seen if e["event"] == "collected" for t in e["tests"]} - book.finished() - set(book.blamed)
         if not left:
             return code
         if book.finished() == finished and len(book.blamed) == blamed:     # nothing more would come of a rerun
@@ -385,7 +410,7 @@ def _environment(args) -> dict[str, str]:
 
 
 def _result_name(file: str) -> str:
-    return (file or "<run>").replace("/", "__") + ".json"
+    return (file or RUN_FILE).replace("/", "__") + ".json"
 
 
 def run_file(file: str, out: Path, args) -> dict:
@@ -395,7 +420,7 @@ def run_file(file: str, out: Path, args) -> dict:
     code = _drive(book, [file], None, None)
     tail = book.log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:] if book.log.exists() else []
     found = {"file": file, "exit": code, "seconds": round(time.monotonic() - started, 1), "hung": book.blamed,
-             "tests": book.results(), "tail": tail if code not in (0, 1) else tail[-1:]}
+             "tests": book.results(code, file), "tail": tail if code not in (0, 1) else tail[-1:]}
     (out / _result_name(file)).write_text(json.dumps(found, indent=1), encoding="utf-8")
     return found
 
@@ -411,7 +436,7 @@ def run_shared(files: list[str], out: Path, args) -> list[dict]:
         code = max(code, _drive(book, sorted({t.split("::", 1)[0] for t in serial} & set(files)) or files,
                                 "serial", None))
     by_file: dict[str, dict] = {file: {} for file in files}
-    for test, result in book.results().items():
+    for test, result in book.results(code, RUN_FILE).items():
         by_file.setdefault(test.split("::", 1)[0], {})[test] = result
     found = []
     for file, tests in by_file.items():

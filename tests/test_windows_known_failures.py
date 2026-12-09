@@ -12,6 +12,8 @@ SPEC = importlib.util.spec_from_file_location(
     "known_failures", Path(__file__).resolve().parents[1] / "scripts" / "windows" / "known_failures.py")
 known_failures = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(known_failures)
+TRIAGE = importlib.util.spec_from_file_location(
+    "suite_triage_copy", Path(__file__).resolve().parents[1] / "scripts" / "windows" / "suite_triage.py")
 
 
 def _results(folder: Path, tests: dict[str, str]) -> Path:
@@ -46,11 +48,14 @@ def test_a_listed_hang_is_left_out_of_the_run(tmp_path, monkeypatch):
     ids = tmp_path / "left-out.ids"
     ids.write_text(json.dumps(known_failures.left_out(known)), encoding="utf-8")
     events = tmp_path / "events"
-    monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, str(ids))
-    monkeypatch.setenv(known_failures.suite_triage.EVENTS, str(events))
+    # A copy of its own: under suite_triage.py run, known_failures.suite_triage is the run's plugin.
+    triage = importlib.util.module_from_spec(TRIAGE)
+    TRIAGE.loader.exec_module(triage)
+    monkeypatch.setenv(triage.LEAVE_OUT, str(ids))
+    triage._PATH = str(events)
     items = [SimpleNamespace(nodeid="tests/test_a.py::test_hangs"), SimpleNamespace(nodeid="tests/test_a.py::test_fails")]
 
-    known_failures.suite_triage.pytest_collection_modifyitems(items)
+    triage.pytest_collection_modifyitems(items)
 
     assert [item.nodeid for item in items] == ["tests/test_a.py::test_fails"]
     assert json.loads(events.read_text(encoding="utf-8"))["outcome"] == "left-out"
@@ -75,7 +80,9 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
         "test_a.py": """
             import pytest
             def test_passes(): pass
-            def test_fails(): assert False
+            def test_fails(monkeypatch, tmp_path):      # a test that moves the events file: its failure still counts
+                monkeypatch.setenv("BRINDLE_TRIAGE_EVENTS", str(tmp_path / "elsewhere"))
+                assert False
             @pytest.mark.serial
             def test_serial(): pass
         """,
@@ -100,6 +107,20 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
     assert pids["tests/test_a.py::test_passes"] == pids["tests/test_b.py::test_passes"] != pids["tests/test_a.py::test_serial"]
 
 
+@pytest.mark.parametrize("events, code, lost", [
+    # A test that finished with no result recorded.
+    ([{"event": "start", "test": "tests/test_a.py::test_x"}, {"event": "end", "test": "tests/test_a.py::test_x"}],
+     0, "tests/test_a.py::test_x"),
+    # pytest says something failed, and no failing test was recorded.
+    ([], 1, "suite-run::<pytest exited 1>"),
+])
+def test_shared_workers_results_fail_closed(tmp_path, events, code, lost):
+    book = known_failures.suite_triage._Book(tmp_path, "shared", {}, 60)
+    book.new_run().write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+
+    assert book.results(code, "suite-run")[lost]["outcome"] == "error"
+
+
 @pytest.mark.slow("waits out the stall deadline of a real pytest run")
 def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path, monkeypatch, real_process_table):
     _suite(tmp_path, {
@@ -117,7 +138,7 @@ def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path,
     monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")
     results = tmp_path / "results"
 
-    known_failures.run(results, unlisted, "1/1", stall=3, workers="1")     # one worker: the rest queue behind the hang
+    known_failures.run(results, unlisted, "1/1", stall=5, workers="1")     # one worker: the rest queue behind the hang
 
     assert known_failures.outcomes(results)[0] == {
         "tests/test_a.py::test_first": None, "tests/test_a.py::test_hangs": "hangs",
