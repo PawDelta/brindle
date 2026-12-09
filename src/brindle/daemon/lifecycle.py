@@ -144,6 +144,68 @@ def running() -> dict | None:
     return info if info and _is_daemon(info["pid"]) else None
 
 
+CONNECT_LIMIT = 2.0     # seconds a look at a recorded daemon's listener may take (_refuses)
+
+
+def _refuses(info: dict) -> bool:
+    """Whether every listener ``info`` names refuses a connection now: nothing
+    listens there. A daemon slow to answer still takes connections (its
+    backlog does), and one that can't be reached for any other reason (no
+    answer in time, no socket file) can't be told apart: neither counts."""
+    listeners = []
+    if info.get("socket") and not peer.TCP_ONLY:
+        listeners.append((socket.AF_UNIX, str(info["socket"])))
+    if isinstance(info.get("port"), int):
+        listeners.append((socket.AF_INET, (HOST, info["port"])))
+    for family, address in listeners:
+        s = socket.socket(family, socket.SOCK_STREAM)
+        s.settimeout(CONNECT_LIMIT)
+        try:
+            s.connect(address)
+        except ConnectionRefusedError:
+            continue
+        except OSError:
+            return False
+        finally:
+            s.close()
+        return False
+    return bool(listeners)
+
+
+def _stopped_listening(info: dict) -> bool:
+    """Whether the running daemon ``info`` names has stopped serving: its
+    record says its sockets listened (Server.startup; one still starting
+    doesn't), it isn't on its way out (say_pausing: it closed its listener to
+    pause its sessions), and every listener it named refuses now."""
+    return info.get("listening") is True and not _says_pausing(info["pid"]) and _refuses(info)
+
+
+def _end_stopped(info: dict) -> bool:
+    """End the running daemon ``info`` names if it has stopped serving
+    (``_stopped_listening``), so a start can take its place: it never answers
+    again, and while it runs no other daemon may start (the app said "the
+    brindle daemon is unreachable" until the person ended it by hand). All of
+    it is read again right before it is ended: still this record, still a
+    brindle daemon's process, still not listening. On Windows it is ended by
+    the handle its start time is checked through, so a pid that came round
+    again is left alone. True once it has been ended. Called under the
+    lifecycle lock (prepare)."""
+    if not _stopped_listening(info):
+        return False
+    pid = info["pid"]
+    if read_info() != info or not _is_daemon(pid) or not _stopped_listening(info):
+        return False
+    log.warning("brindle: the daemon (pid %d) runs but no longer listens; ending it so a new one can start", pid)
+    try:
+        if pidctl.WINDOWS:
+            return pidctl.windows_end({pid: info["began"] // 10}) == 1
+        pidctl.kill(pid)
+    except (OSError, KeyError, TypeError):
+        log.warning("brindle: couldn't end the daemon (pid %d) that no longer listens", pid, exc_info=True)
+        return False
+    return True
+
+
 def _private_dir(d: Path) -> None:
     """``d`` (brindle home, the socket's folder) made this user's alone: 0700, or on
     Windows an ACL of its own (never left to the interpreter: only CPython 3.12.4+
@@ -217,7 +279,7 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
     if not (unix or tcp):
         raise DaemonError("nothing to listen on: drop --no-socket or add --tcp")
     with _lifecycle_lock():
-        if (other := running()):
+        if (other := running()) and not _end_stopped(other):
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
         socks: list[socket.socket] = []
@@ -1247,12 +1309,26 @@ def _restart_on_update(server, now: float) -> None:
         server.should_exit = True
 
 
+def _stopped_listening_here(server) -> bool:
+    """Whether a listening socket of this daemon's server has closed while the
+    server still runs. On Windows, asyncio's proactor closes a server's
+    listener for good when one accept fails (a client that resets before it is
+    accepted: WinError 64), tells the server nothing and serves on: the daemon
+    then took no connection ever again, while its sweeps and its sessions went
+    on, and no app could reach it or start another in its place."""
+    return any(listener.fileno() == -1
+               for served in getattr(server, "servers", ()) or ()
+               for listener in served.sockets)
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
     daemon is (``_app_parent``); once it has gone (force quit: it had no
     chance to stop its daemon) the daemon shuts down, gracefully, so the
-    sessions it ran are paused on its way out (``serve``)."""
+    sessions it ran are paused on its way out (``serve``). So it does once a
+    listener has closed under it (``_stopped_listening_here``): it can never
+    be reached again, and a new daemon can take its place."""
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
@@ -1282,6 +1358,11 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         due = clock() + WATCH_INTERVAL      # the wait's deadline, before any maintenance below
         await wait(WATCH_INTERVAL)
         if parent is not None and not sweep_timing.run("app_parent_check", procs.alive, parent):
+            server.should_exit = True
+            break
+        if not server.should_exit and _stopped_listening_here(server):
+            log.warning("brindle: the daemon's listener has closed under it; stopping, so a new daemon "
+                        "can take its place")
             server.should_exit = True
             break
         try:
@@ -1642,8 +1723,10 @@ def make_server(app):
             if self.started:
                 app.state.first_meta_listening_at = time.monotonic()
             if self.started and self.connection_info is not None:
-                # Publish again once the sockets are listening for the app's handover.
-                _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
+                # Publish again once the sockets are listening, saying so: for the app's handover,
+                # and so a start that finds it refusing can tell it from one still starting.
+                listening = {**self.connection_info, "listening": True}
+                _write_private(info_path(), json.dumps(listening, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
             began = time.monotonic()
@@ -1691,9 +1774,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     desktop_swap_started: float | None = None
     exit_timing_staff = False
     live_docs_close_ms: float | None = None
+    server.connection_info = info       # written again, saying it listens, once it does
     if MACOS:
-        server.connection_info = info
-
         async def restart_for_update() -> None:
             nonlocal desktop_swap_started, exit_timing_staff
             if desktop_swap_started is not None:
