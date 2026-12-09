@@ -186,6 +186,47 @@ def windows_began(pid: int) -> int:
         k.CloseHandle(handle)
 
 
+_COMMAND_LINE = 60      # NtQueryInformationProcess: ProcessCommandLineInformation (Windows 8.1 and later)
+
+
+def windows_command_line(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and its
+    command line, both read through one handle, so they are one process's:
+    what Windows' process list (``procs.windows_table``) gives for it, without
+    listing every process through PowerShell, which a loaded machine may take
+    half a minute to answer. Windows only; fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Text(ctypes.Structure):       # UNICODE_STRING, at the start of what the query writes
+        _fields_ = [("length", wintypes.USHORT), ("maximum", wintypes.USHORT), ("buffer", ctypes.c_void_p)]
+
+    k = _kernel32()
+    nt = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                             ctypes.POINTER(wintypes.ULONG)]
+    nt.NtQueryInformationProcess.restype = ctypes.c_long
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            raise _windows_error(pid)
+        size = wintypes.ULONG(0)
+        nt.NtQueryInformationProcess(handle, _COMMAND_LINE, None, 0, ctypes.byref(size))     # asks how much
+        buf = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(Text)))
+        status = nt.NtQueryInformationProcess(handle, _COMMAND_LINE, buf, len(buf), ctypes.byref(size))
+        if status != 0:
+            raise OSError(errno.EIO, f"process {pid}: its command line can't be read (0x{status & 0xFFFFFFFF:08x})")
+        text = Text.from_buffer(buf)
+        line = ctypes.wstring_at(text.buffer, text.length // 2) if text.buffer and text.length else ""
+        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime, line
+    finally:
+        k.CloseHandle(handle)
+
+
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:
     """Add to ``tree`` (pid: when it began) its descendants among ``parents``
     (pid: its parent's pid), and return those added, parents first. Windows
