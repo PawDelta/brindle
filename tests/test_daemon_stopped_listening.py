@@ -96,10 +96,13 @@ def _record(pid: int, port: int, token: str, *, listening: bool = True) -> None:
 
 @pytest.mark.parametrize("case, replaced", [
     ("refuses", True),
-    ("starting", False),        # never said it listened: still starting, its port not open yet
+    pytest.param("starting", False, marks=pytest.mark.variant(
+        "never said it listened: one still starting refuses too, and must not be ended")),
     ("pausing", False),         # on its way out: its listener closed, its pause under way
     ("listens", False),         # takes connections again by the time it would be ended
-    ("restarted", False),       # its record replaced by the time it would be ended
+    pytest.param("restarted", False, marks=pytest.mark.variant(
+        "its record replaced between the look and the end: the re-read must catch it, though its "
+        "port still refuses")),
 ])
 def test_a_start_that_finds_an_unreachable_daemon_is_replaced(monkeypatch, brindle_home, case, replaced):
     """A start finds a daemon recorded whose process runs and is a brindle
