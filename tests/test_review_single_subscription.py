@@ -5,7 +5,7 @@ import time
 import pytest
 from typer.testing import CliRunner
 
-from brindle import agents, cli, gates, launch_health, pipeline, workspaces
+from brindle import agents, cli, gates, git, launch_health, pipeline, workspaces
 from brindle.db import Task
 from brindle.profiles import load_profile
 from brindle.service import inbox
@@ -77,8 +77,16 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
         result = CliRunner().invoke(cli.app, second_command)
         assert result.exit_code == 0, result.output
         assert not started
+        # A running check helper follows HEAD for its report, even after its launch grace.
+        slot_claim.write_text(f"current-claim\n{sha}\n{float(queued_at) - agents.LAUNCH_GRACE}\n{report}")
+        with gates.marker("review-request", "current-claim"):
+            git.run(["commit", "--allow-empty", "-m", "Advance HEAD"], ws.path)
+            result = CliRunner().invoke(cli.app, second_command)
+            assert result.exit_code == 0, result.output
+            assert not started
+            assert agents._review_requested(ws.id, second_key, "current-claim")
         # The file can survive its helper and the report that queued it.
-        slot_claim.write_text(f"orphaned-claim\n{sha}\n{queued_at}\n{float(report) - 1}")
+        slot_claim.write_text(f"orphaned-claim\n{gates.head(ws)}\n{queued_at}\n{float(report) - 1}")
         result = CliRunner().invoke(cli.app, second_command)
         assert result.exit_code == 0, result.output
         assert len(started) == 1

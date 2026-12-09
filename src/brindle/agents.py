@@ -6043,11 +6043,11 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None) -> bool:
-    """Reuse this commit's queued or running helper for the report ``report``
-    (see ``_report_current``), but allow a dead one to be replaced. A helper
-    queued for an earlier report is not reused: it retires itself, so the new
-    report needs a helper of its own."""
+def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:
+    """Find a queued or running helper for this report.
+
+    A SHA restricts the match to that commit. Pass None when the helper can
+    follow HEAD within the same report."""
     from brindle import gates
 
     try:
@@ -6056,7 +6056,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str, report: float
         queued_for = float(bound[0]) if bound and bound[0] else None
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
-    return (commit == sha and queued_for == report
+    return ((sha is None or commit == sha) and queued_for == report
             and (starting or gates.marked("review-request", request_id)))
 
 
@@ -6121,7 +6121,7 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     if second and profile and request_id:
         with review_dispatch_lock(ws.id):
             if (_review_requested(ws.id, profile, request_id) and _report_current(db, ws, report)
-                    and not _review_pending(ws.id, request_key, gates.head(ws), report)):
+                    and not _review_pending(ws.id, request_key, sha=None, report=report)):
                 # The helper's arguments and request ID identify an older
                 # profile-keyed claim as a second-slot request.
                 _review_request_file(ws.id, profile).replace(_review_request_file(ws.id, request_key))
