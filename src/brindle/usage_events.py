@@ -28,7 +28,7 @@ USAGE_EVENTS = ("session_started", "worker_started", "review_run", "branch_merge
                 "milestone_checked")
 MAX_DAYS = 2        # days a batch may carry (the server refuses more)
 MAX_ITEMS = 64      # items a batch may carry
-MAX_COUNT = 500     # the largest count of one event per day and surface the server takes
+MAX_COUNT = 500     # the server's total limit for one event on one day
 KEEP_DAYS = 7       # a finished day not sent after this many days is dropped
 SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batch, shared by app and CLI
 # active-ping.json: spooled repo roots whose counts were purged while the repo
@@ -334,6 +334,23 @@ def _surface_counts(value: object) -> dict:
     return {}
 
 
+def _batch_counts(counts: dict[str, int]) -> dict[str, int]:
+    """Fit one event and day into the server's count limit."""
+    total = sum(counts.values())
+    if "" in counts:
+        # The server accepts one untagged item or tagged items for this event and day.
+        return {"": min(total, MAX_COUNT)}
+    if total <= MAX_COUNT:
+        return counts
+    if len(counts) == 1:
+        return dict.fromkeys(counts, MAX_COUNT)
+
+    # Split the cap proportionally while keeping both observed surfaces present.
+    app_share = counts["app"] * MAX_COUNT // total
+    app_count = max(1, min(app_share, MAX_COUNT - 1))
+    return {"app": app_count, "cli": MAX_COUNT - app_count}
+
+
 def count(event: str, repo_root: str | Path | None = None, *, db=None, agent_id: str | None = None) -> None:
     """Count one ``event`` today, under ``repo_root``'s main root ("" with no
     repo). Only while the person is opted in and that repo's config allows it
@@ -506,7 +523,7 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
         _write_spool(spool)
         return None
 
-    totals: dict[tuple[str, str, str], int] = {}
+    totals: dict[tuple[str, str], dict[str, int]] = {}
     roots: set[str] = set()
     for day in days:
         for root, events in spool.pop(day).items():
@@ -517,8 +534,8 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
                     continue
                 for surface, n in _surface_counts(value).items():
                     if surface in ("", "app", "cli") and type(n) is int and n > 0:
-                        key = day, event, surface
-                        totals[key] = totals.get(key, 0) + n
+                        counts = totals.setdefault((day, event), {})
+                        counts[surface] = counts.get(surface, 0) + n
                         if root:
                             roots.add(root)
     _write_spool(spool)
@@ -530,9 +547,10 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
     active_ping._note_sent_to(state, install, base)
     state[SENT_UTC] = utc_today
     config._replace_json(path, state)
-    items = [{"event": event, "count": min(n, MAX_COUNT), "day": day, **({"surface": surface} if surface else {})}
-             for (day, event, surface), n in sorted(totals.items())[:MAX_ITEMS]]
-    body: dict[str, object] = {"install": install, "events": items}
+    items = [{"event": event, "count": n, "day": day, **({"surface": surface} if surface else {})}
+             for (day, event), counts in sorted(totals.items())
+             for surface, n in sorted(_batch_counts(counts).items())]
+    body: dict[str, object] = {"install": install, "events": items[:MAX_ITEMS]}
     if staff:
         body["staff"] = True
     return body, base, sorted(roots)

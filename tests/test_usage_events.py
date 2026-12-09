@@ -96,17 +96,37 @@ def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, worl
     ]
 
 
-def test_legacy_counts_keep_no_surface_when_new_counts_share_the_event(usage):
+def test_legacy_counts_keep_no_surface_when_new_counts_share_the_event(usage, tmp_path):
     day = usage.clock.day.isoformat()
     config._replace_json(usage_events.spool_path(), {day: {"": {"worker_started": 3, "review_run": 2}}})
     usage_events.count("worker_started")
+    with active_ping.app_session_launch():
+        usage_events.count("worker_started", _repo(tmp_path, "app"))
 
     _next_day(usage)
     assert usage_events.flush()
     [batch] = _batches(usage)
     assert batch["events"] == [{"event": "review_run", "day": day, "count": 2},
-                               {"event": "worker_started", "day": day, "count": 3},
-                               {"event": "worker_started", "day": day, "count": 1, "surface": "cli"}]
+                               {"event": "worker_started", "day": day, "count": 5}]
+
+
+def test_surface_counts_share_one_daily_cap_per_event(usage):
+    day = usage.clock.day.isoformat()
+    config._replace_json(usage_events.spool_path(), {day: {"": {
+        "session_started": {"app": 600, "cli": 1},
+        "worker_started": {"": 300, "app": 400, "cli": 200},
+    }}})
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    sessions = [item for item in batch["events"] if item["event"] == "session_started"]
+    assert {item["surface"] for item in sessions} == {"app", "cli"}
+    assert all(item["count"] > 0 for item in sessions)
+    assert sum(item["count"] for item in sessions) == 500
+    assert [item for item in batch["events"] if item["event"] == "worker_started"] == [
+        {"event": "worker_started", "day": day, "count": 500}
+    ]
 
 
 @pytest.mark.variant("the fullest mixed-surface spool must still respect the server's item and day limits")
@@ -115,7 +135,7 @@ def test_surface_batch_stays_within_server_limits(usage):
     for _ in range(3):
         day = usage.clock.day.isoformat()
         spool = _spool()
-        spool[day] = {"": dict.fromkeys(usage_events.USAGE_EVENTS, 1)}
+        spool[day] = {"": {"worker_started": 1}}
         config._replace_json(usage_events.spool_path(), spool)
         for event in usage_events.USAGE_EVENTS:
             usage_events.count(event)
@@ -130,7 +150,7 @@ def test_surface_batch_stays_within_server_limits(usage):
     keys = [(item["day"], item["event"], item.get("surface")) for item in items]
     assert len(keys) == len(set(keys)) <= 64
     assert set(keys) == {(day, event, surface) for day in days for event in usage_events.USAGE_EVENTS
-                         for surface in (None, "app", "cli")}
+                         for surface in ((None,) if event == "worker_started" else ("app", "cli"))}
     assert list(_spool()) == [(first + timedelta(days=2)).isoformat()]
 
 
