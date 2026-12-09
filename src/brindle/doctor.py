@@ -19,7 +19,7 @@ from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from brindle import pidctl, spawn
+from brindle import pidctl, provider_health, spawn
 from brindle.db import DB
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -270,7 +270,7 @@ def signin_checks(repo_root: str | None = None) -> list[Check]:
             for key, names in _profile_keys(provider, repo_root).items():
                 signin += f"; profile{'s' if len(names) > 1 else ''} {', '.join(names)}: environment key {key}"
         limit = quota.note(provider)
-        if limit and quota.headroom(provider) <= 10 and level == OK:
+        if limit and 100 - quota.headroom(provider) >= provider_health.CLOSING_PERCENT and level == OK:
             level = WARN
         # A signed-out CLI has no quota to speak of, unless a limit was recorded before.
         if limit:
@@ -1255,7 +1255,8 @@ def quota_checks(repo_root: str | None) -> list[Check]:
             continue
         n = quota.note(p)
         if n:
-            out.append(Check(WARN if quota.headroom(p) <= 10 else OK, f"{p} quota", n))
+            near = 100 - quota.headroom(p) >= provider_health.CLOSING_PERCENT
+            out.append(Check(WARN if near else OK, f"{p} quota", n))
     return out
 
 

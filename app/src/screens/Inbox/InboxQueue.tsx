@@ -758,8 +758,8 @@ function RowBody(props: RowProps & { title: string }) {
   const openSession = go && <button type="button" className="btn btn-quiet text-xs" data-testid="open-session" onClick={go}>Open session ↗</button>;
   const nav = ctx.onNavigate;
 
-  // A menu question's draft and Other answer belong to that question: a newer one (a new token) starts afresh.
-  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={menuQuestion(item) ? `menu:${item.request_id}` : "text"} {...props} openSession={openSession} triage={triage} /></div>;
+  // A draft belongs to this question's request ID.
+  if (row.kind === "question") return <div className="iq-body" data-testid="row-body"><AnswerBox key={item.request_id ?? "question"} {...props} openSession={openSession} triage={triage} /></div>;
   if (row.kind === "shared_doc_comment") return <div className="iq-body" data-testid="row-body"><Threads {...props} triage={triage} /></div>;
 
   if (row.kind === "review_requested") {
@@ -917,7 +917,9 @@ function AnswerText({ row, ctx, actions, settle, openSession, triage }: RowProps
     const said = text.trim();
     if (!said || busy) return;
     // A menu question takes the words in Claude's own "Type something." entry; a plain one as a message.
-    const [action, body]: [InboxAction, Record<string, unknown>] = menuQuestion(item) ? ["choose", { token: item.request_id, text: said }] : ["answer", { text: said }];
+    const [action, body]: [InboxAction, Record<string, unknown>] = menuQuestion(item)
+      ? ["choose", { token: item.request_id, text: said }]
+      : ["answer", { text: said, request_id: item.request_id ?? undefined }];
     actions.run(item, action, body, (ok) => {
       if (ok) settle(...answered(item, ctx, said));
     });

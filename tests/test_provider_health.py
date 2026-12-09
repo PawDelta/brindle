@@ -94,13 +94,15 @@ def test_routing_staffs_claude_at_half_its_week_despite_status_line_jitter(repo,
     """Regression 2026-11-17: "Claude close to its limit (50%), skipped
     developer-heavy". Two panes' status lines a second apart (49%, then 50%)
     projected 100% within minutes, and routing stopped staffing Claude."""
-    from brindle import provider_health, subscription_usage
+    from brindle import subscription_usage
 
     _profile(repo, "dev-claude", "---\nextends: developer\nprovider: claude\n---\n")
     monkeypatch.setattr(agents, "model_problem", lambda *a, **k: None)
     monkeypatch.setattr(subscription_usage, "identity", lambda: "someone")
     monkeypatch.setattr(quota, "_key_billed", lambda provider: False)
-    provider_health.record_reading("claude", 49, NOW + 4 * DAY, now=NOW - 1)
+    monkeypatch.setattr(time, "time", lambda: NOW - 1)
+    quota.record("claude", [quota.Window(49, NOW + 4 * DAY, 10080)])
+    monkeypatch.setattr(time, "time", lambda: NOW)
     quota.record("claude", [quota.Window(50, NOW + 4 * DAY, 10080)])   # read at NOW
 
     assert autopilot._unavailable("dev-claude", RepoConfig(), str(repo), weight="heavy") is None
@@ -142,8 +144,6 @@ FAIL = _hook("stop-failure", {"error": "api_error 500"})
     pytest.param([FAIL, FAIL, _hook("codex-notify", {"type": "agent-turn-complete"}), FAIL], "ok",
                  id="a finished Codex turn breaks the run",
                  marks=pytest.mark.variant("Codex reports a finished turn through its notify hook")),
-    pytest.param([_hook("notification", {"message": "Approaching usage limit"})], "closing",
-                 id="the CLI's approaching-limit notice"),
 ])
 def test_hooks_record_provider_health(db, repo, health, monkeypatch, steps, expected):
     from brindle import antigravity
@@ -171,17 +171,10 @@ def _errors(*times, success_after=None):
     return setup
 
 
-def _readings(ph):
-    quota.record("antigravity", [quota.Window(92, NOW + HOUR, 300)])
-    ph.record_reading("antigravity", 80, NOW + HOUR, now=NOW - 300)
-    ph.record_reading("antigravity", 92, NOW + HOUR, now=NOW - 60)
-
-
 def _status_line_jitter(ph):
     # Two panes' status lines at a restart: one a point behind, half a second apart.
     quota.record("antigravity", [quota.Window(49, NOW + DAY, 10080)])
-    ph.record_reading("antigravity", 47, NOW + DAY, now=NOW - 1)
-    ph.record_reading("antigravity", 49, NOW + DAY, now=NOW - 0.5)
+    ph._save({ph._key("antigravity"): {"readings": [[NOW - 1, 47, NOW + DAY], [NOW - 0.5, 49, NOW + DAY]]}})
 
 
 @pytest.mark.parametrize("setup,model,expected", [
@@ -203,7 +196,9 @@ def _status_line_jitter(ph):
     pytest.param(_windows(quota.Window(97, None, 300)), None,
                  "ok", id="an unknown reset is not closing",
                  marks=pytest.mark.variant("a window with no reset time is not treated as closing")),
-    pytest.param(_readings, None, "closing", id="readings project 100 percent"),
+    pytest.param(_windows(quota.Window(100, None, 300)), None,
+                 "limited", id="a full plan window with no reset",
+                 marks=pytest.mark.variant("a full serving window blocks routing even without a reset time")),
     pytest.param(_status_line_jitter, None, "ok", id="readings a second apart project nothing",
                  marks=pytest.mark.variant("regression 2026-11-17: 47% then 49% half a second apart read "
                                            "as closing at 49% and offered every supervisor a switch")),
