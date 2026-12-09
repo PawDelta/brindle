@@ -12,9 +12,8 @@ session it hosts, other agents' and the person's own. So an agent's
 processes are found from what brindle sets explicitly:
 
 - its tmux pane,
-- any process whose command line carries the MCP config brindle launched it
-  with (``"BRINDLE_AGENT_ID": "<id>"`` for Claude Code, ``BRINDLE_AGENT_ID =
-  "<id>"`` for Codex): the pane's client and the daemon-hosted session alike,
+- any CLI carrying the MCP config brindle launched it with, in an argument
+  for Claude Code and Codex or in ``OPENCODE_CONFIG_CONTENT`` for OpenCode,
 - its brindle MCP server (``brindle mcp``, whose environment brindle sets itself),
   and the pre-started spare that owns it, if that's what it hangs off,
 
@@ -50,6 +49,7 @@ from brindle import filelock, pidctl, spawn, sweep_timing
 PS_LIMIT = 30.0
 PROC = Path("/proc")   # Linux's process table; absent on macOS
 log = logging.getLogger(__name__)
+_PYTHON = re.compile(r"python(?:w|[\d.]*)(?:\.exe)?", re.IGNORECASE)
 
 
 @dataclass
@@ -159,11 +159,14 @@ def _read_table() -> dict[int, Proc]:
         return out
     from brindle.daemon import process_probe
 
+    markers = ("--mcp-config", "mcp_servers.brindle.env=", "brindle mcp", "opencode")
+    if binary := os.environ.get("BRINDLE_OPENCODE_BIN"):
+        markers += (os.path.basename(binary),)
     for pid, (ppid, cmd) in _ps("xww").items():
         out[pid] = Proc(pid, ppid, cmd, cmd)
         # ps flattens argument boundaries. Probe candidates for the original
         # arguments and environment before using either to claim a root.
-        if not any(marker in cmd for marker in ("--mcp-config", "mcp_servers.brindle.env=", "brindle mcp")):
+        if not any(marker in cmd for marker in markers):
             continue
         try:
             found = process_probe.process(pid, command=True, environment=True)
@@ -208,7 +211,7 @@ def windows_table() -> dict[int, Proc]:
     for pid, row in rows.items():
         cmd = row["CommandLine"] or ""
         argv = ()
-        if "--mcp-config" in cmd or "mcp_servers.brindle.env=" in cmd:
+        if any(marker in cmd for marker in ("--mcp-config", "mcp_servers.brindle.env=", "@brindle_agent")):
             argv = tuple(split_command_line(cmd))
         began, parent = row.get("Began"), rows.get(row["ParentProcessId"], {}).get("Began")
         real = began is not None and parent is not None and parent <= began
@@ -221,23 +224,25 @@ def _windows_birth(began: int | None) -> str | None:
     return None if began is None else str(began // 10)
 
 
-_LAUNCHER = re.compile(r'-I -m brindle\.tmux @brindle_agent "?([\w.-]+)"? "?[\w.-]+"? "?([\w=-]+)"?\s*$')
-
-
 def _launcher_of(p: Proc) -> str | None:
     """The agent (``-``: none) whose pane on psmux ``p`` is the first process
     of, None when it isn't one this brindle home started (Psmux.pane_argv: the
     launch file it names is in the home)."""
-    from brindle.config import brindle_home
-
-    m = _LAUNCHER.search(command_line(p))
+    if len(p.argv) != 8 or p.argv[1:5] != ("-I", "-m", "brindle.tmux", "@brindle_agent"):
+        return None
+    exe, *_, aid, launch, encoded = p.argv
+    if not (_PYTHON.fullmatch(ntpath.basename(exe)) and re.fullmatch(r"[\w.-]+", aid)
+            and re.fullmatch(r"[\w.-]+", launch) and re.fullmatch(r"[\w=-]+", encoded)):
+        return None
     try:
-        spec = base64.urlsafe_b64decode(m[2]).decode() if m else ""
+        spec = base64.urlsafe_b64decode(encoded).decode()
     except ValueError:
         return None
+    from brindle.config import brindle_home
+
     home = os.path.dirname(os.path.dirname(spec))
     mine = os.path.normcase(os.path.abspath(brindle_home()))
-    return m[1] if m and home and os.path.normcase(home) == mine else None
+    return aid if home and os.path.normcase(home) == mine else None
 
 
 _PSMUX = frozenset({"psmux.exe", "pmux.exe", "tmux.exe"})
@@ -294,19 +299,35 @@ def _is_brindle_mcp(args: tuple[str, ...]) -> bool:
     exe = ntpath.basename(args[0]).lower().removesuffix(".exe")
     if exe == "brindle":
         return args[1:] == ("mcp",)
-    if not re.fullmatch(r"python(?:w|[\d.]*)", exe):
+    if not _PYTHON.fullmatch(exe):
         return False
     rest = args[1:]
-    while rest and rest[0] in ("-P", "-I"):
+    while rest and rest[0] in ("-P", "-I", "-B"):
         rest = rest[1:]
     return rest == ("-m", "brindle", "mcp") or (
         len(rest) == 2 and ntpath.basename(rest[0]) == "brindle" and rest[1] == "mcp")
 
 
+def _opencode_mcp_env(p: Proc) -> object:
+    config = p.env.get("OPENCODE_CONFIG_CONTENT")
+    if not config or not p.argv:
+        return {}
+    exe = os.path.basename(p.argv[0])
+    if exe in {"node", "nodejs", "bun"} and len(p.argv) > 1:
+        exe = os.path.basename(p.argv[1])
+    custom = os.path.basename(os.environ.get("BRINDLE_OPENCODE_BIN", ""))
+    if not exe or exe not in {"opencode", "opencode.js", "opencode.mjs", custom}:
+        return {}
+    try:
+        return json.loads(config)["mcp"]["brindle"]["environment"]
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
 def _agent_root(p: Proc) -> tuple[str | None, bool]:
     """The owning agent and whether this is its MCP server."""
     mcp = _is_brindle_mcp(p.argv)
-    env = p.env if mcp else _cli_mcp_env(p.argv)
+    env = p.env if mcp else _opencode_mcp_env(p) or _cli_mcp_env(p.argv)
     if isinstance(env, dict) and env.get("BRINDLE_HOME") == os.environ.get("BRINDLE_HOME"):
         aid = env.get("BRINDLE_AGENT_ID")
         if isinstance(aid, str) and aid:
