@@ -35,7 +35,7 @@ from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMINGS = Path(__file__).resolve().parent / "ci_timings"
-SHARDS = {"linux": 10, "macos": 12, "windows": 16}
+SHARDS = {"linux": 14, "macos": 14, "windows": 18}
 RUNNERS = {"linux": "ubuntu-latest", "macos": "macos-latest", "windows": "windows-latest"}
 # Per system, from job and step timings (scripts/windows/ci-shards.md, Measured): the seconds a job
 # spends whatever its share (runner set-up, checkout, uv, tmux or psmux, pytest's start-up and

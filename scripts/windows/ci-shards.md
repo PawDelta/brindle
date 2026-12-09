@@ -94,3 +94,35 @@ The whole run should take about as long as the longest Windows part, 3.7 min plu
    new `scripts/ci_timings/*.json` (Linux and macOS from real runners at last), refit `MODEL` from
    that run's job times, and rerun `ci_shards.py plan` for each system to see whether the counts
    still sit where the curve flattens.
+
+## The first real run (48345889744)
+
+Measured on the pull request's first CI run, with the stand-in timings and counts of 10, 12 and 16.
+
+| System | Predicted longest job | Longest job | The rest |
+|---|---|---|---|
+| Linux, 10 shards | 1.6 min | 2.6 min | 1.9 to 2.6 min |
+| macOS, 12 shards | 1.8 min | 2.9 min | 1.4 to 2.6 min |
+| Windows, 16 parts | 3.7 min | 5.9 min (part 4) | 2.2 to 4.9 min |
+
+- Linux and macOS ran about a minute over the prediction: the stand-in timings came from a Mac, and
+  the model constants were fitted to the old single jobs.
+- Windows part 4 was overloaded. It held `tests/test_sessions.py`, which took 495 s there against
+  about 185 s in each of the two earlier runs, and three of that file's tests failed on waits of 5
+  to 10 seconds of real time (a thread join after `pause_for_exit`, a pane not yet listed). The
+  same tests passed in both earlier runs. The part holding `tests/test_active_ping.py` alone took
+  2.2 min.
+- `new-tests` failed on a row of `tests/test_windows_known_failures.py` that a newer test now
+  covers; the row is removed.
+
+What changed after it:
+
+- The timings are now from real runners: Linux and macOS from this run, Windows the mean of this
+  run and the two before it, so one starved part does not set a file's weight.
+- From those timings `ci_shards.py plan` stops improving at 14 shards on Linux (1.8 min) and on
+  macOS (2.4 min, where one 150 s file is alone), so both counts are 14. Windows goes to 18, where the
+  plan flattens (3.6 min): from there its two heaviest files, `tests/test_active_ping.py` and
+  `tests/test_sessions.py`, each have a part nearly to themselves, which is what the three failed
+  waits needed.
+- Not done: `MODEL` is not refitted. Its constants only label the plan's predicted minutes; they do
+  not change which file goes where.
