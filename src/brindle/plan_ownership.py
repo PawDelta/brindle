@@ -298,7 +298,7 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
     whose root is ``root_id`` (the supervisor ``build_from_board`` created, launch deferred), in
     one transaction: its visual and row with ``origin``, its revision (source ``import``), its
     version (building, at the Library's revision), its ``plan_shares`` row (owner: the builder,
-    in ``org_id``) and the author's picks as its confirmed votes. Each decision's pick is the
+    in ``org_id``) and the author's picks as its verdict and the author's votes. Each decision's pick is the
     option whose ``view["decisions"][i]["votes"]`` include ``ownership["author"]["id"]`` (the
     author's vote), never ``confirmed``, which is the viewer's own vote. The builder's import of
     the same revision, still live (``_imported``), answers its plan. Returns the plan id."""
@@ -355,8 +355,11 @@ def import_plan(db, doc_id: str, view: dict, ownership: dict, *, root_id: str, o
                       (vid, plan_docs.TEAMMATE + author, now, now, now, view["rev"]))
             c.execute("INSERT INTO plan_shares (plan_id, doc_id, owner, remote_rev, local_rev, org_id)"
                       " VALUES (?,?,?,?,1,?)", (vid, doc_id, me, view["rev"], org_id))
+            # The author's votes, as a teammate's: a PERSON vote is this person's own, which a sync sends
+            # under their account (_send_votes). The picks the build follows are the verdict's.
             c.executemany("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
-                          " VALUES (?,?,?,?,1,?)", [(vid, d, plan_docs.PERSON, o, now) for d, o in picks.items()])
+                          " VALUES (?,?,?,?,1,?)",
+                          [(vid, d, plan_docs.TEAMMATE + author, o, now) for d, o in picks.items()])
             plan_docs.record_event(c, vid, f"built:{build.get('at')}", "built", me, now, rev=1, version=1)
             shared_docs._remember(db, vid, view, connection=c)
             review = json.loads(c.execute("SELECT review FROM plan_shares WHERE plan_id=?", (vid,)).fetchone()[0])

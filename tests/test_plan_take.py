@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from brindle import agents, mcp_server, plan_docs, plan_progress, plans, visual_
 from brindle import plan_ownership as po
 from brindle.db import Agent
 from brindle.pro import analysis_docs as ad
+from brindle.pro import license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from test_plan_taken import ownership
 from test_plans import DECISIONS, PLAN, session  # noqa: F401 - session is a fixture
@@ -45,10 +47,36 @@ def test_build_imports_the_approved_plan_and_a_linked_assign_starts(db, session,
     origin = json.loads(db.conn.execute("SELECT origin FROM plans WHERE id=?", (pid,)).fetchone()["origin"])
     assert (origin["doc_id"], origin["rev"], origin["author"]) == (DOC, 3, "u_maya")
     # The author's approval picks reach the build (F1), not the builder's own vote.
-    assert plan_docs.confirmed(db, plans.get(db, pid)) == {"d1": "repo"}
-    plans.to_dto(db, plans.get(db, pid))        # the app can open it
+    assert plans.to_dto(db, plans.get(db, pid))["verdict"]["picks"] == {"d1": "repo"}     # the app can open it
     asyncio.run(mcp_server.assign("developer", "schema", plan_worker=f"{pid}:schema"))
     assert started == ["schema"]
+
+
+def test_an_imported_plan_sync_sends_no_votes(db, session, monkeypatch):
+    boss, _ = session
+    # The builder (Priya) never voted on the Library: the head's ``confirmed``, which is per caller, is null.
+    head = {**VIEW, "decisions": [{**VIEW["decisions"][0], "confirmed": None}], "ownership": ownership("build")}
+    pid = po.import_plan(db, DOC, head, ownership("build"), root_id=boss.id)
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((method, path))
+        return 200, (head if method == "GET" else {})
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (None, None))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(
+        sub="u_priya", org_id="org_1", in_grace=False, features=frozenset((ad.FEATURE, shared_docs.TEAM_FEATURE))))
+    monkeypatch.setattr(shared_docs, "save_owed", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_docs, "_send_unshares", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_reader, "drain_pending", lambda *a, **kw: None)
+    assert shared_docs.sync_open(db) == 1
+    # The author's picks the import keeps are not the builder's votes: none is posted under the builder's account.
+    assert [p for m, p in sent if m == "POST" and p.endswith("/votes")] == []
+    # A vote the builder casts on it is theirs, and is sent.
+    db.conn.execute("INSERT INTO plan_votes (plan_id, decision_id, voter, option_id, rev, at)"
+                    " VALUES (?, 'd1', ?, 'org', 1, 1.0)", (pid, plan_docs.PERSON))
+    shared_docs.sync_open(db)
+    assert [p for m, p in sent if m == "POST" and p.endswith("/votes")] == [f"/analysis-docs/{DOC}/design/votes"]
 
 
 def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(db, session, monkeypatch):
