@@ -337,6 +337,7 @@ def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
     assert len(sent) == 1
 
 
+@pytest.mark.variant("a waiting chat row beside a plan row: drain_pending without its kind filter hands the chat doc over")
 def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
     db.conn.execute("INSERT INTO plan_outbox(owner, doc, client_id, tail, payload) "
                     "VALUES('usr_me', 'doc_plan', 'p1', '/comments', '{}')")

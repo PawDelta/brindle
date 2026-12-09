@@ -8,6 +8,8 @@ import asyncio
 import json
 import threading
 
+import pytest
+
 from brindle import chat_cache
 from brindle.db import DB
 from brindle.pro.chat_link import ChatError, ChatLink
@@ -169,6 +171,7 @@ def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
     assert cached(db, "c_refused") == []
 
 
+@pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")
 def test_f3_a_session_type_conversation_is_cached_with_no_schema_change():
     log = [message("s_root1", n, f"step {n}") for n in range(1, 4)]
     api = FakeApi(convs={"s_root1": log})
