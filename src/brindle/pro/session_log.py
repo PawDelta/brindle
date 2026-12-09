@@ -63,7 +63,8 @@ class Uploader:
 # -- a3 ---------------------------------------------------------------------------------------------
 
 
-def restore_preset(db: DB, root_id: str) -> bool:
-    """A session working on an outside agent's request whose preset entry is missing gets it written
-    back before its next permission decision (section 5.12)."""
-    raise NotBuilt("a3", "session_log.restore_preset")
+def stop_without_preset(db: DB, root_id: str) -> bool:
+    """A running session working on a request whose preset entry is missing from the permission store
+    is stopped, ``fail`` is sent and its owner is told; nothing is written back (section 5.12). True
+    when it stopped the session."""
+    raise NotBuilt("a3", "session_log.stop_without_preset")

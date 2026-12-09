@@ -144,8 +144,8 @@ def chat_library_links(db: DB, params: Params, body: Body) -> dict:
     raise NotBuilt("l2", "routes_chat.chat_library_links")
 
 
-def chat_library_access(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("l2", "routes_chat.chat_library_access")
+# Ask for access is not a chat route: the app calls the existing
+# POST /v1/shared-designs/{doc_id}/access-requests (spec.md, section 2, l2).
 
 
 # -- r2: the board order and rule suggestions ----------------------------------------------------------
@@ -244,7 +244,7 @@ CHAT_ROUTES = [
     _r(CONV, chat_patch_conv, "PATCH"),
     _r(f"{CONV}/members", chat_members, "GET"),
     _r(f"{CONV}/members", chat_add_member, "POST"),
-    _r(f"{CONV}/members", chat_remove_member, "DELETE"),
+    _r(f"{CONV}/members/{{sub}}", chat_remove_member, "DELETE"),
     _r(f"{CONV}/links", chat_links, "PUT"),
     _r("/people", chat_people, "GET"),
     _r("/search", chat_search, "GET"),
@@ -265,7 +265,6 @@ CHAT_ROUTES = [
     _r(f"{CONV}/files", chat_upload, "POST"),
     _r("/files/{file}", chat_file, "GET"),
     _r("/library/{doc}/links", chat_library_links, "GET"),
-    _r("/library/{doc}/access-request", chat_library_access, "POST"),
     # r2
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
