@@ -1636,6 +1636,10 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
     if cfg.review_stall_stop and worker.pipeline == "reviewing" \
             and (worker.pipeline_rounds or 0) + 1 > cfg.review_rounds \
             and _review_stalled(db, ws, reviewer):
+        if _sol_first_worker(cfg, worker) and _heavy_second_attempt(
+                db, worker, ws, cfg, f"the same review findings returned past {cfg.review_rounds} fix "
+                f"round(s): {summary}", worker.result or ""):
+            return True, False   # heavy_sol_first: Opus gets its one go before the supervisor
         db.update_agent(worker.id, pipeline=None)
         _escalate(db, ws, worker)
         if db.claim_review_cap_notice(ws.id, stalled=True):
@@ -1698,7 +1702,7 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
         current = db.get_agent(worker.id) or worker
         if not agents.is_alive(current) and agents.reopen_worker(db, current, ws, fix):
             return
-    if not needs_sup and _retry_on_heavy(db, worker, ws, cfg,
+    if not needs_sup and _heavy_second_attempt(db, worker, ws, cfg,
                        f"the {what} still asked for changes after {rounds - 1} fix round(s): "
                        f"{summary}", report):
         return
@@ -1874,7 +1878,7 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
             # ready again when the resolver merges; this is no failed merge.
             db.update_agent(worker.id, pipeline="sync_wait", merge_failed=None)
             return text
-        if text.startswith("Not merged. ") and _retry_on_heavy(db, worker, ws, cfg, text, report):
+        if text.startswith("Not merged. ") and _heavy_second_attempt(db, worker, ws, cfg, text, report):
             return text   # the checks failed: a stronger model gets one go at it
         db.update_agent(worker.id, pipeline=None, merge_failed=text)
         _escalate(db, ws, worker)
@@ -1952,12 +1956,37 @@ def heavy_escalation_enabled(cfg: RepoConfig, worker: Agent, ws: Workspace) -> b
     """Whether a failed heavy task of ``worker``'s may get its one second
     attempt on ``ESCALATION_PROFILE``: always when ``heavy_sol_first`` started it on Sol
     (Opus after Sol fails is that setting's promise), else as ``fable_enabled``."""
+    return _sol_first_worker(cfg, worker) or fable_enabled(cfg, worker, ws)
+
+
+def _sol_first_worker(cfg: RepoConfig, worker: Agent) -> bool:
+    """Whether ``worker`` runs on the profile ``heavy_sol_first`` starts heavy tasks on."""
     from brindle import cascade
 
     sol = cascade.heavy_lead(cfg, "heavy")
-    if sol is not None and canonical(worker.profile) == sol:
-        return True
-    return fable_enabled(cfg, worker, ws)
+    return sol is not None and canonical(worker.profile or "") == sol
+
+
+def on_worker_gave_up(db: DB, worker: Agent, why: str) -> bool:
+    """``worker`` stopped for good without reporting: it gave up after being
+    reminded, or its turn ended on an API error and its CLI sits idle. When
+    ``heavy_sol_first`` started its heavy task on Sol, the task gets its one
+    Opus attempt in the same worktree (the shared heavy fallback) and this
+    returns True; otherwise False, and the supervisor is told as before."""
+    ws = db.get_workspace(worker.workspace_id)
+    if ws is None or worker.mode == "review":
+        return False
+    try:
+        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+    except Exception:  # noqa: BLE001 - an unreadable config never costs the supervisor its notice
+        return False
+    if not _sol_first_worker(cfg, worker):
+        return False
+    with merge_lock(ws.id):
+        current = db.get_agent(worker.id) or worker
+        if current.pipeline not in (None, "fixing") or (current.pipeline is None and current.result is not None):
+            return False   # it reported meanwhile: its report is what goes on
+        return _heavy_second_attempt(db, current, ws, cfg, why, current.result or "")
 
 
 def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, task: str,
@@ -1972,7 +2001,7 @@ def _queue_for_room(db: DB, parent: Agent | None, ws: Workspace, profile: str, t
                   waiting=busy, pipeline=state)
 
 
-def _retry_on_heavy(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
+def _heavy_second_attempt(db: DB, worker: Agent, ws: Workspace, cfg: RepoConfig, why: str,
                     report: str) -> bool:
     """A heavy task's worker failed (it cannot resume fixing the review's
     findings, or the checks fail): start ``ESCALATION_PROFILE`` on the same
