@@ -526,6 +526,7 @@ def test_a_session_starts_no_spare_server(psmux, monkeypatch):
     # The app runs on psmux's default server (no BRINDLE_TMUX_SOCKET): its files have no "<name>__".
     pytest.param("default, engine's", True, marks=pytest.mark.variant("the app's own server, the default one")),
     ("default, the person's", False),
+    ("default, engine's, claimed while it was checked", False),
 ])
 def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spare, ends):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -546,7 +547,12 @@ def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spar
     for kind in ("pid", "port", "key"):
         (files / f"{prefix}__warm__.{kind}").write_text(f"5140:{began}" if kind == "pid" else "1")
     (files / session).write_text("5036:134411769507391822")
-    monkeypatch.setattr(pidctl, "windows_program", lambda pid: (int(began), str(program)))
+    def its_program(pid):
+        if "claimed" in spare:      # a person's psmux took the spare and started a new one
+            (files / "__warm__.pid").write_text("6200:134411769599999999")
+        return int(began), str(program)
+
+    monkeypatch.setattr(pidctl, "windows_program", its_program)
     ended = []
     # What Windows' process list would name it by: its pid and start, in microseconds.
     monkeypatch.setattr(pidctl, "windows_end", lambda owned, listed=None, without=frozenset(): ended.append(owned) or 3)

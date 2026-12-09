@@ -2621,6 +2621,13 @@ class Psmux(Dialect):
                 return 0
             if engine is None or started != int(began) or not Path(program).is_relative_to(engine):
                 return 0
+            try:
+                # Read again, now that the checks are done: a person's psmux may have claimed
+                # the spare meanwhile (its file is gone, or names a new spare).
+                if spare.read_text().strip() != f"{pid}:{began}":
+                    return 0
+            except OSError:
+                return 0
         ended = pidctl.windows_end({pid: int(began) // 10}, listed=())
         if ended or self._runs(spare) is False:
             for path in spare.parent.glob(f"{prefix}__warm__.*"):
