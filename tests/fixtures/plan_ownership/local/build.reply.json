@@ -15,6 +15,7 @@
     "session": "a_builder1",
     "work_saved": [],
     "work_trashed": [],
+    "work_trashed_entries": [],
     "worktrees_left": []
   }
 }
