@@ -44,7 +44,6 @@ def test_closing_a_session_leaves_an_idle_terminal_in_use(db, kept_worker, use):
     [s] = kept_worker.sessions
     if use == "a command running":
         s.panes[0].command = "python"
-        kept_worker.table[4243] = procs.Proc(4243, SHELL_PID, "python serve.py", "python serve.py")
     elif use == "a background job":     # started with `&`: the shell is still in front
         kept_worker.table[4243] = procs.Proc(4243, SHELL_PID, "npm run dev", "npm run dev")
     else:

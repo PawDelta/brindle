@@ -19,11 +19,16 @@ A terminal is ended only on positive evidence that it is idle (``_idle``):
   (``tmux.PaneInfo.idle``), whose process the process table shows as that
   shell, with no child process at all.
 
+Work a shell runs within its own process (a builtin-only loop, a cmdlet such
+as ``Get-Content -Wait``) can't be told from an idle prompt this way, as for
+brindle's other idle rules (``tmux.session_idle``).
+
 Anything unknown (a session not listed, a pane whose process isn't in the
 table, a table that can't be read) counts as in use. Each session is planned
 again from a fresh listing just before it is ended, and left if anything
-about it changed. Nothing here raises: a terminal that can't be ended is
-logged and the rest still are, and closing a session never fails for it.
+about it changed. Nothing here raises: an error while planning or ending
+one terminal is logged and the rest are still tried, and closing a session
+never fails for it (the kill itself is best effort, as tmux.kill_session is).
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from brindle.db import DB, Workspace
 log = logging.getLogger(__name__)
 
 
-def session_workspaces(db: DB, root_id: str) -> list[Workspace]:
+def own_worktrees(db: DB, root_id: str) -> list[Workspace]:
     """The worktree workspaces of ``root_id``'s session and no other's: one
     an agent of its tree works in, or that names it as its session root."""
     tree = agents.tree(db, root_id)
@@ -94,7 +99,7 @@ def _plan(db: DB, root_id: str, only: str | None = None,
           fresh: bool = False) -> list[tuple[Workspace, tuple]]:
     """The workspaces of ``root_id``'s session whose terminal is idle now,
     each with its session's state; ``only``: just that tmux session."""
-    wss = [ws for ws in session_workspaces(db, root_id) if only is None or ws.tmux_session == only]
+    wss = [ws for ws in own_worktrees(db, root_id) if only is None or ws.tmux_session == only]
     if not wss:
         return []
     listed = {s.name: s for s in tmux.session_infos(prefix="", fresh=fresh)}
@@ -110,7 +115,7 @@ def _plan(db: DB, root_id: str, only: str | None = None,
 
 def end_idle(db: DB, root_id: str) -> list[str]:
     """End the idle terminal of each of ``root_id``'s session's workspaces
-    (see the module's docstring). Returns the tmux sessions ended."""
+    (see the module's docstring). Returns the tmux sessions it asked to end."""
     try:
         planned = _plan(db, root_id)
     except Exception:  # noqa: BLE001 - unknown is in use, and a close never fails for it
