@@ -2741,9 +2741,11 @@ def _codex_trust(codex, repo, level):
     pytest.param("key-provider-edited-during-consent", marks=pytest.mark.variant(
         "provider validation and key resolution must use one profile revision"))])
 def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, key_source):
-    from brindle import tasks
+    from brindle import providers_install, tasks
 
     _provider_setup(tmp_path, monkeypatch, onboarded=False)
+    # The CLI stub represents a Claude Code that supports exec hooks on Windows.
+    monkeypatch.setattr(providers_install, "probe_version", lambda path: "2.1.139")
     db.update_agent("sup", provider="native")
     racing = None
     profile, role = "developer", None
@@ -2868,7 +2870,8 @@ def test_unonboarded_worker_waits_for_consent(db, world, tmp_path, monkeypatch, 
         assert providers.claude_onboarded()
         assert started.state == "cancelled" and not opened
     else:
-        assert started.state == "started" and opened == [started.agent_id]
+        assert started.state == "started", tasks.cancel_reason(db, task.id)
+        assert opened == [started.agent_id]
     if key_source in ("key-provider-changed", "key-provider-edited-during-consent"):
         assert db.get_agent(started.agent_id).provider == "codex"
     if racing:
