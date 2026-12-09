@@ -1075,7 +1075,7 @@ def note_reported_stuck(db: DB, now: float, panes: dict[str, bool]) -> list[str]
             # The spell starts at the report that put it in review, or at a
             # later reviewer's start (a fallback review, say).
             reviewers = [r for r in db.list_agents(ws.id) if r.mode == "review"]
-            checks_pending = pipeline.report_checks_pending(db, a, head, cfg)
+            checks_pending = pipeline.report_checks_pending(db, ws, a, head, cfg)
             reviewing = any(r.dismissed_at is None and r.status not in ("paused", "done")
                             and (not checks_pending or r.created_at >= a.reviewing_since)
                             and agents.is_alive(r, panes) for r in reviewers)

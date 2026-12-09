@@ -6245,12 +6245,17 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
-                if summary and text and inputs and since is not None and not gates.summary_timed_out(summary):
+                failed = bool(summary and gates.summary_failed(summary))
+                inconclusive = bool(summary and gates.summary_timed_out(summary))
+                if inputs and (failed or inconclusive) and inputs != pipeline.report_check_inputs(ws):
+                    cfg = workspaces.config_for(db, ws)
+                    continue
+                if text and inputs and since is not None and not inconclusive:
                     pipeline.remember_report_checks(db, ws, sha, since, inputs, text)
-                if summary and gates.summary_failed(summary):
+                if failed:
                     pipeline.on_checks_failed(db, ws, sha, since, text, caller)
                     return None
-                if summary and gates.summary_timed_out(summary):
+                if inconclusive:
                     # Inconclusive: no review of unchecked code, and no failure sent to the worker.
                     if to_id := gates.supervisor_id(db, ws):
                         gates.tell(db, to_id, f"[brindle] checks on `{ws.branch}` timed out, not a "
@@ -6258,9 +6263,14 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                               "again once the machine is quieter.")
                     return None
                 piped = caller or pipeline.piped_worker(db, ws)
-                if (summary and cfg.rereport_skips_checks and since is not None
-                        and pipeline.resume_report_verdict(db, ws, cfg, sha, since, checked_slot=slot)):
-                    return None
+                if summary and cfg.rereport_skips_checks and since is not None:
+                    applied = pipeline.resume_report_verdict(db, ws, cfg, sha, since,
+                                                             checked_slot=slot, checked_inputs=inputs)
+                    if applied is None:
+                        cfg = workspaces.config_for(db, ws)
+                        continue
+                    if applied:
+                        return None
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
                 try:

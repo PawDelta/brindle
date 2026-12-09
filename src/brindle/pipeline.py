@@ -60,7 +60,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager, nullcontext
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from brindle import (
     agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
@@ -280,7 +280,7 @@ def unacted_verdict(db: DB, ws: Workspace, worker: Agent, head: str, now: float)
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
         cfg = RepoConfig()
-    if _defer_report_verdict(db, worker, reviewer_of(db, review), cfg):
+    if _defer_report_verdict(db, ws, worker, reviewer_of(db, review), cfg):
         return None
     if review.approved and second_review_pending(db, cfg, worker, ws):
         return None
@@ -556,7 +556,7 @@ def _report_only(worker: Agent, ws: Workspace) -> bool:
 
 
 def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None) -> str | None:
-    """Identify the check commands, their scope, and verified setup outputs.
+    """Identify the check commands, scope, and current checkout inputs.
 
     The report outbox binds the commit separately. Check results can be
     reused only when the checkout has no changes beyond its verified setup.
@@ -568,12 +568,24 @@ def report_check_inputs(ws: Workspace, cfg: RepoConfig | None = None) -> str | N
         merge_base = git.out(["merge-base", ws.base_branch, "HEAD"], ws.path) if ws.base_branch else None
         dirty, setup_outputs = workspaces.check_files(ws)
         state = "clean"
+        untracked = {}
+        tracked_diffs = []
         if dirty:
-            state = "tracked" if git.dirty_files(ws.path, tracked_only=True) else "untracked"
+            state = "untracked"
+            untracked = {name: workspaces.check_file_fingerprint(Path(ws.path) / name)
+                         for name in git.untracked_files(ws.path) - setup_outputs.keys()}
+            if any(value is None for value in untracked.values()):
+                return None
+            if git.dirty_files(ws.path, tracked_only=True):
+                state = "tracked"
+                diff = ["diff", "--binary", "--no-ext-diff", "--no-textconv"]
+                tracked_diffs = [git.run([*diff, *args, "--"], ws.path).stdout
+                                 for args in (["--cached", "HEAD"], [])]
     except (git.GitError, ValueError):
         return None
     config = json.dumps([cfg.checks, cfg.check_timeout, cfg.scoped_checks, cfg.scoped_checks_max_files,
-                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base, setup_outputs],
+                         cfg.scoped_checks_max_tests, cfg.setup, cfg.services, merge_base, setup_outputs,
+                         untracked, tracked_diffs],
                         sort_keys=True)
     return f"{hashlib.sha256(config.encode()).hexdigest()}.{state}"
 
@@ -586,7 +598,7 @@ def remember_report_checks(db: DB, ws: Workspace, sha: str, since: float, inputs
 
 
 def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
-                           *, inputs: str | None = None, cfg: RepoConfig | None = None) -> str | None:
+                           *, inputs: str | None = None) -> str | None:
     cached = db.mark(worker.id, REPORT_CHECKS)
     if not sha or not cached:
         return None
@@ -594,7 +606,7 @@ def previous_report_checks(db: DB, worker: Agent, ws: Workspace, sha: str,
     if sha != checked_sha:
         return None
     checked_inputs, _, summary = checked.partition("\n")
-    if checked_inputs.endswith(".clean") and checked_inputs == (inputs or report_check_inputs(ws, cfg)):
+    if checked_inputs.endswith(".clean") and checked_inputs == (inputs or report_check_inputs(ws)):
         return f"Checks already ran for this commit.\n\n{summary}"
     return None
 
@@ -604,21 +616,32 @@ def live_reviewer_checks_current(db: DB, ws: Workspace, sha: str, cfg: RepoConfi
     if report is None or not cfg.rereport_skips_checks:
         return True
     worker = piped_worker(db, ws)
-    if worker is None or worker.reviewing_since != report or report_checks_pending(db, worker, sha, cfg):
+    if worker is None or worker.reviewing_since != report:
         return False
-    summary = previous_report_checks(db, worker, ws, sha, cfg=cfg)
+    inputs = _passed_report_inputs(db, worker, sha)
+    if not inputs or inputs != report_check_inputs(ws, cfg):
+        return False
+    summary = previous_report_checks(db, worker, ws, sha, inputs=inputs)
     return bool(summary and not gates.summary_failed(summary))
 
 
-def report_checks_pending(db: DB, worker: Agent, sha: str, cfg: RepoConfig) -> bool:
-    return bool(cfg.rereport_skips_checks and cfg.checks and worker.reviewing_since is not None
-                and db.mark(worker.id, REPORT_CHECKS_PASSED) != f"{worker.reviewing_since!r}\n{sha}")
+def _passed_report_inputs(db: DB, worker: Agent, sha: str) -> str:
+    prefix = f"{worker.reviewing_since!r}\n{sha}\n"
+    passed = db.mark(worker.id, REPORT_CHECKS_PASSED) or ""
+    return passed[len(prefix):] if passed.startswith(prefix) else ""
 
 
-def _defer_report_verdict(db: DB, worker: Agent, reviewer: Agent, cfg: RepoConfig) -> bool:
+def report_checks_pending(db: DB, ws: Workspace, worker: Agent, sha: str, cfg: RepoConfig) -> bool:
+    if not cfg.rereport_skips_checks or not cfg.checks or worker.reviewing_since is None:
+        return False
+    checked = _passed_report_inputs(db, worker, sha)
+    return not checked or checked != report_check_inputs(ws, cfg)
+
+
+def _defer_report_verdict(db: DB, ws: Workspace, worker: Agent, reviewer: Agent, cfg: RepoConfig) -> bool:
     return bool(cfg.rereport_skips_checks and cfg.checks and reviewer.review_sha and worker.reviewing_since is not None
                 and reviewer.created_at < worker.reviewing_since
-                and (report_checks_pending(db, worker, reviewer.review_sha, cfg)
+                and (report_checks_pending(db, ws, worker, reviewer.review_sha, cfg)
                      or (worker.pipeline == "reviewing" and agents.session_paused(db, worker))))
 
 
@@ -633,22 +656,23 @@ def _record_deferred_verdict(db: DB, worker: Agent, review_id: int) -> None:
 
 
 def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, since: float,
-                          *, checked_slot: str | None = None) -> bool:
+                          *, checked_slot: str | None = None, checked_inputs: str | None = None) -> bool | None:
     """Apply an earlier standing verdict when the claim has passed checks and is active.
 
-    A check helper supplies its slot on a pass. Session resume only releases
-    a verdict for checks that already passed.
+    A check helper supplies its slot and inputs on a pass. Session resume
+    uses the active claim's saved pass. None means the checks need to run
+    against the current inputs before the verdict can be released.
     """
     with merge_lock(ws.id):
         worker = piped_worker(db, ws)
         if worker is None or worker.pipeline != "reviewing" or worker.reviewing_since != since:
             return True   # the helper has lost its claim
-        if gates.head(ws) != sha:
-            return False
-        if db.mark(worker.id, REPORT_CHECKS_PASSED) != f"{since!r}\n{sha}":
-            if checked_slot is None:
-                return False
-            db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}")
+        inputs = report_check_inputs(ws)
+        passed = checked_inputs if checked_slot is not None else _passed_report_inputs(db, worker, sha)
+        if gates.head(ws) != sha or not passed or passed != inputs:
+            return None
+        if checked_slot is not None:
+            db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}\n{passed}")
         review = gates.verdict(db, ws.id, sha)
         if review is None or not review.reviewer_id:
             return False
@@ -708,7 +732,7 @@ def _on_report(db: DB, worker: Agent, ws: Workspace, result: str, outbox_id: int
     sha = gates.head(ws)
     review = gates.verdict(db, ws.id, sha)
     if (review is not None and not review.approved
-            and not _defer_report_verdict(db, worker, reviewer_of(db, review), cfg)):
+            and not _defer_report_verdict(db, ws, worker, reviewer_of(db, review), cfg)):
         # A report without a new commit cannot resolve the review. A delivered
         # supervisor message since that verdict is already its handoff, even
         # when the worker reports again with a different explanation.
@@ -942,7 +966,7 @@ def restart_review(db: DB, worker: Agent, ws: Workspace, since: float) -> bool:
             else:
                 request_key = agents._review_choice(db, ws, first, cfg, parent_id=parent_id)[0]
                 live = agents._live_reviewer(db, ws, sha, request_key)
-            if ((live and not report_checks_pending(db, current, sha, cfg))
+            if ((live and not report_checks_pending(db, ws, current, sha, cfg))
                     or (cfg.checks and agents._review_pending(ws.id, request_key, sha, current.reviewing_since))):
                 return False
         except agents.AgentError:
@@ -967,17 +991,16 @@ def still_claimed(db: DB, ws: Workspace, since: float | None) -> bool:
 
 
 def on_moved_during_checks(db: DB, ws: Workspace) -> None:
-    """A reported branch kept getting new commits, with no new report, while
-    its checks ran (#168): hand it to the supervisor rather than leave it in
-    review with nobody reviewing it."""
+    """A report's check inputs kept changing while its checks ran. Hand the
+    branch to the supervisor so it can be reviewed when it settles."""
     worker = piped_worker(db, ws)
     if worker is None:
         return
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
     _tell(db, worker.parent_id,
-          f"[brindle pipeline] `{ws.branch}` kept getting new commits while its checks ran, with "
-          "no new report, so it hasn't been reviewed. This needs you: once it settles, "
+          f"[brindle pipeline] Check inputs kept changing for `{ws.branch}`. "
+          "This needs you: once it settles, "
           f"request_review(\"{ws.id}\"), then merge_workspace(\"{ws.id}\").", worker.id)
 
 
@@ -1702,7 +1725,7 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
     except ValueError:
         cfg = RepoConfig()
-    if _defer_report_verdict(db, worker, reviewer, cfg):
+    if _defer_report_verdict(db, ws, worker, reviewer, cfg):
         if worker.pipeline == "reviewing" and reviewer.review_sha:
             review = next((r for r in db.reviews_at(ws.id, reviewer.review_sha) if r.reviewer_id == reviewer.id), None)
             if review is not None:
@@ -1907,7 +1930,10 @@ def on_resumed(db: DB, root_id: str) -> None:
                         sha = gates.head(ws)
                     except (git.GitError, ValueError):
                         continue
-                    resume_report_verdict(db, ws, cfg, sha, a.reviewing_since)
+                    if resume_report_verdict(db, ws, cfg, sha, a.reviewing_since) is None:
+                        current = db.get_agent(a.id)
+                        if current is not None and current.reviewing_since == a.reviewing_since:
+                            restart_review(db, current, ws, a.reviewing_since)
         elif a.pipeline in ("ready", "sync_wait"):
             ws = db.get_workspace(a.workspace_id)
             if ws is not None:

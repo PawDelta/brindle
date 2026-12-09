@@ -119,16 +119,19 @@ def test_rereport_does_not_reuse_checks_run_with_untracked_inputs(db, reported_b
     runs = []
 
     def check(*args, **kwargs):
-        runs.append(extra.exists())
+        runs.append(extra.read_text() if extra.exists() else None)
         return False, "check failed"
 
     monkeypatch.setattr(gates, "run_checked", check)
     agents.report_result(db, "worker", "done")
     run_helpers(ws)
+    extra.write_text("changed input")
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
     extra.unlink()
     agents.report_result(db, "worker", "done")
     run_helpers(ws)
-    assert runs == [True, False]
+    assert runs == ["", "changed input", None]
 
 
 def test_rereport_identical_text_runs_changed_check_config(db, repo, reported_branch, monkeypatch):
@@ -193,6 +196,7 @@ def test_rereport_reuses_checks_until_setup_regenerates_an_output(db, reported_b
     pytest.param("after", True, False, marks=pytest.mark.variant("a passing replacement releases the earlier approval")),
     pytest.param("before", True, False, marks=pytest.mark.variant("an approval finalized late predates the replacement claim")),
     pytest.param("after", True, True, marks=pytest.mark.variant("resume releases the approval held while paused")),
+    pytest.param("after", True, "changed", marks=pytest.mark.variant("resume checks new commands before releasing approval")),
 ])
 def test_rereport_runs_changed_checks_with_a_live_reviewer(
         db, repo, reported_branch, monkeypatch, verdict_at, replacement_passes, pause):
@@ -236,9 +240,20 @@ def test_rereport_runs_changed_checks_with_a_live_reviewer(
         assert db.get_agent("worker").pipeline == "reviewing"
         assert db.pending_count("boss") == pending
         db.delete_agent(reviewer.id)
+        claim = db.get_agent("worker").reviewing_since
+        if pause == "changed":
+            db.update_agent("worker", review_restarted=claim)
+            settings.write_text(json.dumps({**cfg, "checks": ["resumed-suite"]}))
+            git.run(["commit", "-qam", "change checks while paused"], repo)
         db.set_status("boss", "processing")
         pipeline.on_resumed(db, "boss")
         assert commands == ["suite", "finish-line"]
+        if pause == "changed":
+            assert db.get_agent("worker").pipeline == "reviewing"
+            assert db.get_agent("worker").reviewing_since == claim
+            assert db.pending_count("boss") == pending
+            run_helpers(ws)
+            assert commands == ["suite", "finish-line", "resumed-suite"]
     assert db.get_agent("worker").pipeline == (None if replacement_passes else "fixing")
     assert [agent.id for agent in db.list_agents(ws.id) if agent.mode == "review"] == ([] if pause else [reviewer.id])
     if replacement_passes and not pause:

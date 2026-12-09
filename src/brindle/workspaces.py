@@ -132,7 +132,7 @@ def _setup_snapshot(path: str) -> tuple[set[str], dict[str, str]] | None:
         untracked = git.untracked_files(path)
         known = _read_setup_files(git.worktree_git_dir(path) / "brindle-setup-files")
         outputs = {name: fingerprint for name in untracked & known.keys()
-                   if (fingerprint := _setup_file_fingerprint(Path(path) / name)) is not None}
+                   if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None}
         return untracked, outputs
     except git.GitError:
         return None
@@ -146,7 +146,8 @@ def _read_setup_files(manifest: Path) -> dict[str, str]:
     return files if isinstance(files, dict) else {}
 
 
-def _setup_file_fingerprint(path: Path) -> str | None:
+def check_file_fingerprint(path: Path) -> str | None:
+    """Fingerprint a regular file or a symlink without following the link."""
     try:
         before = path.lstat()
         if stat.S_ISLNK(before.st_mode):
@@ -177,7 +178,7 @@ def _remember_setup_files(path: str, before: tuple[set[str], dict[str, str]] | N
         untracked = git.untracked_files(path)
         candidates = (untracked - previous) | (untracked & outputs.keys())
         changed = {name: fingerprint for name in candidates
-                   if (fingerprint := _setup_file_fingerprint(Path(path) / name)) is not None
+                   if (fingerprint := check_file_fingerprint(Path(path) / name)) is not None
                    and fingerprint != outputs.get(name)}
         if not changed:
             return
@@ -204,7 +205,7 @@ def check_files(ws: Workspace) -> tuple[list[str], dict[str, str]]:
     verified = {}
     for name in sorted(git.untracked_files(ws.path)):
         fingerprint = setup.get(name)
-        if fingerprint and fingerprint == _setup_file_fingerprint(Path(ws.path) / name):
+        if fingerprint and fingerprint == check_file_fingerprint(Path(ws.path) / name):
             verified[name] = fingerprint
         else:
             dirty.append(name)
