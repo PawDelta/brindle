@@ -49,17 +49,21 @@ def test_supervisor_notice_carries_the_message_text(db, boss, pushed, how, on): 
         assert "Call read_messages" in text and "the result" not in text and sender is None
         assert [m.body for m in db.read_held("boss")] == ["the result: all tests pass"]
         return
+    # The same short message again, back to back, must not read the same: Claude Code drops a repeat.
+    _send(db, how, "the result: all tests pass")
+    (first, sender), (again, _) = pushed
+    assert "the result: all tests pass" in first and sender == "w1"   # framed as the worker's, not brindle's
+    assert "the result: all tests pass" in again and again != first
+    ids = [int(t.rsplit("message_id=", 1)[1].split(")")[0]) for t in (first, again)]
+    assert [agents.full_message(db, "boss", i).count("the result: all tests pass") for i in ids] == [1, 1]
+    assert ids[0] != ids[1]
     long = "x" * (agents.NOTICE_TEXT_LIMIT + 500) + "TAIL"
     _send(db, how, long)
-    (first, sender), (second, _) = pushed
-    assert "the result: all tests pass" in first and sender == "w1"   # framed as the worker's, not brindle's
-    assert "TAIL" not in second
-    assert db.read_held("boss") == []   # both marked read: no read_messages call needed
-    message_id = int(second.rsplit("message_id=", 1)[1].split(")")[0])
+    cut = pushed[2][0]
+    assert "TAIL" not in cut
+    assert db.read_held("boss") == []   # all marked read: no read_messages call needed
+    message_id = int(cut.rsplit("message_id=", 1)[1].split(")")[0])
     assert "TAIL" in agents.full_message(db, "boss", message_id)
-    # The same short message again must not read the same: Claude Code drops a repeat.
-    _send(db, how, "the result: all tests pass")
-    assert pushed[2][0] != pushed[0][0] and "the result: all tests pass" in pushed[2][0]
 
 
 def test_a_message_arriving_mid_delivery_is_pushed_once(db, boss, monkeypatch):  # noqa: F811
