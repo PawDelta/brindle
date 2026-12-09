@@ -313,7 +313,9 @@ def closed_plan(db, first):
 
 
 @pytest.mark.parametrize("since", [
-    pytest.param(closed_plan, id="plan"),
+    pytest.param(closed_plan, id="plan", marks=pytest.mark.variant(
+        "regression: an earlier import of the revision this account closed stopped the resume of a later Build; the "
+        "fix deletes that check, so no line is left that only this row reaches")),
     pytest.param(closed_session, id="session", marks=pytest.mark.variant(
         "this account's earlier import closed by dismissing its session, not by closing the plan: the other half "
         "of the old closed-import check")),
