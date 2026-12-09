@@ -1,7 +1,7 @@
 name: CI
 
-# One Linux job, two macOS shards and the whole suite on Windows (held to its known failures) on
-# every pull request and push to main. A push
+# The suite in shards balanced by measured time on Linux, macOS and Windows (Windows held to its
+# known failures; counts in scripts/ci_shards.py) on every pull request and push to main. A push
 # that only changes docs or the desktop app (app/, tested by app.yml) runs
 # nothing. On docs-only or app-only pull requests, the test jobs start and
 # skip their steps, so the checks report success under their usual names. The
@@ -122,12 +122,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      posix: ${{ steps.shards.outputs.posix }}
+      windows: ${{ steps.shards.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
+      # The test jobs' matrices: the shard counts live in scripts/ci_shards.py alone, and each
+      # matrix entry carries its count to the job's --test-shard / --part.
+      - id: shards
+        run: python3 scripts/ci_shards.py matrix >> "$GITHUB_OUTPUT"
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
@@ -195,7 +200,8 @@ jobs:
           # the committed azuredeploy.json (the Deploy to Azure button's template) must match the Bicep
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
 
-  # Native Windows runs the whole suite, in parts, as windows-suite measures it (each part's files in
+  # Native Windows runs the whole suite, in parts balanced by measured time (scripts/ci_shards.py, its
+  # count in SHARDS there; scripts/windows/ci-shards.md), as windows-suite measures it (each part's files in
   # one pytest run under xdist, a worker per core, then its serial tests without workers; psmux and
   # node installed, no bash on PATH), but leaving out the hangs tests/windows_known_failures.txt lists.
   # When no test finishes for 60 seconds, the tests in progress are recorded as hung and their
@@ -206,10 +212,10 @@ jobs:
   test-windows-part:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    name: test-windows-part (${{ matrix.part }}/${{ matrix.parts }})
     strategy:
       fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      matrix: ${{ fromJSON(needs.changes.outputs.windows) }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -242,12 +248,13 @@ jobs:
         timeout-minutes: 50
         env:
           PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
         run: |
           # As in windows-suite: no bash or sh on PATH; node stays.
           $env:PATH = ($env:PATH -split ';' | Where-Object {
             $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
           }) -join ';'
-          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --stall 60
+          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/$env:PARTS" --stall 60
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -283,47 +290,25 @@ jobs:
         if: env.CODE == 'true'
         run: python3 scripts/windows/known_failures.py check "$RUNNER_TEMP/results"
 
-  test:
+  # The repo's own static checks, once, on Linux (they read the source, not the platform), beside the
+  # test shards instead of in front of each of them.
+  checks:
     needs: changes
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        python: ["3.12"]
-        shard: [1]
-        include:
-          - os: macos-latest
-            python: "3.12"
-            shard: 2
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      pull-requests: read   # the new-test check reads the tests-approved label
-      issues: read          # ...and who added it
+    runs-on: ubuntu-latest
     env:
       CODE: ${{ needs.changes.outputs.code }}
-      # Only the two pytest steps get it: check_test_quality.py runs pytest in-process, where scripts/ is not importable.
-      SHARD_ARGS: ${{ matrix.os == 'macos-latest' && format('-p scripts.pytest_shard --test-shard={0}/2', matrix.shard) || '' }}
-      # On pull requests the Linux leg records per-test coverage, which
-      # scripts/check_new_tests.py uses to hold the tests the change adds.
-      GATE: ${{ github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' }}
     steps:
       - name: Docs-only change
         if: env.CODE != 'true'
-        run: echo "Only docs changed; tests skipped."
+        run: echo "Only docs changed; checks skipped."
       - uses: actions/checkout@v7
         if: env.CODE == 'true'
         with:
-          fetch-depth: ${{ env.GATE == 'true' && '0' || '1' }}
-      - name: Install tmux
-        if: env.CODE == 'true'
-        run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -yq tmux
-          else brew install tmux; fi
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v10.2.0
         if: env.CODE == 'true'
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.12"
       - run: uv sync
         if: env.CODE == 'true'
       - run: uv run python scripts/check_test_quality.py
@@ -335,16 +320,91 @@ jobs:
         if: env.CODE == 'true'
       - run: uv run python scripts/check_posix_only.py
         if: env.CODE == 'true'
-      - run: uv run python -m pytest -q -n auto -m 'not serial' $SHARD_ARGS
-        if: env.CODE == 'true' && env.GATE != 'true'
-      - run: uv run python -m pytest -q -m serial $SHARD_ARGS
-        if: env.CODE == 'true' && env.GATE != 'true'
-      - run: uv run pytest -q -n auto -m 'not serial' --cov=brindle --cov=scripts --cov-branch --cov-context=test --cov-report=
+
+  # Linux and macOS, each in shards balanced by measured time (scripts/ci_shards.py: the counts in
+  # SHARDS, the per-file seconds in scripts/ci_timings/; scripts/windows/ci-shards.md). Each shard
+  # runs its files' parallel tests, then its files' serial ones, and leaves its per-test times as a
+  # timings-* artifact (`ci_shards.py timings <run>` turns them into new timings).
+  test:
+    needs: changes
+    name: test (${{ matrix.system }} ${{ matrix.shard }}/${{ matrix.shards }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.posix) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CODE: ${{ needs.changes.outputs.code }}
+      SHARD_ARGS: -p scripts.pytest_shard --test-shard=${{ matrix.shard }}/${{ matrix.shards }} --test-shard-timings=scripts/ci_timings/${{ matrix.system }}.json
+      # On pull requests the Linux shards record per-test coverage, which the new-tests job combines
+      # for scripts/check_new_tests.py to hold the tests the change adds.
+      COV: ${{ github.event_name == 'pull_request' && matrix.system == 'linux' && '--cov=brindle --cov=scripts --cov-branch --cov-context=test --cov-report=' || '' }}
+      GATE: ${{ github.event_name == 'pull_request' && matrix.system == 'linux' }}
+    steps:
+      - name: Docs-only change
+        if: env.CODE != 'true'
+        run: echo "Only docs changed; tests skipped."
+      - uses: actions/checkout@v7
+        if: env.CODE == 'true'
+        with:
+          persist-credentials: false
+      - name: Install tmux
+        if: env.CODE == 'true'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then sudo apt-get update -q && sudo apt-get install -yq tmux
+          else brew install tmux; fi
+      - uses: astral-sh/setup-uv@v10.2.0
+        if: env.CODE == 'true'
+        with:
+          python-version: "3.12"
+      - run: uv sync
+        if: env.CODE == 'true'
+      # python -m pytest: the shard plugin is scripts.pytest_shard, importable from the checkout.
+      - run: uv run python -m pytest -q -n auto -m 'not serial' $SHARD_ARGS $COV --junitxml="$RUNNER_TEMP/timings/parallel.xml"
+        if: env.CODE == 'true'
+      # A shard whose files hold no serial test runs none: pytest's "no tests ran" (5) is not a failure here.
+      - run: uv run python -m pytest -q -m serial $SHARD_ARGS $COV ${COV:+--cov-append} --junitxml="$RUNNER_TEMP/timings/serial.xml" || test $? -eq 5
+        if: env.CODE == 'true'
+      - uses: actions/upload-artifact@v7
+        if: always() && env.CODE == 'true'
+        with:
+          name: timings-${{ matrix.system }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings/*.xml
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
         if: env.CODE == 'true' && env.GATE == 'true'
-      - run: uv run pytest -q -m serial --cov=brindle --cov=scripts --cov-branch --cov-context=test --cov-report= --cov-append
-        if: env.CODE == 'true' && env.GATE == 'true'
+        with:
+          name: coverage-linux-${{ matrix.shard }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # The Linux shards' per-test coverage, combined, holds the tests a pull request adds.
+  new-tests:
+    needs: [changes, test]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # the new-test check reads the tests-approved label
+      issues: read          # ...and who added it
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-linux-*
+          path: ${{ runner.temp }}/coverage
+      # One folder per shard, each holding its .coverage; every shard ran in this same checkout path.
+      - run: uv run coverage combine --data-file=.coverage "$RUNNER_TEMP"/coverage/coverage-linux-*/.coverage
       - name: New tests earn their place
-        if: env.CODE == 'true' && env.GATE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}

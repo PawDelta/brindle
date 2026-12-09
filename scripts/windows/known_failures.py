@@ -2,12 +2,13 @@
 while the known ones are being fixed.
 
 Usage (results folder: the per-file JSON results of scripts/windows/suite_triage.py run):
-  known_failures.py run <results folder> [--part K/N] [--list FILE] [--workers N|auto] [--stall SECONDS]
-                        [--per-file [--jobs N]]
+  known_failures.py run <results folder> [--part K/N] [--timings FILE] [--list FILE] [--workers N|auto]
+                        [--stall SECONDS] [--per-file [--jobs N]]
   known_failures.py write <results folder> [--list FILE]
   known_failures.py check <results folder> [--list FILE] [--root DIR]
 
-`run` runs part K of N of the suite (every Nth test file from the Kth) with suite_triage.py run, in
+`run` runs part K of N of the suite (scripts/ci_shards.py's shard K of N: whole test files, balanced
+by the per-file seconds in scripts/ci_timings/windows.json) with suite_triage.py run, in
 shared xdist workers (--per-file: a pytest process per file, for triage only), but leaves out the
 hangs the list names, recorded as left out.
 
@@ -28,6 +29,7 @@ test-windows job ends with it.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -35,6 +37,11 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 import suite_triage  # noqa: E402  (scripts/windows: the cleaning the triage report uses)
+
+_SHARDS = importlib.util.spec_from_file_location("ci_shards", Path(__file__).resolve().parents[1] / "ci_shards.py")
+ci_shards = importlib.util.module_from_spec(_SHARDS)
+_SHARDS.loader.exec_module(ci_shards)     # scripts/: the CI shards, balanced by measured time
+TIMINGS = "scripts/ci_timings/windows.json"
 
 LIST = "tests/windows_known_failures.txt"
 CLASSES = {"failed": "fails", "error": "errors", "crashed": "errors", "hung": "hangs"}
@@ -88,13 +95,14 @@ def left_out(path: Path) -> list[str]:
 
 
 def run(results: Path, known_path: Path, part: str, stall: float, workers: str = "auto",
-        per_file: bool = False, jobs: int = 2) -> int:
-    """Part K/N of the suite (every Nth test file from the Kth) through suite_triage.py run, leaving
-    out the listed hangs. A file whose collection or exit hangs is not run; its result says so."""
+        per_file: bool = False, jobs: int = 2, timings: Path = Path(TIMINGS)) -> int:
+    """Part K/N of the suite (scripts/ci_shards.py's shard K of N, balanced by the timings) through
+    suite_triage.py run, leaving out the listed hangs. A file whose collection or exit hangs is not
+    run; its result says so."""
     out = Path(results).resolve()
     out.mkdir(parents=True, exist_ok=True)
     k, n = map(int, part.split("/"))
-    files = sorted(p.as_posix() for p in Path("tests").rglob("test_*.py"))[k - 1::n]
+    files = ci_shards.share(ci_shards.test_files(Path(".")), ci_shards.read_timings(timings), k, n)
     hangs = left_out(known_path)
     (out / "left-out.ids").write_text(json.dumps(hangs), encoding="utf-8")
     os.environ[suite_triage.LEAVE_OUT] = str(out / "left-out.ids")
@@ -152,14 +160,16 @@ def main() -> int:
     parser.add_argument("results")
     parser.add_argument("--list", default=LIST, help=f"the list of known failures (default {LIST})")
     parser.add_argument("--root", default=".", help="the checkout whose tests/ the run covered (check)")
-    parser.add_argument("--part", default="1/1", help="K/N: every Nth test file from the Kth (run)")
+    parser.add_argument("--part", default="1/1", help="K/N: shard K of N, balanced by measured time (run)")
+    parser.add_argument("--timings", default=TIMINGS, help=f"per-file seconds to balance by (run; default {TIMINGS})")
     parser.add_argument("--workers", default="auto", help="xdist workers (run; default: one per core)")
     parser.add_argument("--per-file", action="store_true", help="a pytest process per test file, for triage (run)")
     parser.add_argument("--jobs", type=int, default=2, help="with --per-file: test files at once (run)")
     parser.add_argument("--stall", type=float, default=suite_triage.STALL, help="seconds without progress (run)")
     args = parser.parse_args()
     if args.command == "run":
-        return run(Path(args.results), Path(args.list), args.part, args.stall, args.workers, args.per_file, args.jobs)
+        return run(Path(args.results), Path(args.list), args.part, args.stall, args.workers, args.per_file, args.jobs,
+                   Path(args.timings))
     if args.command == "write":
         return write(Path(args.results), Path(args.list))
     problems = check(Path(args.results), Path(args.list), Path(args.root))
