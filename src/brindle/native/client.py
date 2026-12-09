@@ -24,7 +24,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 ANTHROPIC_VERSION = "2023-06-01"
+AZURE_API_VERSION = "2024-10-21"
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+CLOUD_APIS = ("bedrock", "vertex")
+APIS = ("openai", "anthropic", "azure", *CLOUD_APIS)
+# These hosts require provider metadata from previous assistant turns.
+OPENAI_HISTORY_FIELDS = {
+    "generativelanguage.googleapis.com": "extra_content",
+    "api.deepseek.com": "reasoning_content",
+}
 
 
 @dataclass
@@ -66,6 +74,11 @@ class Reply:
     # The text ended in an unfinished tool call the backend didn't parse
     # (e.g. a bare "<tool_call>" from Qwen): the loop asks for it again.
     truncated_call: bool = False
+    # The reply's own blocks, in order, for wires whose model wants them back
+    # as they came (signed reasoning, Gemini's signed parts, Responses items):
+    # {"wire": ..., ...}. The loop keeps it on the assistant message; see
+    # brindle.native.cloud. JSON-shaped, so a saved conversation keeps it too.
+    raw: dict | None = None
 
 
 TOOL_CALL_BLOCK = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
@@ -106,18 +119,54 @@ class Endpoint:
 
     base_url: str
     model: str
-    api: str = "openai"          # 'openai' (chat completions) | 'anthropic' (messages)
+    # 'openai' or 'azure' (chat completions) | 'anthropic' (messages) | 'bedrock' (Converse,
+    # SigV4) | 'vertex' (Anthropic on Vertex AI); the last two: see brindle.native.cloud.
+    api: str = "openai"
     api_key: str | None = None
     max_tokens: int = 8192
     timeout: float = 600.0       # a slow local model can take minutes per reply
     retries: int = 3
     headers: dict[str, str] = field(default_factory=dict)
+    region: str | None = None    # bedrock and vertex
+    project: str | None = None   # vertex
+    api_key_env: str | None = None
 
-    def url(self) -> str:
+    def url(self, stream: bool = False) -> str:
+        """Where requests go. Only the cloud routes have a separate streaming URL."""
+        if self.api in CLOUD_APIS:
+            from brindle.native import cloud
+
+            return cloud.endpoint_url(self, stream)
         base = self.base_url.rstrip("/")
         if self.api == "anthropic":
             return base + ("/messages" if base.endswith("/v1") else "/v1/messages")
+        if self.api == "azure":
+            return self._azure_url()
         return base + "/chat/completions"
+
+    def azure_model_id(self) -> str:
+        """Return the model ID even when a profile was loaded without the catalog."""
+        from brindle.native.catalog import AZURE_ENV
+
+        provider, _, model_id = self.model.partition("/")
+        return model_id if model_id and provider in AZURE_ENV else self.model
+
+    def azure_deployment(self) -> str:
+        path = urllib.parse.urlsplit(self.base_url).path
+        deployment = path.partition("/openai/deployments/")[2].partition("/")[0]
+        return urllib.parse.unquote(deployment) if deployment else self.azure_model_id()
+
+    def _azure_url(self) -> str:
+        url = urllib.parse.urlsplit(self.base_url)
+        path = url.path.rstrip("/")
+        query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
+        if not path.endswith("/openai/v1"):
+            deployment = urllib.parse.quote(self.azure_deployment(), safe="")
+            prefix = path.partition("/openai/deployments/")[0].removesuffix("/openai")
+            path = f"{prefix}/openai/deployments/{deployment}"
+            if not any(name == "api-version" for name, _ in query):
+                query.append(("api-version", AZURE_API_VERSION))
+        return url._replace(path=path + "/chat/completions", query=urllib.parse.urlencode(query), fragment="").geturl()
 
 
 class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
@@ -150,6 +199,18 @@ class ClientError(Exception):
         self.body = body
 
 
+class CredentialError(ClientError):
+    """A credential could not be obtained or was rejected by the model API."""
+
+    def __init__(self, api: str, *, status: int | None = None, key_env: str | None = None):
+        self.credential = {"bedrock": "aws", "vertex": "google"}.get(api, "key")
+        self.key_env = key_env if key_env and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key_env) else None
+        # Neither a credential lookup's details nor an HTTP response body is safe to show.
+        message = (f"The model endpoint rejected the credentials (HTTP {status})." if status is not None
+                   else "The model credentials are unavailable.")
+        super().__init__(message, status=status)
+
+
 class LocalMemoryError(ClientError):
     """The local model no longer fits in free memory, so it was not loaded.
     The task should move to a cloud profile."""
@@ -158,21 +219,26 @@ class LocalMemoryError(ClientError):
 # A model declining the request: Anthropic's stop_reason, OpenAI's finish_reason.
 REFUSALS = ("refusal", "content_filter")
 
+BackoffCallback = Callable[[int, int, int, str], bool | None]
+
 
 class Client:
     def __init__(self, endpoint: Endpoint, sleep=time.sleep,
                  on_text: Callable[[str], None] | None = None,
-                 fallback: Callable[[], Endpoint | None] | None = None):
+                 fallback: Callable[[], Endpoint | None] | None = None, auth=None):
         self.endpoint = endpoint
         self._sleep = sleep
         self.on_text = on_text
         self.fallback = fallback  # finds a local model to ask when the endpoint's model refuses
         self._ollama_hosts: dict[str, bool] = {}   # only what discovery confirmed
+        # A cloud route's signer (cloud.BedrockAuth / VertexAuth), for ``endpoint`` only.
+        self._auth, self._auth_endpoint = auth, endpoint
 
     # -- the one public call ------------------------------------------------
 
     def complete(self, system: str | None, messages: list[dict], tools: list[ToolSpec],
-                 on_text: Callable[[str], None] | None = None) -> Reply:
+                 on_text: Callable[[str], None] | None = None, *,
+                 on_backoff: BackoffCallback | None = None) -> Reply:
         """One model call. With an ``on_text`` (here or on the client) the
         reply is streamed and each text delta is handed to it as it arrives;
         the Reply is the same either way. An endpoint that refuses the
@@ -180,9 +246,12 @@ class Client:
         A reply that refuses the request (see REFUSALS) is asked again of
         the endpoint ``fallback`` finds, if it finds one, and every later
         call goes there too: the conversation now holds the request the
-        first model refused. The Reply's ``model`` says which model answered."""
+        first model refused. The Reply's ``model`` says which model answered.
+        ``on_backoff`` receives the upcoming attempt number (including the
+        initial send), total attempts, wait seconds and a safe reason. It may
+        return True after handling the wait itself."""
         try:
-            reply = self._complete(system, messages, tools, on_text)
+            reply = self._complete(system, messages, tools, on_text, on_backoff)
         finally:
             self._release_local()
         if reply.stop_reason in REFUSALS and self.fallback is not None:
@@ -190,7 +259,7 @@ class Client:
             if other is not None:
                 self.endpoint = other
                 try:
-                    reply = self._complete(system, messages, tools, on_text)
+                    reply = self._complete(system, messages, tools, on_text, on_backoff)
                 finally:
                     self._release_local()
         return reply
@@ -202,6 +271,8 @@ class Client:
         from brindle.local_setup import TAGS_TIMEOUT
         from brindle.native import runner, serve
 
+        if self.endpoint.api in CLOUD_APIS:
+            return False
         base = self.endpoint.base_url
         if base not in self._ollama_hosts:
             kind = serve.is_local(base) and runner.ollama_kind(self.endpoint, TAGS_TIMEOUT)
@@ -232,10 +303,30 @@ class Client:
             pass  # Preserve the completion or its original error.
 
     def _complete(self, system: str | None, messages: list[dict], tools: list[ToolSpec],
-                  on_text: Callable[[str], None] | None = None) -> Reply:
+                  on_text: Callable[[str], None] | None,
+                  on_backoff: BackoffCallback | None) -> Reply:
         on_text = on_text or self.on_text
-        anthropic = self.endpoint.api == "anthropic"
-        payload = (self._anthropic_request if anthropic else self._openai_request)(system, messages, tools)
+        api = self.endpoint.api
+        wire = self._wire()
+        anthropic = wire == "anthropic"
+        if api in CLOUD_APIS:
+            from brindle.native import cloud
+        if wire == "converse":
+            payload = cloud.converse_request(system, messages, tools, self.endpoint.max_tokens,
+                                             self.endpoint.model)
+        elif wire == "gemini":
+            payload = cloud.gemini_request(system, messages, tools, self.endpoint.max_tokens)
+        elif wire == "responses":
+            payload = cloud.responses_request(system, messages, tools, self.endpoint.max_tokens,
+                                              self.endpoint.model)
+        elif anthropic:
+            payload = self._anthropic_request(system, messages, tools)
+            if api == "vertex":
+                payload = cloud.vertex_request(payload)
+        else:
+            payload = self._openai_request(system, messages, tools)
+            if api == "vertex":   # Vertex's OpenAI-compatible endpoint wants the publisher/model id
+                payload["model"] = cloud.vertex_model(self.endpoint.model)
         kind = self._ollama_kind()
         if kind is None:   # not known to be Ollama or not: no memory check, so no load
             raise ClientError(f"couldn't reach {self.endpoint.base_url} to tell whether it is "
@@ -249,34 +340,90 @@ class Client:
                                                   ollama=kind):
                 raise LocalMemoryError(f"{problem}; not loading it. Requeue this task on a cloud profile")
             payload["keep_alive"] = "0"
-        parse = self._parse_anthropic if anthropic else self._parse_openai
+        model = self.endpoint.model
+        if wire == "converse":
+            def parse(data: dict) -> Reply:
+                reply = cloud.parse_converse(data, model)
+                cloud.seal_converse(reply, payload)   # signed blocks go back only after this same prefix
+                return reply
+
+            def read(resp) -> dict:
+                return self._read_eventstream(resp, on_text)
+        elif wire == "gemini":
+            def parse(data: dict) -> Reply:
+                return cloud.parse_gemini(data, model)
+
+            def read(resp) -> dict:
+                return cloud.read_gemini_stream(resp, on_text)
+        elif wire == "responses":
+            def parse(data: dict) -> Reply:
+                return cloud.parse_responses(data, model)
+
+            def read(resp) -> dict:
+                return cloud.read_responses_stream(resp, on_text)
+        else:
+            parse = self._parse_anthropic if anthropic else self._parse_openai
+
+            def read(resp) -> dict:
+                return self._read_stream(resp, anthropic, on_text)
         if on_text is None:
-            return parse(self._post(payload))
+            return parse(self._post(payload, on_backoff=on_backoff))
         payload["stream"] = True
-        if not anthropic:
+        if wire == "openai":
             payload["stream_options"] = {"include_usage": True}
         try:
-            return parse(self._post(payload, lambda resp: self._read_stream(resp, anthropic, on_text)))
+            return parse(self._post(payload, read, on_backoff=on_backoff))
         except ClientError as e:
-            if e.status is None:
+            if e.status is None or isinstance(e, CredentialError):
                 raise
         payload["stream"] = False
         payload.pop("stream_options", None)
-        return parse(self._post(payload))
+        return parse(self._post(payload, on_backoff=on_backoff))
+
+    def _wire(self) -> str:
+        """The body format: 'openai', 'anthropic', 'converse' (Bedrock, any
+        model family), 'gemini' (Vertex's generateContent) or 'responses'
+        (a Vertex publisher's Responses endpoint). Vertex serves Claude,
+        Gemini and partner models each on its own API."""
+        api = self.endpoint.api
+        if api == "bedrock":
+            return "converse"
+        if api == "vertex":
+            from brindle.native import cloud
+
+            return cloud.vertex_wire(self.endpoint.model)
+        return "anthropic" if api == "anthropic" else "openai"
 
     # -- transport ------------------------------------------------------------
 
-    def _headers(self) -> dict[str, str]:
+    def _cloud_auth(self):
+        if self._auth is None or self._auth_endpoint is not self.endpoint:
+            from brindle.native import cloud
+
+            self._auth, self._auth_endpoint = cloud.auth_for(self.endpoint), self.endpoint
+        return self._auth
+
+    def _headers(self, url: str | None = None, body: bytes = b"", stream: bool = False) -> dict[str, str]:
         h = {"Content-Type": "application/json", "Accept": "application/json",
              "User-Agent": "brindle-native"}
         key = self.endpoint.api_key
+        if self.endpoint.api in CLOUD_APIS:
+            # The cloud's own credential, never the endpoint's api_key; signed for
+            # this URL alone (the signer refuses any host that isn't the cloud's).
+            if stream and self.endpoint.api == "bedrock":
+                h["Accept"] = "application/vnd.amazon.eventstream"
+            h.update(self.endpoint.headers)
+            return self._cloud_auth().headers("POST", url or self.endpoint.url(stream), h, body)
         if self.endpoint.api == "anthropic":
             h["anthropic-version"] = ANTHROPIC_VERSION
             if key:
                 h["x-api-key"] = key
                 h["Authorization"] = f"Bearer {key}"  # gateways that want it this way
         elif key:
-            h["Authorization"] = f"Bearer {key}"
+            if self.endpoint.api == "azure":
+                h["api-key"] = key
+            else:
+                h["Authorization"] = f"Bearer {key}"
         h.update(self.endpoint.headers)
         return h
 
@@ -302,6 +449,8 @@ class Client:
         model = None
         usage: dict = {}
         oa_calls: dict[int, dict] = {}      # openai: tool calls by index
+        oa_extra_content = None
+        oa_reasoning: list[str] = []
         blocks: dict[int, dict] = {}        # anthropic: content blocks by index
         stop_reason = None
 
@@ -356,6 +505,10 @@ class Client:
                         content = delta.get("content")
                         if isinstance(content, str):
                             emit(content)
+                        if delta.get("extra_content"):
+                            oa_extra_content = delta["extra_content"]
+                        if isinstance(delta.get("reasoning_content"), str):
+                            oa_reasoning.append(delta["reasoning_content"])
                         for c in delta.get("tool_calls") or []:
                             slot = oa_calls.setdefault(c.get("index", len(oa_calls)),
                                                        {"id": None, "name": "", "arguments": ""})
@@ -363,6 +516,8 @@ class Client:
                             fn = c.get("function") or {}
                             slot["name"] += fn.get("name") or ""
                             slot["arguments"] += fn.get("arguments") or ""
+                            if c.get("extra_content"):
+                                slot["extra_content"] = c["extra_content"]
                         finish = choice.get("finish_reason") or finish
         except (OSError, TimeoutError) as e:
             raise ClientError(f"the stream from {self.endpoint.url()} broke off: {e}") from None
@@ -377,28 +532,61 @@ class Client:
             return {"type": "message", "model": model, "content": content,
                     "stop_reason": stop_reason, "usage": usage}
         message: dict = {"role": "assistant", "content": joined or None}
+        if oa_extra_content:
+            message["extra_content"] = oa_extra_content
+        if oa_reasoning:
+            message["reasoning_content"] = "".join(oa_reasoning)
         if oa_calls:
             message["tool_calls"] = [
-                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]},
+                 **({"extra_content": c["extra_content"]} if "extra_content" in c else {})}
                 for _, c in sorted(oa_calls.items())]
         return {"model": model, "choices": [{"message": message, "finish_reason": finish}], "usage": usage}
 
-    def _post(self, payload: dict, read: Callable | None = None) -> dict:
+    def _read_eventstream(self, resp, on_text: Callable[[str], None]) -> dict:
+        """Bedrock's converse-stream: the Converse reply it adds up to. A plain
+        JSON body (the stream request answered without streaming) is shown in
+        one piece."""
+        from brindle.native import cloud
+
+        if "eventstream" in (resp.headers.get("Content-Type") or ""):
+            return cloud.read_eventstream(resp, on_text)
+        body = resp.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(body)
+        except ValueError as e:
+            raise ClientError(f"the endpoint's reply wasn't JSON: {e}", body=body[:2000]) from None
+        try:
+            shown = self._parse_anthropic(cloud.converse_to_anthropic(data)).text
+        except ClientError:
+            shown = ""
+        if shown:
+            on_text(shown)
+        return data
+
+    def _post(self, payload: dict, read: Callable | None = None, *,
+              on_backoff: BackoffCallback | None = None) -> dict:
         """POST ``payload``; ``read`` (given the open response) turns it into
-        the result, by default the JSON body."""
+        the result, by default the JSON body. Only a streamed request has a ``read``."""
+        stream = read is not None
+        if self.endpoint.api in CLOUD_APIS and self._wire() in ("converse", "gemini"):
+            # The URL says whether to stream, not the body.
+            payload = {k: v for k, v in payload.items() if k != "stream"}
         data = json.dumps(payload).encode("utf-8")
         last: ClientError | None = None
+        url = self.endpoint.url(stream)
         # Defence in depth for air-gap mode: the profile gate at launch is the
         # first line, this refuses an endpoint that still isn't local (a
         # base_url overridden after the gate, or a profile wrongly marked local).
         from brindle import airgap
 
         try:
-            airgap.guard(self.endpoint.url(), "model request")
+            airgap.guard(url, "model request")
         except airgap.AirGapError as e:
             raise ClientError(str(e)) from None
         for attempt in range(self.endpoint.retries + 1):
-            req = urllib.request.Request(self.endpoint.url(), data=data, headers=self._headers(),
+            # Built per attempt: a cloud signature carries the time it was made.
+            req = urllib.request.Request(url, data=data, headers=self._headers(url, data, stream),
                                          method="POST")
             try:
                 with _opener().open(req, timeout=self.endpoint.timeout) as resp:
@@ -410,14 +598,22 @@ class Client:
                 except ValueError as e:
                     raise ClientError(f"the endpoint's reply wasn't JSON: {e}", body=body[:2000]) from None
             except urllib.error.HTTPError as e:
+                if e.code in (401, 403):
+                    e.close()
+                    raise CredentialError(self.endpoint.api, status=e.code,
+                                          key_env=self.endpoint.api_key_env) from None
                 body = e.read().decode("utf-8", "replace") if e.fp else ""
-                last = ClientError(f"HTTP {e.code} from {self.endpoint.url()}: {_error_text(body)}",
+                last = ClientError(f"HTTP {e.code} from {url}: {_error_text(body)}",
                                    status=e.code, body=body[:2000])
                 if e.code not in RETRY_STATUSES:
                     raise last from None
             except (urllib.error.URLError, TimeoutError, OSError) as e:
-                last = ClientError(f"couldn't reach {self.endpoint.url()}: {e}")
+                last = ClientError(f"couldn't reach {url}: {e}")
             if attempt < self.endpoint.retries:
+                if on_backoff is not None:
+                    reason = f"HTTP {last.status}" if last.status is not None else "connection error"
+                    if on_backoff(attempt + 2, self.endpoint.retries + 1, min(2 ** attempt, 20), reason):
+                        continue
                 self._sleep(min(2 ** attempt, 20))
         assert last is not None
         raise last
@@ -426,33 +622,46 @@ class Client:
 
     def _openai_request(self, system: str | None, messages: list[dict], tools: list[ToolSpec]) -> dict:
         out: list[dict] = []
+        host = urllib.parse.urlsplit(self.endpoint.base_url).hostname
         if system:
             out.append({"role": "system", "content": system})
         for m in messages:
             role = m["role"]
             if role == "assistant":
                 entry: dict = {"role": "assistant", "content": m.get("content") or None}
+                raw = m.get("raw") or {}
+                fields = raw.get("fields", {}) if raw.get("wire") == "openai" and raw.get("host") == host else {}
+                field = OPENAI_HISTORY_FIELDS.get(host)
+                if field in fields:
+                    entry[field] = fields[field]
                 calls = m.get("tool_calls") or []
                 if calls:
+                    call_extra = fields.get("tool_extra_content", {})
                     entry["tool_calls"] = [{
                         "id": c.id, "type": "function",
                         "function": {"name": c.name, "arguments": json.dumps(c.arguments)},
+                        **({"extra_content": call_extra[c.id]} if c.id in call_extra else {}),
                     } for c in calls]
                 out.append(entry)
             elif role == "tool":
                 out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
             else:
                 out.append({"role": role, "content": m["content"]})
-        payload: dict = {"model": self.endpoint.model, "messages": out,
-                         "max_tokens": self.endpoint.max_tokens, "stream": False}
+        model = self.endpoint.model
+        limit_field = "max_tokens"
+        if self.endpoint.api == "azure":
+            model = self.endpoint.azure_deployment()
+            if re.match(r"(?:o[0-9]|gpt-[56])(?:[.-]|$)", self.endpoint.azure_model_id()):
+                limit_field = "max_completion_tokens"
+        payload: dict = {"model": model, "messages": out,
+                         limit_field: self.endpoint.max_tokens, "stream": False}
         if tools:
             payload["tools"] = [{"type": "function", "function": {
                 "name": t.name, "description": t.description, "parameters": t.parameters,
             }} for t in tools]
         return payload
 
-    @staticmethod
-    def _parse_openai(data: dict) -> Reply:
+    def _parse_openai(self, data: dict) -> Reply:
         choices = data.get("choices") or []
         if not choices:
             raise ClientError(f"no choices in reply: {_error_text(json.dumps(data))}")
@@ -461,10 +670,19 @@ class Client:
         text = message.get("content") or ""
         if isinstance(text, list):  # some gateways return content parts
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        host = urllib.parse.urlsplit(self.endpoint.base_url).hostname
+        field = OPENAI_HISTORY_FIELDS.get(host)
+        fields = {field: message[field]} if field in message else {}
+        call_extra = {}
         calls = []
         for i, c in enumerate(message.get("tool_calls") or []):
             fn = c.get("function") or {}
-            calls.append(_tool_call(c.get("id") or f"call_{i}", fn.get("name") or "", fn.get("arguments")))
+            call_id = c.get("id") or f"call_{i}"
+            calls.append(_tool_call(call_id, fn.get("name") or "", fn.get("arguments")))
+            if field == "extra_content" and c.get("extra_content"):
+                call_extra[call_id] = c["extra_content"]
+        if call_extra:
+            fields["tool_extra_content"] = call_extra
         text, calls, truncated = recover_text_tool_calls(text, calls)
         finish = choice.get("finish_reason") or ("tool_calls" if calls else "stop")
         stop = {"stop": "stop", "tool_calls": "tool_calls", "length": "length"}.get(finish, finish)
@@ -474,7 +692,8 @@ class Client:
         details = u.get("prompt_tokens_details") or {}
         usage = Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0),
                       int(details.get("cached_tokens") or 0))
-        return Reply(text, calls, stop, usage, data.get("model"), truncated_call=truncated)
+        raw = {"wire": "openai", "host": host, "fields": fields} if fields else None
+        return Reply(text, calls, stop, usage, data.get("model"), truncated_call=truncated, raw=raw)
 
     # -- Anthropic messages ---------------------------------------------------
 
@@ -567,4 +786,6 @@ def _error_text(body: str) -> str:
         return str(err["message"])[:300]
     if isinstance(err, str):
         return err[:300]
+    if isinstance(data, dict) and isinstance(data.get("message"), str):   # AWS's shape
+        return data["message"][:300]
     return body[:300].strip() or "(empty body)"

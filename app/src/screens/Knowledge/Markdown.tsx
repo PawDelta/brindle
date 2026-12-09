@@ -12,19 +12,24 @@ import { mono } from "../../components/ui";
 /* `code`, ![alt](src), [text](href), **strong**, *em* or _em_, in that order of precedence. */
 export const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|!\[([^\]]*)\]\(([^)\s]*)[^)]*\)|\[([^\]]+)\]\(([^)\s]*)[^)]*\)|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\s][^*]*?)\*|\b_([^_\s][^_]*?)_\b/g;
 
-export function inline(text: string, key = "i"): ReactNode[] {
+// A live reply can end inside an inline span, even before its first content arrives.
+const OPEN_INLINE = /(?<![\\`])`+(?!`)(?<code>[\s\S]*)$|(?<![\\*])\*\*(?!\*)(?<strong>[\s\S]*)$|(?<!\\)\b_(?![_\s])(?<em>[^_]*)$/;
+const PARTIAL_INLINE = new RegExp(`${INLINE.source}|${OPEN_INLINE.source}`, "g");
+
+/* `codeClass`: how `code` looks, for a view with its own (the drawn session view's 13px code beside 15px prose). */
+export function inline(text: string, key = "i", codeClass = `${mono} rounded bg-surface-2 px-1`, partial = false): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let n = 0;
-  for (const m of text.matchAll(INLINE)) {
+  for (const m of text.matchAll(partial ? PARTIAL_INLINE : INLINE)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const k = `${key}.${n++}`;
-    if (m[2] !== undefined) {
-      out.push(
-        <code key={k} className={`${mono} rounded bg-surface-2 px-1`}>
-          {m[2]}
-        </code>,
-      );
+    const code = m[2] ?? m.groups?.code;
+    const strong = m[7] ?? m[8] ?? m.groups?.strong;
+    if (code !== undefined) {
+      if (code) {
+        out.push(<code key={k} className={codeClass}>{code}</code>);
+      }
     } else if (m[4] !== undefined) {
       out.push(
         <span key={k} className="text-ink-3" title={m[4]}>
@@ -34,13 +39,13 @@ export function inline(text: string, key = "i"): ReactNode[] {
     } else if (m[6] !== undefined) {
       out.push(
         <span key={k} className="underline decoration-line-strong" title={m[6]}>
-          {inline(m[5], k)}
+          {inline(m[5], k, codeClass)}
         </span>,
       );
-    } else if (m[7] !== undefined || m[8] !== undefined) {
-      out.push(<strong key={k}>{inline(m[7] ?? m[8], k)}</strong>);
+    } else if (strong !== undefined) {
+      out.push(<strong key={k}>{inline(strong, k, codeClass, m.groups?.strong !== undefined)}</strong>);
     } else {
-      out.push(<em key={k}>{inline(m[9] ?? m[10], k)}</em>);
+      out.push(<em key={k}>{inline(m[9] ?? m[10] ?? m.groups?.em, k, codeClass, m.groups?.em !== undefined)}</em>);
     }
     last = m.index + m[0].length;
   }

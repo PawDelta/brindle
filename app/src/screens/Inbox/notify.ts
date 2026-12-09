@@ -6,9 +6,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, onAction, registerActionTypes, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openExternal, type OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
-import { waitingCount } from "../../store/appUpdates";
+import { subscribeInboxAttention, waitingCount } from "../../store/appUpdates";
 import type { AppStore } from "../../store/store";
 import { describeItem, itemKey, kindLabel, prDecision } from "./items";
+import { activeRows } from "./queue";
 
 export interface InboxSink {
   /* `link`: the page the notification is about (an opened PR), for a sink that can offer it as an action.
@@ -73,6 +74,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
     if (inbox !== last) {
       last = inbox;
       const keys = new Set(inbox.map(itemKey));
+      const active = new Set([...activeRows(inbox, "wait"), ...activeRows(inbox, "team")].flatMap((row) => row.items));
       let prsChanged = false;
       let decisionsChanged = false;
       for (const item of inbox) {
@@ -93,7 +95,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
         const alreadyAnnounced = hadLegacyFailure && token?.endsWith(":1");
         const decision = failed || ready ? (token ? `decision:${item.kind}:${token}` : legacyFailure) : null;
         const isNew = decision ? !seenDecisions.has(decision) : opened ? !seenPrs.has(opened) : !seen?.has(itemKey(item));
-        if (seen && isNew && !alreadyAnnounced) {
+        if (seen && isNew && !alreadyAnnounced && active.has(item)) {
           sink.notify(ready ? READY_TITLE : kindLabel(item), describe(item), opened ?? undefined, item.root_id ?? undefined);
         }
         // A failure card also establishes that the PR is already open.
@@ -121,7 +123,7 @@ export function watchInbox(store: AppStore, sink: InboxSink): () => void {
   };
 
   check();
-  return store.subscribe(check);
+  return subscribeInboxAttention(store, check);
 }
 
 function describe(item: InboxItemDTO): string {

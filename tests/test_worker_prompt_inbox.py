@@ -145,6 +145,7 @@ def test_an_escalation_the_rules_cant_decide_reaches_the_person_as_a_sentence(db
     assert pane.answered == "Yes, proceed (y)"
 
 
+@pytest.mark.variant("regression: the Inbox read path must route a prompt without writing on its read-only connection")
 def test_inbox_reader_lists_a_worker_permission_before_the_sweep(db, codex):
     pane_for, _, ws = codex
     set_local(ws.repo_root, "permission_supervisor_hold_seconds", 0)

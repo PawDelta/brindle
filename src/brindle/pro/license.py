@@ -430,18 +430,26 @@ def _disk_cache_generation(d=None) -> int | None:
         return None
 
 
-def _disk_cache_read(now: float, max_age: float | None) -> Entitlement | str | None:
-    """What an earlier process stored, still within its bounded time: the
-    entitlement (re-verified, never trusted from the file), the message of
-    the LicenseError it hit (a str), or None for no usable cache."""
+_disk_cache_distrusted: int | None = None   # a generation this process's clear_cache couldn't move past
+DISTRUST_ALL = -1   # ... when even the generation couldn't be read then: nothing on disk, until a clear succeeds
+
+
+def _disk_cache_read(now: float, max_age: float | None, gen: int | None) -> Entitlement | str | None:
+    """What an earlier process stored at generation ``gen``, still within its
+    bounded time: the entitlement (re-verified, never trusted from the file),
+    the message of the LicenseError it hit (a str), or None for no usable
+    cache. Nothing is read at a generation this process failed to invalidate."""
     from brindle.pro._files import read_private
 
+    if gen is None or _disk_cache_distrusted in (gen, DISTRUST_ALL):
+        return None
     try:
         path = _disk_cache_path(create=False)
         raw = read_private(path, MAX_LICENSE_FILE) if path is not None else None
         data = json.loads(raw) if raw else None
         if not isinstance(data, dict) or not isinstance(data.get("until"), (int, float)) \
-                or data["until"] <= now or data["until"] - DISK_CACHE_SECONDS > now:
+                or data["until"] <= now or data["until"] - DISK_CACHE_SECONDS > now \
+                or data.get("gen") != gen:   # written before an invalidation it outlived
             return None
         if isinstance(data.get("error"), str):
             return data["error"]
@@ -468,13 +476,13 @@ def _disk_cache_write(now: float, gen: int | None, *, token: str | None = None,
         with _disk_cache_lock() as d:
             if gen is None or _disk_cache_generation(d) != gen:
                 return   # invalidated while this process read the credentials
-            body = {"until": now + DISK_CACHE_SECONDS}
+            body = {"until": now + DISK_CACHE_SECONDS, "gen": gen}
             body.update({"error": error} if error is not None else {"token": token, "issuer": issuer})
             fd, tmp = private_file.create_temp(d, f".{DISK_CACHE_FILE}.")
             try:
                 with os.fdopen(fd, "w") as fh:
                     json.dump(body, fh)
-                os.replace(tmp, d / DISK_CACHE_FILE)
+                private_file.replace(tmp, d / DISK_CACHE_FILE)
             except BaseException:
                 try:
                     os.unlink(tmp)
@@ -534,8 +542,11 @@ def request_cached(fn):
 
 def clear_cache() -> None:
     """Forget the cached entitlement, here and on disk, and bump the
-    generation so a read already in flight can't store what it saw."""
-    global _cache
+    generation so a read already in flight can't store what it saw (and
+    what was stored before can't be read). Where that can't be done (on
+    Windows, replacing or removing a file anyone else has open is refused),
+    this process reads nothing from the disk cache until the generation moves on."""
+    global _cache, _disk_cache_distrusted
     from brindle.pro import credentials
 
     credentials.forget_request_records()
@@ -546,10 +557,15 @@ def clear_cache() -> None:
     try:
         if brindle_home().is_dir():   # no home, so nothing on disk to invalidate
             with _disk_cache_lock() as d:
-                write_private(d / DISK_CACHE_GEN, str((_disk_cache_generation(d) or 0) + 1).encode())
-                (d / DISK_CACHE_FILE).unlink(missing_ok=True)
+                try:
+                    write_private(d / DISK_CACHE_GEN, str((_disk_cache_generation(d) or 0) + 1).encode())
+                finally:    # a generation that can't be bumped: the file still goes, for every process
+                    (d / DISK_CACHE_FILE).unlink(missing_ok=True)
+        _disk_cache_distrusted = None
     except Exception:  # noqa: BLE001 - no usable private directory: nothing is cached there
         log.debug("couldn't invalidate the entitlement cache", exc_info=True)
+        gen = _disk_cache_generation()
+        _disk_cache_distrusted = DISTRUST_ALL if gen is None else gen
     memo = _request_reads.get()
     if memo is not None:
         memo.clear()
@@ -587,7 +603,7 @@ def current(*, refresh: bool = True, now: float | None = None, store=None, clien
             return ent
     gen = _disk_cache_generation() if default else None   # before the cache and credentials: see _disk_cache_write
     if default:
-        hit = _disk_cache_read(now, max_age)
+        hit = _disk_cache_read(now, max_age, gen)
         if hit is not None and _disk_cache_generation() != gen:
             return _read_again(refresh, now, max_age, _first_read)
         if isinstance(hit, str):

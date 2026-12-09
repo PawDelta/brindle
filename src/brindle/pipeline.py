@@ -317,12 +317,15 @@ def _settled(db: DB, ws: Workspace) -> str | None:
             "nothing more to merge.")
 
 
-def _tell(db: DB, parent_id: str | None, text: str, sender_id: str | None) -> None:
+def _tell(db: DB, parent_id: str | None, text: str, sender_id: str | None,
+          reported_at: float | None = None) -> None:
+    """``reported_at``: ``text`` carries worker ``sender_id``'s report, made then (agents.send_message)."""
     if parent_id and db.get_agent(parent_id):
         try:
-            agents.send_message(db, parent_id, text, sender_id=sender_id)
+            agents.send_message(db, parent_id, text, sender_id=sender_id, reported_at=reported_at)
         except agents.AgentError:
-            db.enqueue(parent_id, text, sender_id)   # paused, say: it hears this once it's back
+            # paused, say: it hears this once it's back
+            db.enqueue(parent_id, text, sender_id, reported_at=reported_at)
 
 
 def _note(db: DB, ws: Workspace, worker: Agent | None = None, *,
@@ -1850,18 +1853,23 @@ def _finish_locked(db: DB, worker: Agent, ws: Workspace, reviewer: Agent | None)
         if keep is not None:
             db.set_status(keep.id, "done")
         in_use = _still_in_use(db, ws)
+        # These carry the worker's report (on_report held it back): timed to when brindle received
+        # it, its receipt, not the later review claim (reviewing_since) or this merge.
+        reported_at = db.report_received_at(worker.id, worker.reviewing_since) or worker.reviewing_since
+        if reported_at is None:
+            reported_at = time.time()
         if in_use:
             _tell(db, parent_id,
                   agents.condense(
                       f"[brindle pipeline] {text} Kept the worktree and its worker: {in_use}. "
                       f"Its next report merges again. Worker: {agents.first_line(report)}",
-                      f"Worker's report:\n{report}", verdict), worker.id)
+                      f"Worker's report:\n{report}", verdict), worker.id, reported_at)
             return text
         _tell(db, parent_id,
               agents.condense(
                   f"[brindle pipeline] {text} Removing the worktree. Worker: "
                   f"{agents.first_line(report)}",
-                  f"Worker's report:\n{report}", verdict), worker.id)
+                  f"Worker's report:\n{report}", verdict), worker.id, reported_at)
         note = _remove(db, ws, keep=keep)
         if not note.startswith("("):
             note_removed_merged(db, ws, actor=keep or reviewer, worker=worker)
