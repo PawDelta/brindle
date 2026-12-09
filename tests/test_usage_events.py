@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from brindle import active_ping, config, filelock, telemetry_region, usage_events
+from brindle import active_ping, agents, config, filelock, provider_switch, telemetry_region, usage_events
+from brindle.db import Workspace
 from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
+from test_provider_switch import HOUR, NOW, _limited, _session, world  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
 
@@ -49,6 +51,109 @@ def _next_day(ping, days=1):
     ping.clock.day += timedelta(days=days)
 
 
+def test_session_and_worker_counts_keep_their_launch_surface(usage, db, tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "sessions")
+    ws = Workspace("sessions", str(repo), "main", "main", "main", None, str(repo), None, "brindle", 0)
+    db.add_workspace(ws)
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+
+    with active_ping.app_session_launch():
+        app = agents.spawn(db, ws, "supervisor", provider_name="codex", claim_goals=False)
+    cli = agents.spawn(db, ws, "supervisor", provider_name="codex", claim_goals=False)
+    for session in (app, cli):
+        agents.spawn(db, ws, "developer", parent_id=session.id, mode="assign")
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    assert {(item["event"], item.get("surface"), item["count"]) for item in batch["events"]} == {
+        (event, surface, 1) for event in ("session_started", "worker_started") for surface in ("app", "cli")
+    }
+
+
+def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, world, monkeypatch):
+    with active_ping.app_session_launch():
+        ws = _session(db, repo)
+    config.set_user("quota_switch", "auto")
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "pause", lambda *args, **kwargs: None)
+
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None
+    provider_switch.sweep(db, NOW)
+    switched = provider_switch.get(db, offer.id)
+    assert switched is not None and switched.new_root_id is not None
+    agents.spawn(db, ws, "developer", parent_id=switched.new_root_id, mode="assign")
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    assert [(item["event"], item.get("surface"), item["count"]) for item in batch["events"]] == [
+        ("session_started", "app", 1), ("worker_started", "app", 1)
+    ]
+
+
+def test_legacy_counts_keep_no_surface_when_new_counts_share_the_event(usage, tmp_path):
+    day = usage.clock.day.isoformat()
+    config._replace_json(usage_events.spool_path(), {day: {"": {"worker_started": 3, "review_run": 2}}})
+    usage_events.count("worker_started")
+    with active_ping.app_session_launch():
+        usage_events.count("worker_started", _repo(tmp_path, "app"))
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    assert batch["events"] == [{"event": "review_run", "day": day, "count": 2},
+                               {"event": "worker_started", "day": day, "count": 5}]
+
+
+def test_surface_counts_share_one_daily_cap_per_event(usage):
+    day = usage.clock.day.isoformat()
+    config._replace_json(usage_events.spool_path(), {day: {"": {
+        "session_started": {"app": 600, "cli": 1},
+        "worker_started": {"": 300, "app": 400, "cli": 200},
+    }}})
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    sessions = [item for item in batch["events"] if item["event"] == "session_started"]
+    assert {item["surface"] for item in sessions} == {"app", "cli"}
+    assert all(item["count"] > 0 for item in sessions)
+    assert sum(item["count"] for item in sessions) == 500
+    assert [item for item in batch["events"] if item["event"] == "worker_started"] == [
+        {"event": "worker_started", "day": day, "count": 500}
+    ]
+
+
+@pytest.mark.variant("the fullest mixed-surface spool must still respect the server's item and day limits")
+def test_surface_batch_stays_within_server_limits(usage):
+    first = usage.clock.day
+    for _ in range(3):
+        day = usage.clock.day.isoformat()
+        spool = _spool()
+        spool[day] = {"": {"worker_started": 1}}
+        config._replace_json(usage_events.spool_path(), spool)
+        for event in usage_events.USAGE_EVENTS:
+            usage_events.count(event)
+            with active_ping.app_session_launch():
+                usage_events.count(event)
+        _next_day(usage)
+
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    items = batch["events"]
+    days = [first.isoformat(), (first + timedelta(days=1)).isoformat()]
+    keys = [(item["day"], item["event"], item.get("surface")) for item in items]
+    assert len(keys) == len(set(keys)) <= 64
+    assert set(keys) == {(day, event, surface) for day in days for event in usage_events.USAGE_EVENTS
+                         for surface in ((None,) if event == "worker_started" else ("app", "cli"))}
+    assert list(_spool()) == [(first + timedelta(days=2)).isoformat()]
+
+
 @pytest.mark.parametrize("region", [
     pytest.param("opt_in", marks=pytest.mark.variant(
         "counted before consent, the two days summed wrongly, or app and CLI each sent a batch")),
@@ -78,12 +183,12 @@ def test_usage_counts_follow_the_region_then_go_one_batch_a_day(usage, tmp_path,
             usage_events.count(event, repo)
         _next_day(usage)
     assert usage_events.flush() is True
-    # The two oldest finished days, summed per (day, event): counts only, no repo.
+    # The two oldest finished days, summed per (day, event, surface) across repos.
     [batch] = _batches(usage)
     assert batch == {"install": config._read_json(active_ping._state_path())["install"],
-                     "events": [{"event": "branch_merged", "count": 1, "day": days[0]},
-                                {"event": "worker_started", "count": 2, "day": days[0]},
-                                {"event": "review_run", "count": 1, "day": days[1]}]}
+                     "events": [{"event": "branch_merged", "count": 1, "day": days[0], "surface": "cli"},
+                                {"event": "worker_started", "count": 2, "day": days[0], "surface": "cli"},
+                                {"event": "review_run", "count": 1, "day": days[1], "surface": "cli"}]}
     assert str(repo) not in json.dumps(batch)
     assert list(_spool()) == [days[2]]
     # One batch per UTC day, whatever triggers it: the app's send, a command.
@@ -94,7 +199,7 @@ def test_usage_counts_follow_the_region_then_go_one_batch_a_day(usage, tmp_path,
     _next_day(usage)
     usage.command()
     usage.drain()
-    assert _batches(usage)[1]["events"] == [{"event": "plan_proposed", "count": 1, "day": days[2]}]
+    assert _batches(usage)[1]["events"] == [{"event": "plan_proposed", "count": 1, "day": days[2], "surface": "cli"}]
     assert not usage_events.spool_path().exists()
 
 
@@ -421,7 +526,8 @@ def test_a_flush_from_one_repo_sends_its_counts_and_drops_a_repo_turned_off(usag
     monkeypatch.chdir(b)
     usage.command()
     usage.drain()
-    assert [batch["events"] for batch in _batches(usage)] == [[{"event": "worker_started", "count": 1, "day": day}]]
+    [batch] = _batches(usage)
+    assert batch["events"] == [{"event": "worker_started", "count": 1, "day": day, "surface": "cli"}]
     assert not usage_events.spool_path().exists()
 
 
