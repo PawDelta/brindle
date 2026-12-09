@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 
-from brindle import config, doctor, local_setup, pidctl, spawn
+from brindle import config, doctor, local_setup, pidctl
 
 
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
@@ -28,19 +28,21 @@ def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch,
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("BRINDLE_HOME", home)
     mcp = {"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "abc123", "BRINDLE_HOME": home}}}}
-    rows = [{"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python -m brindle doctor"},
-            {"ProcessId": 4, "ParentProcessId": 0, "CommandLine": None},
-            {"ProcessId": 4242, "ParentProcessId": 1,
-             "CommandLine": subprocess.list2cmdline(["claude.exe", "--mcp-config", json.dumps(mcp)])}]
+    rows = {os.getpid(): (1, 10, "python -m brindle doctor"), 4: (0, None, ""),
+            4242: (1, 20, subprocess.list2cmdline(["claude.exe", "--mcp-config", json.dumps(mcp)]))}
 
-    def answers(code, out):
-        monkeypatch.setattr(spawn, "read", lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, ""))
+    def answers(listed):
+        monkeypatch.setattr(pidctl, "windows_processes", listed)
 
-    answers(0, json.dumps(rows))
+    answers(lambda: (100, rows))
     [stray] = doctor._process_check(db)
     assert stray.level == doctor.WARN
     assert "abc123" in stray.detail and "4242" in stray.detail
-    answers(1, "")     # no list at all must not read as no leftovers
+
+    def no_list():
+        raise OSError("no snapshot")
+
+    answers(no_list)     # no list at all must not read as no leftovers
     [unread] = doctor._process_check(db)
     assert unread.level == doctor.WARN
 
