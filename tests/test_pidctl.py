@@ -8,6 +8,7 @@ import threading
 import pytest
 
 from brindle import agents, pidctl, procs, reap, sidebar_follow, spawn, tmux
+from brindle.daemon import winproc
 from brindle.db import Agent, Workspace
 from brindle.service import errors
 
@@ -147,6 +148,7 @@ class _Machine:
         monkeypatch.setattr(pidctl, "_windows_parents",
                             lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
         monkeypatch.setattr(pidctl, "windows_processes", self.listed)
+        monkeypatch.setattr(winproc, "split_command_line", str.split)  # these fixture arguments have no quoting
         monkeypatch.setattr(agents, "same_server", lambda *a: True)
         monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
         monkeypatch.setattr(agents, "is_alive", lambda *a: True)
@@ -194,12 +196,14 @@ def test_windows_lists_its_processes_without_starting_one(monkeypatch, real_proc
 
     monkeypatch.setattr(subprocess, "Popen", started)
     monkeypatch.setattr(spawn, "read", started)
+    argv = ("claude.exe", "--mcp-config", '{"BRINDLE_AGENT_ID": "a1"}')
+    monkeypatch.setattr(winproc, "split_command_line", lambda cmd: list(argv))   # CommandLineToArgvW's answer
     assert procs.windows_table() == {
         me: procs.Proc(me, 4, "python -m pytest", "python -m pytest", "10"),
         4: procs.Proc(4, 0, "", "", "1"),                       # its command line can't be read
         5: procs.Proc(5, 0, "", "", None),                      # gone since the snapshot
         40: procs.Proc(40, me, 'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}',
-                       'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}', "40"),
+                       'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}', "40", argv),
         41: procs.Proc(41, 0, lines[41], lines[41], "35"),
         42: procs.Proc(42, 0, lines[42], lines[42], "90"),
     }
