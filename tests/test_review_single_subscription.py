@@ -34,6 +34,7 @@ def branch(db, repo, monkeypatch):
     return ws, fake_spawn(monkeypatch), available, dead
 
 
+@pytest.mark.variant("small reviews take the sized-profile path, which must also skip the writer's model")
 def test_small_review_prefers_an_available_different_claude_model(db, branch, monkeypatch):
     ws, _, _, _ = branch
     monkeypatch.setattr("brindle.review_scope.small_branch", lambda *a: True)
@@ -42,7 +43,8 @@ def test_small_review_prefers_an_available_different_claude_model(db, branch, mo
 
 
 @pytest.mark.parametrize("preferred,checks", [
-    ("review.gpt", False),
+    pytest.param("review.gpt", False, marks=pytest.mark.variant(
+        "a second review with no checks queued must take a Claude model when GPT is unavailable")),
     pytest.param("review.gpt", True, marks=pytest.mark.variant(
         "a queued primary on the same profile must not hide a dead second reviewer")),
     pytest.param("review.claude-sonnet.high", False, marks=pytest.mark.variant(

@@ -48,6 +48,7 @@ def _usage(used, *caps):
     quota.record("claude", [quota.Window(used, RESET, 300), *caps], source="status line")
 
 
+@pytest.mark.variant("worker routing, not only review, must keep Claude at 92% with usage_limit 90 set")
 def test_workers_route_near_limit_with_only_claude_available(claude, repo):
     ws, _ = claude
     (repo / ".brindle" / "config.json").write_text(json.dumps({
@@ -62,7 +63,7 @@ def test_workers_route_near_limit_with_only_claude_available(claude, repo):
 
 
 @pytest.mark.parametrize("signal", [
-    "projection",
+    pytest.param("projection", marks=pytest.mark.variant("the removed projection rule must not come back and block at 90%")),
     pytest.param("notice", marks=pytest.mark.variant("the CLI notice used a separate closing trigger")),
     pytest.param("expired-429", marks=pytest.mark.variant("the 90% throttle rule outlasted the 429 cooldown")),
 ])
@@ -108,7 +109,7 @@ def test_quota_block_names_the_waiting_work_and_reset(claude):
 
 
 @pytest.mark.parametrize("preferred_block", [
-    "unavailable",
+    pytest.param("unavailable", marks=pytest.mark.variant("a signed-out fallback must still report the Claude reset")),
     pytest.param("policy", marks=pytest.mark.variant("the audited policy refusal has its own error return")),
     pytest.param("budget", marks=pytest.mark.variant("the budget refusal also creates an autopilot block")),
 ])
