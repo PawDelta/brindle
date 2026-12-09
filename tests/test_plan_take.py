@@ -257,6 +257,48 @@ def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(
     assert db.conn.execute("SELECT COUNT(*) FROM plans WHERE library_doc_id=?", (DOC,)).fetchone()[0] == 1
 
 
+def released(db, first):
+    db.conn.execute("UPDATE plans SET state=? WHERE id=?", (po.TAKEN, first["plan_id"]))
+
+
+def closed_session(db, first):
+    db.update_agent(first["session"], dismissed_at=time.time())
+
+
+@pytest.mark.parametrize("first_by, since", [
+    pytest.param("u_priya", released, marks=pytest.mark.variant(
+        "this account's own released (taken) copy of the revision: the closed check's state clause")),
+    pytest.param("u_jon", closed_session, marks=pytest.mark.variant(
+        "another account's import of the revision, closed: the closed check's owner clause")),
+])
+def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, first_by, since):
+    board.me = first_by
+    first = po.build_from_board(db, DOC, 3)
+    since(db, first)
+    board.me = "u_priya"
+    held, real, replay = {}, po.import_plan, ad._call
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, "import_plan", real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "import_plan", crash_once)
+    with pytest.raises(Crash):                    # Build pressed on the same revision: claimed, its supervisor made
+        po.build_from_board(db, DOC, 3)
+    later = board.sessions[-1]
+    po.resume_imports(db)
+    # Resumed: the plan imported into the supervisor that Build made and briefed once; no session started.
+    pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
+    assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
+    assert pid[0] != first["plan_id"]
+
+
 def closed(db, board, pid, root):
     db.update_agent(root, dismissed_at=time.time())
 
