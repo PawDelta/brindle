@@ -64,7 +64,7 @@ from pathlib import Path, PurePosixPath
 
 from brindle import (
     agents, autopilot, bus, codemap, codemap_docs, conflicts, events, filelock, gates, git, history,
-    learning, milestone_gate, policy, savings, session_sync, tasks, workspaces,
+    learning, milestone_gate, policy, savings, session_sync, tasks, tmux, workspaces,
 )
 from brindle.config import RepoConfig, load_repo_config
 from brindle.model_names import canonical
@@ -327,7 +327,7 @@ def _tell(db: DB, parent_id: str | None, text: str, sender_id: str | None,
     if parent_id and db.get_agent(parent_id):
         try:
             agents.send_message(db, parent_id, text, sender_id=sender_id, reported_at=reported_at)
-        except agents.AgentError:
+        except (agents.AgentError, tmux.TmuxError):
             # paused, say: it hears this once it's back
             db.enqueue(parent_id, text, sender_id, reported_at=reported_at)
 
@@ -1801,22 +1801,26 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
                 db.enqueue(worker.id, agents.format_message(db, fix, sender_id), sender_id)
                 db.set_status(worker.id, "paused")
                 return
-        if agents.is_alive(worker):
-            try:
+        try:
+            if agents.is_alive(worker):
                 agents.send_message(db, worker.id, fix, sender_id=sender_id)
                 return
-            except agents.AgentError:
-                pass
+        except (agents.AgentError, tmux.TmuxError):
+            pass
         # It exited once it reported (a worker usually has by the time a
         # review comes back), or just before the message reached it: its fix
         # round starts it again on its branch.
         current = db.get_agent(worker.id) or worker
-        if not agents.is_alive(current) and agents.reopen_worker(db, current, ws, fix):
-            return
-    if not needs_sup and _heavy_second_attempt(db, worker, ws, cfg,
-                       f"the {what} still asked for changes after {rounds - 1} fix round(s): "
-                       f"{summary}", report):
-        return
+        try:
+            if not agents.is_alive(current) and agents.reopen_worker(db, current, ws, fix):
+                return
+            if _heavy_second_attempt(db, worker, ws, cfg,
+                                     f"the {what} still asked for changes after {rounds - 1} fix round(s): "
+                                     f"{summary}", report):
+                return
+        except tmux.TmuxError:
+            # A failed pane check cannot establish that the worktree is free.
+            pass
     db.update_agent(worker.id, pipeline=None)
     _escalate(db, ws, worker)
     reason = ("needs supervisor action" if needs_sup else

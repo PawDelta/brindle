@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
-from brindle import agents, gates, mcp_server, pipeline, workspaces
+from brindle import agents, gates, mcp_server, pipeline, tmux, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 from test_merge_order import add
@@ -89,6 +89,23 @@ def test_timed_out_checks_start_no_review_and_are_not_sent_as_a_failure(db, ws, 
     assert agents.review_after_checks(db, "boss", ws, "reviewer", None, RepoConfig(checks=["suite"])) is None
     assert spawned == [] and failed == []
     assert db.pop_pending("boss") is not None   # the supervisor was told
+
+
+def test_failing_checks_reach_supervisor_when_tmux_is_unavailable(db, ws, boss, monkeypatch):
+    add(db, ws, "w1", "assign", parent=boss.id, status="done", result="done", pipeline="reviewing")
+    since = time.time()
+    db.update_agent("w1", reviewing_since=since)
+
+    def unavailable(*args, **kwargs):
+        raise tmux.TmuxError("tmux is not installed")
+
+    monkeypatch.setattr(tmux, "window_alive", unavailable)
+    summary = "FAIL `suite`\nAssertionError: unexpected result"
+    pipeline.on_checks_failed(db, ws, gates.head(ws), since, summary)
+
+    assert db.get_agent("w1").pipeline is None
+    told = db.pop_pending(boss.id)
+    assert told is not None and summary in told.body
 
 
 def test_a_branch_that_moves_before_dispatch_is_checked_again_not_reviewed_unchecked(
