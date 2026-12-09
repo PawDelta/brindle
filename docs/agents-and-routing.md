@@ -40,17 +40,17 @@ lists agents in the order brindle tries them. These are the defaults:
 }
 ```
 
-An agent is skipped when its CLI isn't installed or signed in, a local model
-server isn't answering, or its provider lacks room to finish the task below
-your `usage_limit` (90% by default). `limit_headroom` reserves 10 percentage
-points by default for heavy, advanced and unknown task weights, half that for
-medium tasks and a quarter for light tasks. Set it to 0 to route up to
-`usage_limit`. Local servers keep their availability check without a usage
-margin. `limit_cooldown_minutes` sets how long a provider that hit its limit
-counts as unavailable. The first agent left runs. If every
-candidate is out, the repo's `default_agent` runs. The reply to the supervisor
-says what was picked and why, for example
-`weight medium -> Claude · runs in Claude Code (at 93%, skipped GPT · runs in Codex)`.
+Routing skips agents whose CLI or local model server is unavailable. It also
+skips providers during a rate-limit cooldown or a subscription limit. At 97%
+usage with more than 20 minutes until the window resets, routing holds new work
+and running workers are asked to save their progress. A model cap applies to
+that model only.
+
+Provider health governs quota routing, including in repositories with legacy
+`usage_limit` or `limit_headroom` settings. `limit_cooldown_minutes` sets how
+long a provider that hit its limit counts as unavailable. The reply to the
+supervisor says what was picked and why, or which candidates are waiting and
+when their limits lift.
 
 A `native` profile that runs a local model can also name a backup with
 `fallback:` in its profile (for example `dev.qwen3-coder` falls back to

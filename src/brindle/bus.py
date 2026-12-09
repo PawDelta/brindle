@@ -157,15 +157,15 @@ def _rollup(c, cutoff: float) -> None:
 
 def prune(db: DB, older_than: float = RETENTION_SECONDS, now: float | None = None) -> int:
     """Delete events older than ``older_than`` seconds; returns how many.
-    Their pipeline stage timings are rolled up first, in the same transaction
-    (so concurrent sweeps count each event once); if that fails, nothing is
-    deleted and the events wait for the next pass."""
+    Preserve pipeline timings and open question timestamps in the same
+    transaction before deleting events."""
     now = time.time() if now is None else now
     cutoff = now - older_than
     try:
         with db.tx() as c:
             _rollup(c, cutoff)
+            db.preserve_pruned_question_times(cutoff)
             return c.execute("DELETE FROM events WHERE ts < ?", (cutoff,)).rowcount
     except Exception:   # noqa: BLE001 - culling must never break its caller
-        log.exception("brindle: couldn't roll up stage timings; keeping the events")
+        log.exception("brindle: couldn't prepare events for pruning. Keeping the events")
         return 0

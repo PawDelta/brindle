@@ -38,7 +38,7 @@ export const root: WorkspaceDTO = {
   behind: 0,
   dirty: 0,
   agents: [
-    { id: "sup1", profile: "claude", provider: "claude", status: "idle", mode: "supervisor", status_since: 100, subagents: [], window: windowOf("sup1"), tmux_server: "brindle" },
+    { id: "sup1", profile: "claude", provider: "claude", surface: "terminal", status: "idle", mode: "supervisor", status_since: 100, subagents: [], window: windowOf("sup1"), tmux_server: "brindle" },
   ],
   review: null,
   review_state: null,
@@ -60,6 +60,7 @@ export const worker: WorkspaceDTO = {
       id: "w1",
       profile: "claude",
       provider: "claude",
+      surface: "terminal",
       status: "processing",
       mode: "worker",
       parent_id: "sup1",

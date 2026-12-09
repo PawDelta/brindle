@@ -422,31 +422,27 @@ def _windows_process_list() -> str:
 
 
 class _FakePs:
-    """The ``ps`` child procs.table starts through spawn.read (PowerShell's
-    process list on Windows): the agent's pane (5001) and the tree that
-    outlived its window, listed only after a first poll interval (spawn.read
-    keeps waiting)."""
-    started: list[list[str]] = []
+    """List the pane's process tree through spawn.read, as ps or PowerShell.
+
+    The client disconnects while the listing is running.
+    """
     pid, returncode = 0, 0
 
     def __init__(self, argv, **kw):
-        self.started.append(argv)
         self.polled = False
 
     def communicate(self, input=None, timeout=None):
         if not self.polled:
             self.polled = True
+            spawn.current().stop()
             raise subprocess.TimeoutExpired("ps", timeout)
         if sys.platform == "win32":
             return _windows_process_list(), ""
         return "5001 1 cat\n5002 5001 node dev-server\n5003 5002 python -m pytest\n", ""
 
 
-def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, repo, tmp_path, monkeypatch,
-                                                                          real_process_table):
-    """Stopping the agent's processes, ending its native subagents and
-    recording it paused once failed on the stopped deadline, after its window
-    was already gone."""
+def _a_stop_finishes_when_client_leaves_during_process_listing(db, repo, tmp_path, monkeypatch, real_process_table):
+    """A committed stop finishes closing the window and recording the pause."""
     from brindle import sidebar_follow
 
     db.add_workspace(Workspace("w", str(repo), "w", "worktree", "main", "main", str(repo), None, "s", 1.0))
@@ -459,24 +455,18 @@ def _a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes(db, rep
     monkeypatch.setattr(sidebar_follow, "rescue_sidebar_from_window", lambda db, agent: None)
     monkeypatch.setattr(tmux, "window_pids", lambda target, server=None: [5001])
 
-    def kill_window(target):
-        closed.append(target)
-        spawn.current().stop()             # the client leaves right after the first change
-
-    monkeypatch.setattr(tmux, "kill_window", kill_window)
+    monkeypatch.setattr(tmux, "kill_window", closed.append)
     monkeypatch.setattr(procs, "PROC", tmp_path / "no-proc")    # ps, not /proc, on Linux too
     monkeypatch.setattr(subprocess, "Popen", _FakePs)
-    _FakePs.started = []
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: terminated.update(pids) or len(pids))
     # Windows ends the processes listed, those still the ones that began then.
     monkeypatch.setattr(procs.pidctl, "windows_end",
                         lambda owned, listed, skip: terminated.update(owned) or len(owned))
 
-    with spawn.deadline(30):
+    with spawn.deadline(30) as dl:
         agents.pause_worker(db, db.get_agent("a1"))
+    assert dl.stopped
     assert closed == ["%7"]
-    # Admitted through spawn.read: ps twice (the commands, then the environments), or Windows' one list.
-    assert [argv[0] for argv in _FakePs.started] == (["powershell"] if sys.platform == "win32" else ["ps", "ps"])
     assert terminated == {5001, 5002, 5003}
     assert all(s.ended_at is not None for s in db.native_subagents("a1"))
     assert db.get_agent("a1").status == "paused"
@@ -584,7 +574,7 @@ def _row(scenario, id, why=None, **params):
          "an action whose client left still finishes"),
     _row(_an_edit_whose_client_leaves_as_it_commits_keeps_the_commit, "client-left-edit",
          "an edit whose client left as it commits keeps its commit"),
-    _row(_a_stop_whose_client_leaves_once_the_window_is_closed_still_finishes, "client-left-stop",
+    _row(_a_stop_finishes_when_client_leaves_during_process_listing, "client-left-stop",
          "a stop whose client left still finishes"),
     _row(_warm_fans_out_under_the_request_deadline, "deadline-warm",
          "a warm-up fanned out across sessions must still end at the request deadline"),

@@ -639,7 +639,7 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     assert [body["surface"] for body in _bodies(ping)] == ["cli"]
 
 
-@pytest.mark.variant("a long CLI-only session must still retry forgets and send usage")
+@pytest.mark.variant("a long CLI-only session must still resend pending forgets and send usage")
 def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
     old, current = "b" * 32, "a" * 32
     usage_events.count("session_started")
@@ -3729,7 +3729,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         run_helper()
         assert len(_bodies(ping)) == 2
         [batch] = _bodies(ping, "/usage")
-        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
+        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day, "surface": "cli"}]
     finally:
         for owned, _ in started:
             _let_go(owned)

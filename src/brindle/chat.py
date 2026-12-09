@@ -27,6 +27,7 @@ from threading import Lock
 
 from brindle import agents, attachments as files, identity_lock, providers, tmux
 from brindle.db import DB, Agent
+from brindle.native import supervisor
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO, ChatResultDTO, QueuedChatMessageDTO
 from brindle.service.errors import ServiceError
 
@@ -84,13 +85,21 @@ def _reconcile_chat_paste(db: DB, agent: Agent) -> None:
     db.set_mark(agent.id, "chat-paste", None)
 
 
-def _live_agent(db: DB, agent_id: str) -> Agent:
+_LIVE = ("starting", "idle", "processing", "waiting")
+
+
+def _live_agent(db: DB, agent_id: str, *, native: bool = False) -> Agent:
+    """The live agent chat may write to. ``native``: a headless native
+    supervisor is one too (its runner drains its inbox; there is no pane)."""
     agent = db.get_agent(agent_id)
     if agent is None:
         raise ServiceError("not_found", f"no agent {agent_id}", 404)
     identity_lock.ensure(agent)
-    if (agent.status not in ("starting", "idle", "processing", "waiting")
-            or not agent.tmux_window or agent.headless):
+    if native and supervisor.is_native_supervisor(agent):
+        if agent.status not in _LIVE:
+            raise ServiceError("conflict", "send chat to a running agent", 409)
+        return agent
+    if agent.status not in _LIVE or not agent.tmux_window or agent.headless:
         raise ServiceError("conflict", "send chat to a running CLI agent", 409)
     return agent
 
@@ -107,8 +116,11 @@ def send(db: DB, agent_id: str, message: ChatMessageDTO) -> ChatResultDTO:
     message without attachments. Preserve all text, including large pastes.
     """
     with _delivery(agent_id):
-        agent = _live_agent(db, agent_id)
+        agent = _live_agent(db, agent_id, native=True)
         _validate_message(message)
+        if supervisor.is_native_supervisor(agent):
+            _queue_native(db, agent, message)
+            return ChatResultDTO(status="delivered")
         if not _ready(db, agent):
             return enqueue(db, agent.id, message)
         _deliver(db, agent.id, message)
@@ -120,9 +132,29 @@ def deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
 
     Use the agent's pane/server and recheck identity at external writes. A
     failed delivery must leave the draft/queue item available to the person.
+    A headless native supervisor gets it in its inbox instead, idle or busy.
     """
     with _delivery(agent_id):
+        agent = _live_agent(db, agent_id, native=True)
+        if supervisor.is_native_supervisor(agent):
+            _validate_message(message)
+            _queue_native(db, agent, message)
+            return
         _deliver(db, agent_id, message)
+
+
+def _with_references(db: DB, agent: Agent, message: ChatMessageDTO) -> str:
+    """The message's text with its attachments, written to the worktree, as
+    the provider's file references."""
+    paths = materialize_attachments(db, agent.id, message.attachments)
+    provider = providers.PROVIDERS.get(agent.provider, providers.Provider())
+    references = " ".join(provider.format_attachment(str(path)) for path in paths)
+    return message.text + ("\n" if message.text and references else "") + references
+
+
+def _queue_native(db: DB, agent: Agent, message: ChatMessageDTO) -> None:
+    # No outbox and no paste: the runner claims it between turns, the loop mid-turn.
+    supervisor.queue_person_message(db, agent.id, _with_references(db, agent, message))
 
 
 def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
@@ -131,10 +163,7 @@ def _deliver(db: DB, agent_id: str, message: ChatMessageDTO) -> None:
     if not _ready(db, agent):
         raise ServiceError("conflict", "the agent is not ready for chat input", 409)
     _reconcile_chat_paste(db, agent)
-    paths = materialize_attachments(db, agent.id, message.attachments)
-    provider = providers.PROVIDERS.get(agent.provider, providers.Provider())
-    references = " ".join(provider.format_attachment(str(path)) for path in paths)
-    text = message.text + ("\n" if message.text and references else "") + references
+    text = _with_references(db, agent, message)
 
     def authorize() -> None:
         fresh = _live_agent(db, agent.id)
@@ -394,7 +423,7 @@ def materialize_attachments(db: DB, agent_id: str, attachments: list[ChatAttachm
     Validate names, base64, size and provider support before writing; return
     safe local paths for the CLI's file-reference syntax, preserving bytes.
     """
-    agent = _live_agent(db, agent_id)
+    agent = _live_agent(db, agent_id, native=True)
     if not attachments:
         return []
     workspace = db.get_workspace(agent.workspace_id)
@@ -408,7 +437,7 @@ def materialize_attachments(db: DB, agent_id: str, attachments: list[ChatAttachm
         files.decode_clipboard(attachment.name, attachment.data_base64)
 
     def authorize() -> None:
-        fresh = _live_agent(db, agent.id)
+        fresh = _live_agent(db, agent.id, native=True)
         current_workspace = db.get_workspace(agent.workspace_id)
         if ((fresh.workspace_id, fresh.provider, fresh.created_at)
                 != (agent.workspace_id, agent.provider, agent.created_at)

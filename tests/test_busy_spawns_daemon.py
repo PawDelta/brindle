@@ -126,7 +126,7 @@ def test_a_repo_question_is_asked_once_however_many_sessions_are_at_work(db, rep
     monkeypatch.setattr(agents, "command_running", lambda db_, a: False)
     monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **k: None)
     monkeypatch.setattr(session_sync, "start_checks", lambda ws, old: None)
-    monkeypatch.setattr(session_review, "open_pr_for_head", lambda sha, cwd, root_id=None: None)
+    monkeypatch.setattr(session_review, "open_pr_for_head", lambda *args: None)
     watch, feed = session_review.ReadinessWatch(), events.Feed(db)
 
     def daemon() -> None:

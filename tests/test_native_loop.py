@@ -221,6 +221,112 @@ def test_max_steps_ends_a_runaway_loop(fake, tmp_path):
     assert a.steps == 3 and len(fake.requests) == 3
 
 
+@pytest.mark.variant("interrupting a tool batch must settle every pending call before the next turn")
+def test_stop_mid_call_ends_the_turn_stopped_and_answers_every_call(tmp_path, monkeypatch):
+    from brindle.native import events
+    from brindle.native.loop import STOPPED
+    from test_native_cloud import FakeOpener, as_json
+
+    opener = FakeOpener(
+        as_json(openai_reply(calls=[("c1", "Bash", {"command": "echo one"}), ("c2", "Bash", {"command": "echo two"})])),
+        as_json(openai_reply("ok")),
+    )
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    transcript = tmp_path / "t.jsonl"
+    c = Client(Endpoint("https://model.example/v1", "fake-model"))
+    box = Toolbox().add(*core_tools(str(tmp_path)))
+    a = NativeAgent(c, box, Permissions("acceptEdits", ["Bash(echo:*)"]), "sys", transcript=transcript)
+
+    def stopped(name, args):    # the runner's Stop arrives while the first call runs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(a.toolbox, "call", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    written = events.read(transcript)["events"]
+    assert [(e["type"], e.get("reason") or e.get("kind")) for e in written[-2:]] == [("note", "stopped"), ("turn_end", "stopped")]
+    # The next turn's request answers both calls, so the endpoint takes it.
+    assert a.run("go on") == "ok"
+    messages = json.loads(opener.requests[1].data)["messages"]
+    answered = [(m["tool_call_id"], m["content"]) for m in messages if m["role"] == "tool"]
+    assert answered == [("c1", STOPPED), ("c2", STOPPED)]
+
+
+@pytest.mark.variant("after a refusal, usage must follow the fallback route and omit its credential")
+def test_usage_events_name_the_endpoint_a_refusal_moved_the_request_to(tmp_path, monkeypatch):
+    from brindle.native import events
+    from test_native_cloud import FakeOpener, as_json
+
+    opener = FakeOpener(as_json(openai_reply(finish="content_filter")), as_json(openai_reply("ok")))
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    c = Client(Endpoint("https://primary.example/v1", "fake-model"))
+    # A custom endpoint whose path carries an opaque credential: only its origin is kept.
+    origin = "https://fallback.example"
+    c.fallback = lambda: Endpoint(origin + "/opaque-credential-7f3a/v1", "qwen3-coder:30b", api="openai")
+    transcript = tmp_path / "t.jsonl"
+    a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript)
+    assert a.run("go") == "ok"
+    went = [e["route"]["origin"] for e in events.read(transcript)["events"] if e["type"] == "usage"]
+    assert went == [origin]
+    assert "opaque-credential-7f3a" not in transcript.read_text()
+
+
+@pytest.mark.parametrize("at, first", [
+    # Just after "processing" is published: no turn was opened, so none is closed.
+    pytest.param("status", [], marks=pytest.mark.variant("Stop after publishing processing must not close an unopened turn")),
+    # Just after turn_start is written, before run() knows it: that turn is closed, stopped.
+    pytest.param("turn_start", [("turn_start", "go"), ("turn_end", "stopped")],
+                 marks=pytest.mark.variant("Stop before the in-memory update must close the start already on disk")),
+    # Part way through writing turn_start: the fragment never counts, and never swallows the next record.
+    pytest.param("partial", [], marks=pytest.mark.variant("an interrupted JSON fragment must not obscure the next turn")),
+    # The whole record but its newline: still not written, so the same.
+    pytest.param("unterminated", [],
+                 marks=pytest.mark.variant("complete JSON without the final newline is still an uncommitted start")),
+])
+def test_stop_as_the_turn_opens_leaves_the_agent_idle_and_no_turn_half_written(tmp_path, monkeypatch, at, first):
+    from brindle.native import events
+    from test_native_cloud import FakeOpener, as_json
+
+    opener = FakeOpener(as_json(openai_reply("ok")))
+    monkeypatch.setattr("brindle.native.client._opener", opener)
+    seen = []
+
+    def on_status(status):
+        seen.append(status)
+        if at == "status" and seen == ["processing"]:
+            raise KeyboardInterrupt
+
+    transcript = tmp_path / "t.jsonl"
+    c = Client(Endpoint("https://model.example/v1", "fake-model"))
+    a = NativeAgent(c, Toolbox(), Permissions("acceptEdits", []), "sys", transcript=transcript, on_status=on_status)
+    record = a.events.record
+
+    def stop_once_started(type_, **fields):
+        if at in ("partial", "unterminated") and type_ == "turn_start" and fields.get("content") == "go":
+            a.events.seq += 1               # as the real write does, before its bytes go out
+            whole = json.dumps({"v": 1, "type": "turn_start", "seq": a.events.seq, "ts": 1.0, "content": "go"})
+            with transcript.open("a", encoding="utf-8") as f:
+                f.write(whole if at == "unterminated" else whole[:30])
+            raise KeyboardInterrupt
+        entry = record(type_, **fields)
+        if at == "turn_start" and type_ == "turn_start" and fields.get("content") == "go":
+            raise KeyboardInterrupt
+        return entry
+
+    a.events.record = stop_once_started
+    with pytest.raises(KeyboardInterrupt):
+        a.run("go")
+    assert seen == ["processing", "idle"]
+    assert a.run("go on") == "ok"
+    written = [(e["type"], e.get("content") or e.get("reason")) for e in events.read(transcript)["events"]
+               if e["type"] in ("turn_start", "turn_end")]
+    assert written == [*first, ("turn_start", "go on"), ("turn_end", "done")]
+    # Only a prompt the log took stays in the conversation.
+    messages = json.loads(opener.requests[0].data)["messages"]
+    assert [m["content"] for m in messages if m["role"] == "user"] == [
+        *(["go"] if first else []), "go on"]
+
+
 # -- context ------------------------------------------------------------------------
 
 
@@ -252,6 +358,7 @@ def test_write_creates_parents_and_edit_replaces_exactly_once(box, tmp_path):
     assert r.is_error and "Closest line: 'b = 2'" in r.content
     r = box.call("Edit", {"path": "pkg/mod.py", "old_string": "b = 2", "new_string": "b = 3"})
     assert not r.is_error and "b = 3" in (tmp_path / "pkg/mod.py").read_text()
+    assert "line 2" in r.content    # where it applied: the app numbers the diff from it
     assert box.call("Edit", {"path": "pkg/mod.py", "old_string": "", "new_string": "x"}).is_error
 
 

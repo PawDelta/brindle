@@ -49,6 +49,25 @@ def test_mcp_transport_failure_delivers_recovery_without_mcp(db, monkeypatch, ex
         notification_db.conn.execute("SELECT 1")
 
 
+def test_native_exit_queues_no_mcp_notice(db, monkeypatch):
+    from brindle.db import Agent, Workspace
+
+    db.add_workspace(Workspace("ws", "/repo", "root", "root", "main", None, "/repo", None, "", 0))
+    db.add_agent(Agent("boss", "ws", "supervisor", "native", None, "interactive", "processing",
+                       "@0", None, 0, headless=1))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "boss")
+    # The pane can still look live when the client closes its MCP transport.
+    monkeypatch.setattr(agents, "is_alive", lambda agent: True)
+    monkeypatch.setattr(mcp_server, "start_azure_refresher", lambda: None)
+    stdin, client = os.pipe()
+    os.close(client)
+    monkeypatch.setattr("brindle.mcp_stdio.claim_stdio", lambda: (stdin, os.open(os.devnull, os.O_WRONLY)))
+
+    mcp_server.main()
+
+    assert db.pop_pending("boss") is None
+
+
 @pytest.mark.variant("an in-place upgrade cannot corrupt a running MCP server's lazily imported profiles and rules")
 def test_an_upgrade_under_the_mcp_server_leaves_it_serving_the_version_it_started_with(monkeypatch, tmp_path):
     install = tmp_path / "site-packages" / "brindle"    # the built-ins, where an upgrade can replace them

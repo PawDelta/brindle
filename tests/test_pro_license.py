@@ -291,6 +291,65 @@ def test_license_cached(backend, token, monkeypatch):
             license.current()
 
 
+def test_license_cache_a_process_could_not_remove_is_not_read_past_its_generation(backend, token, monkeypatch):
+    """Windows refuses to remove a file someone else has open: a login's invalidation then
+    bumps the generation but leaves the old cache file, which no other process may answer from."""
+    os.mkdir(os.environ["BRINDLE_HOME"])
+    logged_in(backend, token(sub="user_1"))
+    license.clear_cache()
+    license.current()                                   # cached on disk for user_1
+    unlink = os.unlink
+
+    def held_open(path, **kw):
+        if os.path.basename(path) == license.DISK_CACHE_FILE:
+            raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+        unlink(path, **kw)
+
+    monkeypatch.setattr(os, "unlink", held_open)
+    logged_in(backend, token(sub="user_2"))
+    license.clear_cache()                               # another process's login: the file stays
+    assert os.path.exists(license._disk_cache_path())
+    monkeypatch.setattr(license, "_cache", None)        # this process: nothing of its own cached,
+    monkeypatch.setattr(license, "_disk_cache_distrusted", None, raising=False)   # nor a failed clear
+    assert license.current().sub == "user_2"
+
+
+@pytest.mark.parametrize("unreadable_too", [
+    pytest.param(False, marks=pytest.mark.variant(
+        "the generation can't be bumped: the cache file must still go, for every process; "
+        "the same lines as a clear that works, in an order only a failed write shows")),
+    pytest.param(True, marks=pytest.mark.variant(
+        "nothing of the cache can be touched or read at that moment: this process may not answer "
+        "from it once it is released, since it never moved past it")),
+])
+def test_license_cache_whose_generation_cannot_be_bumped_is_not_answered_from(backend, token, monkeypatch,
+                                                                              unreadable_too):
+    from brindle.pro import _files
+
+    os.mkdir(os.environ["BRINDLE_HOME"])
+    logged_in(backend, token(sub="user_1"))
+    license.clear_cache()
+    license.current()                                   # cached on disk for user_1
+    write, unlink, generation = _files.write_private, os.unlink, license._disk_cache_generation
+
+    def held_open(path, *a, **kw):
+        raise PermissionError(13, "The process cannot access the file", os.fspath(path))
+
+    monkeypatch.setattr(_files, "write_private", held_open)
+    if unreadable_too:
+        monkeypatch.setattr(os, "unlink", held_open)
+        monkeypatch.setattr(license, "_disk_cache_generation", lambda d=None: None)
+    logged_in(backend, token(sub="user_2"))
+    license.clear_cache()
+    monkeypatch.setattr(_files, "write_private", write)     # the holder lets go
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(license, "_disk_cache_generation", generation)
+    monkeypatch.setattr(license, "_cache", None)
+    if not unreadable_too:
+        monkeypatch.setattr(license, "_disk_cache_distrusted", None)    # another process: no failed clear of its own
+    assert license.current().sub == "user_2"
+
+
 def test_features_fail_closed_on_a_loose_credentials_file(backend, token):
     store = logged_in(backend, token())
     make_readable_by_others(store.path)

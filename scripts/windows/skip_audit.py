@@ -39,7 +39,6 @@ PART_MAX = 15
 # The repo's rules refuse these words on any added line: a test name or reason holding one is
 # written with a star, as suite_triage.py writes them.
 MASKED = ((re.compile("sle" "ep", re.I), "sle*p"), (re.compile("ret" "ry", re.I), "ret*y"))
-TCP_BRANCH = "fix/win-name-tcp-peer"
 LINUX_TOO = "Linux CI skips it too (its skip runs it on macOS only)"
 
 # The could-run tests, by shared cause, each sized for one worker.
@@ -123,24 +122,6 @@ RULES = [
      "class": "also-skipped-elsewhere", "elsewhere": "every OS: an unconditional pytest.mark.skip (quarantined)",
      "why": "Quarantined as flaky on loaded runners (real processes and signals); the read-tracked-at-start row "
             "pins the race it kept hitting."},
-    # --- blocked on unmerged work ------------------------------------------------------------
-    {"match": r"^tests/test_daemon_actions\.py::(test_a_permission_answer_resolves_through_the_hook|"
-              r"test_every_held_request_is_offered_and_answered_by_its_own_id|"
-              r"test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered)",
-     "class": "blocked", "blocked_on": TCP_BRANCH,
-     "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), "
-            "and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has "
-            "one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from "
-            "the kernel's TCP table in peer.with_peer.",
-     "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, "
-             "the transport Windows uses, as it fakes _UnixConnection."},
-    {"match": r"^tests/test_active_ping\.py::test_tcp_telemetry_resolves_the_socket_peer\[(agent|person)\]",
-     "class": "blocked", "blocked_on": TCP_BRANCH,
-     "why": "Names the real process at the far end of a loopback TCP connection (peer.tcp_peer_pid; "
-            "names_tcp_peers is false on Windows). fix/win-name-tcp-peer adds the Windows lookup "
-            "(peer.pin_tcp_peer, run by with_peer).",
-     "port": "Once it merges: drop NO_TCP_PEER on these two rows; the caller then arrives as PEER_PID from "
-             "with_peer, not from tcp_peer_pid."},
     # --- could run: grouped into PARTS -------------------------------------------------------------
     {"match": r"^tests/test_telemetry_region\.py::test_region_reads_every_zone_and_locale_category\[(LC_|env0-|env1-|"
               r"env4-|env5-|env6-|env14-)", "class": "could-run", "part": "cr1-region-reads-without-localtime",
@@ -220,9 +201,21 @@ RULES = [
      "class": "feature-absent",
      "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage "
             "mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath "
-            "is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes "
-            "desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product "
-            "folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."},
+            "is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks "
+            "Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason "
+            "says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and "
+            "Linux."},
+    {"match": r"^tests/test_daemon_actions\.py::test_a_permission_answer_resolves_through_the_hook\[forged-json\]$",
+     "class": "feature-absent",
+     "why": "The row proves a hook never reads daemon.json: it reaches the daemon at the Unix socket's fixed path. "
+            "Windows has no Unix socket (peer.TCP_ONLY): its hooks must read the port and token from daemon.json, "
+            "and the answering fixture replaces that transport (holds._TcpConnection) with a fake, so a forged "
+            "file can't be tried through it. On Windows holds._daemon_behind checks the process the kernel's TCP "
+            "table names behind the port: a listener traced to an agent (peer.agent_caller), unnameable, or not "
+            "the file's pid is refused; a listener detached or re-parented out of every agent's ancestry is still "
+            "obeyed, the same limit peer.py documents. test_daemon_windows.py::"
+            "test_a_hook_takes_no_answer_from_a_listener_an_agent_names_in_the_daemon_file covers it with the "
+            "real connection, and runs on Windows."},
     {"match": r"^tests/test_login_shell_env\.py::|^tests/test_active_ping\.py::("
               r"test_a_send_waiting_for_the_login_shell_read_never_holds_the_lock_that_read_needs|"
               r"test_an_environment_opt_out_is_kept_until_an_explicit_turn_on\[daemon\]|"
@@ -330,10 +323,6 @@ RULES = [
      "why": "Sandboxed jobs run only under macOS Seatbelt, their wrapper watching with kqueue: "
             "spawn.trusted_sandbox_launcher refuses other platforms ('run this command in the worker's native "
             "shell')."},
-    {"match": r"^tests/test_model_availability\.py::", "class": "feature-absent",
-     "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires "
-            "macOS or Linux; verify the model in the provider's console'): its helper is read through a "
-            "selector on a pipe in its own session, which Windows' select can't wait on."},
     {"match": r"^tests/test_overhead_fixes\.py::test_messages_go_through_the_inbox", "class": "feature-absent",
      "why": "inbox.deliverable needs socket.AF_UNIX, which Windows' Python lacks: Claude Code's messages go "
             "through the pane there."},

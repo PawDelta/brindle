@@ -1,16 +1,16 @@
 {
  "about": "Audit every test the whole Windows suite skips: why, and whether it should. Classes and parts: scripts/windows/skip_audit.py.",
  "run": {
-  "id": 47715882017,
-  "branch": "brindle/session-2",
-  "commit": "e1c498fc",
-  "skipped": 149
+  "id": 47962336353,
+  "branch": "main",
+  "commit": "2fe9acf9",
+  "skipped": 118
  },
  "elsewhere_counts": null,
  "counts": {
-  "feature-absent": 115,
+  "feature-absent": 110,
   "also-skipped-elsewhere": 8,
-  "blocked": 26,
+  "blocked": 0,
   "could-run": 0
  },
  "parts": [
@@ -150,55 +150,39 @@
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage-extract-and-run]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage-manually-extracted]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[appimage]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[linux-app-unix]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[linux-app-upgraded]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_daemon_telemetry_checks_the_named_peer[mac-app-tcp]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
+   "reason": "the app's macOS/Linux layout: Windows checks its own (desktop_app_caller), tested in test_peer_windows.py",
    "class": "feature-absent",
-   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and fix/win-name-tcp-peer makes desktop_app_caller check Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Not blocked by that branch, though their skip reason says TCP. They run on macOS and Linux."
-  },
-  {
-   "test": "tests/test_active_ping.py::test_tcp_telemetry_resolves_the_socket_peer[agent]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "Names the real process at the far end of a loopback TCP connection (peer.tcp_peer_pid; names_tcp_peers is false on Windows). fix/win-name-tcp-peer adds the Windows lookup (peer.pin_tcp_peer, run by with_peer).",
-   "port": "Once it merges: drop NO_TCP_PEER on these two rows; the caller then arrives as PEER_PID from with_peer, not from tcp_peer_pid."
-  },
-  {
-   "test": "tests/test_active_ping.py::test_tcp_telemetry_resolves_the_socket_peer[person]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "Names the real process at the far end of a loopback TCP connection (peer.tcp_peer_pid; names_tcp_peers is false on Windows). fix/win-name-tcp-peer adds the Windows lookup (peer.pin_tcp_peer, run by with_peer).",
-   "port": "Once it merges: drop NO_TCP_PEER on these two rows; the caller then arrives as PEER_PID from with_peer, not from tcp_peer_pid."
+   "why": "Rows of the macOS bundle (Contents/MacOS in a .app) and Linux package layouts (/usr/bin, AppImage mounts) peer.desktop_app_caller recognizes. On Windows the kernel names only Windows paths: PurePath is Windows-flavoured, so these POSIX paths are never absolute there, and desktop_app_caller checks Windows layouts only (brindle-desktop.exe in a Cargo target or the product folder). Their skip reason says TCP, but naming a TCP peer on Windows (peer.pin_tcp_peer) is on main. They run on macOS and Linux."
   },
   {
    "test": "tests/test_active_ping.py::test_the_ping_goes_through_the_proxy_the_environment_names[env1-shell_exports1-tunnel]",
@@ -349,196 +333,10 @@
    "why": "The race (cull unlinking a lock a waiter just opened) can't happen on Windows: it refuses to unlink an open file (brindle.filelock), so cull leaves it. The 'held' row runs there."
   },
   {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[agent]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[always-brindle]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[always-claude]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[antigravity]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[closed]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[codex]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[db-answer]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[deny]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[expired-always]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[expired-once]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
    "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[forged-json]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[in-flight]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[locked]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[lost]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[mutated]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[native]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[once]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[retried]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[shared-rule]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_a_permission_answer_resolves_through_the_hook[terminal]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_every_held_request_is_offered_and_answered_by_its_own_id",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[allowed]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[denied]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
-  },
-  {
-   "test": "tests/test_daemon_actions.py::test_inbox_resolved_in_pane_when_the_clis_own_prompt_is_answered[prompt-drawn-late]",
-   "reason": "Windows: the daemon cannot yet name a loopback TCP caller",
-   "class": "blocked",
-   "blocked_on": "fix/win-name-tcp-peer",
-   "why": "A hook reaches the daemon over loopback TCP on Windows (holds.daemon_connection gives _TcpConnection), and holds.register takes only a caller it can name (PEER_PID): on this run's base no TCP request has one, so every hold is refused. fix/win-name-tcp-peer (4309147c, not merged) names the caller from the kernel's TCP table in peer.with_peer.",
-   "port": "Once it merges: drop HELD_BY_THE_DAEMON and have the answering fixture fake holds._TcpConnection, the transport Windows uses, as it fakes _UnixConnection."
+   "reason": "Windows hooks find the daemon's port and token in daemon.json, checking it runs (holds._TcpConnection): there is no fixed socket path",
+   "class": "feature-absent",
+   "why": "The row proves a hook never reads daemon.json: it reaches the daemon at the Unix socket's fixed path. Windows has no Unix socket (peer.TCP_ONLY): its hooks must read the port and token from daemon.json, and the answering fixture replaces that transport (holds._TcpConnection) with a fake, so a forged file can't be tried through it. On Windows holds._daemon_behind checks the process the kernel's TCP table names behind the port: a listener traced to an agent (peer.agent_caller), unnameable, or not the file's pid is refused; a listener detached or re-parented out of every agent's ancestry is still obeyed, the same limit peer.py documents. test_daemon_windows.py::test_a_hook_takes_no_answer_from_a_listener_an_agent_names_in_the_daemon_file covers it with the real connection, and runs on Windows."
   },
   {
    "test": "tests/test_daemon_api.py::test_peer_pid_names_the_unix_socket_caller",
@@ -816,36 +614,6 @@
    "why": "Each needs settings exported by the person's login shell. login_shell_env._login_shell is None on Windows (pidctl.WINDOWS) and load() records an empty read that has answered: there is no login profile to run, and the person's settings are already in the daemon's environment, which launches and the ping read."
   },
   {
-   "test": "tests/test_model_availability.py::test_a_saturated_machine_spends_the_discovery_budget_not_the_request_deadline",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolated_helper_passes_exact_env_and_safe_payload",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolation_caps_output_from_mock_child",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_isolation_wall_timeout_kills_mock_child_group",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
-   "test": "tests/test_model_availability.py::test_real_helper_entry_point_with_no_endpoint_cannot_contact_providers",
-   "reason": "POSIX process groups",
-   "class": "feature-absent",
-   "why": "model_availability._isolated_discovery refuses off macOS and Linux ('Bounded discovery requires macOS or Linux; verify the model in the provider's console'): its helper is read through a selector on a pipe in its own session, which Windows' select can't wait on."
-  },
-  {
    "test": "tests/test_overhead_fixes.py::test_messages_go_through_the_inbox_without_waiting_for_idle",
    "reason": "Windows' Python has no Unix sockets, so Claude Code's inbox isn't used there: its messages go to the pane (inbox.deliverable)",
    "class": "feature-absent",
@@ -959,12 +727,6 @@
    "class": "also-skipped-elsewhere",
    "elsewhere": "every OS: an unconditional pytest.mark.skip (quarantined)",
    "why": "Quarantined as flaky on loaded runners (real processes and signals); the read-tracked-at-start row pins the race it kept hitting."
-  },
-  {
-   "test": "tests/test_telemetry_region.py::test_region_a_real_zone_outside_the_table_needs_no_opt_in",
-   "reason": "no system tzdata",
-   "class": "feature-absent",
-   "why": "_system_zones is zoneinfo.available_timezones, empty on Windows without tzdata: zones there are registry key names, and a real zone outside the table is an installed Windows zone (_windows_zones), which the 'Pacific Standard Time' rows cover."
   },
   {
    "test": "tests/test_telemetry_region.py::test_region_reads_every_zone_and_locale_category[env2-posix/America/New_York-False]",

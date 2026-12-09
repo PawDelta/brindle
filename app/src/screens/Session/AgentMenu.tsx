@@ -96,7 +96,9 @@ export function SessionMenu({ closeSession }: { closeSession: CloseSessionItem }
   );
 }
 
-export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession }: {
+export function AgentMenu({ client, agent, workspace, gone = false, root, repo, refresh, onAgent, onSession, closeSession, raw }: {
+  /* A drawn agent's "Show raw": its terminal pane in place of the conversation (checked while shown). */
+  raw?: { shown: boolean; toggle(): void };
   client: DaemonClient;
   agent: AgentDTO;
   workspace: WorkspaceDTO;
@@ -198,6 +200,18 @@ export function AgentMenu({ client, agent, workspace, gone = false, root, repo, 
       )}
       {menu && !gone && (
         <div role="menu" className={`${panel} absolute right-0 top-full z-10 mt-1 flex min-w-32 flex-col py-1 shadow-lg`}>
+          {raw && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={raw.shown}
+              className={`${item} whitespace-nowrap border-b border-line`}
+              data-testid="show-raw"
+              onClick={() => (setMenu(false), raw.toggle())}
+            >
+              Show raw
+            </button>
+          )}
           {supervisor ? (
             <>
               <button type="button" role="menuitem" className={item} disabled={pending} onClick={start("handover")}>

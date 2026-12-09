@@ -1,0 +1,180 @@
+/* Dev only, render prototypes (native-conversation.html?f=story&bubbles=round|bare|rail|light): four
+   calmer takes on the Pill (native-bubbles-v2.css, which loads first: the frame carries bubbles-pill
+   too, so each design starts from the Pill and changes only what is written here). The Pill stacks
+   three alike grey shapes a round (pill, steps card, next pill); each design leaves one fill a round.
+   As before they only restyle what the real components draw: WorkerNote (a <details>: dot, "brindle",
+   the few words, "· N lines", over a <p> with the whole text) and Folded (the steps card).
+
+     round  one card a round: brindle's message is the first line of that round's steps card.
+     bare   no fill on brindle's line: the braid and the words; the steps cards are the only fill.
+     rail   brindle's events on one thin line in the margin: the braid once, then dots; no fill.
+     light  the pill keeps its fill; the steps card becomes a quiet line over the worker's words. */
+
+#frame[class*="v3-"] {
+  --steps: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+/* A round: a turn that brindle's message opens. Its steps card is the div around the fold's button. */
+
+/* ---- round ---- */
+
+#frame.v3-round section:has(> [data-testid="brindle-line"]):has([data-testid="folded-work"]) > [data-testid="brindle-line"] {
+  width: auto;
+  border-radius: 10px 10px 0 0;
+  background: var(--steps);
+}
+
+#frame.v3-round section > [data-testid="brindle-line"] > summary {
+  gap: 6.5px;
+  padding: 9px 14px 7px 10.5px;
+  border-radius: 10px 10px 0 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+#frame.v3-round section > [data-testid="brindle-line"] > summary > span:nth-child(1) {
+  background: var(--ink-2);
+}
+
+#frame.v3-round section > [data-testid="brindle-line"] > p {
+  padding: 0 16px 10px 32px;
+}
+
+/* The steps card closes the same shape: no gap, a hair between the two lines. */
+#frame.v3-round section > [data-testid="brindle-line"] + div:has(> [data-testid="folded-work"]) {
+  margin-top: -16px;
+  border-radius: 0 0 10px 10px;
+  box-shadow: inset 0 1px 0 var(--line);
+}
+
+#frame.v3-round section > [data-testid="brindle-line"] + div > [data-testid="folded-work"] > span:nth-child(2) {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+/* A message with no steps under it (the verdict) has no card to head: the braid and the words. */
+#frame.v3-round [data-activity] > [data-testid="brindle-line"] {
+  background: none;
+}
+
+#frame.v3-round [data-activity] > [data-testid="brindle-line"] > summary {
+  gap: 6.5px;
+  padding: 0 14px 0 10.5px;
+}
+
+/* ---- bare ---- */
+
+#frame.v3-bare [data-testid="brindle-line"] {
+  width: auto;
+  background: none;
+}
+
+/* The braid sits over the steps card's chevron and the words over its words. */
+#frame.v3-bare [data-testid="brindle-line"] > summary {
+  gap: 6.5px;
+  padding: 0 14px 0 10.5px;
+}
+
+#frame.v3-bare section > [data-testid="brindle-line"]:not([open]) + div:has(> [data-testid="folded-work"]) {
+  margin-top: -8px;
+}
+
+/* Open, the whole text hangs from the braid on a hair, as a quote does. */
+#frame.v3-bare [data-testid="brindle-line"] > p {
+  margin: 6px 0 2px 17.5px;
+  padding: 0 0 0 13.5px;
+  border-left: 1px solid var(--line-strong);
+  border-radius: 0;
+}
+
+/* ---- rail ---- */
+
+#frame.v3-rail [data-testid="brindle-line"] {
+  position: relative;
+  width: auto;
+  background: none;
+}
+
+#frame.v3-rail [data-testid="brindle-line"] > summary {
+  padding: 0;
+}
+
+/* The marks hang in the margin, centred on the line: the braid on the first message, a dot after. */
+#frame.v3-rail [data-testid="brindle-line"] > summary > span:nth-child(1) {
+  position: absolute;
+  left: -27px;
+  top: 4.75px;
+}
+
+#frame.v3-rail [data-testid="brindle-line"][data-state="note"] > summary > span:nth-child(1) {
+  left: -22.5px;
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  mask: none;
+}
+
+/* The line: from under each round's mark to just over the next one. */
+#frame.v3-rail section:has(> [data-testid="brindle-line"]) {
+  position: relative;
+}
+
+#frame.v3-rail section:has(> [data-testid="brindle-line"])::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 20px;
+  bottom: -35px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+#frame.v3-rail section:has(> [data-testid="brindle-line"][data-state="note"])::before {
+  top: 17px;
+}
+
+/* Open, the whole text is plain under its line: the rail beside it says whose it is. */
+#frame.v3-rail [data-testid="brindle-line"] > p {
+  padding: 4px 16px 2px 0;
+}
+
+/* ---- light ---- */
+
+/* The steps: one quiet line over the worker's own words (they are its work), the time after the words.
+   So a round is two voices: brindle's pill, then the worker, unboxed. */
+#frame.v3-light section > [data-testid="brindle-line"] + div:has(> [data-testid="folded-work"]) {
+  margin: -2px 0 -12px;
+  padding: 0;
+  background: none;
+}
+
+#frame.v3-light section > [data-testid="brindle-line"] + div > [data-testid="folded-work"] {
+  width: fit-content;
+  height: 22px;
+  padding: 0 0 0 1px;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+#frame.v3-light section > [data-testid="brindle-line"] + div > [data-testid="folded-work"] > span:nth-child(2) {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+#frame.v3-light section > [data-testid="brindle-line"] + div > [data-testid="folded-work"] > span:nth-child(3) {
+  flex: none;
+}
+
+#frame.v3-light section > [data-testid="brindle-line"] + div > [data-testid="folded-work"] > span:nth-child(4)::before {
+  content: "·";
+  margin-right: 8px;
+}
+
+/* ---- the diagnosis still (&outline=1): the Pill with each filled shape outlined ---- */
+
+#frame.outlined [data-testid="brindle-line"],
+#frame.outlined div:has(> [data-testid="folded-work"]) {
+  outline: 1.5px dashed var(--ink-2);
+  outline-offset: 2px;
+}
