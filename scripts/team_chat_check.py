@@ -248,14 +248,15 @@ def run_child(cmd: list[str], cwd: Path, env: dict) -> subprocess.CompletedProce
 
 def kind(entry: str) -> str:
     """What a test name in the table is: a pytest or vitest test, a whole pytest file, a command,
-    or a Playwright journey."""
-    if " " in entry:
-        return "command"
+    or a Playwright journey. A test's name may have spaces (a vitest title); only an entry that names
+    no test (no "::") and has arguments is a command."""
     path = entry.split("::", 1)[0]
-    if path.endswith(".e2e.ts"):
-        return "playwright"
     if "::" in entry:
         return "pytest" if path.endswith(".py") else "vitest"
+    if " " in entry:
+        return "command"
+    if path.endswith(".e2e.ts"):
+        return "playwright"
     return "pytest" if path.endswith(".py") else "vitest-file"
 
 
