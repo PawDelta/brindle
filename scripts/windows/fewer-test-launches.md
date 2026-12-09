@@ -73,16 +73,15 @@ plus 645 × 58 ms ≈ 37 s, **about 95 s of the two files' 455 s on the VM** (31
 seconds are not a measure of this (its wall time drifts with its load: 55 / 21 s before, 55 / 22 s
 after, at a load average of 10–20 from other agents).
 
-### test_disk_cleanup.py: the change left for later, measured
+### test_disk_cleanup.py: one line, measured
 
-`tests/test_disk_cleanup.py` was added to the scope late and is **unchanged on this branch**: the
-worker's permission check refused the edit, and its other holder will make it. The whole change is one
-line, line 26:
+`tests/test_disk_cleanup.py` was added to the scope late, and its change was made as a separate
+commit after the measurements below. The whole change is one line, line 26:
 
     from conftest import sh        ->        from git_lines import sh
 
 That also covers `_worktree`'s dated `git add -A && GIT_AUTHOR_DATE='…' GIT_COMMITTER_DATE='…' git
-commit` line and the `cd` in `shipped`. Measured without editing the file: a temporary test module,
+commit` line and the `cd` in `shipped`. Measured before the edit was made: a temporary test module,
 never committed, imported its tests and replaced its module-level `sh` with `git_lines.sh`, run under
 `profile_suite_time.py run --jobs 1` on the Mac:
 
@@ -98,7 +97,7 @@ which need a real shell, and `git_snapshots`' `repo` build (`cd proj && …`, in
 once per process). Expected on the Windows VM, not measured: 79 × (210 − 1.4 × 58) ms ≈ 10 s of the
 file's 179 s.
 
-## Left for when conftest.py, test_disk_cleanup.py and test_sessions.py are free
+## Left for when conftest.py and test_sessions.py are free
 
 - **conftest's `sh()` delegating to the helper**, unchanged: at its top,
   `commands = git_lines.lines(cmd)` and, when that is not None, `return git_lines.run(commands, cmd, cwd)`.
@@ -107,7 +106,6 @@ file's 179 s.
   `git_lines` imports nothing from conftest at module level, so there is no import cycle.
 - **The `root` fixture in test_sessions.py** (204 git runs in the sample, `adopt_root` again): switch it
   to `git_lines.adopt_root`.
-- **test_disk_cleanup.py**: the one-line import above.
 - conftest's `_build_repo` (7 git runs per process): already a template; shared workers remove it.
 
 ## Chosen not to change, and why
