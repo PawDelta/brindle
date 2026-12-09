@@ -34,7 +34,11 @@ def test_heavy_routes_to_sol_only_with_the_setting(db, repo, boss, monkeypatch, 
     assert autopilot.choose_profile(db, "boss", str(repo), None, "task", None, "heavy")[0] == first
 
 
-@pytest.mark.parametrize("sol_first,retried", [(True, ["dev.claude-opus"]), (False, [])])
+@pytest.mark.parametrize("sol_first,retried", [
+    (True, ["dev.claude-opus"]),
+    pytest.param(False, [], marks=pytest.mark.variant(
+        "dropping the setting gate starts Opus for a failed Sol worker with Fable off: only this row sees it")),
+])
 def test_a_failed_sol_heavy_task_restarts_once_on_opus(db, repo, heavy, monkeypatch, sol_first,  # noqa: F811
                                                        retried):
     ws, retries, configure = heavy
