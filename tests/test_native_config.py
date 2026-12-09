@@ -1,38 +1,31 @@
 """Configuring native workers: profile fields and env lines, the built-in
 local profiles, and what `brindle doctor` says about their endpoints."""
 
-import pytest
+import io
+import urllib.error
 
 from brindle import doctor
-from brindle.native.client import Endpoint
-from brindle.native.runner import probe
-from brindle.profiles import load_profile
-from test_native_loop import FakeEndpoint
 
 
-@pytest.fixture
-def fake():
-    ep = FakeEndpoint()
-    yield ep
-    ep.close()
+def test_doctor_checks_each_native_endpoint_once(repo, monkeypatch):
+    model_list = "http://127.0.0.1:8000/v1/models"
+    requested = []
 
+    def open_models(request, **kwargs):
+        requested.append(request.full_url)
+        if request.full_url == model_list:
+            return io.BytesIO(b'{"data":[{"id":"tiny"}]}')
+        raise urllib.error.URLError("refused")
 
-
-
-
-
-def test_doctor_checks_each_native_endpoint_once(repo, fake, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", open_models)
     d = repo / ".brindle" / "agents"
     d.mkdir(parents=True)
-    common = f"provider: native\nbase_url: {fake.base_url}/v1\nmodel: tiny\n"
+    common = "provider: native\nbase_url: http://127.0.0.1:8000/v1\nmodel: tiny\n"
     (d / "one.md").write_text(f"---\nname: one\n{common}---\nhi\n")
     (d / "two.md").write_text(f"---\nname: two\n{common}---\nhi\n")
     (d / "bare.md").write_text("---\nname: bare\nprovider: native\n---\nhi\n")
-    # The built-in local profiles point at Ollama, which isn't running here.
-    monkeypatch.setattr("brindle.native.runner.probe",
-                        lambda ep, timeout=3.0: (False, "not reachable: refused") if "11434" in ep.base_url
-                        else probe(ep, timeout))
     checks = {c.name: c for c in doctor.native_checks(str(repo))}
+    assert requested.count(model_list) == 1
     assert checks["model tiny"].level == doctor.OK and "one, two" in checks["model tiny"].detail
     assert checks["profile bare"].level == doctor.FAIL and "no base_url" in checks["profile bare"].detail
     local = checks["model qwen3-coder:30b"]

@@ -4,6 +4,7 @@ import type { DaemonClient } from "../../api/client";
 import { DaemonContext } from "../../api/context";
 import { PtyViewsProvider, type PtyViewHandlers, type PtyViews } from "../../api/ptyView";
 import type { AgentDTO } from "../../api/schema";
+import { WAITING } from "./Native/fixtures";
 import { ProviderSurface, surfaceCard } from "./ProviderSurface";
 const xterms = vi.hoisted(() => [] as import("@xterm/xterm").Terminal[]);
 vi.mock("@xterm/xterm", async (original) => {
@@ -30,6 +31,8 @@ it("typed_words_reach_the_engine", async () => {
   const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
   const shown = render(<DaemonContext.Provider value={client}><PtyViewsProvider value={views}><ProviderSurface repo="/repo" root="sup1" agent={agent} alive sessionStatus="idle" recovery={recovery} /></PtyViewsProvider></DaemonContext.Provider>);
   await waitFor(() => expect(handlers).toBeTruthy());
+  // A CLI agent's pane sits in the terminal's card.
+  expect(shown.getByTestId("terminal-surface").contains(shown.getByTestId("provider-surface"))).toBe(true);
   const history = await shown.findByTestId("restart-history");
   expect(within(history).getByText("Keep my earlier request")).toBeTruthy();
   expect(within(history).getByRole("separator")).toBeTruthy();
@@ -51,7 +54,50 @@ it("typed_words_reach_the_engine", async () => {
   vi.unstubAllGlobals();
 });
 
+// A drawn agent opens on its live conversation, followed over the events socket; "Show raw" is its pane.
+it("shows a native agent's live conversation, and its pane when asked for the raw view", async () => {
+  const sockets: { url: string; onmessage: ((ev: { data: unknown }) => void) | null }[] = [];
+  class FakeSocket {
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code: number }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    constructor(readonly url: string) {
+      sockets.push(this);
+      queueMicrotask(() => this.onopen?.({}));
+    }
+    send() {
+      this.onmessage?.({ data: JSON.stringify({ type: "agent_events", agent_id: "n1", events: WAITING, deltas: [] }) });
+    }
+    close() {}
+  }
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const agent = { id: "n1", provider: "native", surface: "native", status: "waiting", window: "s:@2", profile: "developer", route: "Ollama", local: true } as AgentDTO;
+  const client = { token: "t", eventsUrl: (since: number, _repo?: string, follow?: { agent: string; since: number }) => `ws://d/v1/events?since=${since}&agent=${follow?.agent}&agent_since=${follow?.since}`,
+    agent: async () => agent, meta: async () => ({ visuals: true }), answerNativePermission: async () => ({}), inboxAction: async () => ({}) } as unknown as DaemonClient;
+  const recovery = { resume: async () => {}, busy: false, notice: null, preflight: null, setPreflight() {}, attempt: 0 };
+  const surface = (raw: boolean) => <DaemonContext.Provider value={client}><ProviderSurface repo="/repo" root="n1" agent={agent} alive sessionStatus="idle" recovery={recovery} raw={raw} /></DaemonContext.Provider>;
+  const shown = render(surface(false));
+  expect(shown.getByTestId("provider-surface").dataset.card).toBe("native");
+  // On the page itself, not in the terminal's card.
+  expect(shown.queryByTestId("terminal-surface")).toBeNull();
+  expect(sockets[0].url).toContain("agent=n1");
+  // The followed events are drawn: the call waiting on the person is the permission card.
+  expect((await shown.findByTestId("permission")).dataset.state).toBe("waiting");
+  shown.rerender(surface(true));
+  expect(shown.getByTestId("provider-surface").dataset.card).not.toBe("native");
+  // The pane, like a CLI agent's, keeps the terminal's card.
+  expect(shown.getByTestId("terminal-surface").contains(shown.getByTestId("provider-surface"))).toBe(true);
+  shown.unmount();
+  vi.unstubAllGlobals();
+});
+
 // Fresh palettes, both live switch directions and switching back on the same pane are covered by ThemeMatrix.
+
+it("names a native agent's raw pane card by its model, as its header does", () => {
+  const agent = { id: "sup1", provider: "native", surface: "native", status: "idle", model_display: "GPT‑5.4 Mini" } as AgentDTO;
+  expect(surfaceCard(agent, true, null, null, null, "a browser tab can't show this pane")).toMatchObject({ kind: "failed", title: expect.stringContaining("GPT‑5.4 Mini") });
+});
 
 it("says why a session's CLI couldn't start, not that its credentials need attention", () => {
   const agent = { id: "sup1", provider: "claude", status: "failed", failed_why: "launch: claude isn't installed" } as AgentDTO;

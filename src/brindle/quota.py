@@ -217,27 +217,16 @@ def record(provider: str, windows: list[Window] | None = None, *,
         return
     now = time.time()
     with _store_lock():
-        unlimited = _record_entry(provider, key, windows, now, limited_until=limited_until, source=source,
-                                  keep_limit=keep_limit, overage_unlimited=overage_unlimited,
-                                  event_seen=event_seen, limit_meta=limit_meta)
-    if windows is not None:
-        w = fullest(Quota(provider, windows, overage_unlimited=unlimited), now=now)
-        if w is not None:
-            # The readings the provider-health projection of a closing window runs on.
-            from brindle import provider_health
-
-            try:
-                provider_health.record_reading(provider, w.used, w.resets_at, key=key)
-            except OSError:
-                pass
+        _record_entry(provider, key, windows, now, limited_until=limited_until, source=source,
+                      keep_limit=keep_limit, overage_unlimited=overage_unlimited,
+                      event_seen=event_seen, limit_meta=limit_meta)
 
 
 def _record_entry(provider: str, key: str, windows: list[Window] | None, now: float, *,
                   limited_until: float | None, source: str, keep_limit: bool,
                   overage_unlimited: bool | None, event_seen: dict[str, float] | None,
-                  limit_meta: dict | None) -> bool:
-    """``record``'s change to quota.json, made under its lock; returns
-    whether the entry's overage is unlimited."""
+                  limit_meta: dict | None) -> None:
+    """``record``'s change to quota.json, made under its lock."""
     data = _load()
     old = data.get(key) if isinstance(data.get(key), dict) else {}
     if windows is None:
@@ -291,7 +280,6 @@ def _record_entry(provider: str, key: str, windows: list[Window] | None, now: fl
             entry[_HOLDS] = holds
     data[key] = entry
     _save(data)
-    return unlimited
 
 
 def _limit_store_key(provider: str, *, repo_root: str | None = None,
@@ -750,9 +738,6 @@ def headroom(provider: str, cfg: RepoConfig | None = None, repo_root: str | None
     0 while it's limited. 100 when nothing is known."""
     room = known_headroom(provider, cfg, repo_root, env=env)
     return 100.0 if room is None else room
-
-
-_DEFAULT_HEADROOM = headroom
 
 
 def status(provider: str, repo_root: str | None = None, *, now: float | None = None,

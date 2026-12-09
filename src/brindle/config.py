@@ -122,7 +122,7 @@ class RepoConfig:
     review_risky_paths: list[str] = field(default_factory=lambda: [
         "*auth*", "*permission*", "*daemon*", "*concurr*", "*thread*", "*lock*", "*async*",
     ])
-    # Weight -> reviewer profile for a second, independent review of work of that weight;
+    # Weight -> preferred reviewer profile for a separate review of work of that weight;
     # the pipeline merges only when both approve. Empty: one review (see brindle.pipeline).
     second_review: dict[str, str] = field(default_factory=dict)
     pre_commit: bool = True            # run pre-commit (the framework) over a branch before merging
@@ -132,8 +132,8 @@ class RepoConfig:
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
     check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
-    usage_limit: int = 90              # routing stops giving a provider new work at this % of its usage limit
-    limit_headroom: float = 10         # percentage points reserved for a heavy task; medium uses half, light a quarter
+    usage_limit: int = 100             # legacy routing setting kept for config compatibility
+    limit_headroom: float = 0          # legacy routing setting kept for config compatibility
     limit_cooldown_minutes: int | None = None  # how long a provider that hit its limit counts as unavailable (default 300 for Antigravity)
     graphify: bool | None = None       # point agents at graphify-out/graph.json (None: if it's there)
     graphify_auto_refresh: bool = True  # rebuild untracked code maps automatically; queries work when false
@@ -201,6 +201,10 @@ class RepoConfig:
     # Seconds of that hold a worker's ask (one no person-only rule makes) waits on
     # its supervisor's answer before the person sees it (brindle.permission_routing).
     permission_supervisor_hold_seconds: int = 120
+    # Seconds a native worker's request waits on the person's answer in the app
+    # (brindle.native.asks) before it goes to the Inbox card, with the supervisor
+    # told; 0 sends it there at once.
+    native_permission_wait_seconds: int = 300
     # "brindle": agy agents run with --dangerously-skip-permissions and
     # brindle's hook allows or denies every call (see brindle.antigravity).
     # "prompt": agy asks as usual. None (unset): "brindle" for agents brindle
@@ -538,7 +542,8 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
                 "auto_merge_default_branch", "auto_merge_session_prs", "delete_merged_branches", "shared_cargo_target", "delegation", "max_weight", "sidebar", "pr_footer", "plan_first", "learning",
                 "learning_candidates", "limit_cooldown_minutes", "message_delivery", "permission_policy",
-                "permission_hold_seconds", "permission_supervisor_hold_seconds", "agy_approvals",
+                "permission_hold_seconds", "permission_supervisor_hold_seconds",
+                "native_permission_wait_seconds", "agy_approvals",
                 "learned_rules_repeats", "learned_rules_profile", "exclude_providers",
                 "reviewer_fallbacks", "supervisor_profile", "supervisor_fallbacks", "scoped_checks",
                 "scoped_checks_max_files", "scoped_checks_max_tests", "pre_pr_full", "agent_env_mode"):

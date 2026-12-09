@@ -16,24 +16,117 @@ the error in it, which is how brindle notices any agent died.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import logging
 import os
+import secrets
+import signal
+import sqlite3
+import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
-from brindle import agents, codemap, git, workspaces
+from brindle import agents, codemap, git, paths, wake_event, workspaces
 from brindle.config import brindle_home
-from brindle.db import DB, Workspace
-from brindle.native.client import Client, ClientError, Endpoint, LocalMemoryError
-from brindle.native.loop import LoopConfig, NativeAgent
+from brindle.db import DB, NATIVE_RECOVERY, NATIVE_STOP_EVENT, Workspace
+from brindle.native import asks
+from brindle.native.client import APIS, CLOUD_APIS, Client, ClientError, CredentialError, Endpoint, LocalMemoryError
+from brindle.native.loop import InboxInput, LoopConfig, NativeAgent
 from brindle.native.lsp import LSP
 from brindle.native.permissions import Permissions
 from brindle.native.tools import Tool, Toolbox, ToolResult, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
+from brindle.redact import mask
 
 DEFAULT_CONTEXT_TOKENS = 32_000
+_log = logging.getLogger(__name__)
+
+
+class Stop:
+    """The person's Stop from the app or Ctrl-C typed in the pane. During a turn
+    the first one raises KeyboardInterrupt where the turn is (a request to the model, a
+    tool call, a wait on a permission), which ``NativeAgent.run`` ends as
+    ``stopped``; any more before the turn has ended are ignored, so a second
+    Stop never cuts short the first one's tidying up. Between turns it is
+    ignored too: the runner waits for the next message, and pausing or
+    closing the agent is how it ends."""
+
+    def __init__(self) -> None:
+        self.running = False
+        self.taken = False
+
+    def handle(self, signum, frame) -> None:
+        if self.running and not self.taken:
+            self.taken = True
+            raise KeyboardInterrupt
+
+    @contextlib.contextmanager
+    def turn(self):
+        self.running, self.taken = True, False
+        try:
+            yield
+        finally:
+            self.running = False
+
+    def install(self) -> None:
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGINT, self.handle)
+
+    @contextlib.contextmanager
+    def agent_turn(self, db: DB, agent_id: str):
+        """Let the loop publish its Stop event once it accounts for the input."""
+        with _stop_event(db, agent_id) as name, self.turn():
+            yield partial(db.set_mark, agent_id, NATIVE_STOP_EVENT, name) if name is not None else None
+
+
+@contextlib.contextmanager
+def _stop_event(db: DB, agent_id: str):
+    """On Windows, address an app Stop to this turn even if its pane is replaced."""
+    if not paths.windows() or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    name = "native-stop-" + secrets.token_hex(16)
+    try:
+        event = wake_event.create(name)
+    except OSError:
+        _log.warning("Could not register the Windows Stop event for agent %s", agent_id, exc_info=True)
+        yield
+        return
+
+    retiring = threading.Event()
+
+    def interrupt() -> None:
+        try:
+            if wake_event.wait(event, None) and not retiring.is_set():
+                signal.raise_signal(signal.SIGINT)
+        except OSError:
+            _log.warning("Could not interrupt the Windows turn for agent %s", agent_id, exc_info=True)
+        finally:
+            wake_event.close(event)
+
+    watcher = threading.Thread(target=interrupt, daemon=True)
+    try:
+        watcher.start()
+    except BaseException:
+        wake_event.close(event)
+        raise
+    try:
+        yield name
+    finally:
+        # Stop.turn has already disarmed its handler. Wake the watcher and
+        # join it now so it cannot raise a signal during the following turn.
+        retiring.set()
+        try:
+            wake_event.set_event(name)
+            watcher.join()
+        finally:
+            db.clear_mark_if(agent_id, NATIVE_STOP_EVENT, name)
+
 
 NATIVE_NOTE = (
     "You work in a terminal harness run by brindle. Use the Read, Glob and Grep tools to look "
@@ -54,6 +147,9 @@ REMINDERS = {
 
 def endpoint_for(profile: Profile) -> Endpoint:
     """The profile's endpoint. Raises ValueError when it has none."""
+    api = (profile.api or "openai").lower()
+    if api in CLOUD_APIS:
+        return _cloud_endpoint(profile, api)
     if not profile.base_url:
         raise ValueError(f"profile {profile.name!r} uses the native provider but gives no base_url")
     if not profile.model:
@@ -61,13 +157,34 @@ def endpoint_for(profile: Profile) -> Endpoint:
     problem = subscription_token_problem(profile)
     if problem:
         raise ValueError(problem)
-    api = (profile.api or "openai").lower()
-    if api not in ("openai", "anthropic"):
-        raise ValueError(f"profile {profile.name!r}: api must be openai or anthropic, not {api!r}")
+    if api not in APIS:
+        raise ValueError(f"profile {profile.name!r}: api must be one of {', '.join(APIS)}, not {api!r}")
     key = os.environ.get(profile.api_key_env) if profile.api_key_env else None
     if profile.api_key_env and not key:
         raise ValueError(f"profile {profile.name!r} needs the {profile.api_key_env} environment variable")
-    return Endpoint(profile.base_url, profile.model, api=api, api_key=key)
+    return Endpoint(profile.base_url, profile.model, api=api, api_key=key, api_key_env=profile.api_key_env)
+
+
+def _cloud_endpoint(profile: Profile, api: str) -> Endpoint:
+    """A bedrock or vertex profile's endpoint: the cloud's own host, from the
+    region (and project); the machine's cloud sign-in, never an api key. A
+    region or project the profile leaves out comes from the environment
+    ``brindle login`` set up (AWS_REGION, CLOUD_ML_REGION, ANTHROPIC_VERTEX_PROJECT_ID)."""
+    from brindle.native import cloud
+
+    if not profile.model:
+        raise ValueError(f"profile {profile.name!r} uses the native provider but gives no model")
+    if profile.api_key_env:
+        raise ValueError(f"profile {profile.name!r}: api {api} signs in with the machine's "
+                         f"{'AWS' if api == 'bedrock' else 'Google'} credentials; remove api_key_env")
+    endpoint = Endpoint(profile.base_url or "", profile.model, api=api,
+                        region=profile.region or cloud.default_region(api),
+                        project=(profile.project or cloud.default_project()) if api == "vertex" else None)
+    try:
+        endpoint.url()
+    except ClientError as e:
+        raise ValueError(f"profile {profile.name!r}: {e}") from None
+    return endpoint
 
 
 def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
@@ -80,6 +197,9 @@ def probe(endpoint: Endpoint, timeout: float = 3.0) -> tuple[bool, str]:
     import urllib.error
     import urllib.request
 
+    if endpoint.api in CLOUD_APIS:
+        # Listing needs a signed call to another API; the first request will say.
+        return True, f"{endpoint.api} route for {endpoint.model} (not probed)"
     base = endpoint.base_url.rstrip("/")
     url = base + ("/models" if base.endswith("/v1") else "/v1/models")
     headers = {"Accept": "application/json"}
@@ -353,6 +473,24 @@ def ask_person(db: DB, agent_id: str, ws: Workspace, tool: str, args: dict) -> b
     return answer in ("allow_once", "allow_always")
 
 
+def ask_app(db: DB, agent_id: str, ws: Workspace, request_id: str, tool: str, args: dict,
+            keepable: bool = True) -> asks.Pending | None:
+    """The request held for the app's answer (brindle.native.asks) for the
+    repo's ``native_permission_wait_seconds``; None when nothing can hold it.
+    If the app doesn't answer, the supervisor is told before the Inbox card
+    (ask_person) takes over. ``keepable``: whether the hold may keep a
+    pattern (holds.Hold.keepable)."""
+    from brindle import permission_routing
+    from brindle.config import load_repo_config
+
+    def tell() -> None:
+        permission_routing.tell_waiting_on_person(db, agent_id, asks.default_rule(tool, args))
+
+    seconds = load_repo_config(ws.repo_root).native_permission_wait_seconds
+    return asks.open_request(asks.HoldChannel(agent_id, request_id, asks.digest(tool, args), keepable), seconds,
+                             on_fallback=tell)
+
+
 def run_native(db: DB, agent_id: str, resume: str | None = None, *,
                poll: float = 0.5, exit_when_idle: bool = False) -> int:
     """The runner (see above). Returns non-zero when the endpoint or the
@@ -381,11 +519,26 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
     db.update_agent(agent_id, transcript_path=str(transcript), session_ref=str(saved))
 
     # _profile_for already cleared the scopes if guardrails isn't entitled.
+    from brindle.native import supervisor
+
+    # A session's lead (mode "interactive"): brindle's supervisor tools over
+    # MCP, its own prompt and permissions, the person's words told apart, and
+    # the Stop hook's work after each turn (docs/native-supervisor.md).
+    lead = supervisor.is_native_supervisor(agent)
     lsp = resources.enter_context(LSP(ws.path, read_scope=profile.read_scope))
-    toolbox = Toolbox().add(*core_tools(ws.path, write_scope=profile.write_scope,
-                                        read_scope=profile.read_scope, lsp=lsp)).add(*brindle_tools(db, agent_id, ws, agent.mode))
-    permissions = Permissions(profile.permission_mode, [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS])
-    system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
+    core = core_tools(ws.path, write_scope=profile.write_scope, read_scope=profile.read_scope, lsp=lsp)
+    own = (resources.enter_context(supervisor.SupervisorTools(agent_id)).tools() if lead
+           else brindle_tools(db, agent_id, ws, agent.mode))
+    toolbox = Toolbox().add(*core).add(*own)
+    # With the patterns the person allowed for this profile in the app since (asks.add_allowed).
+    profile_name = agent.profile
+    allowed = [*(profile.allowed_tools or []), *codemap.ALLOWED_TOOLS, *asks.allowed(ws.repo_root, profile_name)]
+    if lead:
+        permissions = supervisor.supervisor_permissions(profile.permission_mode, allowed, [t.name for t in own])
+        system = supervisor.system_prompt(profile.prompt)
+    else:
+        permissions = Permissions(profile.permission_mode, allowed)
+        system = "\n\n".join(filter(None, [profile.prompt, NATIVE_NOTE, DELIVERY_NOTE]))
     config = LoopConfig(context_tokens=profile.context_tokens or DEFAULT_CONTEXT_TOKENS)
     # Text streamed since the last tool call: what the pane already shows.
     streamed = {"text": ""}
@@ -413,32 +566,100 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         inbox=lambda: _drain(db, agent_id),
         log=log, on_text=show, ask=lambda tool, args: ask_person(db, agent_id, ws, tool, args),
         policy=lambda tool, args: permission_decision(db, agent_id, ws, tool, args),
+        app=lambda request_id, tool, args, keepable: ask_app(db, agent_id, ws, request_id, tool, args, keepable),
+        allowed=lambda: asks.allowed(ws.repo_root, profile_name),
+        agent_id=agent_id,
     )
-    if resume and loop.load(resume):
-        print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
-    print(f"brindle: native worker {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
+    recovery = db.mark(agent_id, NATIVE_RECOVERY)
+    preserve_history = recovery is not None
+    if recovery is not None:
+        def inbox_body(message_id: int) -> str | None:
+            msg = db.get_message(agent_id, message_id)
+            return msg.body if msg else None
 
+        if not loop.restore_checkpoint(recovery, inbox_body):
+            print("brindle: the interrupted turn's checkpoint is unavailable. Its messages are kept in the inbox.", flush=True)
+            return 1
+    elif resume and loop.load(resume):
+        print(f"brindle: resumed the conversation ({len(loop.messages)} messages)", flush=True)
+    print(f"brindle: native {'supervisor' if lead else 'worker'} {agent_id} on {endpoint.model} at {endpoint.base_url}", flush=True)
+
+    def save_finished_turn() -> None:
+        nonlocal preserve_history
+        if preserve_history:
+            # Retire the resumable request before trying the conversation file.
+            db.set_mark(agent_id, NATIVE_RECOVERY, loop.checkpoint())
+        try:
+            loop.save(saved)
+        except OSError:
+            if not preserve_history:
+                raise
+            print("brindle: the conversation file could not be saved. History is kept in the database.", flush=True)
+        else:
+            if preserve_history:
+                db.set_mark(agent_id, NATIVE_RECOVERY, None)
+                preserve_history = False
+
+    stop = Stop()
+    stop.install()
     reminded = False
     turn = 0
     while True:
         agent = db.get_agent(agent_id)
         if agent is None:
             return 0
-        msg = db.pop_pending(agent_id)
+        if loop.pending_message_id is not None:
+            msg = db.pop_pending(agent_id, message_id=loop.pending_message_id)
+            if msg is None:
+                print("brindle: the interrupted turn's message is unavailable.", flush=True)
+                return 1
+        elif lead:
+            # Claimed with its sender: the person's words reach autopilot once, at their claim.
+            got = supervisor.take_turn_input(db, agent_id)
+            msg = got and _Input(got.source.id, got.source.text, got.source.prefix, got.source.sender,
+                                 got.source.display_content, got.source.worker)
+        else:
+            # The model reads the body as queued; who sent it (the person, brindle, an agent) is for the view.
+            msg = db.pop_pending(agent_id)
+            if msg is not None:
+                msg = _Input(msg.id, msg.body, "", supervisor.view_sender(db, msg.sender_id))
         if msg is None:
             if exit_when_idle:
                 return 0
             time.sleep(poll)
             continue
         turn += 1
-        print(f"\n── brindle: turn {turn} ──\n{_preview(msg.body)}\n", flush=True)
+        print(f"\n── brindle: turn {turn} ──\n{_preview(mask(msg.body))}\n", flush=True)
         streamed["text"] = ""
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
-            answer = loop.run(msg.body)
+            with stop.agent_turn(db, agent_id) as publish_stop:
+                answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""),
+                                  sender=getattr(msg, "sender", None),
+                                  display_content=getattr(msg, "display_content", None),
+                                  worker=getattr(msg, "worker", None), on_started=publish_stop)
+        except KeyboardInterrupt:
+            # The person's Stop: the turn ended `stopped`; nothing is reminded, the next message is theirs.
+            save_finished_turn()
+            print("\n── brindle: stopped ──\n── brindle: waiting for messages ──", flush=True)
+            continue
         except ClientError as e:
-            print(f"\n── brindle: the model endpoint failed: {e}; this worker has stopped ──", flush=True)
+            if isinstance(e, CredentialError) or preserve_history:
+                # Keep all inputs queued until their checkpoint is committed.
+                db.hold_native_recovery(agent_id, loop.input_ids)
+                try:
+                    db.checkpoint_native_recovery(agent_id, loop.checkpoint(msg.id),
+                                                  [mid for mid in loop.input_ids if mid != msg.id])
+                except (sqlite3.Error, TypeError, ValueError):
+                    print("brindle: the interrupted turn could not be saved. Its messages are kept in the inbox.", flush=True)
+                    return 1
+            if isinstance(e, CredentialError):
+                action = ("Run `brindle login`." if e.credential in ("aws", "google")
+                          else f"Set {e.key_env}." if e.key_env else "Check the provider's API key.")
+                print(f"\n── brindle: {e} {action} This worker has stopped ──", flush=True)
+            else:
+                print(f"\n── brindle: the model endpoint failed: {e}; this worker has stopped ──", flush=True)
             if isinstance(e, LocalMemoryError) and agent.parent_id:
                 try:   # the supervisor reroutes; nothing else wakes it for this
                     agents.send_message(db, agent.parent_id,
@@ -446,7 +667,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
                 except Exception:  # noqa: BLE001 -- a gone supervisor has nothing to reroute
                     pass
             return 1
-        loop.save(saved)
+        save_finished_turn()
         if streamed["text"].strip():  # the answer is already on screen
             print("\n── brindle: turn finished ──", flush=True)
         else:
@@ -454,6 +675,8 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         agent = db.get_agent(agent_id)
         if agent is None:
             return 0
+        if lead:
+            supervisor.end_turn(db, agent_id)    # a nudge it queues is the next turn
         if agent.mode in agents.REPORTING_MODES and agent.result is None and not db.pending_count(agent_id):
             if not reminded:
                 reminded = True
@@ -463,9 +686,24 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         print("── brindle: waiting for messages ──", flush=True)
 
 
-def _drain(db: DB, agent_id: str) -> list[str]:
-    """Every message queued for the agent, oldest first."""
+@dataclasses.dataclass
+class _Input:
+    """A claimed turn input with its display sender and optional delivery line."""
+    id: int
+    body: str
+    prefix: str     # who sent it (supervisor._lead), for the model, kept apart from the text
+    sender: str | None = None   # who sent it, for the drawn view (InboxInput.sender)
+    display_content: str | None = None
+    worker: dict | None = None  # a lead's message from one of its workers (InboxInput.worker)
+
+
+def _drain(db: DB, agent_id: str) -> list[InboxInput]:
+    """Claim queued messages in order, with sender formatting for supervisors."""
+    from brindle.native import supervisor
+
+    if supervisor.is_native_supervisor(db.get_agent(agent_id)):
+        return [got.source for got in supervisor.drain_inputs(db, agent_id)]
     out = []
     while (msg := db.pop_pending(agent_id)) is not None:
-        out.append(msg.body)
+        out.append(InboxInput(msg.id, msg.body, sender=supervisor.view_sender(db, msg.sender_id)))
     return out

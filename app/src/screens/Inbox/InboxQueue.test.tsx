@@ -65,6 +65,22 @@ const opened = async (kind: string) => {
 const posts = (daemon: FakeDaemon, path: string) => daemon.requests.filter((r) => r.method === "POST" && r.path === path);
 
 describe("the Inbox queue", () => {
+  it("settles worker onboarding through the existing consent card", async () => {
+    const consent = { id: "claude.onboarding", kind: "consent", provider: "claude", title: "Security notes", detail: "Confirm before starting the worker" } as const;
+    const item = { kind: "setup", reason: consent.title, root_id: session.id, preflight: consent };
+    const { client } = mount([item], { preflight: { claude: [{ ...consent, label: consent.title, done: false }] } }, (_, client) => {
+      client.inbox = async () => (await client.preflight("claude")).ok ? [] : [item];
+      return client;
+    });
+
+    const setup = within(await opened("setup"));
+    expect(setup.queryByTestId("row-done")).toBeNull();
+    const card = setup.getByTestId("preflight");
+    fireEvent.click(within(card).getByRole("checkbox"));
+    await waitFor(() => expect(row("setup")).toBeNull());
+    expect((await client.preflight("claude")).ok).toBe(true);
+  });
+
   it("switches to the team from an empty Inbox", async () => {
     const personal = { id: "org_personal", name: "Personal", plan: "free", personal: true, current: true, role: "owner" };
     const team = { id: "org_acme", name: "Acme Robotics", plan: "team", personal: false, current: false, role: "member" };
@@ -192,7 +208,7 @@ describe("the Inbox queue", () => {
     const box = within(row("question")).getByTestId("answer-box");
     fireEvent.change(box, { target: { value: "Use Redis." } });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis." }]));
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis.", request_id: asked.request_id }]));
     // The row settles to its line where it stood, and the next row opens.
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
     expect(row("question")).toBeNull();
