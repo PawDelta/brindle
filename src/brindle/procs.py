@@ -40,7 +40,8 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from brindle import filelock, pidctl, spawn, sweep_timing
@@ -58,6 +59,20 @@ class Proc:
     text: str    # command line, plus the process's environment
     cmd: str | None = None   # the command line alone (None: a hand-made table's ``text`` is one)
     birth: str | None = None   # when it was started (lineage); None in a plain table
+    argv: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_posix(cls, pid: int, ppid: int, args: bytes, env: bytes) -> Proc:
+        argv = tuple(args.decode(errors="replace").removesuffix("\0").split("\0")) if args else ()
+        variables = {}
+        for item in env.decode(errors="replace").split("\0"):
+            key, eq, value = item.partition("=")
+            if eq and key:
+                variables.setdefault(key, value)
+        cmd = " ".join(argv)
+        text = " ".join(f"{key}={value}" for key, value in variables.items())
+        return cls(pid, ppid, f"{cmd} {text}".strip(), cmd, argv=argv, env=variables)
 
 
 def command_line(p: Proc) -> str:
@@ -89,10 +104,8 @@ def table() -> dict[int, Proc]:
     """Every process of this user, as of a read that began after this call.
 
     Callers at the same moment share reads rather than each listing every
-    process (on macOS two ``ps`` listings with every environment: a restart
-    resumes sessions side by side, and five such listings at once took 2.8 s
-    each where one alone took 0.1 s). A read already under way began before
-    the caller came, so it isn't used: the caller waits for the next, which
+    process. A read already under way began before the caller came, so it
+    isn't used: the caller waits for the next, which
     serves every caller that came meanwhile (never older than the call, as
     stopping a process by it needs)."""
     global _begun, _done, _reading, _waiting, _latest
@@ -137,20 +150,27 @@ def _read_table() -> dict[int, Proc]:
                 continue
             try:
                 stat = (d / "stat").read_text()
-                cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-                env = (d / "environ").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                args = (d / "cmdline").read_bytes()
+                env = (d / "environ").read_bytes()
             except OSError:
                 continue
             ppid = int(stat.rsplit(")", 1)[1].split()[1])
-            out[int(d.name)] = Proc(int(d.name), ppid, f"{cmd} {env}", cmd)
+            out[int(d.name)] = Proc.from_posix(int(d.name), ppid, args, env)
         return out
-    # macOS (BSD ps): `e` appends each process's environment to its command,
-    # with nothing to tell where one ends, so the command line is read apart.
-    # A process that started between the two has no command line: it counts
-    # as a command (see is_command), whatever its environment says.
-    commands = _ps("xww")
-    for pid, (ppid, text) in _ps("xeww").items():
-        out[pid] = Proc(pid, ppid, text, commands.get(pid, (ppid, ""))[1])
+    from brindle.daemon import process_probe
+
+    for pid, (ppid, cmd) in _ps("xww").items():
+        out[pid] = Proc(pid, ppid, cmd, cmd)
+        # ps flattens argument boundaries. Probe candidates for the original
+        # arguments and environment before using either to claim a root.
+        if not any(marker in cmd for marker in ("--mcp-config", "mcp_servers.brindle.env=", "brindle mcp")):
+            continue
+        try:
+            found = process_probe.process(pid, command=True, environment=True)
+        except (OSError, ValueError):
+            continue
+        if found is not None and found.ppid == ppid:
+            out[pid] = found
     return out
 
 
@@ -172,6 +192,8 @@ def windows_table() -> dict[int, Proc]:
     parent that has gone, or that isn't known to have begun first, is given as
     0, which nothing has, so a walk down the tree never enters another's.
     Raises Unlisted when the list can't be read, never returning a partial one."""
+    from brindle.daemon.winproc import split_command_line
+
     try:
         done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
                           timeout=PS_LIMIT)
@@ -184,10 +206,13 @@ def windows_table() -> dict[int, Proc]:
         raise Unlisted(f"Windows' process list can't be read, so nothing was stopped: {e}") from e
     out = {}
     for pid, row in rows.items():
-        cmd = (row["CommandLine"] or "").replace('\\"', '"')     # Windows' quoting inside an argument
+        cmd = row["CommandLine"] or ""
+        argv = ()
+        if "--mcp-config" in cmd or "mcp_servers.brindle.env=" in cmd:
+            argv = tuple(split_command_line(cmd))
         began, parent = row.get("Began"), rows.get(row["ParentProcessId"], {}).get("Began")
         real = began is not None and parent is not None and parent <= began
-        out[pid] = Proc(pid, row["ParentProcessId"] if real else 0, cmd, cmd, _windows_birth(began))
+        out[pid] = Proc(pid, row["ParentProcessId"] if real else 0, cmd, cmd, _windows_birth(began), argv)
     return out
 
 
@@ -241,43 +266,58 @@ def _is_daemon(p: Proc) -> bool:
     return bool(re.search(r"\bclaude daemon\b|\bdaemon run\b", command_line(p)))
 
 
-def _names_agent(p: Proc, agent_id: str) -> bool:
-    return (f'"BRINDLE_AGENT_ID": "{agent_id}"' in p.text
-            or f'BRINDLE_AGENT_ID = \\"{agent_id}\\"' in p.text
-            or f'BRINDLE_AGENT_ID = "{agent_id}"' in p.text)
+def _cli_mcp_env(args: tuple[str, ...]) -> object:
+    """The inline MCP options issued by providers.command, before the prompt."""
+    i = 1
+    while i < len(args):
+        option = args[i]
+        if option in ("-p", "--no-chrome"):
+            i += 1
+            continue
+        if option not in ("--settings", "--mcp-config", "-c") or i + 1 == len(args):
+            break
+        value = args[i + 1]
+        try:
+            if option == "--mcp-config":
+                return json.loads(value)["mcpServers"]["brindle"]["env"]
+            if option == "-c" and value.startswith("mcp_servers.brindle.env="):
+                return tomllib.loads(value)["mcp_servers"]["brindle"]["env"]
+        except (ValueError, KeyError, TypeError):
+            break
+        i += 2
+    return {}
 
 
-def _is_brindle_mcp_for(p: Proc, agent_id: str) -> bool:
-    return (re.search(r"-m brindle mcp\b|\bbrindle mcp\b", p.text) is not None
-            and f"BRINDLE_AGENT_ID={agent_id}" in p.text)
+def _is_brindle_mcp(args: tuple[str, ...]) -> bool:
+    if not args:
+        return False
+    exe = ntpath.basename(args[0]).lower().removesuffix(".exe")
+    if exe == "brindle":
+        return args[1:] == ("mcp",)
+    if not re.fullmatch(r"python(?:w|[\d.]*)", exe):
+        return False
+    rest = args[1:]
+    while rest and rest[0] in ("-P", "-I"):
+        rest = rest[1:]
+    return rest == ("-m", "brindle", "mcp") or (
+        len(rest) == 2 and ntpath.basename(rest[0]) == "brindle" and rest[1] == "mcp")
 
 
-def _home_matches(p: Proc, from_config: bool = False) -> bool:
-    """Only this brindle's agents: a test run (or a second install) uses its own
-    BRINDLE_HOME. ``from_config``: read it from the MCP config on the command
-    line (a CLI brindle launched), not the environment (brindle's MCP server)."""
-    if from_config:
-        m = (re.search(r'"BRINDLE_HOME": "([^"]*)"', p.text)
-             or re.search(r'BRINDLE_HOME = \\?"([^"\\]*)', p.text))
-    else:
-        m = re.search(r"(?:^|\s)BRINDLE_HOME=(\S+)", p.text)
-    found, home = m.group(1) if m else None, os.environ.get("BRINDLE_HOME")
-    # In the JSON config a Windows path's backslashes are doubled.
-    return found == home or bool(from_config and home and found == json.dumps(home)[1:-1])
+def _agent_root(p: Proc) -> tuple[str | None, bool]:
+    """The owning agent and whether this is its MCP server."""
+    mcp = _is_brindle_mcp(p.argv)
+    env = p.env if mcp else _cli_mcp_env(p.argv)
+    if isinstance(env, dict) and env.get("BRINDLE_HOME") == os.environ.get("BRINDLE_HOME"):
+        aid = env.get("BRINDLE_AGENT_ID")
+        if isinstance(aid, str) and aid:
+            return aid, mcp
+    return None, False
 
 
 def root_agent(p: Proc) -> str | None:
-    """The agent ``p`` is a root process of, read from ``p`` alone (its text
-    holds its command line and environment): a CLI launched with brindle's
-    MCP config, or a brindle MCP server. :func:`agent_pids` finds the same
-    roots by scanning every process."""
-    for aid in re.findall(r'BRINDLE_AGENT_ID(?:": | = \\?)"([0-9a-f]+)', p.text):
-        if _names_agent(p, aid) and _home_matches(p, from_config=True):
-            return aid
-    for aid in re.findall(r"(?:^|\s)BRINDLE_AGENT_ID=([0-9a-f]+)", p.text):
-        if _is_brindle_mcp_for(p, aid) and _home_matches(p):
-            return aid
-    return None
+    """Identify an agent from its CLI's launch options or MCP server's environment."""
+    aid, _ = _agent_root(p)
+    return aid if aid and re.fullmatch(r"[0-9a-f]+", aid) else None
 
 
 def is_spare(p: Proc) -> bool:
@@ -327,24 +367,25 @@ def agent_pids(agent_ids: set[str] | list[str], pane_pids: dict[str, list[int]] 
     procs = table() if procs is None else procs
     skip = {os.getpid()} if through_ancestors else _ancestors(procs)
     children: dict[int, list[int]] = {}
+    by_agent: dict[str, set[int]] = {}
+    wanted = set(agent_ids)
     for p in procs.values():
         children.setdefault(p.ppid, []).append(p.pid)
+        aid, mcp = _agent_root(p)
+        if aid is not None and aid in wanted:
+            roots = by_agent.setdefault(aid, set())
+            roots.add(p.pid)
+            parent = procs.get(p.ppid)
+            if mcp and parent and is_spare(parent):
+                roots.add(parent.pid)
 
     out: dict[str, set[int]] = {}
-    for aid in set(agent_ids):
-        roots = set()
+    for aid in wanted:
+        roots = by_agent.get(aid, set())
         if pidctl.WINDOWS:      # psmux may give the pid of a pane's process that has ended
             roots.update(p.pid for p in procs.values() if _launcher_of(p) == aid)
         else:
             roots.update((pane_pids or {}).get(aid, []))
-        for p in procs.values():
-            if _names_agent(p, aid) and _home_matches(p, from_config=True):
-                roots.add(p.pid)
-            elif _is_brindle_mcp_for(p, aid) and _home_matches(p):
-                roots.add(p.pid)
-                parent = procs.get(p.ppid)
-                if parent and is_spare(parent):
-                    roots.add(parent.pid)   # a pre-started spare made for this agent
         found, queue = set(), [r for r in roots if r in procs]
         while queue:
             pid = queue.pop()
@@ -419,13 +460,7 @@ def is_command(p: Proc, inside: str | None = None) -> bool:
 def all_agent_ids(procs: dict[int, Proc] | None = None) -> set[str]:
     """Every agent id some process names in its command line or brindle MCP server."""
     procs = table() if procs is None else procs
-    ids = set()
-    for p in procs.values():
-        if _home_matches(p, from_config=True):
-            ids.update(re.findall(r'"BRINDLE_AGENT_ID": "([0-9a-f]+)"', p.text))
-        if re.search(r"-m brindle mcp\b|\bbrindle mcp\b", p.text) and _home_matches(p):
-            ids.update(re.findall(r"(?:^|\s)BRINDLE_AGENT_ID=([0-9a-f]+)", p.text))
-    return ids
+    return {aid for p in procs.values() if (aid := root_agent(p)) is not None}
 
 
 def _status(d: Path) -> dict[str, list[str]]:

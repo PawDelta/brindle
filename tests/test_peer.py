@@ -90,15 +90,17 @@ def test_caller_pane_snapshot_proves_ownership_when_expired_but_never_clears(mon
 
 _CONFIG = '{"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "ab1", "BRINDLE_HOME": "/h"}}}}'
 _TREE = {p.pid: p for p in [
-    procs.Proc(300, 1, f"claude --mcp-config {_CONFIG} HOME=/u BRINDLE_AGENT_ID=ab1"),
-    procs.Proc(400, 1, "claude daemon run HOME=/u BRINDLE_AGENT_ID=ab1"),   # started by ab1, detached
-    procs.Proc(500, 400, f"claude --mcp-config {_CONFIG} HOME=/u"),   # ab1's session the daemon hosts
+    procs.Proc(300, 1, f"claude --mcp-config {_CONFIG}", argv=("claude", "--mcp-config", _CONFIG),
+               env={"BRINDLE_AGENT_ID": "ab1"}),
+    procs.Proc(400, 1, "claude daemon run", env={"BRINDLE_AGENT_ID": "ab1"}),   # started by ab1, detached
+    procs.Proc(500, 400, f"claude --mcp-config {_CONFIG}", argv=("claude", "--mcp-config", _CONFIG)),
     procs.Proc(510, 500, "/bin/zsh -c make HOME=/u"),
     procs.Proc(511, 510, "curl --unix-socket daemon.sock HOME=/u"),
     procs.Proc(600, 400, "claude --bg-spare HOME=/u"),
-    procs.Proc(601, 600, "python -m brindle mcp HOME=/u BRINDLE_AGENT_ID=ab2 BRINDLE_HOME=/h"),
+    procs.Proc(601, 600, "python -m brindle mcp", argv=("python", "-m", "brindle", "mcp"),
+               env={"BRINDLE_AGENT_ID": "ab2", "BRINDLE_HOME": "/h"}),
     procs.Proc(610, 600, "curl --unix-socket daemon.sock HOME=/u"),
-    procs.Proc(700, 1, "-zsh HOME=/u BRINDLE_AGENT_ID=ab3"),
+    procs.Proc(700, 1, "-zsh", env={"BRINDLE_AGENT_ID": "ab3"}),
     procs.Proc(710, 700, "curl --unix-socket daemon.sock HOME=/u"),   # dropped the variable
     procs.Proc(800, 400, "claude HOME=/u"),     # a person's session the daemon hosts
     procs.Proc(810, 800, "curl --unix-socket daemon.sock HOME=/u"),

@@ -3,7 +3,9 @@ outlives it."""
 
 import json
 import os
+import subprocess
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -41,7 +43,9 @@ class _World:
         self.rows: dict[int, procs.Proc] = {}
         self.stopped: set[int] = set()
         self.after_read = None     # what happens just after the next lineage read
-        self.start(5001, 900, f"/usr/local/bin/claude --mcp-config {config}")
+        argv = ("/usr/local/bin/claude", "--mcp-config", config)
+        self.start(5001, 900, " ".join(argv))
+        self.rows[5001].argv = argv
         self.start(5002, 5001, "/bin/zsh -c source snapshot.sh && eval 'uv run pytest'")
         self.start(5003, 5002, "python -m pytest")
 
@@ -49,7 +53,7 @@ class _World:
         return dict(self.rows)
 
     def lineage(self) -> dict[int, procs.Proc]:
-        read = {pid: procs.Proc(p.pid, p.ppid, p.text, p.cmd, p.birth) for pid, p in self.rows.items()}
+        read = {pid: replace(p) for pid, p in self.rows.items()}
         if self.after_read:
             happen, self.after_read = self.after_read, None
             happen()
@@ -70,6 +74,60 @@ class _World:
             self.rows.pop(pid, None)
         self.stopped.update(pids)
         return len(pids)
+
+
+@pytest.mark.parametrize("windows", [False, pytest.param(True, marks=pytest.mark.variant(
+    "Windows quotes the prompt and the MCP config in a single command-line string"))],
+    ids=["posix", "windows"])
+def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypatch, tmp_path, windows,
+                                                                      real_process_table):
+    home = r"C:\Users\Test User\.brindle" if windows else os.environ["BRINDLE_HOME"]
+    monkeypatch.setenv("BRINDLE_HOME", home)
+
+    def config(aid):
+        return json.dumps({"mcpServers": {"brindle": {"env": {
+            "BRINDLE_AGENT_ID": aid, "BRINDLE_HOME": home}}}})
+
+    mention = (f'Review this --mcp-config {config("bad1")} and '
+               f'-c mcp_servers.brindle.env={{BRINDLE_AGENT_ID = "bad2", BRINDLE_HOME = {json.dumps(home)}}} '
+               f'or brindle mcp BRINDLE_AGENT_ID=bad3 BRINDLE_HOME={home}')
+    rows = {
+        5001: (["claude", "--mcp-config", config("abc1"), mention], []),
+        5002: (["codex", "-c", f'mcp_servers.brindle.env={{BRINDLE_AGENT_ID = "abc2", '
+                               f'BRINDLE_HOME = {json.dumps(home)}}}', mention], []),
+        5003: (["brindle", "mcp"], ["BRINDLE_AGENT_ID=abc3", f"BRINDLE_HOME={home}"]),
+        5004: (["claude", mention], []),
+    }
+    owned = {"abc1": {5001}, "abc2": {5002}, "abc3": {5003}}
+    if windows:
+        from brindle.daemon import winproc
+
+        monkeypatch.setattr(procs.pidctl, "WINDOWS", True)
+        commands = {subprocess.list2cmdline(argv): argv for argv, _ in rows.values()}
+        listing = [{"ProcessId": pid, "ParentProcessId": 1, "CommandLine": subprocess.list2cmdline(argv)}
+                   for pid, (argv, _) in rows.items()]
+        listing.append({"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python"})
+        monkeypatch.setattr(spawn, "read", lambda argv, **kw:
+                            subprocess.CompletedProcess(argv, 0, json.dumps(listing)))
+        if os.name != "nt":
+            monkeypatch.setattr(winproc, "split_command_line", commands.__getitem__, raising=False)
+        listed = procs.windows_table()
+        del owned["abc3"]  # Windows doesn't expose the MCP server's environment.
+    else:
+        for pid, (argv, env) in rows.items():
+            folder = tmp_path / str(pid)
+            folder.mkdir()
+            (folder / "stat").write_text(f"{pid} (process) S 1")
+            (folder / "cmdline").write_bytes(b"\0".join(word.encode() for word in argv) + b"\0")
+            (folder / "environ").write_bytes(b"\0".join(word.encode() for word in env) + b"\0")
+        (tmp_path / "self").mkdir()
+        (tmp_path / "self" / "stat").touch()
+        monkeypatch.setattr(procs, "PROC", tmp_path)
+        listed = procs._read_table()
+
+    assert procs.agent_pids(set(owned) | {"bad1", "bad2", "bad3"}, procs=listed) == owned
+    assert procs.all_agent_ids(listed) == set(owned)
+    assert procs.root_agent(listed[5004]) is None
 
 
 def _batched_pause(db):

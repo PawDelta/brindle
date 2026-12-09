@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from brindle import config, doctor, local_setup, pidctl, spawn
+from brindle.daemon import winproc
 
 
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
@@ -28,10 +29,13 @@ def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch,
     monkeypatch.setattr(pidctl, "WINDOWS", True)
     monkeypatch.setenv("BRINDLE_HOME", home)
     mcp = {"mcpServers": {"brindle": {"env": {"BRINDLE_AGENT_ID": "abc123", "BRINDLE_HOME": home}}}}
+    argv = ["claude.exe", "--mcp-config", json.dumps(mcp)]
+    if os.name != "nt":
+        monkeypatch.setattr(winproc, "split_command_line", lambda cmd: argv)
     rows = [{"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python -m brindle doctor"},
             {"ProcessId": 4, "ParentProcessId": 0, "CommandLine": None},
             {"ProcessId": 4242, "ParentProcessId": 1,
-             "CommandLine": subprocess.list2cmdline(["claude.exe", "--mcp-config", json.dumps(mcp)])}]
+             "CommandLine": subprocess.list2cmdline(argv)}]
 
     def answers(code, out):
         monkeypatch.setattr(spawn, "read", lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, ""))
