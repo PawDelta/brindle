@@ -6257,10 +6257,10 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                                               "failure; no review was started. Request the review "
                                               "again once the machine is quieter.")
                     return None
-                if (summary and cfg.rereport_skips_checks and since is not None
-                        and pipeline.resume_report_verdict(db, ws, cfg, sha, since, slot)):
-                    return None
                 piped = caller or pipeline.piped_worker(db, ws)
+                if (summary and cfg.rereport_skips_checks and since is not None
+                        and pipeline.resume_report_verdict(db, ws, cfg, sha, since, checked_slot=slot)):
+                    return None
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
                 try:

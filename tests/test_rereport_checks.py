@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, gates, git, workspaces
+from brindle import agents, gates, git, pipeline, workspaces
 from brindle.config import RepoConfig
 from portable import py
 from test_merge_order import add, fake_spawn, repo, worktree  # noqa: F401
@@ -187,19 +187,23 @@ def test_rereport_reuses_checks_until_setup_regenerates_an_output(db, reported_b
     assert runs == ["first environment", "second environment"]
 
 
-@pytest.mark.parametrize("early_verdict, replacement_passes", [
-    (False, False),
-    pytest.param(True, False, marks=pytest.mark.variant("an early approval cannot abort failing replacement checks")),
-    pytest.param(True, True, marks=pytest.mark.variant("a passing replacement releases the earlier approval")),
+@pytest.mark.parametrize("verdict_at, replacement_passes, pause", [
+    (None, False, False),
+    pytest.param("after", False, False, marks=pytest.mark.variant("an early approval cannot abort failing replacement checks")),
+    pytest.param("after", True, False, marks=pytest.mark.variant("a passing replacement releases the earlier approval")),
+    pytest.param("before", True, False, marks=pytest.mark.variant("an approval finalized late predates the replacement claim")),
+    pytest.param("after", True, True, marks=pytest.mark.variant("resume releases the approval held while paused")),
 ])
 def test_rereport_runs_changed_checks_with_a_live_reviewer(
-        db, repo, reported_branch, monkeypatch, early_verdict, replacement_passes):
+        db, repo, reported_branch, monkeypatch, verdict_at, replacement_passes, pause):
     create, _, run_helpers = reported_branch
     ws = create(True)
     commands = []
 
     def check(db, ws, cmd, *args, **kwargs):
         commands.append(cmd)
+        if pause and cmd == "finish-line":
+            db.set_status("boss", "paused")
         return cmd == "suite" or replacement_passes, "check output"
 
     monkeypatch.setattr(gates, "run_checked", check)
@@ -209,24 +213,35 @@ def test_rereport_runs_changed_checks_with_a_live_reviewer(
     reviewer, = [agent for agent in db.list_agents(ws.id) if agent.mode == "review"]
     db.update_agent(reviewer.id, review_sha=gates.head(ws))
     monkeypatch.setattr(agents, "alive_or_starting", lambda agent: agent.id == reviewer.id)
+    monkeypatch.setattr(agents, "finish_review_later", lambda *args: None)
+    monkeypatch.setattr(agents, "close_later", lambda *args: None)
 
     settings = repo / ".brindle" / "config.json"
     cfg = json.loads(settings.read_text())
     settings.write_text(json.dumps({**cfg, "checks": ["finish-line"]}))
     git.run(["commit", "-qam", "change checks"], repo)
-    agents.report_result(db, "worker", "done")
-    if early_verdict:
-        monkeypatch.setattr(agents, "finish_review_later", lambda *args: None)
-        monkeypatch.setattr(agents, "close_later", lambda *args: None)
+    if verdict_at == "before":
         agents.submit_review(db, reviewer.id, True, "approved")
+    agents.report_result(db, "worker", "done")
+    if verdict_at == "after":
+        agents.submit_review(db, reviewer.id, True, "approved")
+    if verdict_at:
         agents.finish_review(db, reviewer.id, ws.id)
         assert db.get_agent("worker").pipeline == "reviewing"
+    pending = db.pending_count("boss")
     run_helpers(ws)
 
     assert commands == ["suite", "finish-line"]
+    if pause:
+        assert db.get_agent("worker").pipeline == "reviewing"
+        assert db.pending_count("boss") == pending
+        db.delete_agent(reviewer.id)
+        db.set_status("boss", "processing")
+        pipeline.on_resumed(db, "boss")
+        assert commands == ["suite", "finish-line"]
     assert db.get_agent("worker").pipeline == (None if replacement_passes else "fixing")
-    assert [agent.id for agent in db.list_agents(ws.id) if agent.mode == "review"] == [reviewer.id]
-    if replacement_passes:
+    assert [agent.id for agent in db.list_agents(ws.id) if agent.mode == "review"] == ([] if pause else [reviewer.id])
+    if replacement_passes and not pause:
         pending = db.pending_count("boss")
         agents.finish_review(db, reviewer.id, ws.id)
         assert db.pending_count("boss") == pending

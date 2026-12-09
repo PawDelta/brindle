@@ -77,6 +77,7 @@ PIPED_MODES = ("assign", "handoff_detached")
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
 REPORT_CHECKS = "pipeline-report-checks"
 REPORT_CHECKS_PASSED = "pipeline-report-checks-passed"
+REPORT_DEFERRED_VERDICTS = "pipeline-report-deferred-verdicts"
 REPORT_REPLAYED_VERDICT = "pipeline-report-replayed-verdict"
 
 
@@ -261,16 +262,19 @@ UNACTED_AFTER = 120.0
 
 
 def unacted_verdict(db: DB, ws: Workspace, worker: Agent, head: str, now: float) -> Review | None:
-    """The standing verdict on ``head`` that the pipeline never acted on:
-    a reviewer's, given since ``worker`` last reported and UNACTED_AFTER
-    seconds ago, with the branch still waiting in review and nothing left
-    that would act on it (no run at work, no second review it waits for)."""
+    """The standing verdict on ``head`` that the pipeline never acted on.
+
+    It belongs to the current report or was deferred to it, was recorded at
+    least UNACTED_AFTER seconds ago, and is waiting for no check or reviewer.
+    """
     if worker.pipeline != "reviewing" or worker.reviewing_since is None:
         return None
     review = gates.verdict(db, ws.id, head)
-    if (review is None or not review.reviewer_id or review.created_at < worker.reviewing_since
+    if (review is None or not review.reviewer_id
             or now - review.created_at < UNACTED_AFTER
             or review_running(ws.id)):
+        return None
+    if review.created_at < worker.reviewing_since and str(review.id) not in _deferred_report_verdicts(db, worker):
         return None
     try:
         cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
@@ -296,8 +300,7 @@ def replay_verdict(db: DB, ws: Workspace, review: Review, worker: Agent, head: s
         again = unacted_verdict(db, ws, current, head, now)
         if again is None or again.id != review.id:
             return False
-        ready = _on_review(db, reviewer_of(db, review), ws, bool(review.approved),
-                           review.summary or "")[1]
+        ready = _on_review(db, reviewer_of(db, review), ws, bool(review.approved), review.summary or "")[1]
     if ready:
         drain(db, ws.repo_root, ws.base_branch)
     return True
@@ -613,31 +616,56 @@ def report_checks_pending(db: DB, worker: Agent, sha: str, cfg: RepoConfig) -> b
 
 
 def _defer_report_verdict(db: DB, worker: Agent, reviewer: Agent, cfg: RepoConfig) -> bool:
-    return bool(reviewer.review_sha and worker.reviewing_since is not None
+    return bool(cfg.rereport_skips_checks and cfg.checks and reviewer.review_sha and worker.reviewing_since is not None
                 and reviewer.created_at < worker.reviewing_since
-                and report_checks_pending(db, worker, reviewer.review_sha, cfg))
+                and (report_checks_pending(db, worker, reviewer.review_sha, cfg)
+                     or (worker.pipeline == "reviewing" and agents.session_paused(db, worker))))
 
 
-def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, since: float, slot: str) -> bool:
-    """Mark the claim's checks passed and apply a standing verdict that arrived while they ran."""
+def _deferred_report_verdicts(db: DB, worker: Agent) -> set[str]:
+    claim, _, ids = (db.mark(worker.id, REPORT_DEFERRED_VERDICTS) or "").partition("\n")
+    return set(ids.split()) if claim == repr(worker.reviewing_since) else set()
+
+
+def _record_deferred_verdict(db: DB, worker: Agent, review_id: int) -> None:
+    ids = _deferred_report_verdicts(db, worker) | {str(review_id)}
+    db.set_mark(worker.id, REPORT_DEFERRED_VERDICTS, f"{worker.reviewing_since!r}\n{' '.join(sorted(ids))}")
+
+
+def resume_report_verdict(db: DB, ws: Workspace, cfg: RepoConfig, sha: str, since: float,
+                          *, checked_slot: str | None = None) -> bool:
+    """Apply an earlier standing verdict when the claim has passed checks and is active.
+
+    A check helper supplies its slot on a pass. Session resume only releases
+    a verdict for checks that already passed.
+    """
     with merge_lock(ws.id):
         worker = piped_worker(db, ws)
         if worker is None or worker.pipeline != "reviewing" or worker.reviewing_since != since:
             return True   # the helper has lost its claim
-        if gates.head(ws) != sha or not report_checks_pending(db, worker, sha, cfg):
+        if gates.head(ws) != sha:
             return False
-        db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}")
+        if db.mark(worker.id, REPORT_CHECKS_PASSED) != f"{since!r}\n{sha}":
+            if checked_slot is None:
+                return False
+            db.set_mark(worker.id, REPORT_CHECKS_PASSED, f"{since!r}\n{sha}")
         review = gates.verdict(db, ws.id, sha)
-        if review is None or not review.reviewer_id or review.created_at < since:
+        if review is None or not review.reviewer_id:
+            return False
+        if review.created_at < since and str(review.id) not in _deferred_report_verdicts(db, worker):
             return False
         reviewer = reviewer_of(db, review)
         if reviewer.created_at >= since:
             return False
+        if agents.session_paused(db, worker):
+            _record_deferred_verdict(db, worker, review.id)
+            return True
         if review.approved and second_review_pending(db, cfg, worker, ws):
             # Keep the verdict for this slot and let a missing slot start its review.
-            return any(_slot(r.review_slot, ws.repo_root) == slot for r in gates.standing_reviews(db, ws.id, sha))
-        _, ready = _on_review(db, reviewer, ws, bool(review.approved), review.summary or "")
-        if db.get_agent(reviewer.id):
+            return any(_slot(r.review_slot, ws.repo_root) == checked_slot
+                       for r in gates.standing_reviews(db, ws.id, sha))
+        handled, ready = _on_review(db, reviewer, ws, bool(review.approved), review.summary or "")
+        if handled and db.get_agent(reviewer.id):
             db.set_mark(reviewer.id, REPORT_REPLAYED_VERDICT, str(review.id))
     if ready:
         agents.drain_later(ws.repo_root, ws.base_branch)
@@ -981,7 +1009,7 @@ def on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool, summary: s
         handled, ready = _on_review(db, reviewer, ws, approved, summary)
     if ready:
         drain(db, ws.repo_root, ws.base_branch, reviewer=reviewer)
-    return handled
+    return handled is not False
 
 
 SMALL_DIFF_LINES = 40
@@ -1651,9 +1679,10 @@ def _review_stalled(db: DB, ws: Workspace, reviewer: Agent) -> bool:
 
 
 def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
-               summary: str) -> tuple[bool, bool]:
+               summary: str) -> tuple[bool | None, bool]:
     """(handled, ready): whether the pipeline took the verdict, and whether
-    the branch is now ready to merge (so the caller drains)."""
+    the branch is now ready to merge (so the caller drains). A deferred
+    verdict returns None for handled and stays with the pipeline."""
     # Read under the lock: an earlier verdict may have merged the branch, or
     # handed it to the supervisor, while this one waited.
     if db.mark(reviewer.id, REPORT_REPLAYED_VERDICT):
@@ -1674,7 +1703,11 @@ def _on_review(db: DB, reviewer: Agent, ws: Workspace, approved: bool,
     except ValueError:
         cfg = RepoConfig()
     if _defer_report_verdict(db, worker, reviewer, cfg):
-        return True, False
+        if worker.pipeline == "reviewing" and reviewer.review_sha:
+            review = next((r for r in db.reviews_at(ws.id, reviewer.review_sha) if r.reviewer_id == reviewer.id), None)
+            if review is not None:
+                _record_deferred_verdict(db, worker, review.id)
+        return None, False
     if not worker.pipeline:
         # #217: a worker that never reported (no brindle connection, say)
         # whose branch the supervisor had reviewed itself. Its approval is
@@ -1854,17 +1887,27 @@ def _send_back(db: DB, ws: Workspace, worker: Agent, cfg: RepoConfig, summary: s
 
 
 def on_resumed(db: DB, root_id: str) -> None:
-    """Session ``root_id`` was resumed: its branches carry on. One waiting in
-    review gets its one restart back, as the pause may have stopped what used
-    it (the sweep restarts it: cull.note_reported_stuck). An approved one is
-    merged, in case its merge run ended with the machine; a run still at work
-    keeps the branch, and the new one finds nothing left to do."""
+    """Release deferred verdicts for passed checks and continue paused merges.
+
+    A branch still waiting for review gets its restart back so the sweep can
+    recover a helper that stopped during the pause.
+    """
     bases = set()
     for a in agents.tree(db, root_id):
         if a.mode not in WORKER_MODES:
             continue
         if a.pipeline == "reviewing":
             db.update_agent(a.id, review_restarted=None)
+            passed = db.mark(a.id, REPORT_CHECKS_PASSED)
+            if a.reviewing_since is not None and passed and passed.partition("\n")[0] == repr(a.reviewing_since):
+                ws = db.get_workspace(a.workspace_id)
+                if ws is not None:
+                    try:
+                        cfg = load_repo_config(ws.repo_root, branch=ws.base_branch)
+                        sha = gates.head(ws)
+                    except (git.GitError, ValueError):
+                        continue
+                    resume_report_verdict(db, ws, cfg, sha, a.reviewing_since)
         elif a.pipeline in ("ready", "sync_wait"):
             ws = db.get_workspace(a.workspace_id)
             if ws is not None:
