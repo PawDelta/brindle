@@ -198,6 +198,51 @@ def test_401_on_a_fresh_looking_access_token_rotates_once(store, backend):
     assert backend.paths() == ["GET /entitlement", "POST /token/refresh", "GET /entitlement"]
 
 
+def test_entitlement_refetch_backs_off_until_a_success(store, backend):
+    """After a failed entitlement fetch, a background refresh sends nothing until a wait
+    has passed; the wait doubles up to a cap, a person's explicit refresh is never held
+    back, and a success ends it."""
+    clock = Clock()
+    store.save({**seed(store, backend, access_valid=True), "access_expires_at": clock() + 86400})
+    client = auth.Client(BASE, backend)
+    served = backend.routes["GET /entitlement"]
+    backend.routes["GET /entitlement"] = [(503, {"error": "unavailable"})]
+
+    def fetches():
+        return backend.paths().count("GET /entitlement")
+
+    def refresh(**kw):
+        with pytest.raises(AuthError):
+            auth.refresh(client, store, now=clock(), **kw)
+
+    refresh()
+    refresh()
+    assert fetches() == 1                      # asked again at once: nothing is sent
+    first, most = auth.ENTITLEMENT_BACKOFF_FIRST, auth.ENTITLEMENT_BACKOFF_MOST
+    waits = [min(most, first * 2 ** n) for n in range(7)]
+    assert waits[-2:] == [most, most]          # long enough to reach the cap and stay there
+    for wait in waits:
+        n = fetches()
+        clock.t += wait - 1
+        refresh()
+        assert fetches() == n                  # still waiting: the server isn't asked
+        clock.t += 1
+        refresh()
+        assert fetches() == n + 1
+
+    refresh(explicit=True)                     # a person's own refresh goes through the wait
+    assert fetches() == n + 2
+    backend.routes["GET /entitlement"] = served
+    clock.t += most
+    assert auth.refresh(client, store, now=clock()).plan == "pro"
+    backend.routes["GET /entitlement"] = [(503, {"error": "unavailable"})]
+    refresh()
+    n = fetches()
+    clock.t += first                           # the success reset the wait to its first step
+    refresh()
+    assert fetches() == n + 1
+
+
 @pytest.mark.variant("race: competing refreshers must reread the rotated credentials instead of revoking the session")
 def test_two_concurrent_refreshers_spend_the_refresh_token_once(tmp_path, backend):
     """Two processes (here: threads with their own store objects and lock file
@@ -678,7 +723,7 @@ def test_login_after_reauth_keeps_team_org_and_org_use_applies_setup(store, back
     device_backend(backend, ["ISSUE"])
     switched, applied = [], []
     team = SimpleNamespace(org_id="acme", plan="team", features=[], sub="u1", role="member")
-    monkeypatch.setattr(auth, "switch_org", lambda client, st, org: switched.append(org) or team)
+    monkeypatch.setattr(auth, "switch_org", lambda client, st, org, **kw: switched.append(org) or team)
     monkeypatch.setattr(company_login, "apply_current", lambda *a, **k: applied.append(1))
     members = {"acme"}
     monkeypatch.setattr(auth, "member_orgs", lambda client, st: members)
