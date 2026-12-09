@@ -75,6 +75,14 @@ class Stop:
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGINT, self.handle)
 
+    @contextlib.contextmanager
+    def agent_turn(self, db: DB, agent_id: str):
+        """Publish the event while armed and disarm before retiring it."""
+        with _stop_event(db, agent_id) as name, self.turn():
+            if name is not None:
+                db.set_mark(agent_id, NATIVE_STOP_EVENT, name)
+            yield
+
 
 @contextlib.contextmanager
 def _stop_event(db: DB, agent_id: str):
@@ -109,8 +117,7 @@ def _stop_event(db: DB, agent_id: str):
         wake_event.close(event)
         raise
     try:
-        db.set_mark(agent_id, NATIVE_STOP_EVENT, name)
-        yield
+        yield name
     finally:
         # Stop.turn has already disarmed its handler. Wake the watcher and
         # join it now so it cannot raise a signal during the following turn.
@@ -628,7 +635,7 @@ def _run_native(db: DB, agent_id: str, resume: str | None, poll: float,
         try:
             from brindle import launch_health
             launch_health.delivered(db, agent, launch_health.before_delivery(db, agent))
-            with _stop_event(db, agent_id), stop.turn():
+            with stop.agent_turn(db, agent_id):
                 answer = loop.run(msg.body, message_id=msg.id, prefix=getattr(msg, "prefix", ""),
                                   sender=getattr(msg, "sender", None),
                                   display_content=getattr(msg, "display_content", None),

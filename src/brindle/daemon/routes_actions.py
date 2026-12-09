@@ -801,24 +801,25 @@ def stop_agent_turn(db: DB, params: dict, body: Body) -> Any:
     """``POST /agents/{id}/stop``: the person's Stop for native agent ``id``'s
     running turn. Its runner (brindle.native.runner) receives Ctrl-C through
     tmux or a turn-specific Windows event. The call in flight is abandoned, the
-    turn ends ``stopped`` and the agent waits for its next message. The agent
-    is read again just before the keys go, and only a turn still running is
-    stopped: ``stopped`` false says there was none (an idle agent, or a turn
-    that ended first). A second Stop while the first is being taken is
-    ignored by the runner itself."""
-    a = _agent(db, params["id"])
+    turn ends ``stopped`` and the agent waits for its next message. A false
+    ``stopped`` means the request could not be delivered to the running turn.
+    The runner ignores additional Stops while it handles the first."""
+    windows = isinstance(tmux.DIALECT, tmux.Psmux)
+    # Pair the status and event before inspecting the pane. The runner can
+    # finish one turn and register the next between separate autocommit reads.
+    with db.snapshot() if windows else contextlib.nullcontext():
+        a = _agent(db, params["id"])
+        event = db.mark(a.id, NATIVE_STOP_EVENT) if windows else None
     identity_lock.ensure(a)
     if a.provider != "native":
         raise ServiceError("conflict", f"{a.id} isn't a native agent: stop it in its own terminal", 409)
-    # Read again just before delivery: the row, its identity, and that its pane is live and says
-    # it is this agent's (its own tag, never the DB's word alone: tmux reuses pane ids after a
-    # restart, for another agent or an untagged shell).
-    a = _agent(db, a.id)
-    identity_lock.ensure(a)
+    # tmux reuses pane ids after a restart. The pane's own tag establishes
+    # ownership on either platform, and tmux checks it again as it sends.
+    if not windows:
+        a = _agent(db, a.id)
+        identity_lock.ensure(a)
     if a.status not in STOPPABLE or not a.tmux_window:
         return {"stopped": False, "status": a.status}
-    windows = isinstance(tmux.DIALECT, tmux.Psmux)
-    event = db.mark(a.id, NATIVE_STOP_EVENT) if windows else None
     panes = agents.own_panes(a)
     tagged = panes.tags.get(a.tmux_window, {}).get(tmux.AGENT_TAG) if isinstance(panes, tmux.PaneSnapshot) else None
     if tagged != a.id or not panes.get(a.tmux_window, False):

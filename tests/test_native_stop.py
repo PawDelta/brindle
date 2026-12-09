@@ -14,8 +14,8 @@ from starlette.testclient import TestClient
 
 from brindle import paths, tmux, wake_event
 from brindle.daemon.app import build_app
-from brindle.db import NATIVE_STOP_EVENT, Agent, Workspace
-from brindle.native.runner import Stop, _stop_event
+from brindle.db import DB, NATIVE_STOP_EVENT, Agent, Workspace
+from brindle.native.runner import Stop
 
 TOKEN = "t" * 43
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -111,6 +111,18 @@ def test_windows_stop_refuses_a_turn_replaced_during_delivery(db, monkeypatch, t
 
     pending = {"replacement"}
 
+    read_mark = DB.mark
+    switched = False
+
+    def mark_after_turn_change(reader, agent_id, kind):
+        nonlocal switched
+        if not switched and agent_id == "n1" and kind == NATIVE_STOP_EVENT:
+            switched = True
+            db.set_status("n1", "idle")
+            db.set_mark("n1", NATIVE_STOP_EVENT, "replacement")
+            db.set_status("n1", "processing")
+        return read_mark(reader, agent_id, kind)
+
     def signal_turn(token):
         if token not in pending:
             return False
@@ -127,6 +139,14 @@ def test_windows_stop_refuses_a_turn_replaced_during_delivery(db, monkeypatch, t
     monkeypatch.setattr(wake_event, "set_event", signal_turn)
     monkeypatch.setattr(tmux, "send_keys_to_agent", lambda *args, **kwargs: keys.append(args) or True)
     with TestClient(build_app(TOKEN)) as client:
+        monkeypatch.setattr(tmux, "list_panes", lambda *args, **kwargs: panes)
+        with monkeypatch.context() as race:
+            race.setattr(DB, "mark", mark_after_turn_change)
+            refused = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
+        assert refused.status_code == 200 and refused.json()["stopped"] is False
+        assert switched and pending == {"replacement"}
+
+        db.set_mark("n1", NATIVE_STOP_EVENT, "original")
         monkeypatch.setattr(tmux, "list_panes", change_turn)
         refused = client.post("/v1/agents/n1/stop", headers=AUTH, json={})
         assert refused.status_code == 200 and refused.json()["stopped"] is False
@@ -171,22 +191,29 @@ def test_windows_runner_retires_the_turns_stop_event(db, monkeypatch):
     interrupted = threading.Event()
     raised = threading.Event()
     raise_signal = signal.raise_signal
+    stop = Stop()
+    set_mark = db.set_mark
+
+    def publish_armed_turn(agent_id, kind, value):
+        assert stop.running
+        set_mark(agent_id, kind, value)
 
     def raise_and_notify(signum):
         raise_signal(signum)
         raised.set()
 
     monkeypatch.setattr(signal, "raise_signal", raise_and_notify)
+    monkeypatch.setattr(db, "set_mark", publish_armed_turn)
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     try:
-        with _stop_event(db, "n1"):
+        with stop.agent_turn(db, "n1"):
             old = db.mark("n1", NATIVE_STOP_EVENT)
             assert old and wake_event.set_event(old)
             assert raised.wait(3) and interrupted.is_set()
         assert db.mark("n1", NATIVE_STOP_EVENT) is None
 
         interrupted.clear()
-        with _stop_event(db, "n1"):
+        with stop.agent_turn(db, "n1"):
             assert not wake_event.set_event(old)
         assert not interrupted.is_set()
     finally:
