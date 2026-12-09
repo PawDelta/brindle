@@ -59,15 +59,15 @@ def _readiness_reuses_unchanged_sessions(db, tmp_path, monkeypatch, gitlink, out
     watch.sweep(db)
     if not gitlink:
         assert reads == []
-    tracked.write_text("unstaged")
+    # A size change stays visible when both writes have the same timestamp.
+    tracked.write_text("unstaged edit")
     watch.sweep(db)
     assert watch.ready == {"s": False}
     tracked.write_text("original")
     # GitHub's look is held: first pending, then failed (unknown, not "none"), and only then "none open".
     monkeypatch.setattr(review._pr_pool, "submit", lambda *a: SimpleNamespace(done=lambda: False))
     review._head_cache.clear()
-    # The stored checkout path can have a different drive-letter case on Windows.
-    key = ("a" * 40, db.get_workspace("w").path)
+    key = ("a" * 40, str(tmp_path))
     assert watch.sweep(db) == ["s"]
     assert bus.tail(db, kinds=("session.pr_ready",)) == []     # not announced on a guess
     review._head_cache[key] = (time.monotonic(), None)
