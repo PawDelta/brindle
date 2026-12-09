@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from brindle import agents, gates, git, workspaces
+from brindle import agents, cli, gates, git, workspaces
 from brindle.config import RepoConfig
 from portable import py
-from test_merge_order import add, repo, worktree  # noqa: F401
+from test_merge_order import add, fake_spawn, repo, worktree  # noqa: F401
 
 
 @pytest.fixture
@@ -15,6 +15,7 @@ def reported_branch(db, repo, monkeypatch):
     add(db, root, "boss", "interactive", "supervisor")
     helpers = []
     monkeypatch.setattr(agents, "_detach", helpers.append)
+    monkeypatch.setattr(cli, "_helper_db", lambda: db)
 
     def create(skip):
         (repo / ".brindle").mkdir(exist_ok=True)
@@ -27,15 +28,24 @@ def reported_branch(db, repo, monkeypatch):
         add(db, ws, "worker", "assign", parent="boss", status="paused")
         return ws
 
-    def run_helpers(ws):
+    def run_helpers(ws, *, warm=False):
         for argv in helpers:
-            if "_review-after-checks" in argv:
+            if warm and "_warm-checks" in argv:
+                cli.warm_checks_cmd(ws.id)
+            elif "_review-after-checks" in argv:
                 report = float(argv[argv.index("--report") + 1])
                 agents.review_after_checks(db, "boss", ws, argv[argv.index("--profile") + 1],
                                            request_id=argv[argv.index("--request-id") + 1], report=report)
         helpers.clear()
 
     return create, helpers, run_helpers
+
+
+def change_checks(repo):
+    config = repo / ".brindle" / "config.json"
+    cfg = json.loads(config.read_text())
+    config.write_text(json.dumps({**cfg, "checks": ["new-suite"]}))
+    git.run(["commit", "-qam", "change checks"], repo)
 
 
 @pytest.mark.parametrize("skip, change, different_report, runs", [
@@ -71,10 +81,7 @@ def test_rereport_after_failed_checks(db, repo, reported_branch, monkeypatch, sk
     if change == "commit":
         git.run(["commit", "--allow-empty", "-qm", "new commit"], ws.path)
     elif change == "config":
-        config = repo / ".brindle" / "config.json"
-        cfg = json.loads(config.read_text())
-        config.write_text(json.dumps({**cfg, "checks": ["new-suite"]}))
-        git.run(["commit", "-qam", "change checks"], repo)
+        change_checks(repo)
     elif change == "dirty":
         (Path(ws.path) / "untracked.txt").touch()
     elif change == "setup":
@@ -87,3 +94,82 @@ def test_rereport_after_failed_checks(db, repo, reported_branch, monkeypatch, sk
         assert db.get_agent("worker").pipeline_rounds == 1
     run_helpers(ws)
     assert check_runs == [first_sha, gates.head(ws)][:runs]
+
+
+def test_rereport_preserves_the_active_check_claim(db, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    monkeypatch.setattr(gates, "run_checked", lambda *args, **kwargs: (False, "check failed"))
+
+    agents.report_result(db, "worker", "done")
+    claim = db.get_agent("worker").reviewing_since
+    agents.report_result(db, "worker", "another report")
+    assert db.get_agent("worker").reviewing_since == claim
+    run_helpers(ws)
+    assert db.get_agent("worker").pipeline == "fixing"
+
+
+def test_opted_in_failed_check_runs_once_even_when_it_writes_output(db, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    artifact = Path(ws.path) / "check.log"
+
+    def check(*args, **kwargs):
+        with artifact.open("a") as output:
+            output.write("ran\n")
+        return False, "check failed"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws, warm=True)
+
+    assert artifact.read_text().splitlines() == ["ran"]
+    assert db.get_agent("worker").pipeline == "fixing"
+
+
+def test_changed_checks_run_with_a_live_reviewer(db, repo, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    commands = []
+
+    def check(db, ws, cmd, *args, **kwargs):
+        commands.append(cmd)
+        return cmd == "suite", "check output"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+    reviewer, = [agent for agent in db.list_agents(ws.id) if agent.mode == "review"]
+    db.update_agent(reviewer.id, review_sha=gates.head(ws))
+    monkeypatch.setattr(agents, "alive_or_starting", lambda agent: agent.id == reviewer.id)
+
+    change_checks(repo)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    assert commands == ["suite", "new-suite"]
+    assert db.get_agent("worker").pipeline == "fixing"
+    assert [agent.id for agent in db.list_agents(ws.id) if agent.mode == "review"] == [reviewer.id]
+
+
+def test_check_result_is_revalidated_before_review_starts(db, repo, reported_branch, monkeypatch):
+    create, _, run_helpers = reported_branch
+    ws = create(True)
+    commands = []
+
+    def check(db, ws, cmd, *args, **kwargs):
+        commands.append(cmd)
+        if cmd == "suite":
+            change_checks(repo)
+            return True, ""
+        return False, "check failed"
+
+    monkeypatch.setattr(gates, "run_checked", check)
+    monkeypatch.setattr(agents, "spawn", fake_spawn)
+    agents.report_result(db, "worker", "done")
+    run_helpers(ws)
+
+    assert commands == ["suite", "new-suite"]
+    assert db.get_agent("worker").pipeline == "fixing"
+    assert not any(agent.mode == "review" for agent in db.list_agents(ws.id))

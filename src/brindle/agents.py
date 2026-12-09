@@ -6056,9 +6056,13 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
         sha = gates.head(ws)
-        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
-        if existing:
-            return existing
+        # A new opt-in report has missed result reuse. The existing reviewer
+        # can still review the commit after this report's check gate passes.
+        report_checks = cfg.rereport_skips_checks and report is not None
+        if not report_checks:
+            existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+            if existing:
+                return existing
         # The helper is bound to the report that queued it, so a late one
         # can't review a report the branch has since left.
         if report is None:
@@ -6088,6 +6092,8 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         pending = claim.with_suffix("." + request_id)
         pending.write_text(f"{request_id}\n{sha}\n{time.time()}\n{'' if report is None else repr(report)}")
         pending.replace(claim)
+        if report_checks and report is not None:
+            pipeline.record_report_check_request(db, ws, report, request_key)
         _detach(processes.orphaned([*argv, "--request-id", request_id]))
     return None
 
@@ -6205,15 +6211,18 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.
         since = report if report is not None else pipeline.review_claim(db, ws)
+        report_checks = cfg.rereport_skips_checks and report is not None
         for _attempt in range(MOVED_RETRIES + 1):
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
-            if existing:
-                return None
-            inputs = (pipeline.report_check_inputs(ws, cfg, clean_only=True)
-                      if cfg.rereport_skips_checks and since is not None else None)
+            if not report_checks:
+                existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile
+                            else _live_reviewer(db, ws, sha, profile))
+                if existing:
+                    return None
+            definition = pipeline.report_check_definition(ws, cfg) if report_checks else None
+            inputs = pipeline.report_check_inputs(ws, clean_only=True, definition=definition) if definition else None
             try:
                 # In the check queue as of the report (#186): a run restarted
                 # or requested again later doesn't lose its turn.
@@ -6242,6 +6251,9 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                     return None   # superseded, or its report is over: the checks failed, or a newer one came
                 if gates.head(ws) != sha:
                     continue   # moved while waiting for the lock: check the new commit
+                if report_checks and definition != pipeline.report_check_definition(ws):
+                    cfg = workspaces.config_for(db, ws)
+                    continue
                 if summary and inputs and since is not None and not gates.summary_timed_out(summary):
                     pipeline.remember_report_checks(db, ws, sha, since, inputs, summary)
                 if summary and gates.summary_failed(summary):
