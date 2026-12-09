@@ -558,9 +558,11 @@ def micro(args) -> int:
         ops["git --version (PATH)"] = _time_each(n, lambda: _quiet([git, "--version"]))
         if WINDOWS:
             # Git\cmd\git.exe starts Git\mingw64\bin\git.exe: two processes for each git run.
-            inner = Path(git).resolve().parent.parent / "mingw64" / "bin" / "git.exe"
-            if inner.exists():
-                ops["git --version (mingw64 binary)"] = _time_each(n, lambda: _quiet([str(inner), "--version"]))
+            for folder in ("mingw64", "clangarm64"):
+                inner = Path(git).resolve().parent.parent / folder / "bin" / "git.exe"
+                if inner.exists():
+                    ops[f"git --version ({folder} binary, no launcher)"] = _time_each(
+                        n, lambda inner=inner: _quiet([str(inner), "--version"]))
     for mux in ("psmux", "tmux"):
         if shutil.which(mux):
             ops[f"{mux} -V"] = _time_each(n, lambda: _quiet([shutil.which(mux), "-V"]))
