@@ -105,6 +105,46 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
     assert sent[-1][0] == "release" and sent[-1][1]["done"] == ["schema"]
 
 
+# The builder revises the imported plan: what the previous builder merged is that work, whatever id
+# the revised split gives it.
+@pytest.mark.parametrize("split, states, done", [
+    pytest.param([{"id": "schema", "title": "Audit log"}, {"id": "ui", "title": "UI"}], ["queued", "queued"], [],
+                 id="id-reused"),
+    pytest.param([{"id": "tables", "title": "Schema"}, {"id": "ui", "title": "UI"}], ["merged", "queued"],
+                 ["tables"], id="renamed", marks=pytest.mark.variant(
+                     "merged work under a new id must still show merged: a match that also required the same id "
+                     "passes id-reused and fails here; fails on base")),
+])
+def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, session, monkeypatch, split, states,
+                                                                         done):
+    boss, _ = session
+    view = {**VIEW, "split": [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]}
+    block = {**ownership("build"), "last_release": {"by": {"id": "u_jon", "name": "Jon"}, "at": 1796000200,
+                                                    "note": None, "done": ["schema"], "branches": [],
+                                                    "reason": None}}
+    pid = po.import_plan(db, DOC, view, block, root_id=boss.id)
+    po.apply_ownership(db, pid, block)          # a sync keeps the block, the previous builder's release with it
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **kw: None)     # the Library opens its draft
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    plans.propose(db, boss, PLAN, split=split, plan_id=pid)
+    assert [t["state"] for t in plans.doc_tasks(db, DOC)] == states
+    # The revision approved and built (version 2): the progress the Library reads, and a release's done,
+    # follow it too.
+    db.conn.execute("UPDATE plan_versions SET state='archived' WHERE plan_id=?", (pid,))
+    db.conn.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
+                    " built_at, library_rev) VALUES (?, 2, ?, 'building', ?, 1.0, 1.0, 1.0, 4)",
+                    (pid, plans.get(db, pid)["rev"], plan_docs.PERSON))
+    assert [w["state"] for w in plan_progress.body(db, pid, 1)["workers"]] == states
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((path.rsplit("/", 1)[1], body))
+        return 200, {"ownership": ownership("release") if path.endswith("/release") else block}
+    monkeypatch.setattr(ad, "_call", call)
+    po.release_build(db, pid, push=False)
+    assert sent[-1][0] == "release" and sent[-1][1]["done"] == done
+
+
 class Crash(BaseException):
     """brindle stopping between two steps of a Build (not an error it handles)."""
 
