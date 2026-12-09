@@ -85,6 +85,7 @@ class _World:
 def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypatch, tmp_path, platform,
                                                                       real_process_table):
     windows = platform == "windows"
+    monkeypatch.setattr(procs.pidctl, "WINDOWS", windows)
     home = r"C:\Users\Test User\.brindle" if windows else os.environ["BRINDLE_HOME"]
     monkeypatch.setenv("BRINDLE_HOME", home)
     # Discovery accepts hex IDs. Build them here so the diff itself cannot name a stray agent.
@@ -110,7 +111,6 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
     if windows:
         from brindle.daemon import winproc
 
-        monkeypatch.setattr(procs.pidctl, "WINDOWS", True)
         launch_file = os.path.join(os.path.abspath(home), "launch", "launch-a.json")
         spec = base64.urlsafe_b64encode(launch_file.encode()).decode()
         launcher = ["python.exe", "-I", "-m", "brindle.tmux", "@brindle_agent", claude, "l1", spec]
