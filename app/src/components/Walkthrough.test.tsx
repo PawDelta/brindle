@@ -13,6 +13,7 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it.each([true, false])("navigates every step forward and back, including newly mounted targets (session: %s)", async (hasSession) => {
@@ -85,6 +86,50 @@ it.each([true, false])("navigates every step forward and back, including newly m
   expect(screen.queryByTestId("walkthrough")).toBeNull();
   if (hasSession) expect(screen.getByTestId("terminal").textContent).toBe("sup1");
   else expect(screen.getByRole("form", { name: "Start a session" })).toBeTruthy();
+});
+
+it("keeps each walkthrough action in reach at the minimum window size after setup with no projects", async () => {
+  vi.stubGlobal("innerWidth", 720);
+  vi.stubGlobal("innerHeight", 480);
+  // jsdom has no layout. Model the short window's sidebar, empty New page,
+  // and the extra lines of text above the Profile step's button row.
+  const viewport = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    switch (this.dataset.walkthrough) {
+      case "new-session": return DOMRect.fromRect();
+      case "project-picker": return DOMRect.fromRect({ x: 96, y: 0, width: 592, height: 650 });
+      case "inbox": return DOMRect.fromRect({ x: 20, y: 52, width: 300, height: 34 });
+      case "profile": return DOMRect.fromRect({ x: 12, y: 434, width: 112, height: 34 });
+      case "session-view": return DOMRect.fromRect({ x: 64, y: 0, width: 656, height: 480 });
+    }
+    if (this.getAttribute("aria-label") === "Walkthrough") {
+      return DOMRect.fromRect({
+        x: parseFloat(this.style.left),
+        y: parseFloat(this.style.top),
+        width: 320,
+        height: this.parentElement?.dataset.step === "profile" ? 232 : 190,
+      });
+    }
+    return DOMRect.fromRect(viewport);
+  });
+  const { client, store } = connectDaemon(new FakeDaemon());
+  renderApp(<App store={store} client={client} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Skip for now" }));
+  await screen.findByRole("region", { name: "Welcome" });
+
+  for (const [index, step] of STEPS.entries()) {
+    const walkthrough = screen.getByTestId("walkthrough");
+    expect(walkthrough.dataset.step).toBe(step.target);
+    const card = within(walkthrough).getByRole("dialog");
+    const action = within(card).getByRole("button", { name: index === STEPS.length - 1 ? "Done" : "Next" });
+    const bounds = card.getBoundingClientRect();
+    // In the browser the row ends just above the card's bottom padding.
+    expect(bounds.bottom - 17, step.target).toBeLessThanOrEqual(viewport.height);
+    expect(bounds.right, step.target).toBeLessThanOrEqual(viewport.width);
+    await act(async () => { fireEvent.click(action); });
+  }
+  expect(screen.queryByTestId("walkthrough")).toBeNull();
+  expect(localStorage.getItem(WALKTHROUGH_KEY)).toBe("done");
 });
 
 it("opens once after setup, follows its control as it scrolls, advances step by step, and once dismissed stays closed until reopened", () => {
