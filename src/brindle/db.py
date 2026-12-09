@@ -170,7 +170,6 @@ CREATE TABLE IF NOT EXISTS autopilot (
     audit_ok INTEGER,              -- its verdict: 1 approved, 0 gaps found
     audit_history TEXT,            -- persistent audit notes and prior accepted decisions
     question TEXT,                 -- the supervisor's open need_user question (held while note matches)
-    question_asked_by TEXT,        -- a worker who asked through the session's supervisor
     nudged_time REAL,              -- when the last nudge was sent
     proposal TEXT,                 -- JSON: checks awaiting the user's answer in brindle's dialog
     external_wait TEXT             -- JSON {pid, until, path, note}: an outside job
@@ -249,6 +248,11 @@ CREATE INDEX IF NOT EXISTS goal_archives_branch ON goal_archives(repo_root, bran
 CREATE TABLE IF NOT EXISTS goal_summaries (
     root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
     summary TEXT NOT NULL
+);
+-- A worker can ask through the session's supervisor. Keep that attribution outside the released table.
+CREATE TABLE IF NOT EXISTS inbox_question_askers (
+    root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
+    asked_by TEXT NOT NULL
 );
 -- brindle's per-goal offer to plan first, outside the released autopilot table
 -- (requested: the retired analysis-doc request, kept for compatibility).
@@ -1946,7 +1950,6 @@ class Autopilot:
     offer_goal_at: float | None = None  # when the current goal began (workers since count toward its offer)
     plan_offer: str | None = None  # the offer to plan first, see brindle.plans.OFFER_* (None: never made)
     summary: str | None = None        # a short goal label for the sidebar
-    question_asked_by: str | None = None
 
 
 WAIT_KINDS = ("background", "declared", "job")
@@ -3013,7 +3016,6 @@ class DB:
                     c.execute("ALTER TABLE autopilot DROP COLUMN summary")
         for col, kind in (("goal_sha", "TEXT"), ("auditor_id", "TEXT"), ("audit_sha", "TEXT"),
                           ("audit_ok", "INTEGER"), ("audit_history", "TEXT"), ("question", "TEXT"),
-                          ("question_asked_by", "TEXT"),
                           ("nudged_time", "REAL"), ("proposal", "TEXT"), ("external_wait", "TEXT")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE autopilot ADD COLUMN {col} {kind}")
@@ -4895,17 +4897,26 @@ class DB:
         summary = fields.pop("summary", None)
         offer = fields.pop("plan_offer", "keep")
         goal_at = fields.pop("offer_goal_at", None)
-        if "question" in fields:
-            fields.setdefault("question_asked_by", None)
-        question_fields = fields.keys() & {"state", "note", "question", "question_asked_by"}
+        update_asker = "question" in fields or "question_asked_by" in fields
+        asked_by = fields.pop("question_asked_by", None)
+        question_fields = {k: fields[k] for k in fields.keys() & {"state", "note", "question"}}
+        if update_asker:
+            question_fields["asked_by"] = asked_by
         cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             if question_fields:
-                before = c.execute("SELECT state, note, question, question_asked_by FROM autopilot WHERE root_id=?",
-                                   (root_id,)).fetchone()
-                if before and any(fields[k] != before[k] for k in question_fields):
+                before = c.execute("SELECT ap.state, ap.note, ap.question, asker.asked_by FROM autopilot ap "
+                                   "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
+                                   "WHERE ap.root_id=?", (root_id,)).fetchone()
+                if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
+                    if update_asker and asked_by != before["asked_by"]:
+                        if asked_by is None:
+                            c.execute("DELETE FROM inbox_question_askers WHERE root_id=?", (root_id,))
+                        else:
+                            c.execute("INSERT INTO inbox_question_askers (root_id, asked_by) VALUES (?,?) "
+                                      "ON CONFLICT(root_id) DO UPDATE SET asked_by=excluded.asked_by", (root_id, asked_by))
             if has_summary:
                 if summary is None:
                     c.execute("DELETE FROM goal_summaries WHERE root_id=?", (root_id,))

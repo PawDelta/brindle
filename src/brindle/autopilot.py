@@ -1749,15 +1749,16 @@ def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None) 
     from brindle.sessions import HANDED_AWAY
 
     row = db.conn.execute(
-        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.question_asked_by FROM autopilot ap "
+        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, asker.asked_by FROM autopilot ap "
         "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+        "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
         "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
     ).fetchone()
     if row is None or (row["note"] or "").startswith(HANDED_AWAY):
         return None
     if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
         return None
-    return str(row["generation"]), row["question_asked_by"]
+    return str(row["generation"]), row["asked_by"]
 
 
 def settle_question(db: DB, root_id: str, occurrence: str) -> None:
