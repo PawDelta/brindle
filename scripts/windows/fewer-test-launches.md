@@ -73,11 +73,30 @@ plus 645 × 58 ms ≈ 37 s, **about 95 s of the two files' 455 s on the VM** (31
 seconds are not a measure of this (its wall time drifts with its load: 55 / 21 s before, 55 / 22 s
 after, at a load average of 10–20 from other agents).
 
-`tests/test_disk_cleanup.py` (added to the scope late): before, 95 tests, 2,245 git launches of which
-82 are `sh()` lines, 160 psmux. Its one-line change (`from git_lines import sh`, which also covers
-`_worktree`'s dated `GIT_AUTHOR_DATE=… git commit` line and the `cd` in `shipped`) was refused by the
-worker's permission check, so it is unchanged here and its after-counts equal its before-counts. Two
-of its lines (`echo … > file`) need a real shell and would keep `sh()` anyway.
+### test_disk_cleanup.py: the change left for later, measured
+
+`tests/test_disk_cleanup.py` was added to the scope late and is **unchanged on this branch**: the
+worker's permission check refused the edit, and its other holder will make it. The whole change is one
+line, line 26:
+
+    from conftest import sh        ->        from git_lines import sh
+
+That also covers `_worktree`'s dated `git add -A && GIT_AUTHOR_DATE='…' GIT_COMMITTER_DATE='…' git
+commit` line and the `cd` in `shipped`. Measured without editing the file: a temporary test module,
+never committed, imported its tests and replaced its module-level `sh` with `git_lines.sh`, run under
+`profile_suite_time.py run --jobs 1` on the Mac:
+
+| launches | before | with `git_lines.sh` |
+|---|---|---|
+| `sh()` lines | 82 | 3 |
+| git started directly | 2,163 | 2,273 (110 of them the git commands of the 79 converted lines) |
+| psmux / tmux, other | 160, 9 | 160, 9 |
+| tests | 95 passed | 95 passed |
+
+The 3 lines left are the two `echo … > file` lines (`test_disk_cleanup.py` around lines 1294 and 1297),
+which need a real shell, and `git_snapshots`' `repo` build (`cd proj && …`, in `git_snapshots.py`,
+once per process). Expected on the Windows VM, not measured: 79 × (210 − 1.4 × 58) ms ≈ 10 s of the
+file's 179 s.
 
 ## Left for when conftest.py, test_disk_cleanup.py and test_sessions.py are free
 
