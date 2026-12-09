@@ -3960,8 +3960,8 @@ KEPT_CARRY_ON = "kept-carry-on"   # mark: the stop at which a kept agent was tol
 def kept_unread(agent: Agent) -> bool:
     """Whether ``agent`` is one a daemon's recovery kept running whose screen
     hasn't given it its true status yet: settle_panes's 'unknown', in a hooks
-    CLI's pane of its own, not closed. A CLI with no hooks (Codex) is
-    'unknown' for good."""
+    CLI's pane of its own, not closed. A CLI with no hooks is 'unknown' for
+    good (Codex runs brindle's hooks: kept, it is read like Claude Code)."""
     return (agent.status == "unknown" and not agent.headless and bool(agent.tmux_window)
             and agent.dismissed_at is None and get_provider(agent.provider).uses_hooks)
 

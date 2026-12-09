@@ -343,7 +343,12 @@ def send_now(db: DB, agent_id: str, message_id: str) -> ChatResultDTO:
 def turn_id(agent: Agent, payload: dict) -> str:
     """A completed turn's id, the same for every observation of that turn:
     Codex's own turn id, else (Claude's Stop, which a hook can send back, keeping
-    its status_since) its session and when it began."""
+    its status_since) its session and when it began. A turn a daemon's
+    recovery kept running unseen (agents.kept_unread) has the id its screen
+    readers release under (agents.kept_turn), so its Stop and their read of
+    the same end release one item between them, Codex's turn-complete too."""
+    if agents.kept_unread(agent):
+        return agents.kept_turn(agent)
     if payload.get("turn-id"):
         return f"codex:{payload['turn-id']}"
     session = payload.get("session_id") or payload.get("thread-id") or ""

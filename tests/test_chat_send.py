@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, attachments, chat, identity_lock, tmux, view
+from brindle import agents, attachments, chat, identity_lock, tmux, view, wake
 from brindle.daemon import routes_actions
 from brindle.db import Agent, Workspace
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO
@@ -19,6 +19,7 @@ from brindle.service.errors import ServiceError
 from brindle.view_reads import ViewReads
 
 real_paste = tmux.paste
+REAL_SILENT = wake.silent       # conftest's typed_supervisors replaces it per test
 
 
 @dataclass
@@ -284,6 +285,25 @@ def test_queue_resumed_chat_releases_its_head_once_its_prompt_is_up(db, live, mo
     assert concurrent == [[]]
     assert live.turns == ["Keep going"]
     assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Then this"]
+
+
+def test_queue_resumed_chat_with_mail_waits_for_the_turn_its_poke_starts(db, live, monkeypatch):
+    """Mail was queued for the person's chat too: the follow-up's flush only
+    pokes it (a person's chat is never typed into), and the waiter that poke
+    starts wakes it with the mail. The queued message waits for that turn's
+    end instead of being typed in while it starts."""
+    from brindle.daemon import lifecycle
+
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    routes_actions.chat_enqueue(db, {"id": "a"}, {"text": "Keep going"})
+    db.enqueue("a", "a worker's report", None)
+    wake.arm_poke("a")
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    lifecycle._after_prompt("a", lifecycle.Recovery()).join(5)
+    assert wake.poke_path("a").read_text()      # poked: its waiter takes the mail
+    assert live.turns == []
+    chat.on_turn_end(db, "a", "turn-1")         # the woken turn's end
+    assert live.turns == ["Keep going"]
 
 
 @pytest.mark.variant("A permission prompt must not release a queued message into the prompt")
