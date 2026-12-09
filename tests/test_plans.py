@@ -670,6 +670,31 @@ def test_design_doc_round_trip_comment_reply_and_next_revision(db, session):
     assert plans.get(db, pid)["state"] == "open"
 
 
+def test_edits_revise_the_named_section_and_keep_the_rest(db, session):
+    from brindle import plan_docs
+
+    boss, _ = session
+    visual_offers.person_spoke(db, boss, "Make a planning doc.")
+    sections = [{"id": "goals", "title": "Goals", "markdown": "Presets per org."},
+                {"id": "risks", "title": "Risks", "markdown": "Few."}]
+    pid = mcp_server.propose_plan("# Org presets", DECISIONS, sections=sections).split()[2]
+    before = plan_docs.revision(db, pid)
+
+    reply = mcp_server.propose_plan(
+        plan_id=pid, edits=[{"op": "replace", "id": "goals", "markdown": "Presets for every org."}])
+
+    after = plan_docs.revision(db, pid)
+    was, now = ({s["id"]: s["markdown"] for s in r["sections"]} for r in (before, after))
+    assert reply.split()[3] == "r2" and now == {**was, "goals": "Presets for every org."}
+    assert (after["lede"], after["decisions"]) == (before["lede"], before["decisions"])
+
+    # A section the plan doesn't have refuses the whole edit: nothing is published.
+    with pytest.raises(ToolError):
+        mcp_server.propose_plan(plan_id=pid, edits=[{"op": "replace", "id": "risks", "markdown": "None."},
+                                                    {"op": "remove", "id": "nope"}])
+    assert plan_docs.revision(db, pid)["rev"] == 2
+
+
 def asked(db, pid, client=None, store=None):
     """The person asks for approval of the plan's draft, if one is open: a draft is quiet (no
     gate, no reviewer asked) until they do, and the reviewers named on it are asked now (through

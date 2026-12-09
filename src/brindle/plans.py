@@ -57,7 +57,7 @@ from brindle import bus, doc_templates, filelock, redact, visual_offers, visuals
 from brindle.db import DB, Agent, Task
 from brindle.service.errors import ServiceError
 
-MAX_MARKDOWN = 256 * 1024
+MAX_MARKDOWN = 512 * 1024
 MAX_DECISIONS = 12
 MAX_WORKERS = 20
 MAX_COMMENTS = 50
@@ -1261,6 +1261,50 @@ def read_draft(db: DB, caller: Agent | None, plan_id: str) -> dict:
     return {"plan_id": p["id"], "rev": p["rev"], "base": base, "lede": cur["lede"], "ask": cur["ask"],
             "sections": [{k: s[k] for k in ("id", "title", "kind", "markdown", "caption")} for s in cur["sections"]],
             "decisions": cur["decisions"], "split": cur["split"]}
+
+
+def edit(db: DB, caller: Agent | None, plan_id: str, edits: Any, decisions: Any = None, split: Any = None,
+         title: str | None = None, ask: Any = None) -> dict:
+    """The session's supervisor revises its plan by naming only what changes:
+    ``edits`` are applied in order to the plan as it stands (:func:`read_draft`)
+    and the result goes through :func:`propose` against that reading's base, so
+    every rule of a full revision holds. Each edit has an ``op``: ``replace``
+    (section ``id``; the fields given replace its own), ``add`` (a new section
+    ``id`` with a title, placed after section ``after``, else last), ``remove``
+    (section ``id``) or ``lede`` (``markdown``, the text before the sections).
+    A section id that isn't there (or, for ``add``, already is) refuses the
+    whole edit. ``decisions``, ``split`` and ``ask`` replace the plan's when
+    given, and are kept when not."""
+    if not isinstance(edits, list) or not edits:
+        raise ServiceError("invalid", "edits must be a non-empty list", 400)
+    cur = read_draft(db, caller, plan_id)
+    lede, sections = cur["lede"], [dict(s) for s in cur["sections"]]
+
+    def at(section_id: Any) -> int:
+        for i, s in enumerate(sections):
+            if s["id"] == section_id:
+                return i
+        raise ServiceError("invalid", f"no section {section_id!r} in plan {plan_id}: read_plan lists its sections", 400)
+
+    for e in edits:
+        op = e.get("op") if isinstance(e, dict) else None
+        fields = {k: e[k] for k in ("title", "kind", "markdown", "caption") if e.get(k) is not None} if op else {}
+        if op == "lede":
+            lede = e.get("markdown") or ""
+        elif op == "replace":
+            sections[at(e.get("id"))].update(fields)
+        elif op == "remove":
+            del sections[at(e.get("id"))]
+        elif op == "add":
+            if any(s["id"] == e.get("id") for s in sections):
+                raise ServiceError("invalid", f"section {e.get('id')!r} is already in plan {plan_id}: replace it", 400)
+            where = at(e["after"]) + 1 if e.get("after") is not None else len(sections)
+            sections.insert(where, {"id": e.get("id"), "kind": "markdown", "markdown": "", "caption": None, **fields})
+        else:
+            raise ServiceError("invalid", "an edit's op is replace, add, remove or lede", 400)
+    return propose(db, caller, lede, cur["decisions"] if decisions is None else decisions,
+                   cur["split"] if split is None else split, title, plan_id, ask or cur["ask"],
+                   sections=sections, base=cur["base"])
 
 
 def reply(db: DB, caller: Agent | None, plan_id: str, thread_id: Any, text: Any, *, resolve: bool = False) -> int:
