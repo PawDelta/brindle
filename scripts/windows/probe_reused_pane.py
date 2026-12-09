@@ -1,6 +1,8 @@
 """On the Windows VM: why a just-opened pane can be listed and still not count as running.
 
-Usage (from the checkout there): python scripts\\windows\\probe_reused_pane.py [rounds] [workers]
+Usage (from the checkout there): python scripts\\windows\\probe_reused_pane.py [rounds] [workers] [settle]
+
+``settle``: seconds between opening the window and listing it (default 0, the test's own pace).
 
 What tests/test_stale_supervisors.py::test_a_reused_pane_id_only_counts_for_the_newest_agent does,
 ``rounds`` times: a session and the test's own window (its running_window), then tmux.list_panes() at once. Every
@@ -19,7 +21,7 @@ import threading
 from pathlib import Path
 
 
-def worker(rounds: int) -> int:
+def worker(rounds: int, settle: float) -> int:
     server = f"brindle-rpprobe-{os.getpid()}"
     os.environ["BRINDLE_TMUX_SOCKET"] = server
     home = Path.cwd() / "probe-home" / server
@@ -50,6 +52,8 @@ def worker(rounds: int) -> int:
         for n in range(rounds):
             session = f"rp{n}"
             pane = running_window(SimpleNamespace(tmux_session=session, path=cwd))
+            if settle:      # a slower test between the window and its listing: the pane's launcher gets further
+                wait.wait(settle)
             seen.clear()
             try:
                 panes = tmux.list_panes()
@@ -70,6 +74,7 @@ def worker(rounds: int) -> int:
                         again = "unknown"
                     later.append({"alive": again, "raw": [s["stdout"] for s in seen]})
                 record["later"] = later
+                record["screen"] = [line for line in tmux.capture(pane).splitlines() if line.strip()][-5:]
                 pids = tmux._tmux("list-panes", "-t", pane, "-F", "#{pane_pid}", check=False).stdout.split()
                 record["pane_pids"] = pids
                 record["tasklist"] = [subprocess.run(["tasklist", "/FI", f"PID eq {p}", "/FO", "CSV", "/NH"],
@@ -85,9 +90,11 @@ def worker(rounds: int) -> int:
 def main() -> int:
     rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 50
     workers = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    settle = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
     if os.environ.get("RP_PROBE_WORKER"):
-        return worker(rounds)
-    procs = [subprocess.Popen([sys.executable, __file__, str(rounds)], env={**os.environ, "RP_PROBE_WORKER": "1"})
+        return worker(rounds, settle)
+    procs = [subprocess.Popen([sys.executable, __file__, str(rounds), "1", str(settle)],
+                              env={**os.environ, "RP_PROBE_WORKER": "1"})
              for _ in range(workers)]
     return max(p.wait() for p in procs)
 
