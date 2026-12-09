@@ -85,7 +85,7 @@ renames, docs, config, wording and pure glue need no new tests.
 - When a re-check or lookup of cached state fails, treat the state as unknown and take the safe path (keep reporting or validating server-side) instead of reusing an earlier negative answer that skips the gate. Add a deterministic test where the first lookup succeeds with the negative answer and the recheck then fails. (learned 2026-11-17 from 3 reviews of developer-heavy work: Failed recheck keeps stale negative state; rule 2a006c37)
 
 ## Windows-safe code
-- Store a folder with `paths.native`, and compare folders with `paths.same` or `paths.key`, never `==` or a bare string match: Windows has several spellings of one folder, and a permission pattern or folder compare that missed one failed on #610.
+- Store a folder with `paths.native`, and compare folders with `paths.same` or `paths.key`, never `==` or a bare string match: Windows has several spellings of one folder, and a folder compare that missed one failed on #610.
 - In SQL, compare a folder column as `paths.sql_same(column)` with `paths.sql_arg(folder)`; `scripts/check_folder_spelling.py` fails a bare `= ?` on a folder column.
 - Find a provider's config per OS with `provider_homes.effective_home(provider)`; brindle's own files live under `config.brindle_home()`. Never hardcode `~/.config`. gcloud's application default credentials are at `CLOUDSDK_CONFIG` if set, else `%APPDATA%\gcloud` on Windows and `~/.config/gcloud` elsewhere (#610).
 - Run a repo's check, setup or teardown line through `spawn.shell_line`, never a `/bin/sh` list; cmd.exe is the shell there.
