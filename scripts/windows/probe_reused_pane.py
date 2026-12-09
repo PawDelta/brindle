@@ -11,7 +11,7 @@ round where the new pane isn't alive shows the pane's own line. Such a round the
 times and asks Windows whether the pane's process runs. ``workers`` probes run side by side (the
 suite runs with -n auto), each on a server name of its own (-L brindle-rpprobe-<pid>), never the
 default one, under a BRINDLE_HOME of the probe's own. Each round's session is killed, and each
-worker kills its server at the end. Prints one JSON line per odd round and a summary.
+worker kills its server at the end. Prints each odd round as indented JSON, then a summary line per worker.
 """
 import json
 import os
@@ -79,7 +79,7 @@ def worker(rounds: int, settle: float) -> int:
                 record["pane_pids"] = pids
                 record["tasklist"] = [subprocess.run(["tasklist", "/FI", f"PID eq {p}", "/FO", "CSV", "/NH"],
                                                      capture_output=True, text=True).stdout.strip() for p in pids]
-                print(json.dumps(record, default=str), flush=True)
+                print(json.dumps(record, default=str, indent=1), flush=True)    # a line each: winvm_run cuts long ones
             tmux.kill_session(session)
     finally:
         tmux.kill_server()
