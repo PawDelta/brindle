@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from brindle import active_ping, agents, config, filelock, telemetry_region, usage_events
+from brindle import active_ping, agents, config, filelock, provider_switch, telemetry_region, usage_events
 from brindle.db import Workspace
 from test_active_ping import BASE, WAIT, _repo_config, ping, seen  # noqa: F401 - fixture
+from test_provider_switch import HOUR, NOW, _limited, _session, world  # noqa: F401 - fixture
 
 ROUTE = "/v1/active-ping"
 
@@ -69,6 +70,30 @@ def test_session_and_worker_counts_keep_their_launch_surface(usage, db, tmp_path
     assert {(item["event"], item.get("surface"), item["count"]) for item in batch["events"]} == {
         (event, surface, 1) for event in ("session_started", "worker_started") for surface in ("app", "cli")
     }
+
+
+def test_automatic_provider_switch_preserves_usage_surface(usage, db, repo, world, monkeypatch):
+    with active_ping.app_session_launch():
+        ws = _session(db, repo)
+    config.set_user("quota_switch", "auto")
+    world["quotas"]["claude"] = _limited("claude", NOW + HOUR)
+    monkeypatch.setattr(agents, "_launch", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agents, "pause", lambda *args, **kwargs: None)
+
+    offer = provider_switch.maybe_offer(db, "root", NOW)
+    assert offer is not None
+    provider_switch.sweep(db, NOW)
+    switched = provider_switch.get(db, offer.id)
+    assert switched is not None and switched.new_root_id is not None
+    agents.spawn(db, ws, "developer", parent_id=switched.new_root_id, mode="assign")
+
+    _next_day(usage)
+    assert usage_events.flush()
+    [batch] = _batches(usage)
+    assert [(item["event"], item.get("surface"), item["count"]) for item in batch["events"]] == [
+        ("session_started", "app", 1), ("worker_started", "app", 1)
+    ]
 
 
 def test_legacy_counts_keep_no_surface_when_new_counts_share_the_event(usage):
