@@ -89,6 +89,8 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
         "test_b.py": "def test_passes(): pass\n",
         "test_c.py": "import no_such_module\n",
     })
+    # As this repo's pyproject.toml has it: a dist mode even in the runs without workers.
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --dist worksteal\n", encoding="utf-8")
     known = tmp_path / "known.txt"
     known.write_text("tests/test_a.py::test_fails fails\ntests/test_c.py file-does-not-import\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -119,6 +121,24 @@ def test_shared_workers_results_fail_closed(tmp_path, events, code, lost):
     book.new_run().write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
 
     assert book.results(code, "suite-run")[lost]["outcome"] == "error"
+
+
+@pytest.mark.slow("waits out the stall deadline of a real pytest run")
+def test_a_slow_exit_after_the_session_finished_is_not_a_hang(tmp_path, monkeypatch):
+    _suite(tmp_path, {"test_a.py": """
+        import atexit, threading
+        atexit.register(threading.Event().wait)     # the interpreter never exits, once the session has finished
+        def test_passes(): pass
+    """})
+    unlisted = tmp_path / "unlisted.txt"
+    unlisted.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")
+    results = tmp_path / "results"
+
+    known_failures.run(results, unlisted, "1/1", stall=5, per_file=True)
+
+    assert known_failures.outcomes(results)[0] == {"tests/test_a.py::test_passes": None}
 
 
 @pytest.mark.slow("waits out the stall deadline of a real pytest run")

@@ -88,13 +88,17 @@ def pytest_configure(config):
     worker = getattr(config, "workerinput", None)
     if _PATH and worker:
         _PATH = f"{_PATH}-{worker['workerid']}"
-    _RELAYED = not worker and getattr(config.option, "dist", "no") != "no"     # xdist's cmdline_main sets dist
+    # xdist's controller, by xdist's own test (_is_distribution_mode): a dist mode alone (this repo's
+    # addopts gives one) runs no workers.
+    option = config.option
+    _RELAYED = not worker and getattr(option, "dist", "no") != "no" and bool(getattr(option, "tx", None))
 
 
-def pytest_sessionfinish(session):
+def pytest_sessionfinish(session, exitstatus):
     """Progress while workers and the controller shut down. The run's own session (not a worker's)
-    finishing means every result is in: whatever the interpreter does after that loses none."""
-    _event(event="finish", top=not hasattr(session.config, "workerinput"))
+    finishing means every result is in: whatever the interpreter does after that loses none, and its
+    exit status is the run's, however the process ends."""
+    _event(event="finish", top=not hasattr(session.config, "workerinput"), exitstatus=int(exitstatus))
 
 
 def _event(**fields) -> None:
@@ -335,6 +339,11 @@ def _watch(proc: subprocess.Popen, book: _Book, run: Path) -> bool:
             deadline = time.monotonic() + book.stall
 
 
+def _worse(code: int, other: int) -> int:
+    """Of two pytest exit codes, one that says something went wrong (any but 0 and 5, negative too)."""
+    return code if code not in (0, 5) else other
+
+
 def _pytest(targets: list[str], marks: str | None, workers: str | None) -> list[str]:
     command = [sys.executable, "-m", "pytest", *targets, "-q", "-p", "no:cacheprovider", "-p", "suite_triage",
                "--no-header", "--tb=short", "--continue-on-collection-errors"]
@@ -373,23 +382,26 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
         left = {t for e in seen if e["event"] == "collected" for t in e["tests"]} - book.finished() - set(book.blamed)
         whole = (targets[0] if len(targets) == 1 else RUN_FILE) + WHOLE_FILE
         if not busy and collected and not left:
-            if any(e["event"] == "finish" and e.get("top") for e in book.events([run])):
+            finish = [e for e in book.events([run]) if e["event"] == "finish" and e.get("top")]
+            if finish:
                 # Its session finished: only the interpreter's exit was slow (coverage writing its data, a
-                # busy machine). Every result is in, so it was only stopped.
+                # busy machine). Every result is in, so it was only stopped, and pytest's own exit status
+                # stands for the run, not the stopped process's.
                 with book.log.open("a", encoding="utf-8") as log:
                     log.write(f"\n[suite_triage] {run.name}: the session finished but the process did not exit "
                               "before the stall deadline; stopped\n")
-                return code
+                return finish[-1]["exitstatus"]
             # Every test finished, but the session did not: a rerun would skip them all, and not hang.
             book.blame(whole, "hung", "every test finished, but the pytest session did not before the stall deadline")
             return code
-        if not busy or (not collected and code not in (0, 5)):
+        # A run that recorded no collection is never clean, whatever its exit code says: the plugin wrote nothing.
+        if not busy or not collected:
             if len(targets) > 1:        # which file hangs or breaks the run: one at a time
                 for file in targets:
-                    code = max(code, _drive(book, [file], marks, None))
+                    code = _worse(code, _drive(book, [file], marks, None))
                 return code
             book.blame(whole, "crashed" if busy else "hung",
-                       f"pytest process exited {code} before running a test" if busy
+                       f"pytest process exited {code} before recording a test" if busy
                        else "no progress before the stall deadline")
             return code
         if not left:
@@ -443,7 +455,7 @@ def run_shared(files: list[str], out: Path, args) -> list[dict]:
     code = _drive(book, files, "not serial", str(args.workers))
     serial = {t for e in book.events(book.runs) if e["event"] == "deselected" for t in e["tests"]}
     if serial:
-        code = max(code, _drive(book, sorted({t.split("::", 1)[0] for t in serial} & set(files)) or files,
+        code = _worse(code, _drive(book, sorted({t.split("::", 1)[0] for t in serial} & set(files)) or files,
                                 "serial", None))
     by_file: dict[str, dict] = {file: {} for file in files}
     for test, result in book.results(code, RUN_FILE).items():
