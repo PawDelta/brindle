@@ -66,6 +66,9 @@ describe("DaemonClient", () => {
     // An assign answering a 409 "unpushed": `push: false` is sent, not dropped as absent.
     ["assign of a build held here", (c: DaemonClient) => c.assignPlan("doc_plan1", "u_jon", { stopWorkers: true, push: false }),
       { method: "POST", path: "/v1/library/designs/doc_plan1/ownership/assign", body: { to: "u_jon", stop_workers: true, push: false } }],
+    // A release answering a 409 "release_running" the person takes over: the record's token goes with it.
+    ["release taking over an earlier one", (c: DaemonClient) => c.releasePlan("doc_plan1", { takeOver: "tok_1" }),
+      { method: "POST", path: "/v1/library/designs/doc_plan1/ownership/release", body: { take_over: "tok_1" } }],
   ])("plan ownership %s sends the contract's request", async (_route, call, request) => {
     const sent: { method?: string; path: string; body: unknown }[] = [];
     const client = new DaemonClient({
@@ -84,6 +87,8 @@ describe("DaemonClient", () => {
     ["who holds the plan", takeTaken, (e: DaemonError) => [e.code, e.holder], ["taken", { id: "u_sam", name: "Sam" }]],
     ["the workers whose merge isn't pushed", releaseUnpushed, (e: DaemonError) => [e.code, e.workers], ["unpushed", ["w2"]]],
     ["the plan's block now, when it changed hands", assignConflict, (e: DaemonError) => [e.code, e.ownership?.owner?.id], ["conflict", "u_jon"]],
+    ["the record of an earlier release it can't tell has ended", { status: 409, body: { error: { code: "release_running", message: "held", take_over: "tok_1" } } },
+      (e: DaemonError) => [e.code, e.takeOver], ["release_running", "tok_1"]],
   ] as const)("a plan ownership refusal keeps its code and %s", async (_what, fixture, read, expected) => {
     const client = new DaemonClient({ baseUrl: BASE_URL, token: "t", fetch: async () => Response.json(fixture.body, { status: fixture.status }) });
     const refused = await client.takePlan("doc_plan1").catch((e: unknown) => e);

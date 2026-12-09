@@ -37,8 +37,9 @@ export type Sent = PlanHandOver & { to?: string };
    `changedHands`: a 409 "conflict" that came with the plan's block (the owner the card showed had lost it
    by then); `holder` then names who has it now, null for nobody. `signedOut`: refused because nobody is
    signed in to brindle ("signed_out", or "not_entitled" while the account reads signed out, as the
-   entitlement check refuses before the Library hears it). */
-export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean; signedOut?: boolean };
+   entitlement check refuses before the Library hears it). `takeOver`: a 409 "release_running" whose earlier
+   release or assign brindle can't tell has ended, its record's token (the person may take it over). */
+export type Refusal = { action: Action; code: string; holder: string | null; workers: string[]; message: string | null; sent: Sent; changedHands?: boolean; signedOut?: boolean; takeOver?: string };
 /* A 409 "unpushed" answering a request that already asked to push: the push itself failed. */
 const pushFailed = (r: Refusal) => r.code === "unpushed" && r.sent.push === true;
 /* What a release or an assign that stopped workers did with them: the workers whose uncommitted edits
@@ -155,7 +156,8 @@ export function useOwnership(client: Partial<OwnershipClient & ViewerClient>, re
       if (latest) setApplied((had) => new Map(had).set(docId, { base: ownershipKey(recordedNow.current(docId)), ownership: latest }));
       const holder = latest ? (latest.owner ? latest.owner.name || latest.owner.id : null) : daemonError?.holder?.name ?? null;
       const signedOut = code === "signed_out" || (code === "not_entitled" && account?.signed_in === false);
-      setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}), ...(signedOut ? { signedOut } : {}) } });
+      const takeOver = code === "release_running" ? daemonError?.takeOver : undefined;
+      setRequest(docId, { busy: null, refused: { action, code, holder, workers: daemonError?.workers ?? [], message: daemonError?.message || null, sent, ...(latest ? { changedHands: true } : {}), ...(signedOut ? { signedOut } : {}), ...(takeOver ? { takeOver } : {}) } });
       // Show the plan as it now is. A missing checkout or unpushed work is refused on this machine before
       // any server write, so the block on screen is already its answer.
       const block = recordedNow.current(docId);
@@ -267,6 +269,8 @@ function refusalText(r: Refusal): string {
     case "awaiting_owner_sync": return `Waiting for ${who}'s app to update before this plan can change hands.`;
     case "not_cloned": return "Clone this plan's repository on this machine, then press Build again.";
     case "task_running": return "Refused while a task is running. Stop the workers first.";
+    /* The daemon's text names what holds the plan (which brindle process, since when, its last step). */
+    case "release_running": return r.message || "This build is already being released or assigned. Wait for that to finish.";
     case "conflict":
       if (!r.changedHands) break;
       return r.holder ? `${r.holder} has this plan now, so nothing was changed. Check the card before trying again.`
@@ -407,6 +411,10 @@ export function OwnershipActions({ docId, ownership, rev, means, approved, tasks
           {/* The holder of a running build may release or assign it once its workers stop: offered from the refusal itself. */}
           {handsOver && refused.code === "task_running" && (
             <button type="button" data-action={`${refused.action}-stop-workers`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { stopWorkers: true })}>{`Stop workers and ${verb}`}</button>
+          )}
+          {/* An earlier release or assign brindle can't tell has ended holds the build: the person, who may know it stopped, takes it over. */}
+          {handsOver && refused.code === "release_running" && refused.takeOver && (
+            <button type="button" data-action={`${refused.action}-take-over`} disabled={disabled} className={`${quiet} ml-1`} onClick={() => again(refused, { takeOver: refused.takeOver })}>{`Take it over and ${verb}`}</button>
           )}
           {/* Merged work only on this machine's branch: push it first (again, after a failed push), or give the build up without it. */}
           {handsOver && refused.code === "unpushed" && (

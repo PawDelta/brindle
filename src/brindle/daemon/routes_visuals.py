@@ -1428,7 +1428,7 @@ def ownership_assign(db: DB, params: dict, body: dict, org_members: OrgMembersCa
     return _ownership_reply(po.assign(db, params["id"], _get(body, "to"),
                                       stop_workers=_get(body, "stop_workers", bool, default=False),
                                       push=_get(body, "push", bool), expected_owner=_get(body, "expected_owner"),
-                                      members=members))
+                                      members=members, take_over=_get(body, "take_over")))
 
 
 async def _ownership_assign_route(request: Request) -> Response:
@@ -1452,7 +1452,8 @@ def ownership_release(db: DB, params: dict, body: dict) -> Any:
 
     return _ownership_reply(po.release(db, params["id"], _get(body, "note"),
                                        stop_workers=_get(body, "stop_workers", bool, default=False),
-                                       push=_get(body, "push", bool), expected_owner=_get(body, "expected_owner")))
+                                       push=_get(body, "push", bool), expected_owner=_get(body, "expected_owner"),
+                                       take_over=_get(body, "take_over")))
 
 
 def ownership_admin_release(db: DB, params: dict, body: dict) -> Any:
