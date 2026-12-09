@@ -25,6 +25,8 @@ import { installLibraryUx, libraryUxScene, playLibraryUx, prepareLibraryUx } fro
 import { wideCheckout, wideDiff } from "./wideDiff";
 import { installProbe, probeSocket, swipe, swipeDeltas } from "./probe";
 import { ChatPaneScene } from "./chatPane";
+import { ASK, DEMO, WORKER_AFTER, stream } from "./sessionDemo";
+import type { NativeDelta, NativeEvent } from "../src/screens/Session/Native/events";
 import "../src/styles.css";
 
 // A page that breaks still renders: the error is shown and the page marks itself ready.
@@ -139,6 +141,8 @@ const SCENES: Record<string, Route> = {
   // and its pane opened with Show raw where it can't be shown (X4).
   "session-native-paused": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   "session-native-raw": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
+  // Dev only: the lead's events arrive over time (window.demo, session-demo-capture.mjs).
+  "session-native-demo": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   "session-done": { screen: "session", root: "sup-42", repo: REPO, agent: "sup-42" },
   // The app's own update offered (the strip on every screen), Update now under way, set aside.
   "update-inbox": { screen: "inbox" },
@@ -406,6 +410,34 @@ if (scene.startsWith("session-native-")) {
   const sup = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
   Object.assign(sup, { provider: "native", surface: "native", model_display: "Claude Sonnet 4.5", route: "Bedrock us-west-2", tokens_total: 0 });
 }
+// The demo's worker arrives mid-run: its workspace is out of the snapshot until window.demo.startWorker().
+const demoWorker = scene === "session-native-demo" ? daemon.data.workspaces.find((w) => w.id === "pawdelta/desktop-ux-revamp")! : null;
+if (demoWorker) daemon.data.workspaces = daemon.data.workspaces.filter((w) => w !== demoWorker);
+// The lead's events socket (the follow's WebSocket) is fed by window.demo.feed a step at a time.
+const demoSockets = new Set<{ push(events: NativeEvent[], deltas: NativeDelta[]): void }>();
+let demoFed = 0;
+if (scene === "session-native-demo") {
+  class DemoSocket {
+    onopen: ((ev: unknown) => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onclose: ((ev: { code: number }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    constructor(readonly url: string) {
+      demoSockets.add(this);
+      queueMicrotask(() => this.onopen?.({}));
+    }
+    send() {
+      this.push(DEMO.slice(0, demoFed), []);
+    }
+    push(events: NativeEvent[], deltas: NativeDelta[]) {
+      this.onmessage?.({ data: JSON.stringify({ type: "agent_events", agent_id: "sup-42", events, deltas }) });
+    }
+    close() {
+      demoSockets.delete(this);
+    }
+  }
+  (window as unknown as { WebSocket: unknown }).WebSocket = DemoSocket;
+}
 // Every pane through the fake daemon's pty views: its screen, as a tmux client draws it.
 let views: PtyViews | null = daemon.ptyViews();
 // A browser tab: no pty view, so the raw pane can't be shown and its card says so.
@@ -498,6 +530,37 @@ if (inboxScene) installThreads(client);
 // Loading: the first inbox never arrives.
 if (scene === "inbox-loading") Object.assign(client, { inbox: () => new Promise(() => {}) });
 const sync = startSync({ client, store, connect: daemon.connect });
+if (scene === "session-native-demo") {
+  const setStatus = (status: string) => {
+    const lead = daemon.data.workspaces.flatMap((w) => w.agents ?? []).find((a) => a.id === "sup-42")!;
+    lead.status = status as typeof lead.status;
+    daemon.publish("agent.status", { agent_id: "sup-42", root_id: "sup-42", payload: { status } });
+  };
+  Object.assign(window, {
+    demo: {
+      count: DEMO.length,
+      events: DEMO.map((e) => ({ type: e.type, seq: e.seq })),
+      workerAfter: WORKER_AFTER,
+      texts: { ask: ASK },
+      replyLength: (n: number) => { const e = DEMO[n - 1]; return e?.type === "assistant" ? (e.content ?? "").length : 0; },
+      /* The first n events, then the first `upTo` characters of event n+1's reply streamed after them. */
+      feed(n: number, upTo = 0) {
+        const events = DEMO.slice(demoFed, n);
+        demoFed = Math.max(demoFed, n);
+        const next = DEMO[n];
+        const text = upTo > 0 && next?.type === "assistant" ? next.content ?? "" : "";
+        for (const s of demoSockets) s.push(events, text ? stream(text, DEMO[n - 1].seq, upTo) : []);
+        const last = DEMO[demoFed - 1];
+        setStatus(last && last.type !== "turn_end" ? "processing" : "idle");
+      },
+      /* The worker's workspace joins the snapshot, as the lead's assign does. */
+      async startWorker() {
+        if (demoWorker && !daemon.data.workspaces.includes(demoWorker)) daemon.data.workspaces.push(demoWorker);
+        await sync.refresh();
+      },
+    },
+  });
+}
 
 // No StrictMode here: its second mount trips an xterm.js timer on the disposed
 // first terminal (harmless, dev only), which the overlay above would show.
