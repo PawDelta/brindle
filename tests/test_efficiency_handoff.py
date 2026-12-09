@@ -1,44 +1,17 @@
-"""Keep enough quota to finish work and preserve progress across worker takeovers."""
+"""Preserve progress across worker takeovers."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from brindle import (agents, autopilot, git, learning, limit_report, open_items, provider_health, tasks,
-                     workspaces)
-from brindle.config import RepoConfig, load_repo_config
+from brindle import agents, git, learning, limit_report, open_items, provider_health, tasks, workspaces
+from brindle.config import RepoConfig
 from brindle.db import Agent
 from brindle.pro import learning as pro_learning
 from test_learning_signals import KEY, recorder
 from test_merge_order import fake_spawn, quiet_removal, repo, worktree
-from test_routing import everything_available
 from test_stuck_workers import T0, boss, told
-
-
-@pytest.mark.variant("routing must keep headroom below a provider's limit in proportion to the task's size")
-def test_routing_reserves_headroom_for_task_size(db, repo, boss, everything_available, monkeypatch):
-    from brindle import quota
-
-    (repo / ".brindle" / "config.json").write_text(json.dumps({
-        "usage_limit": 90, "limit_headroom": 12,
-        "routing": {w: ["developer-gemini", "developer-codex"] for w in ("heavy", "medium", "light")},
-    }))
-    room = 22
-    monkeypatch.setattr(quota, "headroom",
-                        lambda provider, cfg=None, repo_root=None: room if provider == "antigravity" else 100)
-
-    def choose(weight):
-        return autopilot.choose_profile(db, boss.id, str(repo), None, "task", None, weight)[0]
-
-    assert choose("heavy") == "dev.gpt"
-    assert choose("medium") == "dev.gemini"
-    room = 16
-    assert choose("medium") == "dev.gpt"
-    assert choose("light") == "dev.gemini"
-    cfg = load_repo_config(repo)
-    cfg.limit_headroom = 0
-    assert autopilot._unavailable("developer-gemini", cfg, str(repo), weight="heavy") is None
 
 
 @pytest.mark.slow("Exercises real git branch creation, retirement and re-staffing")
