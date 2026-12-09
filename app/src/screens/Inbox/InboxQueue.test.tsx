@@ -16,6 +16,8 @@ import { resetTriage } from "./queue";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // The Inbox remembers its filter and hint on this machine: each test starts from none.
+  localStorage.clear();
 });
 beforeEach(() => resetTriage());
 
@@ -526,7 +528,6 @@ describe("the Inbox queue", () => {
   });
 
   it("c2 each chat Inbox kind renders from its shape", async () => {
-    localStorage.clear();
     const chat = (kind: string, key: string, fields: Partial<NonNullable<InboxItemDTO["chat"]>> = {}, group = "from_team"): InboxItemDTO => ({
       kind, reason: "said", inbox_group: group, item_key: key, read: false, excerpt: "the cache is warm",
       chat: { key, org: "o_acme", conv: "c_general", conv_name: "general", seq: 4, sender: { kind: "person", sub: "u_jon", handle: "jon" }, sender_kind: "person", ...fields },
