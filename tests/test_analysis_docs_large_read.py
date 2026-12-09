@@ -3,6 +3,8 @@ its revisions and threads can be far larger than the cap kept for sign-in."""
 import json
 import time
 
+import pytest
+
 from brindle.pro import analysis_docs as ad
 from brindle.pro import auth, credentials
 from test_pro_transport_keepalive import server  # noqa: F401 - the local HTTP server fixture
@@ -12,6 +14,8 @@ LARGE = {"id": "d1", "version": 3,
          "files": [{"name": "plan.md", "md": "x" * (auth.MAX_RESPONSE + 4096)}]}
 
 
+@pytest.mark.variant("the regression test for the cap: it fails on base, but the uncapped read sits on lines "
+                     "(one-line conditionals) that every other request already runs")
 def test_a_library_read_larger_than_the_old_limit_returns_the_whole_document(server, tmp_path, monkeypatch):
     srv, base = server
     srv.bodies[DOC_PATH] = json.dumps(LARGE).encode()
