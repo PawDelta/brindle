@@ -745,7 +745,7 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
     row already switching or done returns that supervisor (waiting for an
     in-flight one) and starts nothing. A failed start marks it failed and
     reopens nothing: the person sees the failure on the card."""
-    from brindle import agents, bus, pipeline, sessions
+    from brindle import active_ping, agents, bus, pipeline, sessions
 
     offer = get(db, offer_id)
     if offer is None:
@@ -801,8 +801,12 @@ def switch(db: DB, offer_id: str, now: float, *, automatic: bool = False) -> Age
             if ws is None or offer.to_provider not in _targets(
                     root.provider, ws.repo_root, now, allow_limited=offer.kind == "back"):
                 raise agents.AgentError("the target provider is no longer available for this session")
-            new = sessions.handover_to(db, root.id, ws, handoff_note(db, root.id, now),
-                                       provider=offer.to_provider, pause_old=True).agent
+            # A sweep continues the original launch. A manual switch uses the
+            # surface that requested it.
+            surface = active_ping.launch_surface(db, root.id if automatic else None)
+            with active_ping.app_session_launch(surface == "app"):
+                new = sessions.handover_to(db, root.id, ws, handoff_note(db, root.id, now),
+                                           provider=offer.to_provider, pause_old=True).agent
             with db.tx() as c:
                 c.execute("UPDATE provider_switches SET state='done', new_root_id=?, updated_at=? WHERE id=?",
                           (new.id, now, offer_id))
