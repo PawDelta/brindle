@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import run_scenario, sh
+from conftest import run_scenario
+from git_lines import adopt_root, sh
 from platform_marks import WINDOWS
 from test_daemon_api import _repo_template, repo  # noqa: F401 - a copied template repo, not conftest's rebuild
 from test_reliability import CLAUDE_BUSY, CLAUDE_IDLE
@@ -148,7 +149,7 @@ def world(db, repo, monkeypatch):
     jobs run inline."""
     from brindle import provider_homes
 
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     db.add_workspace(Workspace("w-1", root.repo_root, "feat", "worktree", "feat", "main", str(repo),
                                None, "brindle-x", time.time()))
     db.add_workspace(Workspace("proj/w-2", root.repo_root, "feat2", "worktree", "feat2", "main",
@@ -2002,7 +2003,7 @@ def lead(db, repo, tmp_path, monkeypatch):
     # Files checked out as committed, whatever the machine's git says (Git for Windows' own config: CRLF).
     sh("git config core.autocrlf false", repo)
     sh(f"git worktree add -q -b sess {tmp_path / 'sess'} main", repo)
-    ws = workspaces.adopt_root(db, str(tmp_path / "sess"))
+    ws = adopt_root(db, str(tmp_path / "sess"))
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
     db.add_autopilot("lead")
     db.update_autopilot("lead", state="done")
