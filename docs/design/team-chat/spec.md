@@ -1257,8 +1257,9 @@ inherits the preset. The organization's controls still come first, as they do to
 - **What the session is told.** The request's text is never the owner's instruction.
   `service.sessions.start` is called with `prompt=None`, because a `prompt` there becomes the
   person's own first message (`launch` passes it to `agents.spawn` with `person_prompt=True`).
-  The lead's first input is then a message from brindle itself (sender `brindle`, not
-  `PERSON_SENDER`), from a fixed template that names the request's id, the repository and
+  The lead's first input is then a message from brindle itself: queued with
+  `sender_id=None`, never `PERSON_SENDER`, so `supervisor._sender` shows it as `brindle`
+  (a3's one test asserts `sender_id is None`). It comes from a fixed template that names the request's id, the repository and
   the branch and says that the request follows as remote data; no word of the request's
   title or text is in it. The request's title and text follow as remote mail, the notice of
   5.11, with the sender `remote:agent:<agent name>` (or `remote:person:<handle>` for a
