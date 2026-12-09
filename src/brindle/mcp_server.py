@@ -380,7 +380,7 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
     if plan_id is None:
         from brindle import usage_events
 
-        usage_events.count("plan_proposed", ws.repo_root)
+        usage_events.count("plan_proposed", ws.repo_root, db=db, agent_id=caller.id if caller else None)
     if "draft_write" in p:
         w = p["draft_write"]
         left = f" Not applied (a draft holds only text): {', '.join(w['not_applied'])}." if w["not_applied"] else ""
@@ -2492,7 +2492,7 @@ async def check_milestone(milestone: int | None = None) -> str:
             return "no milestones yet: record the goal with set_goal first"
         from brindle import usage_events
 
-        usage_events.count("milestone_checked", ws.repo_root)
+        usage_events.count("milestone_checked", ws.repo_root, db=db, agent_id=root_id)
         return autopilot.check_in_background(db, root_id, ws, milestone)
 
     return await asyncio.to_thread(run)

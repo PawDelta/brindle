@@ -48,7 +48,7 @@ MIN_P = 0.01
 DEVELOPERS = ("dev.gpt", "dev.claude-sonnet", "developer", "dev.claude-haiku", "dev.claude-opus",
               "dev.gemini", "dev.opencode", "dev.claude-fable", "dev.qwen3-coder")
 REVIEWERS = ("review.claude-sonnet.high", "reviewer", "review.gpt", "review.gemini", "review.opencode",
-             "review.qwen3-coder")
+             "review.qwen3-coder", "dev.claude-opus")
 # The supervisor takes its provider, model and effort from one of these.
 SUPERVISORS = ("supervisor", "dev.gpt", "dev.gemini", "dev.opencode")
 
