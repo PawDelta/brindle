@@ -7,6 +7,7 @@ Usage, in a checkout (stdlib only; runs on Windows, macOS and Linux):
   profile_suite_time.py micro <out.json> [--count N]
   profile_suite_time.py cprofile <out.json> <test file> [--top N] [--ci-path]
   profile_suite_time.py compare <a.json> <b.json>
+  profile_suite_time.py sites <run.json> [--kind git|mux|python|other] [--top N]
 
 `run` runs each test file in a pytest process of its own (as scripts/windows/suite_triage.py and the
 test-windows CI job do) and records, per file: the time from launching the process to pytest loading
@@ -101,6 +102,17 @@ class _Recorder:
         self.fs: dict[str, dict[str, list[float]]] = {}
         self.tests: dict[str, dict] = {}
         self.current: str | None = None
+        # "phase|kind|test site|product site" -> [launches, seconds until reaped]; git's subcommand -> launches
+        self.sites: dict[str, list[float]] = {}
+        self.git_verbs: Counter[str] = Counter()
+
+    def site(self, key: str, lifetime: float | None) -> None:
+        with self.lock:
+            row = self.sites.setdefault(key, [0, 0.0])
+            if lifetime is None:
+                row[0] += 1
+            else:
+                row[1] += lifetime
 
     def launch(self, kind: str, name: str, spawn: float) -> None:
         with self.lock:
@@ -127,6 +139,53 @@ class _Recorder:
 
 
 _REC: _Recorder | None = None
+_HERE = os.path.abspath(__file__)
+
+
+# Frames that only pass a launch on: conftest's Popen guard and brindle's generic runners.
+_PASSING_ON = {("tests/conftest.py", "guarded_init"), ("tests/conftest.py", "<lambda>"),
+               ("tests/git_snapshots.py", "<lambda>"), ("tests/conftest.py", "sh"),
+               ("brindle/git.py", "run"), ("brindle/git.py", "run_env"), ("brindle/git.py", "out"),
+               ("brindle/git.py", "ok")}
+
+
+def _passes_on(path: str, name: str) -> bool:
+    return "/src/brindle/spawn.py" in path or any(path.endswith("/" + p) and name == n for p, n in _PASSING_ON)
+
+
+def call_sites() -> tuple[str, str]:
+    """The innermost frame in a test file or conftest (the fixture or helper), and the innermost in
+    brindle's own code, that led to this launch: "tests/file.py:function"."""
+    test = product = "-"
+    via_sh = False
+    frame = sys._getframe(2)
+    while frame is not None and (test == "-" or product == "-"):
+        path = frame.f_code.co_filename.replace("\\", "/")
+        if path.endswith("/tests/conftest.py") and frame.f_code.co_name == "sh":
+            via_sh = True       # a shell line from a test: sh and git on Windows, two programs
+        if path != _HERE.replace("\\", "/") and not _passes_on(path, frame.f_code.co_name):
+            if product == "-" and "/src/brindle/" in path:
+                product = "brindle/" + path.rsplit("/src/brindle/", 1)[1] + ":" + frame.f_code.co_name
+            elif test == "-" and "/tests/" in path:
+                name = frame.f_code.co_name
+                test = "tests/" + path.rsplit("/tests/", 1)[1] + ":" + (
+                    "<test body>" if name.startswith("test_") else name)
+        frame = frame.f_back
+    return (f"sh() from {test}" if via_sh else test), product
+
+
+def git_verb(argv) -> str:
+    """git's subcommand, past -C DIR, -c KEY=VALUE and other leading options."""
+    if isinstance(argv, (str, bytes)):
+        return "?"
+    words = [os.fspath(a) if not isinstance(a, bytes) else a.decode(errors="replace") for a in list(argv)[1:]]
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    verb = words[i] if i < len(words) else "?"
+    if verb in ("worktree", "remote", "config", "stash", "submodule") and i + 1 < len(words):
+        verb += " " + words[i + 1]
+    return verb
 
 
 def _timed_fs(op: str, func):
@@ -156,18 +215,25 @@ def _install() -> None:
 
     def init(self, args, *rest, **kwargs):
         kind, name = program_kind(args)
+        test, product = call_sites()
+        key = f"{_REC.phase}|{kind}|{test}|{product}"
+        if kind == "git":
+            _REC.git_verbs[git_verb(args)] += 1
         begin = time.perf_counter()
         try:
             real_init(self, args, *rest, **kwargs)
         finally:
             spawned = time.perf_counter()
             _REC.launch(kind, name, spawned - begin)
-            self._profile = (kind, _REC.phase, begin)
+            _REC.site(key, None)
+            self._profile = (kind, _REC.phase, begin, key)
 
     def settle(self) -> None:
         mark = self.__dict__.pop("_profile", None)
         if mark and self.returncode is not None:
-            _REC.reaped(mark[0], mark[1], time.perf_counter() - mark[2])
+            lifetime = time.perf_counter() - mark[2]
+            _REC.reaped(mark[0], mark[1], lifetime)
+            _REC.site(mark[3], lifetime)
 
     def wait(self, *args, **kwargs):
         try:
@@ -258,13 +324,28 @@ def pytest_runtest_logfinish(nodeid, location):
         _REC.marks["last_test_end"] = time.time()
 
 
+def _temp_tree(config) -> dict:
+    """This run's pytest-N folder: what a later pytest process removes when it ends (it keeps the
+    newest three). The time is this process walking it, not removing it."""
+    factory = getattr(config, "_tmp_path_factory", None)
+    base = getattr(factory, "_basetemp", None)
+    if base is None or not os.path.isdir(base):
+        return {}
+    begin, files, folders = time.perf_counter(), 0, 0
+    for _, dirs, names in os.walk(base):
+        folders += len(dirs)
+        files += len(names)
+    return {"files": files, "folders": folders, "walk_s": round(time.perf_counter() - begin, 3)}
+
+
 def pytest_unconfigure(config):
     if not _REC:
         return
     _REC.marks["unconfigure"] = time.time()
     path = os.environ[OUT]
     found = {"marks": _REC.marks, "launches": _REC.launches, "other_programs": dict(_REC.other_names.most_common(15)),
-             "fs": _REC.fs, "tests": _REC.tests}
+             "fs": _REC.fs, "tests": _REC.tests, "sites": _REC.sites, "git_verbs": dict(_REC.git_verbs),
+             "temp_tree": _temp_tree(config)}
     Path(path).write_text(json.dumps(found), encoding="utf-8")
 
 
@@ -431,6 +512,9 @@ def profile_file(file: str, scratch: Path, ci_path: bool, uv: bool) -> dict:
         "measured": measured, "phases": phases,
         "launches": _sum_phases(found["launches"]), "other_programs": found["other_programs"],
         "fs": _sum_phases(found["fs"]),
+        "sites": dict(sorted(found.get("sites", {}).items(), key=lambda kv: -kv[1][1])),
+        "git_verbs": dict(Counter(found.get("git_verbs", {})).most_common()),
+        "temp_tree": found.get("temp_tree", {}),
         "slowest": [{"test": _clean(k.split("::", 1)[-1])[:200], **{p: t.get(p, 0) for p in ("setup", "call", "teardown")},
                      "launches": t.get("launches", 0)} for _, k, t in slowest],
         "per_test": {_clean(k.split("::", 1)[-1])[:200]: t for k, t in tests.items()},
@@ -602,6 +686,20 @@ def _git_env() -> dict[str, str]:
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove a tree as pytest's rm_rf does: a read-only file (git's objects; Windows refuses to delete
+    one) is made writable and removed again from the error handler."""
+    import stat
+
+    def writable_then_remove(func, target, _):
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=writable_then_remove)
+    else:
+        shutil.rmtree(path, onerror=writable_then_remove)
+
+
 def micro(args) -> int:
     n = args.count
     found: dict[str, dict] = {"machine": _machine()}
@@ -648,8 +746,10 @@ def micro(args) -> int:
             files = sum(1 for p in repo.rglob("*") if p.is_file())
             ops["copytree small git repo"]["files"] = files
             removals = iter(range(10**6))
-            ops["rmtree small git repo copy"] = _time_each(n, lambda: shutil.rmtree(base / f"copy{next(removals)}",
-                                                                                     ignore_errors=True))
+            ops["remove small git repo copy (as pytest does)"] = _time_each(
+                n, lambda: _remove_tree(base / f"copy{next(removals)}"))
+            left = sum(1 for p in base.glob("copy*"))
+            ops["remove small git repo copy (as pytest does)"]["copies_left"] = left
         ops["mkdtemp + rmtree (empty)"] = _time_each(n * 5, lambda: shutil.rmtree(tempfile.mkdtemp(dir=base)))
 
         def thousand() -> None:
@@ -757,6 +857,32 @@ def compare(args) -> int:
     return 0
 
 
+def sites(args) -> int:
+    """Which fixtures, helpers and brindle functions launched the processes of a `run`."""
+    report = json.loads(Path(args.run).read_text(encoding="utf-8"))
+    by: dict[str, dict[str, list[float]]] = {"test site": {}, "product site": {}, "phase, test site, product site": {}}
+    verbs: Counter[str] = Counter()
+    for f in report["files"]:
+        verbs.update(f.get("git_verbs", {}))
+        for key, (count, seconds) in f.get("sites", {}).items():
+            phase, kind, test, product = key.split("|")
+            if kind != args.kind:
+                continue
+            for label, name in (("test site", test), ("product site", product),
+                                ("phase, test site, product site", f"{phase:8} {test}  <-  {product}")):
+                row = by[label].setdefault(name, [0, 0.0])
+                row[0] += count
+                row[1] += seconds
+    for label, rows in by.items():
+        total = sum(r[0] for r in rows.values())
+        print(f"\n{args.kind} launches by {label} (of {total:.0f}): launches, seconds until reaped")
+        for name, (count, seconds) in sorted(rows.items(), key=lambda kv: -kv[1][0])[:args.top]:
+            print(f"{count:7.0f} {seconds:8.1f}  {name}")
+    if args.kind == "git":
+        print("\ngit subcommands:", ", ".join(f"{v} {n}" for v, n in verbs.most_common(args.top)))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -784,6 +910,10 @@ def main() -> int:
     profiling.add_argument("file")
     profiling.add_argument("--top", type=int, default=40)
     profiling.add_argument("--ci-path", action="store_true")
+    where = commands.add_parser("sites")
+    where.add_argument("run")
+    where.add_argument("--kind", default="git")
+    where.add_argument("--top", type=int, default=25)
     comparing = commands.add_parser("compare")
     comparing.add_argument("a")
     comparing.add_argument("b")
@@ -793,7 +923,7 @@ def main() -> int:
     global _TEMP
     _TEMP = getattr(args, "temp", None) and str(Path(args.temp).resolve())
     return {"run": run, "modes": modes, "bytecode": bytecode, "micro": micro, "cprofile": cprofile,
-            "compare": compare}[args.command](args)
+            "compare": compare, "sites": sites}[args.command](args)
 
 
 if __name__ == "__main__":

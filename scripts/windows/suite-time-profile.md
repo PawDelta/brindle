@@ -122,6 +122,79 @@ start took 1.5 s. On Windows one `subprocess.Popen` became 3.1 OS processes on a
 the Job Object for 82 launches in `test_conflict_resolve`): `Git\cmd\git.exe` starts the real git, the
 venv's `python.exe` starts the base interpreter, and console programs get a `conhost.exe`.
 
+### Who launches git (Mac run with call-site attribution; counts are the same on Windows)
+
+`profile_suite_time.py sites <run.json>` names, for every launch, the innermost test-side frame (fixture,
+helper or test body, past conftest's Popen guard and `sh()`) and the innermost brindle frame (past
+`brindle.spawn` and `git.run`/`out`/`ok`). Of 7,317 git launches in the sample, 930 are in fixture setup
+and 6,387 in test bodies; 513 go through conftest's `sh()` (a shell line: on Windows `sh.exe` from Git
+for Windows plus the git it runs, about 285 ms a line on the VM).
+
+In fixtures (930):
+
+| launches | fixture | what runs git | could be a copied, prepared state instead |
+|---|---|---|---|
+| 405 | `test_daemon_actions.py::world` | `workspaces.adopt_root` (toplevel, main_repo_root, get_base: 3 per test) | yes: insert the root workspace row directly (path, branch `main`, base `main` are known), or snapshot the db row with the repo |
+| 204 | `test_sessions.py::root` | `workspaces.adopt_root`, as above | yes, as above |
+| 84 + 56 via `sh()` | `test_daemon_actions.py::lead` | `adopt_root` on a fresh repo it builds with `sh("git init ... commit")` | yes: build that repo once per process with `git_snapshots.restore_or_build` |
+| 70 | `conftest._build_repo` (`_repo_template`) | git init, commit, push: 7 per pytest process | already a template; paid once per process, so 443 times per CI run (3,100 git runs): shared workers remove it |
+| 51 | `read`, `boss`, `build`, `workspace_template._build` | adopt_root, install_attribution_hook, worktree add | partly (adopt_root rows) |
+
+So about 700 of the 930 fixture launches (`adopt_root` in four fixtures) could go; that is 10% of the
+sample's git launches.
+
+In test bodies (6,387), by the brindle function that ran git:
+
+| launches | brindle function | note |
+|---|---|---|
+| 500 | `git.main_repo_root` | the same answer for a repo every time |
+| 473 | `git.install_attribution_hook` | 2–3 config reads each, on every worktree operation |
+| 404 | `git.list_worktrees` | |
+| 387 | `git.dirty_files` | |
+| 370 | `git.toplevel` | the same answer for a path every time |
+| 335 | `git.missing_identity` | reads user.name/user.email, the same answer for a repo |
+| 325 | `trash.put` | test_disk_cleanup |
+| 301 | `git.get_base` | |
+| 276 | `gates.head` | |
+| 695 | directly from tests (`sh()` lines, test helpers) | 443 of them `sh()` lines in test_daemon_actions / test_disk_cleanup / test_pipeline helpers (`_commit`, `_worktree`, `_reported`) |
+
+Most of these are the product doing what the tests test, so they stay unless the product caches. Two
+proposals that need no product change: replace `sh("git ...")` in test helpers with a direct git run
+(saves the `sh.exe` start on Windows for 513 launches in the sample), and build the commit/worktree
+layouts those helpers make once per process with `restore_or_build`. One product proposal (out of scope
+here, worth it on every platform): memoize `main_repo_root`, `toplevel` and `missing_identity` per path
+for the life of a call into brindle; about 1,200 of the 6,387 (19%) are those three.
+
+### pytest's temp-folder cleanup, quantified
+
+Each pytest process makes `<temp>/pytest-of-<user>/pytest-N` and, when it ends, removes every older
+`pytest-N` but the newest three (`_pytest.tmpdir`, keep = 3, run from `pytest_sessionfinish`). With one
+process per file, every file's tree is deleted again by a later process, inside the timed run. What the
+sample's files leave (Mac run 4):
+
+| file | entries (files + folders) left in its pytest-N |
+|---|---|
+| test_daemon_actions | 19,840 |
+| test_permission_providers | 15,929 |
+| test_disk_cleanup | 11,115 |
+| test_sessions | 8,069 |
+| test_pipeline | 7,777 |
+| test_active_ping | 5,851 |
+| the six small files | 120 to 716 each |
+| all 12 | 70,375 |
+
+Deleting them cost 11.8 s on the Mac (9 deletions, 0.17 ms an entry, under heavy load). On Windows the
+same entries cost PENDING-VM (micro: removal of a repo copy as pytest does it, per entry); git's object
+files are read-only, so on Windows each of them takes pytest's error path (fail, chmod, delete again).
+Of a `repo` copy's 93 entries, 32 are git's sample hooks, `description` and `info/exclude`.
+
+Setting that avoids it: give each pytest process its own `--basetemp` (for example
+`--basetemp=%RUNNER_TEMP%\pt\<n>`). pytest then removes only that folder if it already exists, keeps no
+numbered folders and cleans nothing of other runs; an ephemeral runner needs no cleanup. Shared workers
+also avoid most of it (one tree per run, removed by the next run). Building the template repos with
+`git init --template=` (no sample hooks) cuts a third of every repo copy's entries, both made and
+removed. Expected saving: all of the session-end deletion, PENDING-VM in minutes per CI run.
+
 The cProfile of `test_pipeline` on the Mac (44 s): 26.4 s under `brindle.git.run_env` (1,593 calls),
 23.3 s waiting in `subprocess.communicate`, 15.6 s in `workspaces.create` (git worktree add and its
 hooks), 3.8 s in `fork_exec` itself, 1.6 s in sqlite. The Windows profile: PENDING-VM.
@@ -142,10 +215,11 @@ files rather than the full sample.
      Expected saving: PENDING-VM (micro: launcher vs binary).
    - Fix: CI only: put the checkout, `%TEMP%` and the venv under a Defender exclusion
      (`Add-MpPreference -ExclusionPath` on the runner) or Dev Drive. Expected saving: PENDING-VM.
-   - Fix: cut the git runs the tests make that are not what they test: build each repo layout once per
-     process and copy it (as `repo` already does) for the worktree fixtures in test_daemon_actions,
-     test_pipeline and test_disk_cleanup (`workspaces.create` runs git worktree add, config and hook
-     installs per test). Expected saving: a third of their git runs, PENDING-VM in minutes.
+   - Fix: cut the git runs the tests make that are not what they test (see "Who launches git"):
+     `adopt_root` rows inserted directly in four fixtures (about 700 launches, 10% of the sample's),
+     test helpers' `sh("git ...")` lines run as git directly (513 `sh.exe` starts), helper-built commit
+     and worktree layouts copied with `restore_or_build`. Expected saving: 10–17% of the git launches,
+     PENDING-VM in minutes.
 2. **Per-process fixed cost (a fifth to a quarter of the gap, PENDING-VM).** Interpreter start, the
    conftest import (brindle), the session fixtures and exit: 1.4 s + about 3 s on the VM against 0.35 s
    + 0.7 s on the Mac per file, paid 443 times. Bytecode is not the issue (written by the first process).
@@ -155,10 +229,11 @@ files rather than the full sample.
 3. **pytest's temp-folder cleanup at session end (PENDING-VM, small but per process).** Each pytest
    process keeps the three newest `pytest-N` folders and removes the older ones' whole trees when it
    ends: one process per file means every file's tree (repos, worktrees) is deleted again by a later
-   process, inside the timed run. Mac: 12.6 s over 12 files. On NTFS with Defender deletion is slower.
-   - Fix: give each process its own `--basetemp` under the runner's temp folder: pytest then removes
-     nothing of other runs, and an ephemeral runner needs no cleanup. (`tmp_path_retention_count = 0`
-     would delete more, not less.) Expected saving: the whole cleanup, PENDING-VM.
+   process, inside the timed run: 70,375 entries for the 12 sample files, 11.8 s on the Mac. On NTFS
+   with Defender, and read-only git objects, deletion is slower.
+   - Fix: give each process its own `--basetemp` under the runner's temp folder (details in "pytest's
+     temp-folder cleanup, quantified"). (`tmp_path_retention_count = 0` would delete more, not less.)
+     Expected saving: the whole cleanup, PENDING-VM.
 4. **Copying templates (`shutil.copytree`).** 1,128 copies, 31 s on the Mac; 2.3x slower per copy on
    the VM in the smoke run. Fix: fewer files in the template (no hooks samples: `git init --template=`)
    and copy only what a test changes. Expected saving: PENDING-VM.
