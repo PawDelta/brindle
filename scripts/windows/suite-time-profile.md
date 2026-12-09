@@ -77,7 +77,10 @@ Bytecode (`pytest --collect-only` of `test_conflict_resolve`, 7 runs each, media
 | | no .pyc for src, tests, site-packages | with .pyc | cost of compiling |
 |---|---|---|---|
 | Mac | 3.71 s wall, 2.58 s CPU | 1.06 s wall, 1.04 s CPU | 1.5 s CPU per process |
-| VM | PENDING-VM | PENDING-VM | PENDING-VM |
+| VM | 4.16 s wall, 4.00 s CPU | 1.99 s wall, 1.81 s CPU | 2.2 s CPU per process |
+
+(VM load during the bytecode runs: 60% of its 4 cores busy, about 1.5 cores of it outside these runs:
+the person was using the VM. The ratio, about 2x on both machines, is the number to take.)
 
 The first process that imports a module writes its .pyc (src/brindle is installed editable, the venv's
 site-packages are writable, pytest caches its rewritten test modules too), so on CI every process after
@@ -121,6 +124,31 @@ psmux 20 ms against tmux 5 ms; `sh` (brindle runs a repo's checks through it) 28
 start took 1.5 s. On Windows one `subprocess.Popen` became 3.1 OS processes on average (256 processes in
 the Job Object for 82 launches in `test_conflict_resolve`): `Git\cmd\git.exe` starts the real git, the
 venv's `python.exe` starts the base interpreter, and console programs get a `conhost.exe`.
+
+### Single operations (`micro`, medians of 20; milliseconds)
+
+| operation | Mac | VM | VM / Mac |
+|---|---|---|---|
+| `python -c pass` (VM: the venv's `python.exe` launcher, then the emulated interpreter) | 21.7 | 54.3 | 2.5 |
+| `python -c "import pytest"` | 124 | 258 | 2.1 |
+| `python -c "import brindle.cli"` | 211 | 401 | 1.9 |
+| `uv run --no-sync python -c pass` | 38 | 92 | 2.4 |
+| `git --version` as tests start it (Mac: the real binary; VM: `Git\cmd\git.exe`) | 21.0* | 38.0 | 1.8 |
+| `git --version`, VM: git's own binary, no `Git\cmd` launcher | | 25.4 | |
+| `git init` in a fresh folder | 25.9 | 51.6 | 2.0 |
+| `git status` (20-file repo) | 22.6 | 37.9 | 1.7 |
+| `tmux -V` / `psmux -V` | 6.4 | 17.5 | 2.7 |
+| copy a small git repo (46 files) | 11.8 | 17.0 | 1.4 |
+| remove that copy as pytest does (chmod read-only files) | 4.9 | 2.6 | 0.5 |
+| 1,000 small files written and removed | 184 | 154 | 0.8 |
+
+\* the Mac's `/usr/bin/git` shim; the tests bypass it with the real binary (about the same per run here).
+The Mac was heavily loaded during these, the VM moderately (the person's own work), so take ratios to
+the nearest half.
+
+What this says: **file operations are not where Windows loses** (making and removing files on the VM is
+as fast as on the Mac, Defender included). **Starting a process is**: 1.7–2.7x per start, and `Git\cmd`'s
+launcher adds half again to every git run (38 against 25 ms).
 
 ### Who launches git (Mac run with call-site attribution; counts are the same on Windows)
 
