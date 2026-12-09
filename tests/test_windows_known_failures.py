@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -53,3 +54,74 @@ def test_a_listed_hang_is_left_out_of_the_run(tmp_path, monkeypatch):
 
     assert [item.nodeid for item in items] == ["tests/test_a.py::test_fails"]
     assert json.loads(events.read_text(encoding="utf-8"))["outcome"] == "left-out"
+
+
+def _suite(root: Path, files: dict[str, str]) -> None:
+    """A tests/ folder of tiny generated test files for the real driver to run."""
+    (root / "tests").mkdir()
+    for name, body in files.items():
+        (root / "tests" / name).write_text(textwrap.dedent(body), encoding="utf-8")
+
+
+def _start_pids(results: Path) -> dict[str, int]:
+    """Each test the shared run started, with the process that ran it."""
+    return {event["test"]: event["pid"] for path in results.glob("shared.*.events*")
+            for event in map(json.loads, path.read_text(encoding="utf-8").splitlines()) if event["event"] == "start"}
+
+
+@pytest.mark.slow("starts real pytest runs, one with an xdist worker")
+def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatch):
+    _suite(tmp_path, {
+        "test_a.py": """
+            import pytest
+            def test_passes(): pass
+            def test_fails(): assert False
+            @pytest.mark.serial
+            def test_serial(): pass
+        """,
+        "test_b.py": "def test_passes(): pass\n",
+        "test_c.py": "import no_such_module\n",
+    })
+    known = tmp_path / "known.txt"
+    known.write_text("tests/test_a.py::test_fails fails\ntests/test_c.py file-does-not-import\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")      # run sets it: put back afterwards
+    results = tmp_path / "results"
+
+    known_failures.run(results, known, "1/1", stall=60, workers="1")
+
+    assert known_failures.outcomes(results)[0] == {
+        "tests/test_a.py::test_passes": None, "tests/test_a.py::test_fails": "fails",
+        "tests/test_a.py::test_serial": None, "tests/test_b.py::test_passes": None,
+        "tests/test_c.py": "file-does-not-import"}
+    assert known_failures.check(results, known, tmp_path) == []
+    pids = _start_pids(results)
+    # Both files' tests in the one worker; the serial test in the run without workers.
+    assert pids["tests/test_a.py::test_passes"] == pids["tests/test_b.py::test_passes"] != pids["tests/test_a.py::test_serial"]
+
+
+@pytest.mark.slow("waits out the stall deadline of a real pytest run")
+def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path, monkeypatch, real_process_table):
+    _suite(tmp_path, {
+        "test_a.py": """
+            import threading
+            def test_first(): pass
+            def test_hangs(): threading.Event().wait()
+            def test_after(): pass
+        """,
+        "test_b.py": "def test_later(): pass\n",
+    })
+    unlisted = tmp_path / "unlisted.txt"
+    unlisted.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")
+    results = tmp_path / "results"
+
+    known_failures.run(results, unlisted, "1/1", stall=3, workers="1")     # one worker: the rest queue behind the hang
+
+    assert known_failures.outcomes(results)[0] == {
+        "tests/test_a.py::test_first": None, "tests/test_a.py::test_hangs": "hangs",
+        "tests/test_a.py::test_after": None, "tests/test_b.py::test_later": None}
+    listed = tmp_path / "known.txt"
+    listed.write_text("tests/test_a.py::test_hangs hangs\n", encoding="utf-8")
+    assert known_failures.check(results, listed, tmp_path) == []

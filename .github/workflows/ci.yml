@@ -36,8 +36,9 @@ jobs:
   # By hand only. The whole suite, in eight parts, or just the files named (part 0, a few minutes):
   #   gh workflow run ci.yml --ref <branch> -f windows_suite=true
   #   gh workflow run ci.yml --ref <branch> -f windows_suite=true -f files="tests/test_a.py tests/test_b.py"
-  # Every test file in a pytest process of its own (scripts/windows/suite_triage.py); the per-file
-  # results and pytest logs are the artifacts (`gh run download <run>`), the results for
+  # The files run in shared pytest workers, one per core, as on macOS and Linux, so brindle and the
+  # fixtures are imported once per worker (scripts/windows/suite_triage.py); a result file per test
+  # file and the pytest log are the artifacts (`gh run download <run>`), the results for
   # `suite_triage.py report`. The job is green whatever the tests did. The other jobs are skipped.
   # Never on main: the release gate (app/scripts/release_publish.mjs) takes the newest ci.yml run of a
   # commit on main, and a green measurement would stand in for CI. To measure main, push a branch at
@@ -61,7 +62,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           python-version: "3.12"
-      - run: uv sync
+          enable-cache: true
+      # Bytecode for the dependencies, and once for brindle's own src/ and tests/, before the workers start.
+      - run: uv sync --compile-bytecode
+      - run: uv run --no-sync python -m compileall -q -j 0 src tests scripts/windows
       - name: Install psmux 3.4.0
         shell: pwsh
         run: |
@@ -72,7 +76,7 @@ jobs:
           Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
           $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
           $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
-      - name: Run the suite, one process per file
+      - name: Run the suite in shared pytest workers
         shell: pwsh
         timeout-minutes: 160
         env:
@@ -103,7 +107,7 @@ jobs:
           }
           # An empty list would run the whole suite.
           if (-not $mine) { throw "no test files to run" }
-          uv run --no-sync python scripts/windows/suite_triage.py run "$env:RUNNER_TEMP\suite" --jobs 2 --stall 60 @mine
+          uv run --no-sync python scripts/windows/suite_triage.py run "$env:RUNNER_TEMP\suite" --stall 60 @mine
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -191,9 +195,11 @@ jobs:
           # the committed azuredeploy.json (the Deploy to Azure button's template) must match the Bicep
           diff <(jq -S 'del(.metadata)' "$RUNNER_TEMP/azuredeploy.json") <(jq -S 'del(.metadata)' deploy/azure/azuredeploy.json)
 
-  # Native Windows runs the whole suite, in parts, as windows-suite measures it (every test file in a
-  # pytest process of its own, psmux and node installed, no bash on PATH), but leaving out the hangs
-  # tests/windows_known_failures.txt lists. test-windows then holds the results to that list: a failure
+  # Native Windows runs the whole suite, in parts, as windows-suite measures it (each part's files in
+  # one pytest run under xdist, a worker per core, then its serial tests without workers; psmux and
+  # node installed, no bash on PATH), but leaving out the hangs tests/windows_known_failures.txt lists.
+  # When no test finishes for 60 seconds, the tests in progress are recorded as hung and their
+  # workers stopped, and the rest still run (scripts/windows/suite_triage.py). test-windows then holds the results to that list: a failure
   # it doesn't list fails the job, and so does a listed test that passes now or is gone (delete its
   # line). To make the list anew from a run: download the windows-results-* artifacts into one folder
   # and run `python scripts/windows/known_failures.py write <folder>`.
@@ -217,7 +223,10 @@ jobs:
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           python-version: "3.12"
-      - run: uv sync
+          enable-cache: true
+      # As in windows-suite: bytecode compiled once, before the workers start.
+      - run: uv sync --compile-bytecode
+      - run: uv run --no-sync python -m compileall -q -j 0 src tests scripts/windows
       - name: Install psmux 3.4.0
         shell: pwsh
         run: |
@@ -228,7 +237,7 @@ jobs:
           Expand-Archive $zip "$env:RUNNER_TEMP\psmux"
           $exe = Get-ChildItem "$env:RUNNER_TEMP\psmux" -Recurse -Filter psmux.exe | Select-Object -First 1
           $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
-      - name: Run part of the suite, one process per file
+      - name: Run part of the suite in shared pytest workers
         shell: pwsh
         timeout-minutes: 50
         env:
@@ -238,7 +247,7 @@ jobs:
           $env:PATH = ($env:PATH -split ';' | Where-Object {
             $_ -and $_ -notmatch '\\Git\\(bin|usr\\bin|mingw64\\bin)\\?$'
           }) -join ';'
-          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --jobs 2 --stall 60
+          uv run --no-sync python scripts/windows/known_failures.py run "$env:RUNNER_TEMP\suite" --part "$env:PART/12" --stall 60
       - uses: actions/upload-artifact@v7
         if: always()
         with:
