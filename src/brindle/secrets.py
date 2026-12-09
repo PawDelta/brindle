@@ -116,6 +116,24 @@ def scrub_secrets(env: MutableMapping[str, str]) -> list[str]:
 # panes keep every setting that picks the cloud identity (cloud_login.IDENTITY_ENV).
 _CLOUD_PROVIDERS = ("claude", "opencode")
 
+# What each native cloud route (Bedrock, Vertex) reads from the environment
+# (see brindle.native.cloud): only a native agent on that route keeps its own
+# cloud identity; plain-key and local native routes get none of them.
+NATIVE_BEDROCK_CREDENTIALS = (
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
+    "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+)
+NATIVE_VERTEX_CREDENTIALS = (
+    "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+    "CLOUDSDK_CONFIG", "CLOUD_ML_REGION", "ANTHROPIC_VERTEX_PROJECT_ID",
+    "GOOGLE_CLOUD_PROJECT",
+)
+_NATIVE_CLOUD_CREDENTIALS = {
+    "bedrock": NATIVE_BEDROCK_CREDENTIALS,
+    "vertex": NATIVE_VERTEX_CREDENTIALS,
+}
+
 
 def _cloud_identity() -> frozenset[str]:
     from brindle.cloud_login import IDENTITY_ENV   # here: cloud_login imports more of brindle
@@ -123,16 +141,21 @@ def _cloud_identity() -> frozenset[str]:
     return frozenset(n for n in IDENTITY_ENV if not is_job_secret(n))
 
 
-def provider_credentials(provider: str, api_key_env: str | None = None) -> frozenset[str]:
+def provider_credentials(provider: str, api_key_env: str | None = None,
+                         api: str | None = None) -> frozenset[str]:
     """The variables ``provider``'s agents sign in with, which a scrub must
     let through: Claude Code's keys, login token and cloud backends (and
     their SDKs' credentials), Codex's keys, agy's key, and a native profile's
     ``api_key_env`` (whatever it is named, unless it is a job secret, which
-    no profile can claim: see pane_unset). A CLI's own login (a file under
-    its home) needs nothing from the environment."""
+    no profile can claim: see pane_unset) or, for a native Bedrock or Vertex
+    route (``api``), only that cloud's identity variables. A CLI's own login
+    (a file under its home) needs nothing from the environment."""
     names = set(_CREDENTIALS.get(provider, ()))
     if provider in _CLOUD_PROVIDERS:
         names |= _cloud_identity()
+    elif provider == "native" and api:
+        names |= {n for n in _NATIVE_CLOUD_CREDENTIALS.get(api.strip().lower(), ())
+                  if not is_job_secret(n)}
     if api_key_env and not is_job_secret(api_key_env):
         names.add(api_key_env)
     return frozenset(names)
@@ -145,20 +168,26 @@ def pane_keep(provider: str, credentials: Iterable[str]) -> frozenset[str]:
     return frozenset(credentials) | frozenset(CLAUDE_TLS_CLIENT if provider == "claude" else ())
 
 
+def _profile_route(profile: str, repo_root: str | None = None) -> tuple[str | None, str | None]:
+    from brindle.profiles import load_profile
+
+    try:
+        loaded = load_profile(profile, repo_root)
+    except (KeyError, ValueError):
+        return None, None
+    return loaded.api_key_env, loaded.api
+
+
 def agent_credentials(provider: str, profile: str, repo_root: str | None = None) -> frozenset[str]:
-    """provider_credentials for an agent on ``profile`` (its ``api_key_env``,
-    when the profile can be loaded)."""
-    return provider_credentials(provider, profile_key_env(profile, repo_root))
+    """provider_credentials for an agent on ``profile`` (its ``api_key_env``
+    and, for a native cloud route, its ``api``, when the profile can be loaded)."""
+    key_env, api = _profile_route(profile, repo_root)
+    return provider_credentials(provider, key_env, api=api)
 
 
 def profile_key_env(profile: str, repo_root: str | None = None) -> str | None:
     """``profile``'s own ``api_key_env``, None when it names none or can't be loaded."""
-    from brindle.profiles import load_profile
-
-    try:
-        return load_profile(profile, repo_root).api_key_env
-    except (KeyError, ValueError):
-        return None
+    return _profile_route(profile, repo_root)[0]
 
 
 # What an agent's pane gets without asking: what any process needs to run

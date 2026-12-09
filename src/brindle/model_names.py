@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from brindle import model_catalog
+from brindle import model_catalog, pricing
 from brindle.model_catalog import ModelName
 
 if TYPE_CHECKING:
@@ -29,20 +29,26 @@ PROVIDERS: dict[str, tuple[ModelName, str]] = {
     "codex": (ModelName("GPT", "GPT", "OpenAI"), "Codex"),
     "antigravity": (ModelName("Gemini", "Gemini", "Google"), "Antigravity"),
     "opencode": (ModelName("OpenCode", "OpenCode", "OpenCode"), "OpenCode"),
-    "native": (ModelName("Local", "Local model", "Local"), "brindle"),
+    "native": (ModelName("Native", "Native model", "Unknown"), "brindle"),
 }
+_LOCAL_MODEL = ModelName("Local", "Local model", "Local")
 
 
-def model_name(model: str | None, provider: str | None = None) -> ModelName:
+def model_name(model: str | None, provider: str | None = None, *, local: bool = False,
+               api: str | None = None) -> ModelName:
     """The display name of ``model`` run by ``provider``; with no model, the
     provider's family. New IDs retain their family and version."""
     fallback, _ = PROVIDERS.get(provider or "claude", PROVIDERS["claude"])
+    if provider == "native" and local:
+        fallback = _LOCAL_MODEL
     if not model:
         return fallback
     found = model_catalog.lookup(model)
     if found:
         return found.name
-    return model_catalog.inferred_name(model, fallback)
+    routed = pricing.route_model(model, api=api)
+    found = model_catalog.lookup(routed)
+    return found.name if found else model_catalog.inferred_name(routed, fallback)
 
 
 def tool_name(profile: Profile) -> str:
@@ -124,7 +130,12 @@ def describe(profile: Profile, model: str | None = None) -> dict[str, str | None
     """``{display, maker, tool, effort}`` for ``profile``; ``model`` is its
     effective model when known (an env override), else the profile's own."""
     selected = model or profile.model
-    name = model_name(selected, profile.provider)
+    local = False
+    if profile.provider == "native":
+        from brindle.native import route
+
+        local = route.of(profile.api, profile.base_url).local
+    name = model_name(selected, profile.provider, local=local, api=profile.api)
     _, effort = model_catalog.split_effort(selected) if selected else (None, None)
     return {"display": name.display, "maker": name.maker,
             "tool": tool_name(profile), "effort": effort or profile.effort or None}

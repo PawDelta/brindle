@@ -135,7 +135,9 @@ def test_shared_profile_composes_once_per_recovery_identity(db, tmp_path, monkey
         assert len(named_loads) == 2
         assert len(rule_reads) == 2
         assert peer_steps["profile_compose_wait_s"] > 0
-        assert peer_steps["profile_compose_hits"] == 1
+        # The launch profile, the pane's env and its guardrails (twice) all read
+        # the composed role: one shared composition, four hits.
+        assert peer_steps["profile_compose_hits"] == 4
         assert peer_steps["profile_compose_validate_s"] > 0
 
         source.write_text(source.read_text() + "Revised while recovering.\n")

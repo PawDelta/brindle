@@ -7,6 +7,7 @@ fetches origin while its checks run."""
 import asyncio
 import json
 import math
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -23,25 +24,34 @@ from brindle.service import sessions as svc
 TOKEN = "t" * 43
 
 
-def _get(path: str, **query: str) -> tuple[int, object]:
+def _request(method: str, path: str, payload: dict | None = None, **query: str) -> tuple[int, object]:
+    raw = json.dumps(payload).encode() if payload is not None else b""
+
     async def ask():
         sent = []
 
         async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+            return {"type": "http.request", "body": raw, "more_body": False}
 
         async def send(message):
             sent.append(message)
 
-        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
+        headers = [(b"authorization", f"Bearer {TOKEN}".encode())]
+        if payload is not None:
+            headers.append((b"content-type", b"application/json"))
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
                  "scheme": "http", "path": path, "raw_path": path.encode(),
                  "query_string": urlencode(query).encode(), "root_path": "", "server": ("127.0.0.1", 8123),
-                 "client": ("127.0.0.1", 50000), "headers": [(b"authorization", f"Bearer {TOKEN}".encode())]}
+                 "client": ("127.0.0.1", 50000), "headers": headers}
         await build_app(TOKEN)(scope, receive, send)
         body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
         return sent[0]["status"], json.loads(body)
 
     return asyncio.run(ask())
+
+
+def _get(path: str, **query: str) -> tuple[int, object]:
+    return _request("GET", path, **query)
 
 
 def _chat(db, ws: Workspace, agent_id: str, status: str = "running", created: float = 0.0,
@@ -260,3 +270,46 @@ def test_start_answers_once_the_session_row_exists_and_launches_behind_it(db, re
         assert (event["payload"].get("window"), event["payload"].get("tmux_server")) == ("%1", "brindle-x")
         [listed] = event["payload"]["row"]["agents"]
         assert (listed["id"], listed["window"]) == (got["id"], "%1")
+
+
+@pytest.mark.variant("regression: deferred launch runs spawn.read after Deadlines stops the POST /v1/sessions deadline")
+def test_deferred_launch_survives_request_end(db, repo, monkeypatch):
+    """POST /v1/sessions answers before the deferred launch runs; Deadlines stops
+    the request's spawn deadline when the response finishes, so the deferred
+    launch must not inherit it and its first spawn.read must still succeed."""
+    from brindle import agents
+
+    release, done = threading.Event(), threading.Event()
+    reads: list[int] = []
+
+    def launch(own, agent, ws, **kw):
+        assert release.wait(5)
+        try:
+            reads.append(spawn.read([sys.executable, "-c", "pass"]).returncode)
+            own.update_agent(agent.id, tmux_window="%1", tmux_server="brindle-x")
+        finally:
+            done.set()
+
+    monkeypatch.setattr(routes_actions, "session_blockers", lambda *a: None)
+    monkeypatch.setattr(git, "missing_user_identity", lambda path: [])
+    monkeypatch.setattr(git, "has_remote", lambda path: False)
+    monkeypatch.setattr(svc, "supervisor_provider", lambda root, provider=None: "claude")
+    monkeypatch.setattr(svc, "preflight", lambda *a: [])
+    monkeypatch.setattr(agents, "_launch", launch)
+    monkeypatch.setattr(svc, "cull_detached", lambda root=None: None)
+    try:
+        # Response finishes before release is set, so Deadlines has already stopped
+        # the request deadline before the deferred launch runs its first spawn.read.
+        status, got = _request("POST", "/v1/sessions", {"repo": str(repo)})
+        assert status == 200
+    finally:
+        release.set()
+    assert done.wait(5)
+    for t in threading.enumerate():
+        if t.name == f"brindle-launch-{got['id'][:4]}":
+            t.join(5)
+    agent = db.get_agent(got["id"])
+    assert reads == [0]
+    assert agent.status != "failed" and agent.failed_why is None
+    assert agent.tmux_window == "%1"
+    assert bus.tail(db, kinds=("agent.pane_registered",), root_id=got["id"])

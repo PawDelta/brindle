@@ -1,0 +1,63 @@
+/* Dev only, a render prototype (native-conversation.html?f=story&bubbles=1): brindle's messages in a
+   worker's chat drawn as left-hand bubbles instead of quiet one-line rows. It restyles the real
+   WorkerNote (Native/Conversation.tsx: a <details> whose summary holds a dot, "brindle", the few
+   words and "· N lines"); nothing is added or taken away from what the component draws. */
+
+.bubbles [data-testid="brindle-line"] {
+  width: fit-content;
+  max-width: 78%;
+  padding: 7px 14px 9px;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 14px 4px;
+  background: color-mix(in srgb, var(--surface) 45%, #fff);
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 21px;
+}
+
+/* A block, not the row's flex line, so the bubble is as wide as its words. */
+.bubbles [data-testid="brindle-line"] > summary {
+  display: block;
+}
+
+/* The row's dot: the bubble is the mark now. */
+.bubbles [data-testid="brindle-line"] > summary > span:nth-child(1) {
+  display: none;
+}
+
+/* "brindle": a small label on top. */
+.bubbles [data-testid="brindle-line"] > summary > span:nth-child(2) {
+  display: block;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  line-height: 17px;
+  font-weight: 500;
+}
+
+.bubbles [data-testid="brindle-line"] > summary > span:nth-child(3) {
+  white-space: normal;
+  overflow: visible;
+}
+
+.bubbles [data-testid="brindle-line"] > summary > span:nth-child(4) {
+  margin-left: 6px;
+  color: var(--ink-3);
+}
+
+/* Open, the bubble holds the whole text in place of its few words. */
+.bubbles [data-testid="brindle-line"][open] {
+  max-width: 100%;
+}
+
+.bubbles [data-testid="brindle-line"][open] > summary > span:nth-child(n + 3) {
+  display: none;
+}
+
+.bubbles [data-testid="brindle-line"] > p {
+  margin-top: 2px;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 21px;
+}

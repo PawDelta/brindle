@@ -244,7 +244,8 @@ export const itemKey = (item: InboxItemDTO) => {
     // One session can have several independent notices and questions.
     id = item.visual_id ?? "";
   } else if (item.kind === "setup") {
-    id = item.fix ?? "";
+    const consent = item.preflight;
+    id = consent ? JSON.stringify([item.root_id, consent.id, consent.action?.body]) : item.fix ?? "";
   } else if (item.kind === "org_blocked") {
     id = item.reason;
   } else if (["signoff_progress", "shared_doc_comment", "shared_with_you", "access_requested"].includes(item.kind) && item.item_key) {
@@ -260,6 +261,12 @@ export const itemKey = (item: InboxItemDTO) => {
 /* The daemon changes this token when the PR needs a new decision. */
 export const prDecision = (item: InboxItemDTO) =>
   ["pr_opened", "pr_failed", "pr_ready"].includes(item.kind) ? item.request_id : undefined;
+
+/* The version acted on can change under the same item key. */
+export const itemDecision = (item: InboxItemDTO) => prDecision(item) ?? JSON.stringify([
+  item.detail, item.reason, item.request_id, item.permission?.request_id,
+  item.permission?.digest, item.plan_offer, item.excerpt,
+]);
 
 /* The groups the inbox can be filtered to, by kind. */
 export const FILTERS: { key: string; label: string; kinds: string[] }[] = [

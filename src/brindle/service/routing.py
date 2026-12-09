@@ -197,11 +197,24 @@ class RoutingPolicy:
         """
         if not self.applies:
             return None
+        if self.access.error:
+            return self.access.error
+        provider, model = ((profile.provider, None) if loaded_profile and self.access.allowed_models is None
+                           else self._fields(profile.name))
+        if why := self.policy_refusal(profile, provider, model):
+            return why
+        return managed_models.refusal(self.managed, profile) if self.managed is not None else None
+
+    def policy_refusal(self, profile, provider: str | None, model: str | None) -> str | None:
+        """The routing policy's own checks (provider, allowed models, allowed
+        profiles) on ``profile`` running ``provider`` and ``model``, as given:
+        a native supervisor's recorded route (supervisor.route_refusal) is
+        judged on its frozen fields, not what its profile's name resolves to now."""
+        if not self.applies:
+            return None
         acc = self.access
         if acc.error:
             return acc.error
-        provider, model = ((profile.provider, None) if loaded_profile and acc.allowed_models is None
-                           else self._fields(profile.name))
         if not provider:
             return f"brindle can't tell which agent profile {profile.name!r} runs"
         if why := acc.refusal(provider):
@@ -214,7 +227,7 @@ class RoutingPolicy:
                 profile.name, acc.allowed_profiles, None if self.user_library else self.repo_root):
             return (f"org {acc.org_id} allows only the profiles "
                     f"{', '.join(acc.allowed_profiles) or '(none)'}, not {profile.name!r}")
-        return managed_models.refusal(self.managed, profile) if self.managed is not None else None
+        return None
 
     def to_dto(self, profiles: list) -> RoutingPolicyDTO:
         """The policy block; ``profiles``: every profile, to map the allowed models onto."""
