@@ -87,15 +87,18 @@ renames, docs, config, wording and pure glue need no new tests.
 ## Windows-safe code
 - Store a folder with `paths.native`, and compare folders with `paths.same` or `paths.key`, never `==` or a bare string match: Windows has several spellings of one folder, and a permission pattern or folder compare that missed one failed on #610.
 - In SQL, compare a folder column as `paths.sql_same(column)` with `paths.sql_arg(folder)`; `scripts/check_folder_spelling.py` fails a bare `= ?` on a folder column.
-- Find a tool's config or credential file per OS: brindle's own files under `config.brindle_home()`, a provider's under `provider_homes.home(provider)`. Never assume `~/.config`; gcloud's application default credentials live under `%APPDATA%` on Windows (#610).
+- Find a provider's config per OS with `provider_homes.effective_home(provider)`; brindle's own files live under `config.brindle_home()`. Never hardcode `~/.config`. gcloud's application default credentials are at `CLOUDSDK_CONFIG` if set, else `%APPDATA%\gcloud` on Windows and `~/.config/gcloud` elsewhere (#610).
 - Run a repo's check, setup or teardown line through `spawn.shell_line`, never a `/bin/sh` list; cmd.exe is the shell there.
 - Write a check or done_when that cmd.exe runs: no `;`, `$VAR`, single quotes, `VAR=x cmd`, `test`, `[ ... ]` or `! cmd`. Chain with `&&` or use `python -c "..."`. `spawn.check_refusal` refuses a POSIX-only check; `test -f` in a milestone check failed on #610.
-- Start a program with `spawn.start` or `spawn.read` by its full path to the `.cmd` or `.exe`, never a bare name: a bare program name fails with WinError 2 (#610). Resolve it the way `cloud_credential._windows_program` does (PATHEXT).
+- Start every program through `spawn.start`, `spawn.read` or `spawn.action`, with its full path to the `.cmd` or `.exe`: a bare name fails with WinError 2 (#610) and must resolve through PATHEXT first.
 - Import `fcntl`, `termios`, `pty`, `tty`, `pwd`, `grp`, `resource` and use `os.getuid`, `os.killpg` or `signal.SIGHUP` only behind `pidctl.WINDOWS`, or with a `# posix-only: <reason>` line; `scripts/check_posix_only.py` enforces it.
-- Stop, kill or probe a process with `pidctl.terminate`, `pidctl.kill` or `pidctl.kill_tree`, never `os.kill` with a POSIX signal; `pidctl.kill_tree` kills a whole tree on both platforms.
+- Check whether a process is alive with `pidctl.probe` or `pidctl.exists`: `terminate`, `kill` and `kill_tree` each end the process. `kill_tree` reaches the POSIX process group, or on Windows the descendants it can find by parent; never `os.kill` with a POSIX signal.
 - Write a private file with `private_file.write_text` (new temp file beside it, then replaced); a file mode such as `chmod 0600` does nothing on Windows.
-- Replace a file that a reader may have open with `private_file.replace`: a plain `os.replace` is refused while it is open, and a sign-in write broke on #643 for that reason.
+- Read a shared file with `private_file.open_shared` and replace it with `private_file.replace`: a plain `os.replace` is refused while a reader has it open (a sign-in write broke on #643).
+- Lock a file with `filelock.locked` or `filelock.held`, never `fcntl.flock` directly: fcntl does not exist on Windows.
+- Match a permission or glob pattern with `paths.match_key(path, pattern=True)`, as `permissions.py` does; `paths.same` and `paths.key` are for folder identity only.
+- Address a tmux pane through `tmux.list_panes` and the `tmux.pane_*` helpers: psmux pane IDs repeat across sessions on Windows, so a bare pane ID is not unique.
 - Write script and git input with `newline="\n"` and UTF-8, and print only ASCII to the console: the Windows VM's console speaks cp1252 (`git.py` writes sh scripts with `newline="\n"`).
 - Give a test that needs a database `DB(":memory:")`, and never make per-row on-disk commits in a loop: a test making ~1,400 on-disk SQLite commits passed the 60-second hang cutoff on a busy Windows runner.
 - Skip a test on Windows only when the feature does not exist there by design, with the reason in the skip; `tests/conftest.py` `_windows_sh()` shows how a test finds a POSIX `sh` on Windows.
-- Add a test id to `tests/windows_known_failures.txt` only for a feature not yet on Windows, with its reason on the line; a failure you can fix is fixed, not listed.
+- Add a test id to `tests/windows_known_failures.txt` only for a feature not yet on Windows: put the reason in a whole-line `#` comment above the entry, keep the `<test id> <outcome>` format that `scripts/windows/known_failures.py` reads, and fix any failure you can.
