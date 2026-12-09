@@ -194,8 +194,12 @@ try {
   const gif = resolve(out, "drawn-session-x.gif");
   const mp4 = resolve(out, "drawn-session-x.mp4");
   const size = "scale=1280:720:flags=lanczos";
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", frames, "-vf", `fps=10,${size},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none`, gif]);
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", frames, "-vf", `fps=30,${size},format=yuv420p`, "-c:v", "libx264", "-crf", "18", "-movflags", "+faststart", mp4]);
+  // The GIF comes from the mp4 (constant frame rate) in two passes: a single split-and-palettegen graph over
+  // the frame list buffered too few frames and dropped the clip's first 14 s.
+  const palette = resolve(dir, "palette.png");
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=10,palettegen=stats_mode=diff", palette]);
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-i", mp4, "-i", palette, "-lavfi", "fps=10[x];[x][1:v]paletteuse=dither=none", gif]);
   console.log(gif);
   console.log(mp4);
 } finally {
