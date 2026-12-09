@@ -92,7 +92,9 @@ def needs_you(agent: dict, ws: dict) -> str | None:
         return FAILED.get(agent.get("failed_why"), FAILED_UNKNOWN)
     if ws.get("asking") == agent["id"]:
         return "has a question"
-    return None if ws.get("autopilot") else awaiting_review(agent, ws)
+    if not ws.get("autopilot") or (ws.get("review_state") or "").startswith("needs you:"):
+        return awaiting_review(agent, ws)
+    return None
 
 
 def summary(snap: list[dict]) -> str:
