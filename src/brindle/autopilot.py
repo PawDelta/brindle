@@ -46,6 +46,7 @@ import re
 import secrets
 import subprocess
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace as _replace_plan
 from functools import lru_cache
 from pathlib import Path
@@ -1604,7 +1605,7 @@ def resolve_profile(db: DB, caller_id: str, repo_root: str, requested: str | Non
     return choose_profile(db, caller_id, repo_root, requested, task, files)[0]
 
 
-def need_user(db: DB, root_id: str, question: str, ask: bool = False) -> None:
+def need_user(db: DB, root_id: str, question: str, ask: bool = False, *, asked_by: str | None = None) -> None:
     """Block autopilot on ``question``. brindle's own blocks (credentials,
     budget) stop the whole session until the user replies; a supervisor's
     question (``ask``) holds only the work that depends on it, until the
@@ -1612,7 +1613,8 @@ def need_user(db: DB, root_id: str, question: str, ask: bool = False) -> None:
     note = question.strip()[:500]
     now = time.time()
     db.update_autopilot(root_id, state="blocked", note=note, nudges=0,
-                        question=note if ask else None, nudged_time=now)
+                        question=note if ask else None, nudged_time=now,
+                        question_asked_by=asked_by if ask and asked_by != root_id else None)
     bus.publish_agent(db, "autopilot.need_user", root_id, question=note, ask=ask)
 
 
@@ -1740,6 +1742,30 @@ def answered(db: DB, root_id: str) -> None:
     db.update_autopilot(root_id, state="running", note=None, question=None, nudges=0,
                         nudged_at=None, nudged_time=None)
     bus.publish_agent(db, "autopilot.answered", root_id)
+
+
+def inbox_question(db: DB, root_id: str, *, questions: list[str] | None = None) -> tuple[str, str | None] | None:
+    """The request ID and worker who asked, optionally matching the question's words."""
+    from brindle.sessions import HANDED_AWAY
+
+    row = db.conn.execute(
+        "SELECT COALESCE(o.generation, 0) AS generation, ap.question, ap.note, ap.question_asked_by FROM autopilot ap "
+        "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+        "WHERE ap.root_id=? AND ap.state='blocked'", (root_id,),
+    ).fetchone()
+    if row is None or (row["note"] or "").startswith(HANDED_AWAY):
+        return None
+    if questions is not None and row["question"] not in {q.strip()[:500] for q in questions}:
+        return None
+    return str(row["generation"]), row["question_asked_by"]
+
+
+def settle_question(db: DB, root_id: str, occurrence: str) -> None:
+    """Release the answered block if it is still the one the person answered."""
+    with (nullcontext() if db.conn.in_transaction else db.tx()):
+        question = inbox_question(db, root_id)
+        if question and question[0] == occurrence:
+            answered(db, root_id)
 
 
 def user_spoke(db: DB, agent: Agent) -> None:

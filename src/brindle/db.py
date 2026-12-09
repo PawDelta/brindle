@@ -170,6 +170,7 @@ CREATE TABLE IF NOT EXISTS autopilot (
     audit_ok INTEGER,              -- its verdict: 1 approved, 0 gaps found
     audit_history TEXT,            -- persistent audit notes and prior accepted decisions
     question TEXT,                 -- the supervisor's open need_user question (held while note matches)
+    question_asked_by TEXT,        -- a worker who asked through the session's supervisor
     nudged_time REAL,              -- when the last nudge was sent
     proposal TEXT,                 -- JSON: checks awaiting the user's answer in brindle's dialog
     external_wait TEXT             -- JSON {pid, until, path, note}: an outside job
@@ -1945,6 +1946,7 @@ class Autopilot:
     offer_goal_at: float | None = None  # when the current goal began (workers since count toward its offer)
     plan_offer: str | None = None  # the offer to plan first, see brindle.plans.OFFER_* (None: never made)
     summary: str | None = None        # a short goal label for the sidebar
+    question_asked_by: str | None = None
 
 
 WAIT_KINDS = ("background", "declared", "job")
@@ -2313,6 +2315,7 @@ class Task:
 
 
 ANSWERED_PERMISSION_PANE = "answered-permission-pane"
+ANSWERED_QUESTION_PANE = "answered-question-pane"
 
 
 def request_subagent(row) -> str | None:
@@ -3010,6 +3013,7 @@ class DB:
                     c.execute("ALTER TABLE autopilot DROP COLUMN summary")
         for col, kind in (("goal_sha", "TEXT"), ("auditor_id", "TEXT"), ("audit_sha", "TEXT"),
                           ("audit_ok", "INTEGER"), ("audit_history", "TEXT"), ("question", "TEXT"),
+                          ("question_asked_by", "TEXT"),
                           ("nudged_time", "REAL"), ("proposal", "TEXT"), ("external_wait", "TEXT")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE autopilot ADD COLUMN {col} {kind}")
@@ -4371,18 +4375,28 @@ class DB:
                 ("answered" if answer else "prompt", answer, agent_id, request_id),
             ).rowcount
             if changed and answer:
-                moved = self._retire_permission_wait(c, agent_id, pane_digest)
+                moved = self._retire_pane_wait(c, agent_id, pane_digest)
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
     def finish_pane_permission(self, agent_id: str) -> None:
         with self.tx() as c:
-            moved = self._retire_permission_wait(c, agent_id, None)
+            moved = self._retire_pane_wait(c, agent_id, None)
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
+    def finish_pane_question(self, agent: Agent, question_token: str) -> None:
+        """Retire the waiting spell and remember the menu until the pane moves on."""
+        with self.tx() as c:
+            current = self.get_agent(agent.id)
+            moved = (current is not None and current.status_since == agent.status_since
+                     and self._retire_pane_wait(c, agent.id, question_token, mark=ANSWERED_QUESTION_PANE))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent.id, status="processing")
+
     @staticmethod
-    def _retire_permission_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None) -> bool:
+    def _retire_pane_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None,
+                          *, mark: str = ANSWERED_PERMISSION_PANE) -> bool:
         now = time.time()
         moved = bool(c.execute(
             "UPDATE agents SET status='processing', status_since=? WHERE id=? AND status='waiting' "
@@ -4392,11 +4406,11 @@ class DB:
         ).rowcount)
         if moved and pane_digest is None:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?",
-                      (agent_id, ANSWERED_PERMISSION_PANE))
+                      (agent_id, mark))
         elif moved:
             c.execute(
                 "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
-                (agent_id, ANSWERED_PERMISSION_PANE, json.dumps([now, pane_digest])),
+                (agent_id, mark, json.dumps([now, pane_digest])),
             )
         return moved
 
@@ -4881,11 +4895,15 @@ class DB:
         summary = fields.pop("summary", None)
         offer = fields.pop("plan_offer", "keep")
         goal_at = fields.pop("offer_goal_at", None)
+        if "question" in fields:
+            fields.setdefault("question_asked_by", None)
+        question_fields = fields.keys() & {"state", "note", "question", "question_asked_by"}
         cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
-            if fields.keys() & {"state", "note", "question"}:
-                before = c.execute("SELECT state, note, question FROM autopilot WHERE root_id=?", (root_id,)).fetchone()
-                if before and any(fields[k] != before[k] for k in fields.keys() & {"state", "note", "question"}):
+            if question_fields:
+                before = c.execute("SELECT state, note, question, question_asked_by FROM autopilot WHERE root_id=?",
+                                   (root_id,)).fetchone()
+                if before and any(fields[k] != before[k] for k in question_fields):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
             if has_summary:

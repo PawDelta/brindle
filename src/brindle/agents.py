@@ -33,7 +33,8 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import ANSWERED_PERMISSION_PANE, NATIVE_RECOVERY, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, DB, Agent,
+                        GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -3841,6 +3842,21 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
                          reported_at=reported_at)
 
 
+def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
+    """Send the answer to its session and to the workers who asked there."""
+    from brindle.service.errors import ServiceError
+
+    status = send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+    for worker_id in dict.fromkeys(workers):
+        if worker_id and worker_id != root_id and root_of(db, worker_id) == root_id:
+            try:
+                send_message(db, worker_id, text, person=True, fold_visuals=False)
+            except (AgentError, ServiceError, tmux.TmuxError):
+                # The session keeps the answer if a worker has already left.
+                pass
+    return status
+
+
 def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
                   condensed: bool = False, notice: bool = False, person: bool = False,
                   fold_visuals: bool = True, reported_at: float | None = None) -> str:
@@ -3966,17 +3982,24 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
     if agent.status == "idle" and samples < 2 and not agent.hooks_off:
         return None
-    # An answered hook can return before the CLI redraws the pane. In the
-    # processing spell it started, ignore that frame until the pane changes.
+    # An answered hook or menu can return before the CLI redraws the pane.
+    # In the processing spell it started, ignore that prompt until the pane changes.
+    answered_question = db.mark(agent.id, ANSWERED_QUESTION_PANE) if agent.status == "processing" else None
     answered_pane = db.mark(agent.id, ANSWERED_PERMISSION_PANE) if agent.status == "processing" else None
     seen, ready = set(), True
     for i in range(samples):
         if i:
             time.sleep(gap)
         try:
-            screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+            screen = tmux.capture(agent.tmux_window, lines=60 if answered_question else 40, server=server_of(agent))
         except tmux.TmuxError:
             return None
+        if answered_question:
+            menu = prompt_answer.question_menu(screen)
+            if menu and answered_question == json.dumps([agent.status_since, menu.token(None)]):
+                return None
+            db.replace_mark(agent.id, ANSWERED_QUESTION_PANE, answered_question, "")
+            answered_question = None
         if answered_pane:
             current_frame = json.dumps([agent.status_since, permission_pane_digest(screen)])
             if answered_pane == current_frame:

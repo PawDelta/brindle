@@ -367,7 +367,7 @@ def test_dismiss_tells_the_agent_once_clears_the_inbox_and_a_new_revision_asks_a
 
 @pytest.mark.parametrize("close", ["answer", pytest.param("dismiss", marks=pytest.mark.variant(
     "a dismissed visual must hand the question back to the Inbox, not leave it hidden"))])
-@pytest.mark.variant("answering and dismissing are separate lifecycles that must each restore the question")
+@pytest.mark.variant("only dismissal hands the unanswered question back to the Inbox")
 def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db, session, close):
     from brindle import autopilot
 
@@ -381,7 +381,7 @@ def test_open_choice_visual_is_the_one_place_to_answer_its_sessions_question(db,
 
     assert "visual" in kinds() and "question" not in kinds()
     visuals.answer(db, v["id"], 1, "A") if close == "answer" else visuals.dismiss(db, v["id"], 1)
-    assert "question" in kinds()
+    assert ("question" in kinds()) == (close == "dismiss")
 
 
 def test_answer_attachments_reach_receiver_and_kept_visual(db, session, client, tmp_path, monkeypatch):

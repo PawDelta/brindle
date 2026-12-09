@@ -2591,7 +2591,7 @@ def need_user(question: str = "", answered: bool = False) -> str:
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    autopilot.need_user(db, found[0], question, ask=True)
+    autopilot.need_user(db, found[0], question, ask=True, asked_by=os.environ.get("BRINDLE_AGENT_ID"))
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
             "call need_user(answered=true) once they answer.")
 

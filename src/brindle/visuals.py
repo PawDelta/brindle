@@ -6,7 +6,8 @@ each revision's page is ``<repo>/.brindle/visuals/<session>/<id>/r<n>.html``.
 A worker publishes into its supervisor's session. The person's answer is
 bound to the revision on screen: an answer to an older revision is refused,
 never read against a newer revision's options. The option or inline group
-picks and the person's own note go back to the supervisor in one message.
+picks and the person's own note go back to the supervisor and the worker who
+published it, if the worker is still available.
 
 Keep copies the page to ``<repo>/.brindle/kept/visuals/<id>.html`` and a
 ``kept_visuals`` row, which outlive the session. Removing the session
@@ -498,7 +499,7 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
     answer is claimed in the row first, so a second answer (a double click,
     another window) is refused instead of delivered twice; if the message
     can't be delivered, the claim is undone and nothing is recorded."""
-    from brindle import agents
+    from brindle import agents, autopilot
 
     v = get(db, visual_id)
     _unlocked(v["root_id"])
@@ -551,8 +552,13 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         message += f"\nTheir note: {note}"
     if references:
         message += "\n" + "\n".join(references)
+    questions = [group["question"] for group in v["choices"] or []]
+    if v["question"]:
+        questions.append(v["question"])
+    question = autopilot.inbox_question(db, v["root_id"], questions=questions)
+    asked_by = question[1] if question else None
     try:
-        agents.send_message(db, v["root_id"], message, person=True, fold_visuals=False)
+        agents.send_answer(db, v["root_id"], message, v["by_agent"], asked_by, fold_visuals=False)
     except BaseException:
         with db.tx() as c:
             c.execute("UPDATE visuals SET answer=NULL WHERE id=? AND answer=?", (v["id"], record))
@@ -567,6 +573,8 @@ def answer(db: DB, visual_id: str, rev: Any, option: Any = None, note: Any = Non
         # Only a kept copy of this same revision takes the answer: a copy of
         # an earlier revision keeps what it was saved with until Keep again.
         c.execute("UPDATE kept_visuals SET answer=? WHERE id=? AND rev=?", (record, v["id"], rev))
+        if question:
+            autopilot.settle_question(db, v["root_id"], question[0])
     settle_offer_for_approval(db, v["root_id"])
     bus.publish(db, "visual.answered", repo_root=v["repo_root"], root_id=v["root_id"], visual=v["id"],
                 rev=rev, option=option)
