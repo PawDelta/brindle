@@ -466,6 +466,13 @@ def pytest_collection_modifyitems(config, items):
         if (_BRINDLE_CI_FILES.search(item.nodeid.split("::", 1)[0])
                 and not item.get_closest_marker("brindle_ci_guard")):
             item.add_marker(pytest.mark.brindle_ci)
+    # A Team chat card's test fails until its card is built: only the stub checker
+    # (scripts/team_chat_check.py, which sets TEAM_CHAT_CHECK=1) runs it.
+    if os.environ.get("TEAM_CHAT_CHECK") != "1":
+        waiting = [item for item in items if item.get_closest_marker("team_chat")]
+        if waiting:
+            config.hook.pytest_deselected(items=waiting)
+            items[:] = [item for item in items if not item.get_closest_marker("team_chat")]
     if os.environ.get("BRINDLE_CI_TESTS") == "1":
         return
     skipped = [item for item in items if item.get_closest_marker("brindle_ci")]
