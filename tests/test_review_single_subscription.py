@@ -68,9 +68,20 @@ def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, 
         primary_helper, second_helper = queued
         # A queued helper from before second requests had slot-based keys.
         second_key = agents._review_request_key(None, preferred, False, True)
-        agents._review_request_file(ws.id, second_key).replace(agents._review_request_file(ws.id, preferred))
-        result = CliRunner().invoke(cli.app, second_helper[second_helper.index("_review-after-checks"):])
+        slot_claim = agents._review_request_file(ws.id, second_key)
+        legacy_claim = agents._review_request_file(ws.id, preferred)
+        slot_claim.replace(legacy_claim)
+        _, sha, queued_at, report = legacy_claim.read_text().splitlines()
+        second_command = second_helper[second_helper.index("_review-after-checks"):]
+        slot_claim.write_text(f"current-claim\n{sha}\n{queued_at}\n{report}")
+        result = CliRunner().invoke(cli.app, second_command)
         assert result.exit_code == 0, result.output
+        assert not started
+        # The file can survive its helper and the report that queued it.
+        slot_claim.write_text(f"orphaned-claim\n{sha}\n{queued_at}\n{float(report) - 1}")
+        result = CliRunner().invoke(cli.app, second_command)
+        assert result.exit_code == 0, result.output
+        assert len(started) == 1
         [stopped] = started
         dead.add(stopped.id)
         monkeypatch.setattr(launch_health, "last_error", lambda a: "Error: connection refused")

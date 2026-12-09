@@ -6120,11 +6120,11 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
     request_key = _review_request_key(profile, slot, auto_profile, second)
     if second and profile and request_id:
         with review_dispatch_lock(ws.id):
-            claim = _review_request_file(ws.id, request_key)
-            if not claim.exists() and _review_requested(ws.id, profile, request_id):
+            if (_review_requested(ws.id, profile, request_id) and _report_current(db, ws, report)
+                    and not _review_pending(ws.id, request_key, gates.head(ws), report)):
                 # The helper's arguments and request ID identify an older
                 # profile-keyed claim as a second-slot request.
-                _review_request_file(ws.id, profile).replace(claim)
+                _review_request_file(ws.id, profile).replace(_review_request_file(ws.id, request_key))
     with _review_request_run(ws.id, request_key, request_id), pipeline.review_run(ws.id):
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.
