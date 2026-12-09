@@ -111,6 +111,8 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
 
 
 @pytest.mark.slow("starts a real pytest run with two xdist workers")
+@pytest.mark.variant("the scheduler runs in the pytest run's controller process, out of coverage's sight: "
+                     "only two workers show a one-worker file kept off the second")
 def test_a_one_worker_file_runs_all_its_tests_on_one_worker(tmp_path, monkeypatch):
     # In name order test_b's tests fill both workers' halves: worksteal would put them on both.
     _suite(tmp_path, {"test_a.py": "def test_one(): pass\ndef test_two(): pass\n",
