@@ -932,7 +932,7 @@ def _leave(db, ws, left: list[str], why: BaseException) -> None:
     left.append(ws.path)
 
 
-def _stop(db, task, left: list[str]) -> str | None:
+def _stop(db, task, left: list[str]) -> tuple[str, str | None] | None:
     """Stop one running worker for a release, its branch kept: read again first, so a worker that
     ended meanwhile is left alone. Its uncommitted edits are never a reason to refuse, nor lost: its
     agents are stopped first (nothing writes there any more), then the worktree is read and what is
@@ -941,7 +941,9 @@ def _stop(db, task, left: list[str]) -> str | None:
     rest is moved to the trash with the worktree as a forced removal does (``TRASHED``). Then the
     workspace goes (``plans._remove_started``), its branch staying. A worktree that can't be
     removed is left (``_leave``, its path added to ``left``): stopping the worker, keeping its work
-    and its branch is the release, removing the folder only cleanup."""
+    and its branch is the release, removing the folder only cleanup. Returns None when its edits
+    needed neither, else the outcome with the id of the trash entry they went to (``TRASHED``
+    only, and None where the trash couldn't take the folder)."""
     from brindle import agents, git, plans, workspaces
 
     task = db.get_task(task.id)
@@ -966,13 +968,13 @@ def _stop(db, task, left: list[str]) -> str | None:
             if e.code != "kept":
                 raise
             _leave(db, ws, left, e)
-        return outcome
+        return (outcome, None) if outcome else None
     try:
-        workspaces.remove(db, ws, force=True)
+        removed = workspaces.remove(db, ws, force=True)
     except workspaces.WorkspaceError as e:
         _leave(db, ws, left, e)
         return None     # what couldn't be committed is still in the worktree left, not trashed
-    return outcome
+    return outcome, removed.trash_entry
 
 
 def _session_ws(db, p: dict):
@@ -1464,7 +1466,8 @@ def _give_up(db, plan_id: str, action: str, body: dict, *, stop_workers: bool, p
     reported to the Library (``_report_first``); ``action`` (release, or assign with ``to``) sent
     with them; the block applied, so the local copy becomes ``taken``. The reply names the workers
     whose work in progress was saved on their branch (``work_saved``) or trashed
-    (``work_trashed``), and the worktrees left because something was in them (``worktrees_left``:
+    (``work_trashed``; ``work_trashed_entries``: each one's trash entry, for ``brindle trash
+    restore``), and the worktrees left because something was in them (``worktrees_left``:
     a worktree that can't be removed never refuses it, ``_leave``). Each step can stop and be
     repeated (spec 5.3): what a step needs later is kept before it acts, and the server answers a
     repeated release as a repeat. A definite refusal once workers were stopped (the server's
@@ -1517,21 +1520,25 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
                            "the session branch first, or release it as unfinished.", 409,
                            workers=[w["id"] for w, _ in unpushed])
     edits: dict[str, list[str]] = {SAVED: [], TRASHED: []}
+    trashed_entries: list[dict] = []    # each trashed worker's trash entry, where one was made
     left: list[str] = []
     try:
         for w in running:
             # Before its workspace goes: its branch, and that this task is handed on, not cancelled.
             _keep(db, plan_id, w["id"], branch=_branch_of(db, w["task"]), handed_on=w["task"].id)
             try:
-                outcome = _stop(db, w["task"], left)
+                stopped = _stop(db, w["task"], left)
             except Exception:
                 # Not stopped: the task isn't handed on, and a later cancel of it must read as one.
                 with db.tx() as c:
                     c.execute("UPDATE plan_task_work SET handed_on=NULL WHERE plan_id=? AND worker_id=? AND "
                               "handed_on=?", (plan_id, w["id"], w["task"].id))
                 raise
-            if outcome:
+            if stopped:
+                outcome, entry = stopped
                 edits[outcome].append(w["id"])
+                if entry:
+                    trashed_entries.append({"worker": w["id"], "entry": entry})
         if running:
             work = _work(db, p)
             if any(w["state"] in RUNNING for w in work):
@@ -1571,7 +1578,8 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
             _handed_back(db, p, action, edits, e)
         raise
     apply_ownership(db, plan_id, block)
-    return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED], "worktrees_left": left}
+    return {**_reply(block), "work_saved": edits[SAVED], "work_trashed": edits[TRASHED],
+            "work_trashed_entries": trashed_entries, "worktrees_left": left}
 
 
 def release_build(db, plan_id: str, note: str | None = None, *, stop_workers: bool = False,

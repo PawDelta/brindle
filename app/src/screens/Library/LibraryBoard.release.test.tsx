@@ -82,19 +82,23 @@ function stopped() {
     trashed: status.querySelector("[data-field=work-trashed]")?.getAttribute("data-workers") ?? null,
     savedAs: shown("work-saved"),
     trashedAs: shown("work-trashed"),
-    restoreHint: status.querySelector("[data-field=trash-restore]") !== null,
+    restoreHint: status.querySelector("[data-field=trash-restore]")?.getAttribute("data-workers") ?? null,
+    /* The trash entry each worker's restore command names, by worker. */
+    restores: Object.fromEntries([...status.querySelectorAll("[data-field=trash-restore-command]")].map((r) => [r.getAttribute("data-worker"), r.querySelector("[data-entry]")?.getAttribute("data-entry")])),
     left: [...status.querySelectorAll("[data-field=worktrees-left] [data-path]")].map((p) => p.getAttribute("data-path")),
   };
 }
 
-const WORK = { work_saved: ["w1", "w3"], work_trashed: ["w2"], worktrees_left: ["/repo/.brindle/worktrees/feat/plan-w2"] };
+const WORK = { work_saved: ["w1", "w3"], work_trashed: ["w2"], work_trashed_entries: [{ worker: "w2", entry: "e_w2" }], worktrees_left: ["/repo/.brindle/worktrees/feat/plan-w2"] };
 const NONE = { work_saved: [], work_trashed: [], worktrees_left: [] };
 
 it.each([
   ["some workers' edits were saved, some trashed and a worktree left", WORK,
-    { state: "workers-stopped", saved: "w1 w3", trashed: "w2", savedAs: { w1: "Cache the reader", w3: "w3" }, trashedAs: { w2: "Sync the queue" }, restoreHint: true, left: WORK.worktrees_left }],
+    { state: "workers-stopped", saved: "w1 w3", trashed: "w2", savedAs: { w1: "Cache the reader", w3: "w3" }, trashedAs: { w2: "Sync the queue" }, restoreHint: null, restores: { w2: "e_w2" }, left: WORK.worktrees_left }],
+  ["two workers' edits were trashed, the daemon naming one's trash entry only", { ...NONE, work_trashed: ["w2", "w3"], work_trashed_entries: [{ worker: "w3", entry: "e_w3" }] },
+    { state: "workers-stopped", saved: null, trashed: "w2 w3", savedAs: {}, trashedAs: { w2: "Sync the queue", w3: "w3" }, restoreHint: "w2", restores: { w3: "e_w3" }, left: [] }],
   ["edits were only saved, one by a worker no task names", { ...NONE, work_saved: ["w1", "w3"] },
-    { state: "workers-stopped", saved: "w1 w3", trashed: null, savedAs: { w1: "Cache the reader", w3: "w3" }, trashedAs: {}, restoreHint: false, left: [] }],
+    { state: "workers-stopped", saved: "w1 w3", trashed: null, savedAs: { w1: "Cache the reader", w3: "w3" }, trashedAs: {}, restoreHint: null, restores: {}, left: [] }],
   ["nothing was saved, trashed or left", NONE, null],
 ])("release shows the work saved when %s", async (_why, work, shown) => {
   const d = daemon(MINE);
