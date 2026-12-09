@@ -282,3 +282,69 @@ Its branch, `brindle/session-6`, is merged into the Team chat session branch, so
 come after its edits and Team chat's pull request merges after 640. Rejected: waiting for 640
 to merge before any client code, which stops the build on a review that is not this plan's.
 The server repository made the same choice (its decision 56).
+
+## Card d2, part c (the scaffold and the thin slice, 2026-12-09)
+
+**D-45. The Team chat message DTO is `ChatPostDTO`, not `ChatMessageDTO`** (spec.md, six places).
+`service/dto.py` already has a `ChatMessageDTO`: the session chat's input. Rejected: renaming the
+existing one, which is in a file another session holds and in the generated schema.
+
+**D-46. `src/brindle/pro/chat_link.py` is in the lists of c1, c2, s2, l2, r2, a3 and b2**, with a
+row in section 3.1 (f3 → c1 → c2 → s2 → l2 → r2 → a3 → b2). Section 5.2 gives each of those cards
+`ChatApi` methods of its own, and a file not in a card's list may not hold its `NotBuilt` marker.
+Part c stubs each card's methods under a `# <card>` comment in the class.
+
+**D-47. `src/brindle/chat_verbs.py` is in r2's list** and its 3.1 row reads s2 → l2 → r2.
+`team_propose` is s2's (it dispatches on its area); the rules and learnings areas are r2's
+`propose_rules`, as the Library area is l2's `propose_library`.
+
+**D-48. Part c writes no Python DTO classes.** The DTOs belong in the existing `service/dto.py`,
+a file c1 and later cards change (section 3.1) and part c may not stub. Their fields are written
+once, as the TypeScript interfaces in the new `app/src/store/chat.ts` (with the `Who` type section
+5.8 uses), which each card mirrors in `dto.py` as it adds the routes.
+
+**D-49. `CHAT_ROUTES` is not registered**: `routes_chat.py` holds every route as a stub, but
+`daemon/app.py` registers the module (c1). The c1 test builds its own app from `CHAT_ROUTES`.
+
+**D-50. The cache's tables are created by `chat_cache.ensure(db)`** until f3 moves them into
+`db.SCHEMA` (db.py is f3's, under another session's hold). The DDL is section 5.4's, in
+`chat_cache.TABLES`.
+
+**D-51. The thin slice runs with no change to an existing source file.** The journey driver,
+`scripts/team_chat_e2e.py`, starts each daemon through a launcher in its own process that pins the
+run's signing key (as `scripts/live_two_daemons.py` does), wraps `lifecycle.start_live_docs` to
+start the chat link beside the live docs manager, and adds two routes for the driver
+(`/v1/team-chat-slice/send` and `/state`) to `daemon.app.ROUTES` before the app is built. f3
+replaces the wrap with `start_chat_link(state)` in `lifecycle.py` and the routes with c1's. Each
+run makes its own folder, starts its own copy of the server's local backend
+(`scripts/brindle_local_backend.py` from `BRINDLE_SERVER_REPO`, with the nearest `.venv` at or
+above it, or `BRINDLE_SERVER_PYTHON`) on a free port, and two daemons with their own homes and
+ports, signed in as the seed's owner and member with the chat org's entitlement. Checked: the two
+links subscribe; the owner's message reaches the member's cache once, after exactly one thin event
+and one fetch by sequence; the same idempotency key again is a duplicate and publishes nothing.
+
+**D-52. f3's real code built for the slice** (the rest of f3's functions are `NotBuilt("f3", …)`):
+- `chat_cache`: `device_id`, `ensure`, `conv_row`, `note_head`, `apply_events`, `messages`.
+- `pro/chat_link`: `channel`, `person_channel`, `ChatError`, `ChatApi.__init__`, `ChatApi._call`,
+  `ChatApi.events`, `ChatApi.send`, `ChatTransport.connect`, `ChatLink.__init__`, `ChatLink._db`,
+  `ChatLink.follow`, `ChatLink.handle`, `ChatLink.on_thin_event`, `ChatLink.catch_up`,
+  `ChatLink.stop`. `ChatLink.subscribed` (the conversations the socket confirmed) is one addition
+  to section 5.2, which the driver waits on before sending.
+f3 still owns them: it may change any of them, and its one test (`resume`) is not met by them.
+
+**D-53. The checker's phase 0 is a card of its own, `d2c`**, whose one test is
+`tests/test_team_chat_check.py` and whose check also is the slice (`scripts/team_chat_e2e.py
+--card f3`), so `--phase 0` fails when the slice does. Phase 0 also runs `vitest list` on each
+vitest one test. The pytest file checks the app's one tests by reading their files instead,
+because the Python test job installs no `node_modules`.
+
+**D-54. The checker's table entries come in five kinds**, from section 7: a pytest test
+(`path::name`), a vitest test (`path::title`), a whole pytest file (`tests/test_kb.py` keeps
+passing), a command (`scripts/team_chat_e2e.py --card f3`, passing on exit 0) and the Playwright
+journey (`app/e2e/chat.e2e.ts`, read from its JSON report). z1's entry also lists the files z1
+deletes (`deleted`), which `--final` requires gone. The checker and its own test name the markers
+they look for, so its scans for `NotBuilt(` and markers leave those two files out.
+
+**D-55. Section 7's z1 checks-also are not written yet.** `test_z1_no_stub_and_no_marker_remain`
+would fail now and, being in the phase 0 file, fail phase 0; z1 adds it ("z1 adds the final
+case", section 3).

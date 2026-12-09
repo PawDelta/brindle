@@ -106,4 +106,5 @@ markers = [
     "brindle_ci_guard: a refusal, fail-closed or secret-hygiene test of the brindle CI commands; always runs",
     "slow(reason): may run longer than BRINDLE_TEST_DURATION_LIMIT seconds (default 10; tests/conftest.py)",
     "variant(reason): an input variant that covers no new code on purpose (see scripts/check_new_tests.py)",
+    "team_chat(card): a Team chat card's test, expected to fail until the card is built; deselected unless TEAM_CHAT_CHECK=1 (scripts/team_chat_check.py)",
 ]

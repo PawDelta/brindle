@@ -370,6 +370,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/daemon/app.py`
 - `src/brindle/service/dto.py`
 - `src/brindle/chat_cache.py`
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `src/brindle/kb.py`
 - `src/brindle/db.py`
 - `app/src/api/client.ts`
@@ -429,6 +430,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/service/inbox.py`
 - `src/brindle/service/dto.py`
 - `src/brindle/daemon/routes_chat.py`
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `app/src/screens/Inbox/InboxQueue.test.tsx`
 - `app/src/screens/Inbox/notify.test.ts`
 - `app/src/screens/Chat/ChatMarks.test.tsx` (new; part b: c2's one test)
@@ -455,6 +457,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/plan_outbox.py`
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py`
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `tests/test_native_supervisor.py`
 - `tests/test_mcp_server.py`
 - `tests/test_session_log.py` (new)
@@ -502,6 +505,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py` (part b: l2's routes have DTOs)
 - `src/brindle/chat_verbs.py` (part b: the `files` argument and its permission ask)
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `tests/test_redact.py`
 - `tests/test_knowledge.py`
 - `tests/test_chat_library.py` (new; part b: l2's one test)
@@ -525,6 +529,8 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/pro/analysis_docs.py`
 - `src/brindle/daemon/routes_chat.py` (part b: the board order and suggestion routes)
 - `src/brindle/service/dto.py` (part b: their DTOs)
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
+- `src/brindle/chat_verbs.py` (part c: the rules and learnings areas of `team_propose`, in a function of its own)
 - `app/src/screens/Knowledge/KnowledgeScreen.test.tsx`
 - `app/src/screens/Library/libraryStages.test.ts`
 - `app/src/screens/Settings/Organization.test.tsx`
@@ -547,6 +553,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/pro/session_log.py` (part b: the status pass reports `request` and `preset` and restores a missing preset entry)
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py`
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `tests/test_permissions.py`
 - `tests/test_work_requests.py` (new; part b: a3's one test)
 - `scripts/team_chat_e2e.py` (section J4)
@@ -565,6 +572,7 @@ the Settings route that picks one does not change (section 5.12).
 - `app/src/api/client.ts`
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py`
+- `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
 - `scripts/team_chat_e2e.py` (section J5)
 
 **z1** (brindle side)
@@ -615,6 +623,7 @@ named, the later card adds its own new file and touches the shared file only at 
 | `src/brindle/native/tools.py` | s2 → l2 | s2: the seven verbs. l2: the `files` argument of `team_post_message` and its permission ask |
 | `src/brindle/permissions.py` | l2 → a3 | l2: the attachment permission kind. a3: the restricted preset |
 | `src/brindle/chat_cache.py` | f3 → c1 | c1 adds the full-text table's writes |
+| `src/brindle/pro/chat_link.py` | f3 → c1 → c2 → s2 → l2 → r2 → a3 → b2 | f3: the link, the transport and its own `ChatApi` methods. Each later card fills only its own `ChatApi` methods of section 5.2, which part c stubbed under a `# <card>` comment in the class |
 | `src/brindle/pro/session_log.py` | s2 → a3 | s2: the uploader. a3: two fields in the status body and the preset check, in a function of its own |
 | `scripts/team_chat_e2e.py` | f3 → c2 → s3 → l2 → r2 → a3 → b2 → z1 | One section per journey |
 | `src/brindle/chat_stub.py`, `app/src/chatStub.ts`, `app/src/test/teamChat.ts` | d2 part c → z1 | Part c creates them; no build card edits them (a card only removes its own uses); z1 deletes them |
@@ -623,7 +632,7 @@ named, the later card adds its own new file and touches the shared file only at 
 | `scripts/team_chat_check.py` | d2 part c only | A card that changes its own file list changes its entry in the table at the top, on its own lines |
 | `app/src/screens/Library/libraryStages.ts` | l2 → r2 | l2: the footer action's helper for a card. r2: the stored order and the column sort |
 | `app/src/screens/Session/Chat/Composer.tsx` | c1 → l2 | c1 creates it with an empty `addSlot`. l2 fills the slot from its own code and changes `Composer.tsx` only where the slot is rendered |
-| `src/brindle/chat_verbs.py` | s2 → l2 | s2: the seven functions. l2: the `files` argument of `team_post_message` and the Library area of `team_propose`, each in its own function |
+| `src/brindle/chat_verbs.py` | s2 → l2 → r2 | s2: the seven functions, `team_propose` dispatching on its area. l2: the `files` argument of `team_post_message` and the Library area of `team_propose`, each in its own function (`post_files`, `propose_library`). r2: the rules and learnings areas (`propose_rules`) |
 | `app/e2e/chat.e2e.ts` | c2 → z1 | c2 writes the journey. z1 adds the cases for the cards built after c2, appended |
 | `tests/test_routes_chat.py` | c1 → z1 | z1 appends one function (chat off) |
 | `app/src/test/fakeDaemon.ts` | c1 only | c1 adds the chat routes it needs. Later cards' tests pass a fake `client` to their component and do not change it |
@@ -742,7 +751,8 @@ as `state.chat_link`, and stopped in the same place the live docs manager is sto
   ones server.md fixes in "Routes: delivery (f2)" for both delivery modes; the link has one
   code path for the two.
 - **Subscriptions.** One for the person (`/p/<sub>`) and one per conversation in the
-  bootstrap. A `member` person event adds or drops one.
+  bootstrap. A `member` person event adds or drops one. `ChatLink.subscribed` holds the
+  conversations the socket confirmed (`subscribe_success`), emptied on a drop.
 - **Reconnecting.** On a drop the link waits through `live_docs.BACKOFF` in turn and connects
   again. A refusal with a reason the server names (`chat_off`, the caps' close code) is not a
   drop: the link stops and checks again when the account's status changes or after five
@@ -881,9 +891,9 @@ chat setting names and which forwards them to the server's chat settings route.
 | `ChatStateDTO` | `on` (required), `why_off`, `link` (`"live"`, `"connecting"`, `"offline"`), `org`, `me: ChatMeDTO`, `settings` (the server's object), `conversations: [ChatConvDTO]` |
 | `ChatMeDTO` | `sub`, `handle`, `name`, `notify`, `pause_until`, `told_notify` |
 | `ChatConvDTO` | the fields of `ConvRow`, and of brindle's own: `unread` (`head > read_seq`), `behind` (`head > have`: still catching up), `links` as `[{"address", "repo_root"?}]` (the local checkout when this machine has one) |
-| `ChatMessageDTO` | the fields of `Message`, and `mine` (sent by this account), `files: [ChatFileDTO]`, `library: [ChatLibraryLinkDTO]`, `notices` (the `Notice` list of a message this device sent) |
+| `ChatPostDTO` | the fields of `Message`, and `mine` (sent by this account), `files: [ChatFileDTO]`, `library: [ChatLibraryLinkDTO]`, `notices` (the `Notice` list of a message this device sent) |
 | `ChatPendingDTO` | `client_id`, `conv`, `root`, `text`, `state` (`"waiting"` or `"refused"`), `code`, `at` |
-| `ChatPageDTO` | `messages: [ChatMessageDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor` |
+| `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor` |
 | `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library`, `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
 | `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`), `owner` (a session's owner handle) |
 | `ChatHitDTO` | `conv`, `seq`, `root`, `snippet`, `at`, `by` |
@@ -927,7 +937,7 @@ interface ChatState {
   gen: number;                               // bumped on sign-out, org switch and chat off
 }
 interface ChatWindow {
-  messages: ChatMessageDTO[];                // ascending by seq, no duplicates
+  messages: ChatPostDTO[];                // ascending by seq, no duplicates
   pending: ChatPendingDTO[];
   oldest: number; newest: number; more: boolean;
   stale: boolean;                            // a chat.changed named this window since its last read
@@ -976,8 +986,8 @@ New components, with the props each takes. `client` is the `DaemonClient` of
 | `ChannelView` (`Chat/ChannelView.tsx`) | c1 | `client`, `conv: string`, `thread?: number`, `at?: number` (a message to scroll to), `navigate` |
 | `ChannelHeader` | c1 | `conv: ChatConvDTO`, `onMembers()`, `onSearch(q)`, `slots?: ReactNode` (c2 mute, s3 Active work, b2 Slack mark render here) |
 | `MessageList` | c1 | `messages`, `pending`, `more`, `onOlder()`, `renderRow(m)`, `readSeq`, `onEnd(seq)` |
-| `MessageRow` | c1 | `message: ChatMessageDTO`, `me: string`, `compact?: boolean`, `onReply?()`, `onEdit?(text)`, `onDelete?()`, `onNotice?(notice)`, `client`, `navigate`. It dispatches on `message.body.kind`; a kind it does not know renders as plain text with its sender |
-| `ReplyBox` | c1 | `count: number`, `last?: ChatMessageDTO`, `onOpen()` |
+| `MessageRow` | c1 | `message: ChatPostDTO`, `me: string`, `compact?: boolean`, `onReply?()`, `onEdit?(text)`, `onDelete?()`, `onNotice?(notice)`, `client`, `navigate`. It dispatches on `message.body.kind`; a kind it does not know renders as plain text with its sender |
+| `ReplyBox` | c1 | `count: number`, `last?: ChatPostDTO`, `onOpen()` |
 | `ThreadPanel` | c1 | `client`, `conv`, `root`, `onClose()`, `folded?: boolean` (from `useRailWidth`) |
 | `Composer` (`Session/Chat/Composer.tsx`) | c1 | `value`, `onText(text)`, `onSend(send: { text; files; mentions; here })`, `busy?`, `placeholder`, `people?: MentionScope`, `draftKey`, `addSlot?: ReactNode` (l2's add control), `dropping?`, `droppedFiles?`, `onFilesConsumed?()`. `ChatBox` keeps its own props (`ChatBoxProps`) and renders `Composer` |
 | `CreateChannel` | c1 | `client`, `onCreated(conv)`, `onClose()`, `canPrivate: boolean`, `suggested?: { name; repo }` |
@@ -996,7 +1006,7 @@ New components, with the props each takes. `client` is the `DaemonClient` of
 | `ReasonForm` (`components/ReasonForm.tsx`) | l2 | `label`, `placeholder?`, `required?: boolean`, `max?: number`, `onSubmit(reason)`, `onCancel()` |
 | `LibraryRows` (`Inbox/LibraryRows.tsx`) | l2 | `row: Row`, `client`, `navigate` |
 | `TeamRules` (`Knowledge/TeamRules.tsx`) | r2 | `client`, `repos: string[]`, `canEdit: boolean` |
-| `RuleSuggestion` (`Chat/RuleSuggestion.tsx`) | r2 | `message: ChatMessageDTO`, `conv`, `client` |
+| `RuleSuggestion` (`Chat/RuleSuggestion.tsx`) | r2 | `message: ChatPostDTO`, `conv`, `client` |
 | `OutsideAgents` (`Settings/OutsideAgents.tsx`) | a3 | `client`, `channels: ChatConvDTO[]`, `canControl: boolean` |
 | `WorkRequestRow` (`Inbox/WorkRequestRow.tsx`) | a3 | `row: Row`, `client`, `navigate` |
 | `WorkRequest` (`Chat/WorkRequest.tsx`) | a3 | `request: ChatRequestDTO`, `client`, `repos: string[]`, `onDone()`, `compact?: boolean` (the card in a message, or the page) |

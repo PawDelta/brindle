@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
 import type { AnalysisDoc, FolderGroup } from "../../api/client";
+import { NotBuilt } from "../../chatStub";
+import type { ChatOrderDTO } from "../../store/chat";
+import { teamChat } from "../../test/teamChat";
+import * as stages from "./libraryStages";
 import { docQueue, folderTree, groupDocs, latestRows, loadRecords, loadWorkItems, openItems, placedFolders, stageCounts, stageOf, versionLine, type DesignRecord } from "./libraryStages";
 
 const task = (id: string, state: string) => ({ id, title: id, state });
@@ -202,4 +206,29 @@ it("work items of a listing longer than one request are all asked for, the daemo
   const got = await loadRecords({ doc: async () => ({ design: null, tasks: [], threads: [], decisions: [], verdict: null }) as never, libraryWorkItems }, docs);
   expect([...got.values()].filter((r) => r.work_item?.key === "AB#1")).toHaveLength(120);
   expect(Math.max(...asked)).toBeLessThanOrEqual(50);
+});
+
+// Team chat r2: the stored order of a board column (docs/design/team-chat/spec.md, sections 2 and 5.6).
+// The two helpers are r2's, in libraryStages.ts; until then the test names what is missing.
+interface BoardOrder {
+  orderedColumn(docs: AnalysisDoc[], ids: string[]): AnalysisDoc[];
+  moveCard(order: ChatOrderDTO, id: string, from: string, to: string, index: number): ChatOrderDTO | null;
+}
+
+function boardOrder<K extends keyof BoardOrder>(name: K): BoardOrder[K] {
+  const found = (stages as unknown as Partial<BoardOrder>)[name];
+  if (!found) throw new NotBuilt("r2", `libraryStages.${name}`);
+  return found;
+}
+
+teamChat("r2")("board order", () => {
+  it("r2 a card moved within its column keeps its place after reload and a drop on another column is refused", () => {
+    const order: ChatOrderDTO = { columns: { drafting: ["a", "b", "c"], in_review: ["d"], approved: [] }, version: 3 };
+    const moved = boardOrder("moveCard")(order, "c", "drafting", "drafting", 0);
+    expect(moved?.columns?.drafting).toEqual(["c", "a", "b"]);
+    const saved = JSON.parse(JSON.stringify(moved)) as ChatOrderDTO;       // what a reload reads back
+    const docs = ["a", "b", "c"].map((id) => ({ id }) as AnalysisDoc);
+    expect(boardOrder("orderedColumn")(docs, saved.columns!.drafting!).map((d) => d.id)).toEqual(["c", "a", "b"]);
+    expect(boardOrder("moveCard")(order, "a", "drafting", "in_review", 0)).toBeNull();
+  });
 });
