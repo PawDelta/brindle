@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 from common import Blocked, Failed, pause, until
 from driver import View, _approved
-from harness import Run
+from harness import Run, recipients
 
 PLAN_WAIT = 15 * 60.0        # the supervisor writing the plan and queuing its split
 BUILD_WAIT = 45 * 60.0       # real workers editing, the pipeline reviewing and merging both
@@ -116,13 +116,19 @@ class Context:
         for k in ("doc", "plan", "version", "root", "behind", "losers", "winner", "loser", "branches", "unpushed",
                   "done", "rev_before", "answers"):
             self.state.pop(k, None)
-        self.state["t0"] = time.time()
+        self.count_from_here()
         self.undos = []
         # Undos run last first: the case's sessions are closed, then main is put back under them.
         mains = self.run.repo.mains([inst.checkout for inst in self.run.installs.values()])
         self.undo("put main back in origin and every checkout", lambda: self.run.repo.put_back(mains))
         before = {name: self._sessions(name) for name in self.run.installs}
         self.undo("close the sessions the case started", lambda: self._close_sessions_since(before))
+
+    def count_from_here(self) -> None:
+        """Mail and audit records from now on are the case's: the time, and what the run's Mailpit holds now."""
+        self.state["t0"] = time.time()
+        if self.run.mailpit is not None:
+            self.state["mail_before"] = {m.get("ID") for m in self.run.mailpit.messages()}
 
     def _sessions(self, name: str) -> set[str]:
         """The ids of one installation's open sessions (supervisors not closed), from its database."""
@@ -234,8 +240,20 @@ def plus_address(ctx: Context) -> str:
     joined = [n for n, p in plus.items() if p.get("invite_accepted")]
     if bad or lost:
         raise Failed(f"sign-up form refused {bad}; stored address changed for {lost}")
-    return (f"{len(plus)} plus-addresses accepted by own_sign_in.clean_email; "
+    seen = (f"{len(plus)} plus-addresses accepted by own_sign_in.clean_email; "
             f"{len(joined)} invited by plus-address and joined the team org with the address unchanged")
+    pit = ctx.run.mailpit
+    if pit is None:
+        return seen
+    # The invite email, delivered: exactly one per invitee, at their plus-address as given (the seed sent
+    # them before any case ran, and plus-address runs before any case that starts another Library).
+    got = pit.messages()
+    counts = {n: sum(1 for m in got if plus[n]["email"].lower() in recipients(m) and m.get("Subject") == INVITE_MAIL)
+              for n in joined}
+    wrong = {n: c for n, c in counts.items() if c != 1}
+    if wrong:
+        raise Failed(f"the run's Mailpit received these counts of \"{INVITE_MAIL}\" (not one each): {wrong}")
+    return seen + f"; the run's Mailpit received one invite email \"{INVITE_MAIL}\" at each of the {len(counts)} plus-addresses"
 
 
 def side_by_side(ctx: Context) -> str:
@@ -443,6 +461,7 @@ NONE = "none"                    # local=NONE: no local copy of the plan at all
 CARD = "card"                    # rev=CARD: the revision on the presser's own card
 WINNER, LOSER = "winner", "loser"   # the two sides of the last race
 ASSIGNED_MAIL = "A plan was assigned to you on brindle"
+INVITE_MAIL = "You're invited to join Plan ownership e2e team on brindle"   # web_server.py names the team org
 OWNERSHIP_KINDS = ("plan_taken", "plan_released", "plan_assigned", "plan_moved", "plan_admin_released")
 ANY = object()
 QUICK = 90.0                     # seconds a notice, a sync or a card has to show what a step expects
@@ -762,33 +781,49 @@ def sees(who, *, column=ANY, owner=ANY, builder=ANY, assigned_by=ANY, can=ANY, i
     return Step(f"{label} sees: {', '.join(parts)}", do)
 
 
+def _mail_since(ctx: Context) -> list[dict]:
+    """The email that went out since the case began, each as {"to": [addresses], "subject"}: what the run's
+    Mailpit received (read from its API), or, with run.py --real-smtp (no Mailpit), what the server's mail
+    log says it sent through Workspace SMTP."""
+    pit = ctx.run.mailpit
+    if pit is not None:
+        before = ctx.state.get("mail_before", set())
+        return [{"to": recipients(m), "subject": m.get("Subject") or ""} for m in pit.messages()
+                if m.get("ID") not in before]
+    return [{"to": [a.lower() for a in m.get("to") or []], "subject": m.get("subject") or ""}
+            for m in ctx.run.server.mail() if m.get("at", 0) >= ctx.state["t0"] and m.get("sent")]
+
+
 def _mail_to(ctx: Context, name: str, subject: str) -> list[dict]:
-    email = next(p.email for p in ctx.run.people if p.name == name)
-    return [m for m in ctx.run.server.mail()
-            if m.get("at", 0) >= ctx.state["t0"] and email in (m.get("to") or []) and subject in (m.get("subject") or "")]
+    email = next(p.email for p in ctx.run.people if p.name == name).lower()
+    return [m for m in _mail_since(ctx) if email in m["to"] and m["subject"] == subject]
+
+
+def _mail_where(ctx: Context) -> str:
+    return "the run's Mailpit received" if ctx.run.mailpit is not None else "Workspace SMTP sent"
 
 
 def mailed(to: str, subject: str = ASSIGNED_MAIL, count: int = 1) -> Step:
-    """The server recorded ``count`` email(s) to ``to`` with ``subject`` since the plan was seeded."""
+    """``count`` email(s) to ``to``'s address with exactly ``subject`` went out since the case began: received
+    by the run's Mailpit (or, with --real-smtp, sent through Workspace SMTP by the server's own account)."""
     def do(ctx: Context) -> str:
         name = _who(ctx, to)
         if count:
             until(f"the email to {name}", lambda: len(_mail_to(ctx, name, subject)) >= count, QUICK, 2.0)
         got = len(_mail_to(ctx, name, subject))
         if got != count:
-            raise Failed(f"{got} emails \"{subject}\" to {name}, not {count}")
-        return f"{count} email(s) to {name}"
-    return Step(f"the server recorded {count} email \"{subject}\" to {to}", do)
+            raise Failed(f"{_mail_where(ctx)} {got} emails \"{subject}\" to {name}, not {count}")
+        return f"{_mail_where(ctx)} {count} email(s) \"{subject}\" to {name}'s address"
+    return Step(f"the run's mail server received {count} email \"{subject}\" to {to}", do)
 
 
 def no_mail() -> Step:
     def do(ctx: Context) -> str:
-        sent = [m for m in ctx.run.server.mail() if m.get("at", 0) >= ctx.state["t0"]
-                and "plan" in (m.get("subject") or "").lower()]
+        sent = [m for m in _mail_since(ctx) if "plan" in m["subject"].lower()]
         if sent:
-            raise Failed(f"the server sent {[(m['to'], m['subject']) for m in sent]}")
-        return "no email"
-    return Step("the server recorded no email about the plan", do)
+            raise Failed(f"{_mail_where(ctx)} {[(m['to'], m['subject']) for m in sent]}")
+        return f"{_mail_where(ctx)} no email about the plan"
+    return Step("the run's mail server received no email about the plan", do)
 
 
 def _when(ts) -> float:
@@ -1021,7 +1056,7 @@ def seed(*, approved: bool = True, owner: str | None = "author", decisions: bool
                 elif owner != "author":
                     status, got = _press(ctx, "author", "assign", {"to": owner, "expected_owner": "author"})
                     _judge(ctx, "author", "assign", status, got, OK)
-        ctx.state["t0"] = time.time()        # mail and audit counted from here
+        ctx.count_from_here()                # mail and audit counted from here: the seed's own are not the case's
         return f"plan {plan_id} seeded as doc {ctx.doc}"
     return Step("seed: " + "; ".join(bits), do)
 
@@ -1540,6 +1575,7 @@ def ownership_cases() -> list[Case]:
          sees(EVERYONE, column="approved", owner=None),
          sees("mate1", inbox="plan_released"),
          sees("author", inbox="plan_released"),
+         no_mail(),                       # a release tells in the Inbox only: the spec promises email on assign alone
          audited("released", 1, {"from": "mate1"}))
     case(11, "build-started", "Build started: teammate's release, reassign, Build refused",
          seed(),
@@ -1590,6 +1626,7 @@ def ownership_cases() -> list[Case]:
          sees(EVERYONE, column="approved", owner=None),
          sees("mate1", inbox="plan_admin_released"),
          sees("author", inbox="plan_admin_released"),
+         no_mail(),                       # as uc10: told in the Inbox, no email
          audited("admin_released", 1, {"from": "mate1"}))
     case(15, "owner-builds", "Owner presses Build: claim, import approved, new session, Building, linked task starts",
          seed(owner="mate1"),
@@ -2460,14 +2497,20 @@ CASES += ownership_cases()
 
 
 def mail_lines(mail: list[dict], people: dict) -> list[str]:
-    """What the server tried to send, and the Gmail search that finds each message."""
+    """What the server tried to send (its mail log) and where it went; for mail sent through Workspace SMTP
+    (--real-smtp), the Gmail search that finds it."""
     out = []
     names = {p["email"]: n for n, p in people.items()}
     for m in mail:
         for to in m.get("to") or []:
-            when = time.strftime("%Y/%m/%d", time.localtime(m.get("at", 0)))
-            state = ("sent" if m.get("sent") else
-                     "not sent: BRINDLE_SMTP_PASSWORD unset" if not m.get("smtp_configured") else "send failed")
-            out.append(f"to {names.get(to, '?')} <{to}>: \"{m.get('subject')}\" ({state}); confirm with Gmail "
-                       f"search `to:{to} subject:\"{m.get('subject')}\" after:{when}`")
+            line = f"to {names.get(to, '?')} <{to}>: \"{m.get('subject')}\""
+            if not m.get("sent"):
+                out.append(line + (" (send failed)" if m.get("smtp_configured") else
+                                   " (not sent: no mail server configured)"))
+            elif m.get("smtp") == "mailpit":
+                out.append(line + " (delivered to the run's Mailpit)")
+            else:
+                when = time.strftime("%Y/%m/%d", time.localtime(m.get("at", 0)))
+                out.append(line + f" (sent through Workspace SMTP); confirm with Gmail search "
+                                  f"`to:{to} subject:\"{m.get('subject')}\" after:{when}`")
     return out

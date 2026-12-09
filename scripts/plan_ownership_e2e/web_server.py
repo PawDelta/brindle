@@ -15,9 +15,11 @@ What it does, in order:
    (a fresh signing key each run), blobs go to a folder, the doc reader is the
    heuristic one (no Anthropic call).
 3. Taps ``mail.send``: every message the server tries to send is appended to
-   ``mail.jsonl`` (recipients, subject, whether it went), then the real
-   function runs. Without ``BRINDLE_SMTP_PASSWORD`` the real function sends
-   nothing and returns False, which is recorded too.
+   ``mail.jsonl`` (recipients, subject, whether it went, and where to), then the
+   real function runs. The harness normally sets ``BRINDLE_SMTP_HOST``/``PORT``
+   to the run's Mailpit, so the real function sends plain SMTP there; with
+   ``run.py --real-smtp`` it passes the Workspace credentials instead. With
+   neither the real function sends nothing and returns False, which is recorded too.
 4. Serves the app with uvicorn on 127.0.0.1, then creates the five test people
    the way production does once Cognito has verified an address
    (``service.ensure_user``), checks the plus-address against the sign-up
@@ -238,11 +240,14 @@ def main() -> None:
     mail_log = out / "mail.jsonl"
     mail_lock = threading.Lock()
 
+    smtp = ("mailpit" if os.environ.get("BRINDLE_SMTP_HOST")
+            else "workspace" if os.environ.get("BRINDLE_SMTP_PASSWORD") else None)
+
     def tapped_send(rt_, to, subject, text, html=None, headers=None):
         sent = real_send(rt_, to, subject, text, html=html, headers=headers)
         with mail_lock, open(mail_log, "a") as f:
             f.write(json.dumps({"at": time.time(), "to": list(to), "subject": subject, "sent": bool(sent),
-                                "smtp_configured": bool(os.environ.get("BRINDLE_SMTP_PASSWORD"))}) + "\n")
+                                "smtp": smtp, "smtp_configured": smtp is not None}) + "\n")
         return sent
 
     mail.send = tapped_send

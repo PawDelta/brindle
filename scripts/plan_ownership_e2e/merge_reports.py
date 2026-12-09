@@ -106,11 +106,22 @@ def main() -> int:
 
     lines += ["", "## Email", ""]
     mail = [(run["run"], m) for run in runs for m in run["mail"]]
-    unsent = [m for _, m in mail if "not sent: BRINDLE_SMTP_PASSWORD unset" in m]
-    lines.append(f"{len(mail)} send attempt(s) recorded by the local Library's mail log; {len(unsent)} of them "
-                 "recorded as **attempted and not delivered** (no SMTP app password was available, "
-                 "`BRINDLE_SMTP_PASSWORD` unset). **Real delivery to an inbox is NOT verified.** The cases' email "
-                 "checks read the server's record of each attempt (recipient and subject).")
+    delivered = [m for _, m in mail if "delivered to the run's Mailpit" in m]
+    unsent = [m for _, m in mail if "(not sent" in m]
+    on_mailpit = [r["run"] for r in runs if r.get("mail_server") == "mailpit"]
+    lines.append(f"{len(mail)} send attempt(s) recorded by the local Library's mail log: {len(delivered)} "
+                 "delivered to a local mail server (Mailpit), each run's own, whose API the cases' email checks "
+                 f"read (recipient, subject, count); {len(unsent)} not sent (no mail server configured).")
+    if on_mailpit:
+        lines += ["", f"Runs on Mailpit: {', '.join(on_mailpit)}."]
+    workspace = [r["run"] for r in runs if r.get("mail_server") == "workspace"]
+    lines.append("")
+    if workspace:
+        lines.append(f"Runs through Google Workspace SMTP (--real-smtp): {', '.join(workspace)}; each message's "
+                     "Gmail search is below, and arrival in the inbox is the person's to confirm.")
+    else:
+        lines.append("Not verified: delivery through the production mail provider (Google Workspace SMTP, its login "
+                     "and TLS), and arrival in a real inbox.")
     lines.append("")
     lines += [f"- {run}: {m}" for run, m in mail] or ["- none"]
 

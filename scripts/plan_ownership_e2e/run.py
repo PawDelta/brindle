@@ -14,7 +14,18 @@ end (--keep leaves the run dir for inspection; processes are stopped anyway).
 
 PLAN_E2E_EMAIL is the base address the test people's plus-addresses are built
 from (name+pe2e-author@host, ...); unset, a stand-in on a reserved domain is
-used, so nothing reaches an inbox. See README.md.
+used. See README.md.
+
+Email: each run starts its own Mailpit (a local fake mail server) on two free
+loopback ports, points the Library at it (BRINDLE_SMTP_HOST/PORT: plain SMTP,
+no login, no secret) and stops it at the end; the cases' email checks read what
+it received from its API. The `mailpit` program is used when on PATH, else
+`docker run axllent/mailpit`, else the run is blocked. Mailpit and real
+Workspace SMTP are exclusive: Mailpit wins, even when BRINDLE_SMTP_PASSWORD is
+set, unless --real-smtp is given. To run Mailpit by hand and read the mail in
+a browser:
+
+    mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025    # then open http://127.0.0.1:8025
 
     uv run python scripts/plan_ownership_e2e/run.py --list     # every case and its steps
 """
@@ -133,6 +144,10 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, code: tup
         f"- Store: {store}" + ("" if valid else " — **NOT VALID for the final verification** (in-memory store, "
                                                  "not the real database)"),
         f"- Code: {commits}",
+        "- Mail: " + ("Google Workspace SMTP (--real-smtp); the email checks read the server's mail log"
+                      if run and run.real_smtp else
+                      f"the run's own Mailpit ({run.mailpit.kind}); the email checks read what it received"
+                      if run and run.mailpit and run.mailpit.kind else "-"),
         f"- Run dir: {run.dir if run else '-'} ({'kept' if run and run.keep else 'removed'})",
         f"- Claude config home used by workers: {claude_home()}",
         "",
@@ -153,12 +168,14 @@ def report(path: Path, rows: list[tuple], run: Run | None, store: str, code: tup
             "web": code[1], "started": started, "minutes": (time.time() - started) / 60,
             "rows": [{"id": cid, "title": title, "result": verdict, "observed": seen, "seconds": secs}
                      for cid, title, verdict, seen, secs in rows],
-            "mail": mail, "leftovers": leftovers}
+            "mail": mail, "mail_server": ("workspace" if run and run.real_smtp else
+                                          "mailpit" if run and run.mailpit else None),
+            "leftovers": leftovers}
     path.with_suffix(".json").write_text(redact(json.dumps(data, indent=1), base))
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     pick = ap.add_mutually_exclusive_group(required=True)
     pick.add_argument("--all", action="store_true", help="every use case")
     pick.add_argument("--only", help="comma-separated use case ids")
@@ -172,6 +189,11 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep the run dir afterwards")
     ap.add_argument("--email-from-git", action="store_true",
                     help="set PLAN_E2E_EMAIL from git config --global user.email")
+    ap.add_argument("--real-smtp", action="store_true",
+                    help="send through Google Workspace SMTP with the BRINDLE_SMTP_PASSWORD (and _USER, _LOGIN) in "
+                         "the environment instead of the run's own Mailpit. The two are exclusive and Mailpit is the "
+                         "default, even when those credentials are set; with this flag no Mailpit starts and the "
+                         "email checks read the server's mail log, since no inbox can be read")
     args = ap.parse_args()
     if args.email_from_git:
         email_from_git()
@@ -209,7 +231,7 @@ def main() -> int:
         if not (web / "backend" / "pro_api").is_dir():
             raise Blocked(f"no pawdelta-web checkout at {web} (pass --web or set PLAN_E2E_WEB)")
         people = [Person(p.name, p.role, p.access, plus(base, p.name)) for p in PEOPLE]
-        run = Run(args.run_dir, web, people, args.store, keep=args.keep)
+        run = Run(args.run_dir, web, people, args.store, keep=args.keep, real_smtp=args.real_smtp)
         print(f"run dir {run.dir}", flush=True)
         run.open()
         ctx = Context(run)
