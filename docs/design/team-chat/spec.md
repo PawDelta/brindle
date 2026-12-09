@@ -403,6 +403,7 @@ api-schema`); those two are generated and never merged by hand.
 - `app/src/screens/Chat/SearchBar.tsx` (new)
 - `app/src/screens/Chat/SuggestedChannel.tsx` (new)
 - `app/src/screens/Chat/Chat.test.tsx` (new)
+- `app/src/test/fakeDaemon.ts` (part b: the chat routes for the app's tests)
 - `tests/test_routes_chat.py` (new)
 - `tests/test_kb.py`
 
@@ -499,6 +500,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/knowledge.py`
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py` (part b: l2's routes have DTOs)
+- `src/brindle/chat_verbs.py` (part b: the `files` argument and its permission ask)
 - `tests/test_redact.py`
 - `tests/test_knowledge.py`
 - `tests/test_chat_library.py` (new; part b: l2's one test)
@@ -573,6 +575,7 @@ the Settings route that picks one does not change (section 5.12).
 - `app/src/test/teamChat.ts` (deleted; part c creates it)
 - `tests/conftest.py` and `pyproject.toml` (the `team_chat` marker and its deselection come out)
 - `tests/test_team_chat_check.py` (part c creates it; z1 adds the final case)
+- `tests/test_routes_chat.py` (one function: with Team chat off nothing is reachable)
 
 **d2, part c** (the scaffold; not a build card, listed so every shared file has an owner)
 - `src/brindle/chat_stub.py` (new), `app/src/chatStub.ts` (new), `app/src/test/teamChat.ts` (new)
@@ -617,7 +620,13 @@ named, the later card adds its own new file and touches the shared file only at 
 | `tests/conftest.py`, `pyproject.toml` | d2 part c → z1 | Part c adds the `team_chat` marker and its deselection; z1 removes both. No build card touches either |
 | `tests/test_team_chat_check.py` | d2 part c → z1 | Part c: the card table matches this document. z1: the final case |
 | `scripts/team_chat_check.py` | d2 part c only | A card that changes its own file list changes its entry in the table at the top, on its own lines |
-| Test files | one card each | No test file is changed by two cards: every test named in section 7 lives in a file only its own card changes, and a card that changes another card's source file puts its test in its own file |
+| `app/src/screens/Library/libraryStages.ts` | l2 → r2 | l2: the footer action's helper for a card. r2: the stored order and the column sort |
+| `app/src/screens/Session/Chat/Composer.tsx` | c1 → l2 | c1 creates it with an empty `addSlot`. l2 fills the slot from its own code and changes `Composer.tsx` only where the slot is rendered |
+| `src/brindle/chat_verbs.py` | s2 → l2 | s2: the seven functions. l2: the `files` argument of `team_post_message` and the Library area of `team_propose`, each in its own function |
+| `app/e2e/chat.e2e.ts` | c2 → z1 | c2 writes the journey. z1 adds the cases for the cards built after c2, appended |
+| `tests/test_routes_chat.py` | c1 → z1 | z1 appends one function (chat off) |
+| `app/src/test/fakeDaemon.ts` | c1 only | c1 adds the chat routes it needs. Later cards' tests pass a fake `client` to their component and do not change it |
+| Other test files | one card each | Every other test named in section 7 lives in a file only its own card changes; a card that changes another card's source file puts its test in its own file |
 
 Files another session holds: none of the files above is changed by another open branch at the
 time of writing; the supervisor re-checks with `who_is_working` before each assign.
