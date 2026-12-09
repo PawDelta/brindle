@@ -1,9 +1,8 @@
 /* Usage's words, apart from React (design/usage/usage.js, which mirrors the
    engine's quota.py): each provider's name and the CLI that reports for it,
    a reset time as quota._when writes it ("5:10pm" today, "Thu 9:00am"
-   later) or "in N min" under the hour, how old a reading is, and the two
-   thresholds brindle acts on: 97% is the near-limit warning (`brindle watch`'s alert line too), 90% is
-   RepoConfig.usage_limit, where brindle pauses new work by stopping new starts. The
+   later) or "in N min" under the hour, how old a reading is, and the states
+   for a window nearing its limit at 97% or full at 100%. The
    sidebar's status-line reading (design/usage/A4) is `nearReading`. Every
    function takes `now` (epoch seconds) so the words can be checked. */
 
@@ -11,7 +10,7 @@ import type { ProviderUsage, UsageNear, UsageWindow } from "../../api/client";
 
 /* The engine's one "close to the limit" line, every provider alike: provider_health.CLOSING_PERCENT. */
 export const WARN = 97;
-export const STOP = 90;
+const FULL = 100;
 
 const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", native: "Local model", opencode: "OpenCode" };
 const CLIS: Record<string, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", native: "local model server", opencode: "OpenCode" };
@@ -45,7 +44,7 @@ export const caps = (q: ProviderUsage) => q.windows.filter(isCap);
 export const fullest = (q: ProviderUsage) => planWindows(q).reduce<UsageWindow | null>((a, w) => (!a || w.used > a.used ? w : a), null);
 
 export type Level = "ok" | "warn" | "stop";
-export const level = (used: number): Level => (used >= STOP ? "stop" : used >= WARN ? "warn" : "ok");
+export const level = (used: number): Level => (used >= FULL ? "stop" : used >= WARN ? "warn" : "ok");
 
 /* A provider's state in a word, for its card's edge: none, limit, stop, warn, soon (a reset within the hour), ok. */
 export type UsageState = "none" | "limit" | "stop" | "warn" | "soon" | "ok";
@@ -81,14 +80,13 @@ export function noneText(p: string): string {
   return `Nothing reported yet. ${providerCli(p)} reports while a session of it runs.`;
 }
 
-/* What brindle does about it, past 80% and 90%. */
+/* The plan window's status. Its meter gives the reset time. */
 export function hint(q: ProviderUsage): string | null {
   const w = fullest(q);
   if (!w) return null;
   const name = providerName(q.provider);
-  const claude = q.provider === "claude";
-  if (w.used >= STOP) return `Past ${STOP}%: brindle has paused new ${name} work by stopping new starts${claude ? " and paused the Claude workers that were running; they resume when the window resets" : ""}.`;
-  if (w.used >= WARN) return `Past ${WARN}%. brindle pauses new ${name} work by stopping new starts at ${STOP}%${claude ? " and pauses running Claude workers until the window resets" : ""}.`;
+  if (w.used >= FULL) return `${name} has used its full allowance for this window.`;
+  if (w.used >= WARN) return `${name} is close to its usage limit.`;
   return null;
 }
 
