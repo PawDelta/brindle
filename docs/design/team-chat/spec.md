@@ -15,9 +15,10 @@ card's confirmed file list and its one failing test (section 7), and the stub co
 builds to (section 8). Server and security detail is referenced by the names `server.md` gives
 it and is not copied here.
 
-**Contract changes requested of server.md.** Four, none of which blocks a brindle card from
+**Contract changes requested of server.md.** Five, none of which blocks a brindle card from
 starting; the sign-off list at the end of server.md ("For the contract sign-off with d2") is
-answered point by point in section 6, item 1.
+answered point by point in section 6, item 1. R5 was added after the Phase 0 review, round 1
+(`phase0-review.md`, blocking 2).
 
 | # | Where in server.md | Requested | Why | Until it lands |
 |---|---|---|---|---|
@@ -25,6 +26,7 @@ answered point by point in section 6, item 1.
 | R2 | "Routes: sessions and Active work (s1)" and sign-off point 7 | The masked marker is the pair `"v": 1` and `"masked": 1` on each uploaded event. The native event schema has no such field today (`src/brindle/native/events.py` masks every event and writes no flag), so brindle's uploader adds `masked` after masking again | The server refuses an event without "the masked marker of the native schema", and the schema has none to check | s2 sends the field from its first build; nothing waits |
 | R3 | "Settle 11" and sign-off point 1 | The final run's report uses this document's use-case ids (`UC-01` to `UC-92`, section 1) in place of the numbers 1 to 35; server.md keeps its numbers as a second column | One list of ids across the two repositories for z1's report | z1 maps the two by title |
 | R4 | "Settle 6" | The table's row "Where it works" also names the provider: the session is started on a provider whose permission decisions go through brindle's hook or its own loop; a provider brindle cannot hold to the preset is never used for it (section 5.12) | The definition both sides build to should say so; the server stores nothing new | No server change is needed for a3 to build |
+| R5 | "Settle 6", the row "Never, whatever is answered" | The row says what counts as "deploy" on the machine, by pointing to section 5.12's list (commands whose words include `deploy` or `publish`; the cluster, infrastructure, image and package release commands named there; the cloud CLIs `aws`, `gcloud` and `az`), and says that anything the list misses is unmatched, so it asks the owner once and is never saved | "Deploy" names no command, so neither side can test it; the machine needs a list to deny | a3 builds to section 5.12's list; the server stores nothing new |
 
 **Cards** (brindle only; the server cards f1, f2, s1, l1, r1, a1, a2 and b1 are in server.md).
 
@@ -127,9 +129,9 @@ its checkpoints and runs them.
 | UC-47 | Dragging a card to another column is refused with an explanation | `backlog` | r2 | J3 |
 | UC-48 | "Ask a teammate" on a card sends Jon a request to take the plan; his accept or reject (with a reason) comes back. The message only: the plan's owner does not change in this build | `backlog`, `channel` | l2 | J3 |
 | UC-49 | An incoming request from Maya to take the tokenizer plan: accept, or reject with a reason in the shared reason form | `backlog` | l2 | J3 |
-| UC-50 | "Take it" on an approved plan. **Not built by this plan**: taking and accepting a plan are built under the separate plan-ownership plan; the board card leaves its footer slot for it, and z1 lists the difference from the mock-up | `backlog` | none (separate plan) | not run |
+| UC-50 | "Take it" on an approved plan. **Already in the app, not built by this plan**: taking a plan is the plan-ownership work, merged on this branch (`takePlan` in `app/src/screens/Library/PlanOwnership.tsx`, in the board card's existing `footer`; its rows are `inbox_team.OWNERSHIP`), and its own tests cover it (`LibraryBoard.take.test.tsx`). The card matches the mock-up here, so z1 reports no difference for it | `backlog` | none (plan ownership, merged) | not run (covered by plan ownership's tests) |
 | UC-51 | A card in Building names the session building it; the name opens that session's row in Active work | `backlog`, `active-work` | r2 | J3 |
-| UC-52 | The board's five-step "Try it": reject Maya's request with a reason (UC-49), move the nightly check to the top of Approved (UC-46), ask Jon to take the billing plan (UC-48), see his answer come back (UC-48). Step five, taking the top plan, is UC-50 and not built | `backlog` | r2, l2 | J3 |
+| UC-52 | The board's five-step "Try it": reject Maya's request with a reason (UC-49), move the nightly check to the top of Approved (UC-46), ask Jon to take the billing plan (UC-48), see his answer come back (UC-48). Step five, taking the top plan, is UC-50: already in the app through plan ownership, so the journey does not build it and z1 lists no difference | `backlog` | r2, l2 | J3 |
 | UC-53 | A supervisor sends a teammate a work request (the 10:56 request from `david.index` to Maya): the sender can delete it; Maya accepts or rejects with a reason | `channel` | s2 for sending; a3 for the card's actions | J2 |
 | UC-54 | A rule suggestion in `# search` offers **Add as a team rule**, with a scope (one repository, the channel's linked repositories, or every repository the team works in), and **Not now** | `channel` | r2 | J3 |
 | UC-55 | The team rules list: Edit (text and scope), Remove, Undo, each change showing who made it; a rule added by David is followed by Maya's supervisors | `backlog` (Team rules) | r2 | J3 |
@@ -237,7 +239,7 @@ the reason. Paths are from the repository root.
 |---|---|---|
 | Connection to the server | `Connection` and `Transport` protocols, `_bearer` and `RelayTransport` in `src/brindle/pro/live_docs.py` | f3 makes the protocols and the bearer helper importable and reuses them. **New** `src/brindle/pro/chat_link.py` (`ChatLink`): a live doc is one link per document carrying Loro updates; chat is one link per account carrying thin events and fetches by sequence, so the link logic differs while the transport is shared |
 | Start and stop with the daemon | `live_docs.Manager` started in `src/brindle/daemon/lifecycle.py` (`state.live_docs`, `stop_live_docs`) | The chat link starts and stops beside it, failing soft the same way |
-| Outbox | The `plan_outbox` table in `src/brindle/db.py` and `writing`, `deliver`, `acknowledge` in `src/brindle/plan_outbox.py` | Generalised with a kind, so a chat send is one more kind of item. No new outbox |
+| Outbox | The `plan_outbox` table in `src/brindle/db.py` and `writing`, `deliver`, `acknowledge` in `src/brindle/plan_outbox.py` | Generalised with a kind, so a chat send is one more kind of item. No new outbox. The plan path's own queries, including `drain_pending` in `src/brindle/pro/shared_reader.py` (the daemon's shared-plan sync pass), are filtered to `kind='plan'` (section 5.5) |
 | Local cache | `src/brindle/db.py` (SQLite, `SCHEMA` and `_migrate`) | Cache tables added to the schema. **New** `src/brindle/chat_cache.py`, the one writer of those tables, following the "this module alone writes" rule of `knowledge.py` and `kb.py`: no table today holds conversation events |
 | Telling the app | `bus.publish` in `src/brindle/bus.py`, carried by `WS /v1/events` (`src/brindle/daemon/events.py`) | One event kind, `chat.changed`, so the app re-reads what changed |
 | Device id and device key | The install's Ed25519 key, `signing_key` in `src/brindle/pro/audit_chain.py`; the account client in `src/brindle/pro/auth.py` | The device id goes on requests and the key's public half is registered with the device record; no new key |
@@ -308,13 +310,13 @@ the reason. Paths are from the repository root.
 | Part | Extends | Notes |
 |---|---|---|
 | Library card in a message | The shared card (c1); `versionLine` and `stageOf` in `app/src/screens/Library/libraryStages.ts` | Title, kind and status as the board shows them |
-| Ask for access | `src/brindle/pro/share_access.py` | |
+| Ask for access | `request_access` in `src/brindle/pro/shared_reader.py`, served at `POST /v1/shared-designs/{doc_id}/access-requests` (`src/brindle/daemon/routes_visuals.py`) and called by the app as `client.writeSharedDesign(doc, "access-requests", { role })`, as `app/src/screens/Session/Visuals/AccessRequest.tsx` does; the author's Inbox row is the existing `access_requested` (`src/brindle/inbox_team.py`, `InboxQueue.tsx`) | Reused as it is: no chat route, no new Inbox kind. The Library's request takes a role (`comment` or `edit`) and no reason, so the card asks for `comment`, the least that lets a member read the item, and asks for no reason |
 | Attachments | `Attachment` and the drop handling in `app/src/api/attachments.ts`; `mask` in `src/brindle/redact.py` | Text attachments masked before upload |
 | A supervisor's attachment | The org policy in `src/brindle/org_permissions.py`; a permission kind in `src/brindle/permissions.py`; the native tool list in `src/brindle/native/tools.py` | Not posted until the owner or the policy allows it |
 | Decisions shared to the Library | Decisions in `src/brindle/knowledge.py`; the generalised outbox (`plan_outbox.py`) | |
-| Ask a teammate | `Card` in `app/src/screens/Library/LibraryBoard.tsx` | `Card` becomes an article with a footer slot. **New** `app/src/components/ReasonForm.tsx` (reject with a reason), shared later with a3: no reason form exists |
+| Ask a teammate | `Card` in `app/src/screens/Library/LibraryBoard.tsx`, already an `<article>` with a `footer` prop, where the plan-ownership controls (`PlanOwnership.tsx`, Take it included) already render | l2 adds Ask a teammate to the existing footer, beside the ownership controls; `Card` itself does not change shape. **New** `app/src/components/ReasonForm.tsx` (reject with a reason), extracted from the inline reason input of the admin release in `app/src/screens/Library/PlanOwnership.tsx`, which then uses it; shared later with a3 |
 | Composer's add control | `Composer.tsx` (c1) | |
-| Inbox rows | `InboxQueue.tsx` dispatch | Rows in **new** `app/src/screens/Inbox/LibraryRows.tsx` |
+| Inbox rows | none | l2 adds no Inbox kind: an access request is the existing `access_requested` row, and a supervisor's attachment waits on the existing permission card (5.16) |
 
 ### r2: rules, settings and the board
 
@@ -324,7 +326,7 @@ the reason. Paths are from the repository root.
 | Suggestion card | The shared card in `MessageRow`; learned rules in `src/brindle/learned_rules.py` | |
 | Rules index push and reach | `src/brindle/pro/org_profiles.py` (org packs); `load_rule_packs` in `src/brindle/profiles.py` stays the one assembly point | Team rules arrive as an org-scoped pack |
 | Chat switches and admin limits | `Organization` in `app/src/screens/Settings/Organization.tsx` (`choices`, `display`, `OrgSettingName` in `client.ts`); `src/brindle/daemon/org_settings.py` | Data-driven entries |
-| Board order and links | `Card` in `LibraryBoard.tsx`; `newestFirst` in `libraryStages.ts` | The stored order replaces newest-first inside a column; the order is saved through `src/brindle/pro/analysis_docs.py`. Drag-and-drop is the app's first; arrows are the keyboard path |
+| Board order and links | `Card` in `LibraryBoard.tsx`; `newestFirst` in `libraryStages.ts` | The stored order replaces newest-first inside a column; the order is saved through `ChatApi.put_order` (section 5.2), the only place a chat route's path is written. Drag-and-drop is the app's first; arrows are the keyboard path |
 
 ### a3: outside agents (app and the restricted session)
 
@@ -358,6 +360,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/chat_cache.py` (new)
 - `src/brindle/pro/live_docs.py`
 - `src/brindle/plan_outbox.py`
+- `src/brindle/pro/shared_reader.py` (review round 1: `drain_pending` filtered to `kind='plan'`, section 5.5)
 - `src/brindle/db.py`
 - `src/brindle/daemon/lifecycle.py`
 - `src/brindle/pro/auth.py`
@@ -419,6 +422,7 @@ api-schema`); those two are generated and never merged by hand.
 - `app/src/screens/Chat/ChannelHeader.tsx`
 - `app/src/screens/Chat/MessageRow.tsx`
 - `app/src/store/chat.ts`
+- `app/src/store/store.ts` (review round 1: the `chat_read` and `chat_me` actions, section 5.7)
 - `app/src/store/storage.ts`
 - `app/src/components/Sidebar.tsx`
 - `app/src/routes.ts`
@@ -491,12 +495,10 @@ api-schema`); those two are generated and never merged by hand.
 - `app/src/screens/Library/LibraryBoard.tsx`
 - `app/src/screens/Library/libraryStages.ts`
 - `app/src/components/ReasonForm.tsx` (new)
-- `app/src/screens/Inbox/InboxQueue.tsx`
-- `app/src/screens/Inbox/LibraryRows.tsx` (new)
+- `app/src/screens/Library/PlanOwnership.tsx` (review round 1: its admin-release reason input becomes `ReasonForm`)
 - `app/src/api/attachments.ts`
 - `app/src/api/client.ts`
 - `src/brindle/redact.py`
-- `src/brindle/pro/share_access.py`
 - `src/brindle/org_permissions.py`
 - `src/brindle/permissions.py`
 - `src/brindle/native/tools.py`
@@ -510,6 +512,12 @@ api-schema`); those two are generated and never merged by hand.
 - `tests/test_knowledge.py`
 - `tests/test_chat_library.py` (new; part b: l2's one test)
 - `scripts/team_chat_e2e.py` (section J3)
+
+The Phase 0 review, round 1, took `app/src/screens/Inbox/LibraryRows.tsx`,
+`app/src/screens/Inbox/InboxQueue.tsx` and `src/brindle/pro/share_access.py` out of l2's list:
+Ask for access reuses the existing `request_access` path and its `access_requested` Inbox row
+(section 2), so l2 has no Inbox row, no access-request route and no change to
+`share_access.py`, which never held an access request.
 
 **r2**
 - `app/src/screens/Knowledge/KnowledgeScreen.tsx`
@@ -526,7 +534,6 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/pro/org_profiles.py`
 - `src/brindle/learned_rules.py`
 - `src/brindle/daemon/org_settings.py`
-- `src/brindle/pro/analysis_docs.py`
 - `src/brindle/daemon/routes_chat.py` (part b: the board order and suggestion routes)
 - `src/brindle/service/dto.py` (part b: their DTOs)
 - `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
@@ -550,7 +557,7 @@ api-schema`); those two are generated and never merged by hand.
 - `src/brindle/permissions.py`
 - `src/brindle/permission_groups.py`
 - `src/brindle/service/sessions.py` (part b: `start` takes the preset and records it before the session's first process starts)
-- `src/brindle/pro/session_log.py` (part b: the status pass reports `request` and `preset` and restores a missing preset entry)
+- `src/brindle/pro/session_log.py` (part b: the status pass reports `request` and `preset`; review round 1: it stops a session whose preset entry is missing)
 - `src/brindle/daemon/routes_chat.py`
 - `src/brindle/service/dto.py`
 - `src/brindle/pro/chat_link.py` (part c: its own `ChatApi` methods, section 5.2)
@@ -601,12 +608,12 @@ named, the later card adds its own new file and touches the shared file only at 
 
 | File | Cards, in order | Region split |
 |---|---|---|
-| `app/src/screens/Inbox/InboxQueue.tsx` | c1 → c2 → l2 → a3 | c1: only the `Avatar`, `Msg` and `Thread` helpers (to `PersonAvatar`, `MessageRow`, `ReplyBox`). c2: the queue, filter row, headings and the kind dispatch. l2 and a3: one case each in the kind dispatch; their rows live in `LibraryRows.tsx` and `WorkRequestRow.tsx` |
+| `app/src/screens/Inbox/InboxQueue.tsx` | c1 → c2 → a3 | c1: only the `Avatar`, `Msg` and `Thread` helpers (to `PersonAvatar`, `MessageRow`, `ReplyBox`). c2: the queue, filter row, headings and the kind dispatch. a3: one case in the kind dispatch; its row lives in `WorkRequestRow.tsx`. (l2 has no Inbox row: an access request is the existing `access_requested`) |
 | `app/src/screens/Settings/Organization.tsx` | r2 → a3 | r2: the chat switches and admin limits in the settings list. a3: one line below the list mounting `OutsideAgents.tsx` |
-| `app/src/screens/Library/LibraryBoard.tsx` | l2 → r2 | l2: `Card` becomes an article with a footer slot, and puts Ask a teammate in it. r2: the arrows and drag handlers in that slot, and the column sort |
+| `app/src/screens/Library/LibraryBoard.tsx` | l2 → r2 | `Card` is already an article with a `footer` prop holding the plan-ownership controls. l2: Ask a teammate in that footer, beside them. r2: the arrows and drag handlers in that footer, and the column sort |
 | `app/src/screens/Session/Chat/ChatBox.tsx` | c1 only | c1 splits it into `Composer.tsx` and the session wrapper. l2's add control goes in `Composer.tsx` (c1 → l2), so l2 does not change `ChatBox.tsx` |
 | `src/brindle/db.py` | f3 → c1 → s2 | Each card appends its tables at the end of `SCHEMA` under a `-- team chat: <card>` comment, and its migration as its own `_migrate_*` method called from `_migrate`. The tables are in section 5.4: f3 creates the cache and the `kind` column of the outbox, c1 the full-text table, s2 `chat_sessions` |
-| `src/brindle/plan_outbox.py` | f3 → s2 → l2 | f3 generalises the outbox (the kind). s2 and l2 add their kinds and change no shared code |
+| `src/brindle/plan_outbox.py` | f3 → s2 → l2 | f3 generalises the outbox (the kind) and filters every plan query to `kind='plan'`, with `drain_pending` in `shared_reader.py` (f3 only). s2 and l2 add their kinds and change no shared code |
 | `src/brindle/redact.py` | l2 only | s2 uploads events that are already masked when written and imports `mask` unchanged; l2 adds masking for text attachments |
 | `app/src/components/Sidebar.tsx` | c1 → c2 | c1: the Channels and Direct messages groups. c2: their marks |
 | `app/src/screens/Session/Visuals/Mentions.tsx` | c2 → s3 | c2: grouped rows and handles. s3: the supervisor rows |
@@ -614,6 +621,7 @@ named, the later card adds its own new file and touches the shared file only at 
 | `app/src/screens/Chat/MessageRow.tsx` | c1 → c2 → l2 → r2 → a3 → b2 | `MessageRow` dispatches on a message's kind; each later card adds one case and keeps its markup in its own file (`LibraryCard.tsx`, `RuleSuggestion.tsx`, the work-request card) or one tag (b2) |
 | `app/src/screens/Chat/ChannelHeader.tsx` | c1 → c2 → s3 → b2 | One control each: mute (c2), Active work (s3), the Slack mark (b2) |
 | `app/src/store/chat.ts` | c1 → c2 | c2 adds read markers and counts |
+| `app/src/store/store.ts` | c1 → c2 | c1: the `chat` field of `AppState`, the call to `reduceChat` and the first five chat actions in `Action`. c2: the `chat_read` and `chat_me` actions, on lines of their own after c1's (section 5.7) |
 | `app/src/routes.ts` | c1 → c2 → s3 → r2 → a3 | Each adds its own union members, tab or view, on lines of its own |
 | `app/src/App.tsx` | c1 → s3 → a3 | One `case` each in the screen switch |
 | `app/src/api/client.ts` | c1 → c2 → s3 → l2 → r2 → a3 → b2 | Methods appended in a block per card |
@@ -638,8 +646,20 @@ named, the later card adds its own new file and touches the shared file only at 
 | `app/src/test/fakeDaemon.ts` | c1 only | c1 adds the chat routes it needs. Later cards' tests pass a fake `client` to their component and do not change it |
 | Other test files | one card each | Every other test named in section 7 lives in a file only its own card changes; a card that changes another card's source file puts its test in its own file |
 
-Files another session holds: none of the files above is changed by another open branch at the
-time of writing; the supervisor re-checks with `who_is_working` before each assign.
+Files another session holds: the plan-ownership session's pull request 640 (open; decisions.md
+D-44) changes these files of the lists above: `pyproject.toml`,
+`app/src/screens/Library/libraryStages.test.ts`, `app/src/screens/Library/libraryStages.ts`,
+`app/src/screens/Library/LibraryBoard.tsx`, `app/src/screens/Library/PlanOwnership.tsx`,
+`app/src/screens/Inbox/InboxQueue.tsx`, `app/src/screens/Inbox/InboxQueue.test.tsx`,
+`app/src/screens/Inbox/items.ts`, `app/src/screens/Inbox/queue.ts`,
+`app/src/screens/Inbox/notify.ts`, `app/src/api/client.ts`, `src/brindle/agents.py`,
+`src/brindle/daemon/app.py`, `src/brindle/db.py`, `src/brindle/inbox_team.py`,
+`src/brindle/pro/auth.py`, `src/brindle/service/dto.py`, `src/brindle/service/inbox.py`,
+`src/brindle/sessions.py`, `tests/test_inbox_team.py`, and the generated
+`src/brindle/daemon/api-schema.json` and `app/src/api/schema.ts`. Its branch is merged into the
+Team chat session branch, so chat's edits come after its own (D-44). No other open branch
+changes a file above at the time of writing; the supervisor re-checks with `who_is_working`
+before each assign.
 
 ---
 
@@ -697,9 +717,9 @@ so. A route under `/v1/chat/…` is the local daemon's and is defined here.
 | Server base | server.md, "Conventions for every route". Calls go through `auth.authed` (`src/brindle/pro/auth.py`) with the session `analysis_docs._session` gives, as the Library's calls do |
 | Device id | `chat_cache.device_id()` (f3): the first 32 hex characters of the SHA-256 of the install's Ed25519 public key (`public_key` in `src/brindle/pro/audit_chain.py`). Sent as `X-Brindle-Device-Id` on every chat call through `authed`'s `headers`, and registered once per sign-in with `PUT …/chat/device` (server.md, "Routes: bootstrap, profile, devices (f1)") with the same key in base64. No new secret is made |
 | Repository address | `chat_cache.repo_address(repo_root)` (f3): `normalize_remote` (`src/brindle/pro/orgkey.py`) of the origin remote, then the whole string in lower case. It is sent only when it matches the pattern in server.md, "Settle 2"; a repository with no remote, or one that does not match, has no address, and its sessions send nothing to chat (they behave as private) |
-| Server calls never run on the daemon's event loop | Each runs in a worker thread (`asyncio.to_thread`), under the client's own limit (`auth.TIMEOUT`, 15 seconds). A local route that reads answers from the cache and never waits on the server; a local route that writes puts the write in the outbox and answers at once |
+| Server calls never run on the daemon's event loop | Each runs in a worker thread (`asyncio.to_thread`), under the client's own limit (`auth.TIMEOUT`, 15 seconds). A local route that reads what the cache holds answers from the cache; a local route that writes something the outbox carries puts it there and answers at once. Every other local route waits on one server call, in a worker thread under `auth.TIMEOUT`: the routes marked **waits** in 5.6, listed in 6.12 |
 | One fetch per conversation | At most one catch-up fetch is in flight per conversation, and at most four conversations catch up at once (section 5.3) |
-| Errors to the app | `ServiceError` (`src/brindle/service/errors.py`) with the server's code where there is one: `chat_off`, `not_a_member`, `repo_denied`, `no_grant`, `owner_not_member`, `handle_taken`, `tag_taken`, `request_settled`, `conflict`, `chat_busy`. A local route that is not built answers 501 `not_built` (section 8) |
+| Errors to the app | `ServiceError` (`src/brindle/service/errors.py`) with the server's code where there is one: `chat_off`, `not_a_member`, `repo_denied`, `no_grant`, `owner_not_member`, `handle_taken`, `tag_taken`, `request_settled`, `conflict`, `chat_busy`, `preset_required`, `answer_path_reserved`, `device_required`. A local route that is not built answers 501 `not_built` (section 8) |
 | Busy server | On `chat_busy` the outbox waits the time the server's reply names and sends the same row again, with the same idempotency key. Nothing else is sent again automatically |
 | Off means off | When the bootstrap answers `chat_off` or `entitlement_required`, the link stops, every `/v1/chat/…` route but `GET /v1/chat` answers 403 `chat_off`, the verbs are not registered, the sidebar shows no chat groups, and the cache is deleted (section 5.15). A network error or a 5xx is not "off": the state is unknown, nothing is deleted, and the link tries again with backoff |
 | Clock | Every timer in `chat_link.py`, `chat_cache.py` and `session_log.py` takes an injected clock, as `live_docs.Manager` does, so unit tests use a fake one |
@@ -789,7 +809,7 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
 | `chat_person` | f3 | `org`, `name`, `value`; key (`org`, `name`) | `cursor` (the person log), `me`, `settings`, `delivery`, `device_registered`, `retention_days` |
 | `chat_files` | f3 | `org`, `conv`, `file`, `seq`, `name`, `type`, `size`, `sha256`, `path`; key (`org`, `file`) | `path` is under the cache folder `chat/files/<org>/<conv>/` in brindle's state folder, readable by the person's account only, as brindle's other private state files are |
 | `chat_fts` | c1 | an FTS5 table over a message's text, with `org`, `conv`, `seq` unindexed | Written in the same transaction as the message; a deleted message's entry is removed in the transaction that empties it |
-| `chat_sessions` | s2 | `root_id` (the session's root agent), `org`, `tag`, `private`, `conv`, `request`, `preset`, `session_conv`, `uploaded_seq`, `status_at`; key `root_id` | One row per local session that has ever been offered to chat |
+| `chat_sessions` | s2 | `root_id` (the session's root agent), `org`, `tag`, `private`, `conv`, `request`, `session_conv`, `uploaded_seq`, `status_at`; key `root_id` | One row per local session that has ever been offered to chat. The preset is not copied here: the permission store is its one record (5.12) |
 | `plan_outbox.kind` | f3 | a new column, `'plan'` for every existing row | Section 5.5 |
 
 - Text is stored as the server sent it; nothing in the cache is sealed beyond the protection
@@ -804,8 +824,24 @@ Tables in brindle's one SQLite file (`SCHEMA` in `src/brindle/db.py`); reads and
 ### 5.5 The generalised outbox (f3, s2, l2)
 
 One table, `plan_outbox`, for every write that leaves the machine in order. f3 adds the column
-`kind` and one function; nothing in the plan path changes except that its two queries gain
-`AND kind='plan'`.
+`kind` and one function, and filters every plan-path query that selects rows by `owner` (and
+`doc`) to `kind='plan'`, so no plan code ever reads or changes a chat row. On this branch they
+are:
+
+| Query | Where | Change |
+|---|---|---|
+| `_unclaimed_matches`: the `sent` rows' `thread_item` for a parent | `src/brindle/plan_outbox.py:86` | `AND kind='plan'` |
+| `_read_for_delivery`: the `UPDATE … state='refused', code='forbidden'` and the receipts `SELECT` | `src/brindle/plan_outbox.py:99`, `:103` | `AND kind='plan'` on both |
+| `deliver`: the `waiting` and `unconfirmed` rows of a doc | `src/brindle/plan_outbox.py:134` | `AND kind='plan'` |
+| `_items`: the receipts a design read returns | `src/brindle/plan_outbox.py:230` | `AND kind='plan'` |
+| `acknowledge`: the Sent window | `src/brindle/plan_outbox.py:248` | `AND kind='plan'` |
+| `drain_pending`: every doc with a `waiting` row, on the daemon's shared-plan sync pass | `src/brindle/pro/shared_reader.py:272` | `AND kind='plan'`. Without it every chat, session, request, file and decision row (doc `<org>/<conv>`) would be handed to the plan `_deliver` |
+| The `attempted` migration's `UPDATE … WHERE state='waiting'` | `src/brindle/db.py:2881` | None needed: it runs once, before f3's `kind` column exists, when every row is a plan row. f3's own migration adds `kind` with default `'plan'` after it |
+
+The `INSERT` at `plan_outbox.py:128` names `kind` (`'plan'` by the column default), and the
+`UPDATE … WHERE seq=?` statements (`:167`, `:190`, `:206`, `:219`, `:223`) act on a row a filtered
+query already chose. f3's outbox tests assert that the plan sync pass leaves chat rows alone
+(section 7).
 
 | Field | For a chat row |
 |---|---|
@@ -850,35 +886,40 @@ bodies are DTOs in `src/brindle/service/dto.py`, so the API schema check covers 
 | `GET /v1/chat/conversations/{conv}/messages?before=&after=&limit=` | c1 | | `ChatPageDTO` |
 | `GET /v1/chat/conversations/{conv}/threads/{root}?after=` | c1 | | `ChatPageDTO` |
 | `POST /v1/chat/conversations/{conv}/messages` | c1 | `ChatSendDTO` | 202 `ChatPendingDTO` |
-| `PATCH` and `DELETE /v1/chat/conversations/{conv}/messages/{seq}` | c1 | `{"text"}` or none | 202 `ChatPendingDTO` |
-| `POST /v1/chat/conversations` | c1 | `{"type", "name"?, "visibility"?, "members": [Who]}` | `ChatConvDTO` (this one waits for the server: there is no conversation to show until it exists) |
-| `PATCH /v1/chat/conversations/{conv}` | c1 | `{"name"?, "state"?}` | `ChatConvDTO` |
-| `GET`, `POST`, `DELETE /v1/chat/conversations/{conv}/members` | c1 | `{"who": Who}` | `{"members": [ChatMemberDTO]}` |
-| `PUT /v1/chat/conversations/{conv}/links` | c1 | `{"repos": [repo_root]}` | `ChatConvDTO`; the daemon turns each root into its address (5.1) |
-| `GET /v1/chat/people?q=&conv=` | c1 | | `{"people": [ChatPrincipalDTO]}` |
+| `PATCH /v1/chat/conversations/{conv}/messages/{seq}` | c1 | `{"text", "root"?}` (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
+| `DELETE /v1/chat/conversations/{conv}/messages/{seq}?root=` | c1 | none (`root` for a reply in a thread) | 202 `ChatPendingDTO` |
+| `POST /v1/chat/conversations` | c1 | `{"type", "name"?, "visibility"?, "members": [Who]}` | **waits**: `ChatConvDTO` (there is no conversation to show until it exists) |
+| `PATCH /v1/chat/conversations/{conv}` | c1 | `{"name"?, "state"?}` | **waits**: `ChatConvDTO` |
+| `GET /v1/chat/conversations/{conv}/members` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
+| `POST /v1/chat/conversations/{conv}/members` | c1 | `{"add": [Who], "notify_seq"?}` (`notify_seq`: the message whose mention offered the add, UC-22; server.md's field) | **waits**: `{"members": [ChatMemberDTO]}` |
+| `DELETE /v1/chat/conversations/{conv}/members/{sub}` | c1 | | **waits**: `{"members": [ChatMemberDTO]}` |
+| `PUT /v1/chat/conversations/{conv}/links` | c1 | `{"repos": [repo_root], "if_version"}` | **waits**: `ChatConvDTO`; the daemon turns each root into its address (5.1) |
+| `GET /v1/chat/people?q=&conv=` | c1 | | **waits**: `{"people": [ChatPrincipalDTO]}` (not cached) |
 | `GET /v1/chat/search?q=&conv=&sender=&limit=` | c1 | | `{"hits": [ChatHitDTO], "source": "device"}` |
 | `DELETE /v1/chat/outbox/{client_id}` and `POST /v1/chat/outbox/{client_id}/send` | c1 | | `{"removed": true}` or 202 `ChatPendingDTO`: discard a refused row, or send it again |
-| `PUT /v1/chat/conversations/{conv}/read` | c2 | `{"seq"}` | `ChatConvDTO` |
+| `PUT /v1/chat/conversations/{conv}/read` | c2 | `{"seq", "root"?}` (`root`: a thread's read marker) | `ChatConvDTO` |
 | `PUT /v1/chat/conversations/{conv}/prefs` | c2 | `{"muted"?, "follow"?}` | `ChatConvDTO` |
-| `PUT /v1/chat/me` | c2 | `{"handle"?, "notify"?, "pause_until"?, "told_notify"?}` | `ChatMeDTO` (waits for the server: a taken handle must be refused before it is shown) |
-| `GET /v1/chat/conversations/{conv}/work` | s2 | | `ChatWorkDTO` |
-| `PUT /v1/chat/sessions/{root}/private` | s2 | `{"private"}` | `ChatSessionDTO` |
-| `PATCH /v1/chat/sessions/{root}/tag` | s2 | `{"tag"}` | `ChatSessionDTO`, or 409 `tag_taken` with the server's `suggest` |
+| `PUT /v1/chat/me` | c2 | `{"handle"?, "notify"?, "pause_until"?, "told_notify"?}` | **waits**: `ChatMeDTO` (a taken handle must be refused before it is shown) |
+| `GET /v1/chat/conversations/{conv}/work` | s2 | | **waits**: `ChatWorkDTO` (not cached) |
+| `PUT /v1/chat/sessions/{root}/private` | s2 | `{"private"}` | **waits** on `log_delete` when it is `true`: `ChatSessionDTO`. The status `finish` goes through the outbox |
+| `PATCH /v1/chat/sessions/{root}/tag` | s2 | `{"tag"}` | **waits**: `ChatSessionDTO`, or 409 `tag_taken` with the server's `suggest` |
 | `POST /v1/chat/sessions/{root}/tell` | s2 | `{"conv", "seq", "as": "information" or "instruction"}` | `{"queued": true}`: passes a message to the person's own supervisor |
-| `GET /v1/chat/sessions/{owner}/{device}/{session}/log?via=&after=` | s2 | | `ChatLogDTO` (the server's page, unchanged) |
-| `DELETE /v1/chat/sessions/{root}/log` | s2 | | `{"deleted": true}` |
+| `GET /v1/chat/sessions/{owner}/{device}/{session}/log?via=&after=` | s2 | | **waits**: `ChatLogDTO` (the server's page, unchanged) |
+| `DELETE /v1/chat/sessions/{root}/log` | s2 | | **waits**: `{"deleted": true}` |
 | `POST /v1/chat/conversations/{conv}/files` | l2 | an `Attachment` (`app/src/api/attachments.ts`: a path or a name with base64 data) | `ChatFileDTO`, masked and queued |
-| `GET /v1/chat/files/{file}` | l2 | | the bytes, from the cache folder or fetched once into it |
-| `GET /v1/chat/library/{doc}/links` | l2 | | `{"links": [ChatLibraryLinkDTO]}` |
-| `POST /v1/chat/library/{doc}/access-request` | l2 | `{"reason", "conv", "seq"}` | `{"asked": true}`: the existing share-access request of `src/brindle/pro/share_access.py`, with the reason |
-| `GET` and `PUT /v1/chat/conversations/{conv}/order` | r2 | `ChatOrderDTO` with `version` | `ChatOrderDTO`; 409 `conflict` with the current one |
-| `POST /v1/chat/suggestions/{suggestion}/decide` | r2 | `{"action", "scope"?, "text"?, "conv"}` | `{"decided", "rule"?, "committed"?}`; for scope `repo` the daemon writes the rule in the repository (section 5.17) |
-| `GET /v1/chat/requests?role=&open=` and `GET /v1/chat/requests/{request}` | a3 | | `{"requests": [ChatRequestDTO]}` or one |
-| `POST /v1/chat/requests/{request}/act` | a3 | `{"action", "expect", "reason"?, "text"?, "summary"?, "repo"?}` | `ChatRequestDTO`; `accept` also answers `{"session": root_id}` (section 5.12) |
-| `GET`, `POST /v1/chat/agents`; `PATCH`, `DELETE /v1/chat/agents/{agent}`; `POST …/rotate` | a3 | server.md's `Grants`, `callback_url`, `if_version` | `ChatAgentDTO`; `POST` and `rotate` add `token`, once |
-| `POST /v1/chat/slack/connect`, `DELETE /v1/chat/slack` | b2 | | `{"url"}` or `{"disconnected": true}` |
-| `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` | `ChatConvDTO` |
-| `POST /v1/chat/slack/users/link`, `DELETE /v1/chat/slack/users/me` | b2 | | `{"url"}` or `{"unlinked": true}` |
+| `GET /v1/chat/files/{file}` | l2 | | the bytes, from the cache folder; **waits** only when it must fetch them once into it |
+| `GET /v1/chat/library/{doc}/links` | l2 | | **waits**: `{"links": [ChatLibraryLinkDTO]}` |
+| `GET` and `PUT /v1/chat/conversations/{conv}/order` | r2 | `ChatOrderDTO` with `version` | **waits**: `ChatOrderDTO`; 409 `conflict` with the current one |
+| `POST /v1/chat/suggestions/{suggestion}/decide` | r2 | `{"action", "scope"?, "text"?, "conv"}` | **waits**: `{"decided", "rule"?, "committed"?}`; for scope `repo` the daemon writes the rule in the repository (section 5.17) |
+| `GET /v1/chat/requests?role=&open=` and `GET /v1/chat/requests/{request}` | a3 | | **waits**: `{"requests": [ChatRequestDTO]}` or one |
+| `POST /v1/chat/requests/{request}/act` | a3 | `{"action", "expect", "reason"?, "text"?, "summary"?, "repo"?}` | **waits**: the act is written to the outbox (kind `request`) and that row's delivery pass runs in a worker thread, under `auth.TIMEOUT`; the reply is the server's answer as a `ChatRequestDTO`, and `accept` also answers `{"session": root_id}` (section 5.12). A network error leaves the row waiting and answers 202 with the request as cached |
+| `GET`, `POST /v1/chat/agents`; `PATCH`, `DELETE /v1/chat/agents/{agent}`; `POST …/rotate` | a3 | server.md's `Grants`, `callback_url`, `if_version` | **waits**: `ChatAgentDTO`; `POST` and `rotate` add `token`, once |
+| `POST /v1/chat/slack/connect`, `DELETE /v1/chat/slack` | b2 | | **waits**: `{"url"}` or `{"disconnected": true}` |
+| `PUT` and `DELETE /v1/chat/conversations/{conv}/slack` | b2 | `{"slack_channel"}` | **waits**: `ChatConvDTO` |
+| `POST /v1/chat/slack/users/link`, `DELETE /v1/chat/slack/users/me` | b2 | | **waits**: `{"url"}` or `{"unlinked": true}` |
+
+Ask for access on a Library card is not a chat route: the app calls the existing
+`POST /v1/shared-designs/{doc_id}/access-requests` with `{"role": "comment"}` (section 2, l2).
 
 The chat switches in Settings::Organization (r2) are not new routes: they save through the
 existing `PUT /v1/org-settings` (`src/brindle/daemon/org_settings.py`), which r2 teaches the
@@ -894,7 +935,7 @@ chat setting names and which forwards them to the server's chat settings route.
 | `ChatPostDTO` | the fields of `Message`, and `mine` (sent by this account), `files: [ChatFileDTO]`, `library: [ChatLibraryLinkDTO]`, `notices` (the `Notice` list of a message this device sent) |
 | `ChatPendingDTO` | `client_id`, `conv`, `root`, `text`, `state` (`"waiting"` or `"refused"`), `code`, `at` |
 | `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor` |
-| `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library`, `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
+| `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library` (one Library doc id, as server.md's `Send.library`; not a list), `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
 | `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`), `owner` (a session's owner handle) |
 | `ChatHitDTO` | `conv`, `seq`, `root`, `snippet`, `at`, `by` |
 | `ChatSessionDTO` | `root_id`, `tag`, `private`, `conv`, `state`, `request`, `preset` |
@@ -1002,9 +1043,8 @@ New components, with the props each takes. `client` is the `DaemonClient` of
 | `ActiveWork` (`Chat/ActiveWork.tsx`) | s3 | `client`, `conv`, `onTell(session)`, `onStatus(session)`, `onOpenLog(session)`, `navigate` |
 | `SupervisorChip` | s3 | `tag: string`, `owner: string`, `goal?: string`, `state?: string`, `onOpen?()` |
 | `Conversation` (existing; s3 adds) | s3 | `readOnly?: boolean` (no composer, no answer buttons), `told?: { by; text; at }[]` (cards that stay in view when their turn folds) |
-| `LibraryCard` (`Chat/LibraryCard.tsx`) | l2 | `link: ChatLibraryLinkDTO`, `onOpen()`, `onAsk(reason)` |
-| `ReasonForm` (`components/ReasonForm.tsx`) | l2 | `label`, `placeholder?`, `required?: boolean`, `max?: number`, `onSubmit(reason)`, `onCancel()` |
-| `LibraryRows` (`Inbox/LibraryRows.tsx`) | l2 | `row: Row`, `client`, `navigate` |
+| `LibraryCard` (`Chat/LibraryCard.tsx`) | l2 | `link: ChatLibraryLinkDTO`, `onOpen()`, `onAsk()` (the caller sends the existing access request with role `comment`; the Library takes no reason) |
+| `ReasonForm` (`components/ReasonForm.tsx`) | l2 | `label`, `placeholder?`, `required?: boolean`, `max?: number`, `onSubmit(reason)`, `onCancel()`. Extracted from the admin-release reason input in `Library/PlanOwnership.tsx`, which l2 switches to it |
 | `TeamRules` (`Knowledge/TeamRules.tsx`) | r2 | `client`, `repos: string[]`, `canEdit: boolean` |
 | `RuleSuggestion` (`Chat/RuleSuggestion.tsx`) | r2 | `message: ChatPostDTO`, `conv`, `client` |
 | `OutsideAgents` (`Settings/OutsideAgents.tsx`) | a3 | `client`, `channels: ChatConvDTO[]`, `canControl: boolean` |
@@ -1016,7 +1056,7 @@ s3 adds `{ screen: "chat-log"; owner; device; session; via }`; a3 adds
 `{ screen: "chat-request"; request: string }`; c2 adds the Settings tab `notifications`, first
 in `SETTINGS_TABS`; r2 adds the Library view `rules` to `KnowledgeView`.
 
-### 5.9 Inbox data shapes (c2; l2 and a3 add a case each)
+### 5.9 Inbox data shapes (c2; a3 adds a case)
 
 The server's shapes are in server.md, "The Inbox data shapes". On the machine they arrive as
 person events of kind `inbox`, are kept by `inbox_team.poll`'s store
@@ -1042,9 +1082,11 @@ rest: `item_key` is the server's `key` (so `POST /v1/inbox/read` marks it read t
 Level, mute and pause are applied in the app, as server.md says: `partOf` and `rowsOf` in
 `app/src/screens/Inbox/queue.ts` drop a row the person's level hides, a muted conversation
 keeps only a direct mention, and `watchInbox` holds a system notification while paused and
-raises it when the pause ends. l2 adds `chat_access_request` (someone asked for access to a
-Library item, with their reason) and a3 the buttons of `chat_work_request`; each is one case
-in the dispatch and a row component of its own.
+raises it when the pause ends. a3 adds the buttons of `chat_work_request`, one case in the
+dispatch and a row component of its own (`WorkRequestRow.tsx`). Every kind above is one of the
+server's (server.md, "The Inbox data shapes"); brindle adds none. A request for access to a
+Library item is not a chat row: it is the existing `access_requested` row
+(`src/brindle/inbox_team.py`), which the Library already queues for the author.
 
 ### 5.10 The seven local verbs (s2)
 
@@ -1100,9 +1142,13 @@ for the session's lead with `db` mail whose sender is a new remote sender id,
 - A native lead reads it through `take_turn_input` and `drain`
   (`src/brindle/native/supervisor.py`), which give remote mail to the model as a one-line
   **notice**, "From <name> in #<channel> (remote, information only): <first line>", with the
-  full text available through `team_read`. `view_sender` names it; `_credit` gives it no
-  credit as an instruction: it does not start a goal, unblock one, or count as the person's
-  word. Only mail whose sender is `PERSON_SENDER` does that, as today.
+  full text available through `team_read`. `view_sender` names it. It is never the person's
+  word: whether a message is the person's is decided in `take_turn_input` by
+  `msg.sender_id == PERSON_SENDER`, which alone calls `autopilot.user_spoke` and
+  `visual_offers.person_spoke`. A remote sender id never equals `PERSON_SENDER`, so remote mail
+  does not start a goal, unblock one, or count as the person's word, as today for any mail
+  that is not the person's. (`_credit` only credits a worker's report and gives remote mail
+  `None`.)
 - A CLI lead gets it through the existing wake path: `wake.frame` (`src/brindle/wake.py`)
   wraps it with the remote sender as `from`. s2 adds the remote case to `_sender` there and
   writes no second wrapper.
@@ -1160,20 +1206,28 @@ permission pieces and is enforced where every permission is decided.
 | Read-only Git and shell, tests, local Git run | `ROUTINE_ALLOWS` (tracked reads, the repository's `checks`, read-only Git, read-only pipelines); `git add`, `commit`, `status`, `diff`, `log` allowed by exact and prefix rules; groups `shell/readonly`, `git/readonly` and `git/commit` are `allow` |
 | Everything else asks the owner | Unmatched is `ask`; every ask is the person's (`person_only`), never a supervisor's |
 | Deny and Allow once only | Asks under the preset carry `limits={"life": "once"}`, as the release-branch rule does today, so no approval is saved; the Inbox card for such an ask shows no saved "Allow" |
-| Never: push, merge, deploy, install, env or secret files, network fetches, other MCP tools | `deny` rules that no answer overrides: the `git-push` and `push` matchers, `git merge`, groups `git/push-feature`, `git/push-protected`, `shell/install`, `network/fetch`, `network/search`, `mcp/other`; `mcp/tool` allows only brindle's own read-only tools (`team_search`, `team_read`, `team_list`, `kb_search`, `decisions`, `read_messages`) and the two it reports through: `team_request_status` (the state, and its `question`, `complete` and `fail`) and `team_post_message` in the request's own thread |
+| Never: push, merge, deploy, install, env or secret files, network fetches, other MCP tools | Each item is a **preset deny rule**, so it is settled in the first step of the decision ("a deny first", `permission_groups.py`), before any rule that asks and before any group, and no answer reaches it: push (the `git-push` and `push` matchers); merge (`git merge`, `gh pr merge`); deploy (below); install (the commands `shell/install` classifies, written as deny rules: package-manager installs and adds, `pip`, `uv add`/`uv pip install`, `npm`/`pnpm`/`yarn` install and add, `brew`, `apt`, `cargo install`, `go install`, `gem install`); env or secret files (`CREDENTIAL_DENIES`, and `read`/`write`/`edit` of `.env*`); network fetches (the commands `network/fetch` and `network/search` classify: `curl`, `wget`, `http`, `nc`, `ssh`, `scp`, `rsync` to a host, and the fetch and search tools); other MCP tools (any `mcp` request but the allowed list below). The groups `git/push-feature`, `git/push-protected`, `shell/install`, `network/fetch`, `network/search` and `mcp/other` are also `deny`, for what a rule's pattern misses. **Deploy** on the machine (request R5): a command any of whose words is or contains `deploy` or `publish`; `kubectl` `apply`, `create`, `delete`, `patch`, `replace`, `rollout`, `scale`; `helm` `install`, `upgrade`, `uninstall`, `rollback`; `terraform` and `tofu` `apply`, `destroy`, `import`; `pulumi` `up`, `destroy`; `cdk deploy`; `docker push`, `podman push`; `twine upload`; `gh release`; and every `aws`, `gcloud` and `az` command. A deploy the list misses is unmatched, so it asks the owner once and is never saved. `mcp/tool` allows only brindle's own read-only tools (`team_search`, `team_read`, `team_list`, `kb_search`, `decisions`, `read_messages`) and the two it reports through: `team_request_status` (the state, and its `question`, `complete` and `fail`) and `team_post_message` in the request's own thread |
 | The owner alone changes the preset | The preset is an entry `session_presets[<root id>]` in the person's permission store (`Store` in `permissions.py`, the file `permissions.json`), written only by the session start the accept route makes and removed only when the person removes the session. No server reply, verb or message writes it |
 | A visible Stop, the owner's only | The session is an ordinary session in the owner's sidebar, with the existing Stop |
 
 **How the decision learns the preset.** Every caller already passes the session (the root
 agent's id) to `permissions.decide` and `decide_all` as `session=`. a3 makes the lookup
 inside those two functions, at the top, so no call site changes and none can be missed:
-when `load_store().session_presets` has the session, the decision replaces the store's
-rules with the preset's, keeps from the caller's rules only those that deny or ask (an
-organization's or a repository's deny still applies; no allow from elsewhere does), uses
-the preset's groups (`permission_groups.preset_groups`, which a3 teaches
-`SESSION_PRESETS`), uses `ask` for the unmatched and ignores saved actions. A worker the
-restricted session starts is decided under the same session id, so it inherits the preset.
-The organization's controls still come first, as they do today.
+when `load_store().session_presets` has the session, the answer is the stricter of two
+decisions (deny over ask over allow):
+
+1. **The preset's own.** The preset's rules alone (its deny rules first, then its allows),
+   then the preset's groups (`permission_groups.preset_groups`, which a3 teaches
+   `SESSION_PRESETS`), then `ask` for the unmatched; saved actions are ignored.
+2. **The caller's denies and asks.** Of the caller's own rules (the person's, the
+   repository's), only those that deny or ask, matched as today; no allow from elsewhere
+   applies. Where none matches, this step says nothing.
+
+A caller's ask rule can therefore turn the preset's allow into an ask, and never turns the
+preset's deny into an ask: a kept ask on `npm install` or `curl` meets the preset's deny
+rule and the answer is deny, with no Allow once. Nothing a caller's rule says can loosen the
+preset. A worker the restricted session starts is decided under the same session id, so it
+inherits the preset. The organization's controls still come first, as they do today.
 
 - **The call sites.** The hook path (`src/brindle/agents.py`), brindle's own loop
   (`src/brindle/native/runner.py`), `src/brindle/antigravity.py` and
@@ -1184,10 +1238,12 @@ The organization's controls still come first, as they do today.
 - **Written before anything runs.** `service.sessions.start(…, preset="restricted")` writes
   the entry inside `permissions.editing()` when the session's row is created and before its
   first process starts; if the write fails, nothing is launched.
-- **A second record.** `chat_sessions.preset` holds the same fact in the database. The
-  uploader's status pass compares the two for every running session; a session whose row
-  says `restricted` and whose store entry is gone has the entry written back and its owner
-  told in the Inbox. A missing entry is never read as "the person's own preset" for long.
+- **A missing entry stops the session.** The store entry is the preset's one record; nothing
+  copies it. The uploader's status pass, for every running session whose `chat_sessions`
+  row names a `request`, checks that the entry is there; a session whose entry is gone is
+  stopped with the existing Stop, `fail` is sent with "its restricted preset is missing",
+  and the owner is told in the Inbox. Nothing is written back: the person starts the work
+  again by accepting it again, if they want it.
 - **Providers.** The session starts only on a provider whose every tool call is decided by
   `permissions.decide` (through brindle's hook or its own loop). If the person's default is
   not one, the accept route picks the first usable one that is and says which; with none,
@@ -1198,6 +1254,17 @@ The organization's controls still come first, as they do today.
   and send the status call with `request` and `preset`. If the start fails, it sends `fail`
   with the reason. A second accept for a request that already has a session returns that
   session and starts nothing.
+- **What the session is told.** The request's text is never the owner's instruction.
+  `service.sessions.start` is called with `prompt=None`, because a `prompt` there becomes the
+  person's own first message (`launch` passes it to `agents.spawn` with `person_prompt=True`).
+  The lead's first input is then a message from brindle itself (sender `brindle`, not
+  `PERSON_SENDER`), from a fixed template that names the request's id, the repository and
+  the branch and says that the request follows as remote data; no word of the request's
+  title or text is in it. The request's title and text follow as remote mail, the notice of
+  5.11, with the sender `remote:agent:<agent name>` (or `remote:person:<handle>` for a
+  member's request). Neither is `PERSON_SENDER`, so `take_turn_input` never calls
+  `autopilot.user_spoke` for them, and brindle sets no goal from the request. The owner can
+  make the work theirs only by typing in the session themselves.
 - **Reject.** Sends `reject` with the reason; nothing starts.
 
 **a3's daemon files:** `src/brindle/permissions.py`, `src/brindle/permission_groups.py`,
@@ -1330,7 +1397,7 @@ The server's table is server.md, "Safeguards". These are the ones brindle owns.
 
 | Risk | Safeguard | Where | Card |
 |---|---|---|---|
-| A teammate's or an agent's text steers a supervisor | Remote text is a notice marked as data from a named sender; it never starts or unblocks a goal and is never the person's word | `native/supervisor.py`, `wake.py`, `gates.py` | s2 |
+| A teammate's or an agent's text steers a supervisor | Remote text is a notice marked as data from a named sender; it never starts or unblocks a goal and is never the person's word. An accepted work request's session starts with no person prompt: brindle's own template, then the request as remote mail (5.12) | `native/supervisor.py`, `wake.py`, `gates.py`, `service/sessions.py` | s2, a3 |
 | A secret leaves in a message, a file or a log | Masked before it is written to the outbox (`mask_data`), again before a log batch, and for text files before upload | `plan_outbox.py`, `pro/session_log.py`, `redact.py` | f3, s2, l2 |
 | A private session shows up | One function decides "offered"; unknown is "not offered" | `pro/session_log.py` | s2 |
 | A removed member's machine keeps content | Cache deleted on removal, before any fetch; a fetch refused as not a member deletes too | `chat_cache.py`, `pro/chat_link.py` | f3 |
@@ -1338,7 +1405,7 @@ The server's table is server.md, "Safeguards". These are the ones brindle owns.
 | A message is sent twice or out of order | One outbox row per idempotency key, sent in order per conversation | `plan_outbox.py` | f3 |
 | A stale answer overwrites newer state in the app | A page carries the generation and window it was asked under and is dropped if they changed | `app/src/store/chat.ts` | c1 |
 | A supervisor posts a file its owner did not allow | Asked through the one permission decision; nothing queued before an allow; unreadable policy asks | `chat_verbs.py`, `permissions.py`, `org_permissions.py` | l2 |
-| Outside work runs with the owner's own permissions | The preset is looked up inside the one decision every caller uses; written before anything runs; restored if it goes missing; no saved allow; only the owner removes it | `permissions.py`, `service/sessions.py`, `pro/session_log.py` | a3 |
+| Outside work runs with the owner's own permissions | The preset is looked up inside the one decision every caller uses; its never items are deny rules, and a caller's ask cannot loosen it; written before anything runs; the session is stopped if the entry goes missing; no saved allow; only the owner removes it | `permissions.py`, `service/sessions.py`, `pro/session_log.py` | a3 |
 | A work request is accepted twice | The accept route returns the session a request already has | `daemon/routes_chat.py` | a3 |
 | Someone else answers a permission request | Only the machine's own app answers a hold; a `permission_answer` event has no effect | `daemon/holds.py`, `pro/session_log.py` | s2 |
 | A teammate's transcript offers answer buttons | The log view is read-only by a prop the DTO sets; it has no path to the hold | `Conversation.tsx` | s3 |
@@ -1365,7 +1432,7 @@ The local session of an accepted request:
 
 | Session | Event | What the daemon does |
 |---|---|---|
-| none | accept answered `working` | starts it under the preset the server named, writes the mark, sends status |
+| none | accept answered `working` | writes the preset's store entry, starts it under the preset the server named with brindle's own first message and the request as remote mail (5.12), sends status |
 | running | the person stops it | sends `fail` with "stopped by its owner" unless it was already completed |
 | running | the request is canceled or the agent revoked (a `request` person event) | tells the person in the Inbox; the session keeps its preset and is not stopped by the server's word |
 | running | the supervisor calls complete or fail | sends the act; the session ends its turn; the preset stays until the person removes the session |
@@ -1436,7 +1503,8 @@ existing `bus` with one new kind, `chat.changed` (5.7).
 
 server.md, "Settle 5". brindle shows what the server returns: a title and kind without
 access, the content with it (`ChatLibraryLinkDTO.access`, 5.6), and offers Ask for access
-with a reason (l2).
+(l2) through the existing Library access request (`request_access`, role `comment`), which
+takes no reason; the author sees it as the existing `access_requested` Inbox row.
 
 ### 6.6 The restricted preset, with the daemon files a3 changes
 
@@ -1484,9 +1552,23 @@ Not one of the eleven, but the plan gives it to brindle to specify. The server's
 server.md, "Thread-pool rules, as route conventions". The machine's: every server call has a
 limit and runs off the event loop; at most one catch-up fetch per conversation and four at
 once; sends go through the ordered outbox, one at a time per conversation; a local route
-never holds a thread waiting on the server, with the three exceptions marked in 5.6 (create
-a conversation, change the handle, accept a request), each of which is a single call under
-the same limit. f3's integration check runs the link against the real transport of the local
+that reads what the cache holds, or writes what the outbox carries, never waits on the
+server. The routes marked **waits** in 5.6 each wait on a single server call, in a worker
+thread (`asyncio.to_thread`) under `auth.TIMEOUT`, never on the event loop:
+
+- c1: create a conversation; change a conversation's name or state; list, add and remove
+  members; set a conversation's links (with the `POST …/chat/repos` before it); people.
+- c2: change the person's profile (`PUT /v1/chat/me`).
+- s2: Active work (`work`); rename a tag; read a session's log; delete a session's log; make
+  a session private (its `log_delete`).
+- l2: fetch a file not yet in the cache folder; a Library item's links.
+- r2: read and save the board order; decide a suggestion.
+- a3: list and read requests; act on a request (its outbox row's delivery pass); every
+  outside-agent route.
+- b2: every Slack route.
+
+A call that runs past the limit answers the app with the client's timeout error and leaves
+nothing half done: a read changes nothing, and an act's outbox row stays `waiting`. f3's integration check runs the link against the real transport of the local
 backend and asserts the daemon's worker threads return (`scripts/team_chat_e2e.py`, section
 J1, using the pattern of `scripts/thread_leak_probe.py`).
 
@@ -1503,14 +1585,14 @@ is built; "checks also" are further named tests the card must also make pass, fr
 
 | Card | The one failing test | Checks also |
 |---|---|---|
-| f3 | `tests/test_chat_link.py::test_f3_offline_device_resumes_from_its_last_sequence_once_in_order` (fake transport, fake clock) | `tests/test_plan_outbox.py::test_f3_a_chat_send_goes_through_the_plan_outbox`; `tests/test_chat_link.py::test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted`; `tests/test_chat_link.py::test_f3_a_session_type_conversation_is_cached_with_no_schema_change`; integration: `scripts/team_chat_e2e.py --card f3` (a message from one device reaches a second; the real-transport thread check) |
+| f3 | `tests/test_chat_link.py::test_f3_offline_device_resumes_from_its_last_sequence_once_in_order` (fake transport, fake clock) | `tests/test_plan_outbox.py::test_f3_a_chat_send_goes_through_the_plan_outbox`; `tests/test_plan_outbox.py::test_f3_the_plan_sync_pass_leaves_chat_rows_alone` (a waiting chat row and a waiting plan row: `shared_reader.drain_pending` hands only the plan row's doc to the plan delivery, and the chat row is still `waiting` and unchanged after it); `tests/test_chat_link.py::test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted`; `tests/test_chat_link.py::test_f3_a_session_type_conversation_is_cached_with_no_schema_change`; integration: `scripts/team_chat_e2e.py --card f3` (a message from one device reaches a second; the real-transport thread check) |
 | c1 | `tests/test_routes_chat.py::test_c1_a_posted_message_shows_once_a_reply_is_in_its_thread_and_search_finds_only_synced` | `app/src/screens/Chat/Chat.test.tsx::c1 a message arriving by event shows in the open channel without a reload`; `app/src/screens/Chat/Chat.test.tsx::c1 a reply opens in the thread panel`; `tests/test_kb.py` keeps passing with the shared query helper |
 | c2 | `app/src/screens/Chat/ChatMarks.test.tsx::c2 a mention raises the Inbox number, marks the channel and notifies; an ordinary message, a muted channel, a non-member mention and pause each behave as specified` | `app/src/screens/Inbox/InboxQueue.test.tsx::c2 each chat Inbox kind renders from its shape`; `tests/test_inbox_team.py::test_c2_chat_rows_come_through_the_existing_inbox_feed`; `app/src/screens/Inbox/notify.test.ts::c2 pause holds a notification and raises it when the pause ends`; journey: `app/e2e/chat.e2e.ts` |
 | s2 | `tests/test_native_supervisor.py::test_s2_a_teammates_message_is_a_data_notice_that_unblocks_nothing_and_a_private_session_uploads_nothing` | `tests/test_mcp_server.py::test_s2_each_of_the_seven_verbs_is_in_the_mcp_server_and_the_native_tool_list`; `tests/test_session_log.py::test_s2_permission_request_is_published_and_the_answer_path_is_reserved`; `tests/test_session_log.py::test_s2_a_remote_message_reaches_a_cli_lead_through_wake_frame` |
 | s3 | `app/src/screens/Session/Native/Conversation.test.tsx::s3 a Told-by card stays in view when its turn folds and a teammate reading sees no answer buttons` | `app/src/screens/Chat/ActiveWork.test.tsx::s3 Active work lists a teammate's session`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 Tell and Check status work from a row`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 the chip shows the tag and the goal`; `app/src/screens/Chat/ActiveWork.test.tsx::s3 a tag rename leaves earlier messages unchanged`; `app/src/screens/Session/Native/turns.test.ts::s3 a told card is not folded with its turn` |
 | l2 | `tests/test_chat_library.py::test_l2_a_member_without_access_gets_title_and_kind_only_and_a_supervisors_attachment_waits_for_its_owner_or_the_policy` | `tests/test_knowledge.py::test_l2_a_recorded_decision_is_queued_for_the_library`; `tests/test_redact.py::test_l2_a_text_attachment_is_masked_before_upload`; integration: `scripts/team_chat_e2e.py --card l2` (a decision recorded on one machine is found in the Library from another) |
 | r2 | `app/src/screens/Library/libraryStages.test.ts::r2 a card moved within its column keeps its place after reload and a drop on another column is refused` | `app/src/screens/Knowledge/KnowledgeScreen.test.tsx::r2 a suggestion card adds a team rule with a scope`; `app/src/screens/Settings/Organization.test.tsx::r2 the chat switches save`; `tests/test_learned_rules.py::test_r2_a_rule_change_pushes_the_index`; `tests/test_learned_rules.py::test_r2_findings_upload_with_a_stable_key`; `tests/test_learned_rules.py::test_r2_team_rules_enter_only_through_load_rule_packs`; `app/src/screens/Library/libraryStages.test.ts::r2 the board and Active work link both ways` |
-| a3 | `tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason` | `tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says` (one parametrized table through the real hook entry: a read outside the worktree, a write without `write_files`, a push, an install, a fetch, an unknown command, a worker of the session); `tests/test_work_requests.py::test_a3_a_second_accept_starts_nothing`; `tests/test_work_requests.py::test_a3_a_missing_preset_entry_is_written_back` |
+| a3 | `tests/test_work_requests.py::test_a3_accepting_starts_a_session_under_the_restricted_preset_and_rejecting_sends_the_reason` (also: the session is started with no person prompt, its first message is brindle's, the request's text arrives as remote mail from `remote:agent:<name>` and is not the person's word, and no goal is set from it) | `tests/test_permissions.py::test_a3_the_restricted_preset_decides_as_its_table_says` (one parametrized table through the real hook entry: a read outside the worktree, a write without `write_files`, a push, a merge, an install, a fetch, an install and a fetch each under a kept caller rule that asks (deny, with no Allow once), a deploy command from the list and an unknown one (ask, once only), another MCP tool, an unknown command, a worker of the session); `tests/test_work_requests.py::test_a3_a_second_accept_starts_nothing`; `tests/test_work_requests.py::test_a3_a_missing_preset_entry_stops_the_session` |
 | b2 | `app/src/screens/Chat/Slack.test.tsx::b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack` | `app/src/screens/Settings/Integrations.test.tsx::b2 the Slack card connects and disconnects`; `app/src/screens/Chat/Slack.test.tsx::b2 unlinking a channel clears its mark` |
 | z1 | `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip` (every `UC` of section 1 against the real server code and a real local store; writes `docs/design/team-chat/e2e-report.md`), run by `scripts/team_chat_check.py --final` | `tests/test_team_chat_check.py::test_z1_no_stub_and_no_marker_remain`; `tests/test_routes_chat.py::test_z1_with_team_chat_off_no_chat_route_or_verb_is_reachable` (z1 adds it; the file is otherwise c1's and c1 is merged by then) |
 

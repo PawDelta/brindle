@@ -14,7 +14,7 @@ brindle checkout); `$SCRATCH` is a session scratch folder outside both repositor
 
 | Dependency | Command | Result | What happens |
 |---|---|---|---|
-| AWS account (AppSync Events, Streams, Pipes, EventBridge, S3) | `aws sts get-caller-identity` | `NoCredentials: Unable to locate credentials` (the CLI itself is installed: `aws --version` → `aws-cli/2.43.4`) | Recorded unavailable at the person's instruction; work continues. The brindle side needs AWS only through the server: every brindle check runs against pawdelta-web's local server and local adapters. The AWS proof is the last part of z1 and blocks only the release. |
+| AWS account (the server's hosted services) | `aws sts get-caller-identity` | `NoCredentials: Unable to locate credentials` (the CLI itself is installed: `aws --version` → `aws-cli/2.43.4`) | Recorded unavailable at the person's instruction; work continues. The brindle side needs AWS only through the server: every brindle check runs against pawdelta-web's local server and local adapters. The AWS proof is the last part of z1 and blocks only the release. |
 
 Nothing else is unavailable.
 
