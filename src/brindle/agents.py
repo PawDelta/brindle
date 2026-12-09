@@ -3747,28 +3747,40 @@ def _notice_text(db: DB, agent: Agent) -> bool:
 
 def notice_body(message) -> str:
     """A held message as a text notice delivers it: whole, or cut at
-    NOTICE_TEXT_LIMIT with its id for read_messages(message_id=...)."""
+    NOTICE_TEXT_LIMIT, and always with its id, so two messages alike never
+    read the same (Claude Code drops a peer message identical to the last)."""
     body = message.body
     if len(body) <= NOTICE_TEXT_LIMIT:
-        return body
+        return f"{body}\n\n(message_id={message.id})"
     return (body[:NOTICE_TEXT_LIMIT].rstrip() +
             f"\n… (cut; full text: read_messages(message_id={message.id}))")
 
 
-def _send_notice(db: DB, agent: Agent, claimed: list) -> str:
-    """Tell ``agent`` of the ``claimed`` unread messages: the one-line
-    notice to call read_messages, or with ``supervisor_notice_text`` the
-    messages themselves, each from its own sender as a worker gets them,
-    and marked read. Each goes as an ordinary message, not a notice, so
-    read_messages never drops it as one that only points at them."""
-    if not _notice_text(db, agent):
-        return _send_message(db, agent, unread_notice(db, claimed), None, notice=True)
+def _push_held(db: DB, agent: Agent) -> str:
+    """With ``supervisor_notice_text``: ``agent``'s unread held messages
+    themselves, each from its own sender as a worker gets them, instead of
+    a notice to call read_messages. db.push_held marks each read and queues
+    its copy in one step, so a message arriving meanwhile is never left
+    behind a notice that doesn't cover it; each arrival pushes what is
+    unread then. "queued" when nothing went now (another arrival's call
+    pushed it, or the hand-over waits for the next flush)."""
+    def render(m) -> str:
+        text = format_message(db, notice_body(m), m.sender_id)
+        if agent.provider == "antigravity":
+            from brindle.antigravity import format_delivered_message
+            text = format_delivered_message(text)
+        return text
+
     outcome = "delivered"
-    for m in claimed:
-        if _send_message(db, agent, notice_body(m), m.sender_id) == "queued":
+    pushed = db.push_held(agent.id, render)
+    for message_id, text, sender_id in pushed:
+        try:
+            sent = _hand_over(db, agent, message_id, text, sender_id)
+        except (AgentError, tmux.TmuxError):
+            sent = "queued"   # it stays queued for the next flush, as _send_message leaves it
+        if sent == "queued":
             outcome = "queued"
-        db.mark_delivered(m.id)
-    return outcome
+    return outcome if pushed else "queued"
 
 
 def one_line(db: DB, message_id: int, body: str, sender_id: str | None) -> str:
@@ -3821,11 +3833,13 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
+        if _notice_text(db, agent):
+            return _push_held(db, agent)
         claimed = db.claim_notice(agent.id)
         if claimed is None:
             return "queued"
         try:
-            outcome = _send_notice(db, agent, claimed)
+            outcome = _send_message(db, agent, unread_notice(db, claimed), None, notice=True)
         except BaseException:
             db.reset_notice(agent.id)
             raise
@@ -4803,12 +4817,16 @@ def _notify_report(db: DB, parent: Agent) -> None:
     from brindle import identity_lock
 
     try:
-        if _holds_for(db, parent):
+        if _holds_for(db, parent) and _notice_text(db, parent):
+            if is_alive(parent):
+                identity_lock.ensure(get(db, parent.id))
+                _push_held(db, parent)
+        elif _holds_for(db, parent):
             claimed = db.claim_notice(parent.id) if is_alive(parent) else None
             if claimed is not None:
                 try:
                     identity_lock.ensure(get(db, parent.id))
-                    _send_notice(db, parent, claimed)
+                    _send_message(db, parent, unread_notice(db, claimed), None, notice=True)
                 except BaseException:
                     db.reset_notice(parent.id)
                     raise

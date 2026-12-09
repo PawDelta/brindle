@@ -57,3 +57,25 @@ def test_supervisor_notice_carries_the_message_text(db, boss, pushed, how, on): 
     assert db.read_held("boss") == []   # both marked read: no read_messages call needed
     message_id = int(second.rsplit("message_id=", 1)[1].split(")")[0])
     assert "TAIL" in agents.full_message(db, "boss", message_id)
+    # The same short message again must not read the same: Claude Code drops a repeat.
+    _send(db, how, "the result: all tests pass")
+    assert pushed[2][0] != pushed[0][0] and "the result: all tests pass" in pushed[2][0]
+
+
+def test_a_message_arriving_mid_delivery_is_pushed_once(db, boss, monkeypatch):  # noqa: F811
+    """B arrives while A's copy is being handed over: each is pushed, once."""
+    (Path(boss.repo_root) / ".brindle").mkdir(exist_ok=True)
+    (Path(boss.repo_root) / ".brindle" / "config.json").write_text(json.dumps({"supervisor_notice_text": True}))
+    texts = []
+
+    def deliver(db_, agent, message_id, text, sender_id):
+        texts.append(text)
+        if len(texts) == 1:   # A's hand-over: B arrives now
+            agents.send_message(db, "boss", "message B", sender_id="w1")
+        db.mark_delivered(message_id)
+        return True
+
+    monkeypatch.setattr(agents, "_deliver_to_inbox", deliver)
+    agents.send_message(db, "boss", "message A", sender_id="w1")
+    assert [sum(f"message {x}\n" in t for t in texts) for x in "AB"] == [1, 1]
+    assert db.read_held("boss") == []   # nothing left for a pull, nor read twice
