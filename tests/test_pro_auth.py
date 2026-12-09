@@ -243,7 +243,12 @@ def test_entitlement_refetch_backs_off_until_a_success(store, backend):
     assert fetches() == n + 1
 
 
-@pytest.mark.parametrize("failing", ["POST /token/refresh", "GET /entitlement"])
+@pytest.mark.parametrize("failing", [
+    "POST /token/refresh",
+    pytest.param("POST /token/refresh malformed", marks=pytest.mark.variant(
+        "a renewal answered with no usable token pair: the server is failing, so it must start a wait like an "
+        "outage; other tests reach the same malformed-answer line without counting what is sent next")),
+    "GET /entitlement"])
 def test_token_rotation_backs_off_with_the_fetch(store, backend, failing):
     """With the access token expired, a background refresh sends no rotation while a wait
     lasts, whichever request failed. A failed rotation starts a wait of its own (an
@@ -263,6 +268,11 @@ def test_token_rotation_backs_off_with_the_fetch(store, backend, failing):
 
     if failing == "POST /token/refresh":
         backend.routes[failing] = [TransportError("down", network=auth.NETWORK_OFFLINE)]
+        step = (1, 0)
+    elif failing == "POST /token/refresh malformed":
+        # A server that answers but sends no usable token pair is failing too, as a garbled
+        # entitlement is: it is asked again only once the wait passes.
+        backend.routes["POST /token/refresh"] = [(200, {"access_token": "at_x"})]
         step = (1, 0)
     else:
         backend.routes["POST /token/refresh"] = short_lived

@@ -1041,10 +1041,12 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     ``adopt`` it is returned for the caller to use; otherwise nothing is
     deleted and ``record_changed`` is raised.
 
-    A failure to reach the backend, or a 5xx or 429 from it, starts a wait for this
-    backend's rotations as :func:`_fetch_entitlement` does for its fetches: until it
-    passes, a rotation that isn't ``explicit`` sends nothing and raises a ``backoff``
-    error. An answer ends that wait (and only that one)."""
+    A failure (the backend unreachable, an error answer other than that the session is
+    gone, or a reply with no usable token pair) starts a wait for this backend's
+    rotations as :func:`_fetch_entitlement` does for its fetches: until it passes, a
+    rotation that isn't ``explicit`` sends nothing and raises a ``backoff`` error. A
+    new token pair, or an answer that the session is gone, ends that wait (and only
+    that one)."""
     client = _capped(client)
     old = cur.get("refresh_token")
     if not old:
@@ -1063,10 +1065,10 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
         raise
     if status != 200:
         err = _error(status, body)
-        if status >= 500 or status == 429:
-            _backoff_failed(client.base, now, err, ROTATION)
-        else:
+        if err.revoked:
             _backoff_answered(client.base, ROTATION)
+        else:       # as for a fetch: only an answer that the session is gone ends the wait
+            _backoff_failed(client.base, now, err, ROTATION)
         if err.revoked:
             try:
                 now_stored = store.load() or {}
@@ -1082,7 +1084,12 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
             store.delete()
             license.clear_cache()
         raise err
-    new = {**cur, **_token_set(body, now, old_refresh=old), "base_url": client.base}
+    try:
+        pair = _token_set(body, now, old_refresh=old)
+    except AuthError as e:      # an answer with no usable token pair: the server is failing
+        _backoff_failed(client.base, now, e, ROTATION)
+        raise
+    new = {**cur, **pair, "base_url": client.base}
     store.save(new)
     # Ends only the rotations' wait: an entitlement fetch that keeps failing keeps doubling its own.
     _backoff_answered(client.base, ROTATION)

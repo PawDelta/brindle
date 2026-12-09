@@ -218,6 +218,8 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
     assert (len(board.sessions), briefs(db, root)) == (1, 1)
 
 
+@pytest.mark.variant("a Build stopped before it made its supervisor: no background pass may start a paid session; "
+                     "the other resume tests all have a supervisor to resume into")
 def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_build(db, board, monkeypatch):
     held, real, replay = {}, po._start_session, ad._call
 
@@ -248,7 +250,9 @@ def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_bui
 
 
 @pytest.mark.parametrize("closes", [
-    pytest.param("session"),
+    pytest.param("session", marks=pytest.mark.variant(
+        "the session dismissed: a closed import is never resurrected by a sync; since the explicit closed-import "
+        "check went, this guards it through the builder lookup alone")),
     pytest.param("plan", marks=pytest.mark.variant(
         "the plan closed with its session still live: that supervisor holds a plan, so no resume may import into "
         "it again; the session row covers a dismissed supervisor")),
