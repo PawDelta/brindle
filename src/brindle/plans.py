@@ -995,7 +995,10 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     result's ``draft_write`` says what went in and what became suggestions.
     Any other revision replaces the doc: it is written from ``base`` (the
     ``r<N>`` :func:`read_draft` gave), or else from the supervisor's own last
-    revision, and is refused (``stale``) if the person edited it since."""
+    revision, and is refused (``stale``) if the person edited it since. In a
+    revision of an imported plan, a worker whose work the previous builder
+    merged is kept as it was (plan_ownership.keep_inherited): the result's
+    ``kept_inherited`` names those the revision dropped or changed."""
     from brindle import inbox_team, plan_docs
 
     visuals.require_enabled()
@@ -1110,6 +1113,12 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
     # A plan with no live draft: the revision this one was written from, so the person's own
     # edits since (which it would overwrite) refuse it instead of being lost.
     revised_from = _revised_from(db, current, base) if plan_id and replica is None else None
+    # An imported plan: the work its previous builder merged stays as it was merged (that is history).
+    kept_inherited: list[str] = []
+    if plan_id and replica is None:
+        from brindle import plan_ownership
+
+        split, kept_inherited = plan_ownership.keep_inherited(db, plan_id, split)
     drafted: dict = {}
     # A draft holds only text: what else the supervisor changed is named, not applied.
     off_draft = [name for name, new in (("decisions", decisions), ("split", split), ("ask", ask))
@@ -1190,7 +1199,7 @@ def propose(db: DB, caller: Agent | None, markdown: str, decisions: Any = None, 
         return {**p, "draft_write": drafted}
     p = get(db, v["id"])
     plan_docs._changed(db, p, p["rev"])
-    return p
+    return {**p, "kept_inherited": kept_inherited} if kept_inherited else p
 
 
 def begin(db: DB, root_id: str, asked_at: float | None = None) -> str | None:
