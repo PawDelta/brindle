@@ -29,3 +29,17 @@ def test_a_library_read_larger_than_the_old_limit_returns_the_whole_document(ser
     assert ad.api("GET", DOC_PATH, store=store) == LARGE
     assert ad.api("GET", "/me", store=store) == {"ok": True}
     assert len(srv.connections) == 1
+
+
+def test_a_token_refresh_a_library_read_starts_keeps_the_cap(server, tmp_path, monkeypatch):
+    srv, base = server
+    srv.bodies["/token/refresh"] = json.dumps({
+        "access_token": "at_2", "refresh_token": "rt_2", "token_type": "Bearer", "expires_in": 900,
+        "pad": "x" * (auth.MAX_RESPONSE + 4096)}).encode()
+    store = credentials.FileStore(tmp_path / "pro")
+    store.save({"access_token": "at_1", "refresh_token": "rt_1", "access_expires_at": 0, "base_url": base})
+    monkeypatch.setattr(ad, "require_entitlement", lambda store: None)
+    with pytest.raises(auth.TransportError):
+        ad.api("GET", DOC_PATH, store=store)
+    assert store.load()["refresh_token"] == "rt_1"   # the over-size answer was refused, not saved
+    assert "GET" not in srv.requests                 # and the Library read was never sent
