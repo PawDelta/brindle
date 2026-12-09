@@ -273,3 +273,12 @@ ids, with the server's numbers kept beside them.
 
 **D-43. `routes_chat.py` and `dto.py` were added to l2's and r2's lists**, since section 5.6 gives
 both cards routes of their own (files, Library links, the board order, the suggestion decision).
+
+## The supervisor's decisions
+
+**D-44. Team chat is built on top of plan ownership.** The plan-ownership session (pull request
+640, open) holds `pyproject.toml`, `libraryStages.test.ts` and other files chat's cards change.
+Its branch, `brindle/session-6`, is merged into the Team chat session branch, so chat's edits
+come after its edits and Team chat's pull request merges after 640. Rejected: waiting for 640
+to merge before any client code, which stops the build on a review that is not this plan's.
+The server repository made the same choice (its decision 56).
