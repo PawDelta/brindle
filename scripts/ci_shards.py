@@ -17,8 +17,9 @@ Usage (stdlib only):
                                           rewrite scripts/ci_timings/*.json from those ci.yml runs'
                                           artifacts: windows-results-* (Windows), timings-* (Linux, macOS)
 
-A file's seconds are the sum of its tests' (setup, call and teardown) over the runs averaged; on Linux
-and macOS a serial test's seconds count MODEL's parallel factor times, as the job pays them.
+A file's seconds are the sum of its tests' (setup, call and teardown), the median over the runs; on Linux
+and macOS a serial test's seconds count MODEL's parallel factor times, as the job pays them. On Windows
+the files ONE_WORKER names run on one worker each, and the plan counts their seconds as a floor.
 """
 from __future__ import annotations
 
@@ -41,6 +42,11 @@ RUNNERS = {"linux": "ubuntu-latest", "macos": "macos-latest", "windows": "window
 # spends whatever its share (runner set-up, checkout, uv, tmux or psmux, pytest's start-up and
 # collection, the serial pass), and how many test-seconds one second of the job's wall clock covers.
 MODEL = {"linux": (46.0, 2.23), "macos": (52.0, 1.58), "windows": (88.0, 2.49)}
+# Test files whose tests slow each other down when several run at once (real psmux panes on the 4-vCPU
+# Windows runner): their part runs all of a file's tests on one xdist worker, beside the other workers
+# (known_failures.py run, through suite_triage.py's scheduler), and the plan counts the file's seconds as
+# a floor under its job. Measured: scripts/windows/ci-shards.md, Heavy files.
+ONE_WORKER = {"windows": frozenset({"tests/test_sessions.py"})}
 
 
 def test_files(root: Path = ROOT) -> list[str]:
@@ -101,12 +107,21 @@ def matrices(shards: dict[str, int] = SHARDS) -> dict[str, dict]:
     return {"posix": {"include": posix}, "windows": {"include": windows}}
 
 
+def job_seconds(system: str, shards: list[list[str]], seconds: dict[str, float]) -> list[float]:
+    """Each shard's job seconds by MODEL: its share spread over the workers, but no less than its
+    ONE_WORKER file's seconds, which one worker runs end to end."""
+    overhead, parallel = MODEL[system]
+    weight = weights([f for shard in shards for f in shard], seconds)
+    pinned = ONE_WORKER.get(system, frozenset())
+    return [overhead + max(share / parallel, max((weight[f] for f in shard if f in pinned), default=0.0))
+            for shard, share in zip(shards, loads(shards, seconds))]
+
+
 def predicted(system: str, count: int, files: list[str] | None = None) -> float:
     """Seconds of the longest job with `count` shards, by MODEL."""
-    overhead, parallel = MODEL[system]
     seconds = load(system)
     files = test_files() if files is None else files
-    return overhead + max(loads(assign(files, seconds, count), seconds)) / parallel
+    return max(job_seconds(system, assign(files, seconds, count), seconds))
 
 
 # -- timings from CI runs
@@ -160,9 +175,10 @@ def read_run(folder: Path, root: Path = ROOT) -> dict[str, dict[str, float]]:
 
 
 def merge(runs: list[dict[str, float]]) -> dict[str, float]:
-    """Each file's mean over the runs that timed it."""
+    """Each file's median over the runs that timed it: one run where the file was slowed (a starved
+    part, a slow runner) does not set its weight, as it would a mean's."""
     files = sorted({f for run in runs for f in run})
-    return {f: round(statistics.mean(run[f] for run in runs if f in run), 1) for f in files}
+    return {f: round(statistics.median(run[f] for run in runs if f in run), 1) for f in files}
 
 
 def write(system: str, seconds: dict[str, float], runs: list[str], folder: Path = TIMINGS) -> Path:
@@ -206,11 +222,16 @@ def plan(system: str, most: int) -> int:
     overhead, parallel = MODEL[system]
     print(f"{system}: {len(files)} files, {sum(weight.values()):.0f} test-seconds, longest file "
           f"{max(weight.values()):.0f} s; job = {overhead:.0f} s + share / {parallel}")
+    pinned = sorted(ONE_WORKER.get(system, ()))
+    if pinned:
+        print("  on one worker each (a floor under their job): "
+              + ", ".join(f"{f} {weight.get(f, 0):.0f} s" for f in pinned))
     for count in range(1, most + 1):
-        shares = loads(assign(files, seconds, count), seconds)
+        shards = assign(files, seconds, count)
+        shares = loads(shards, seconds)
         mark = "  <- SHARDS" if count == SHARDS[system] else ""
         print(f"  {count:2d} shards: longest share {max(shares):6.0f} test-s (mean {statistics.mean(shares):6.0f}), "
-              f"longest job {(overhead + max(shares) / parallel) / 60:4.1f} min{mark}")
+              f"longest job {max(job_seconds(system, shards, seconds)) / 60:4.1f} min{mark}")
     return 0
 
 

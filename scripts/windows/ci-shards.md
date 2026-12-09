@@ -29,8 +29,10 @@ Goal: the shortest wall-clock CI run. Runner minutes are not the constraint (the
   `checks` job, beside the shards.
 - New timings: `uv run python scripts/ci_shards.py timings <run id> [<run id> ...]` downloads the
   runs' `windows-results-*` and `timings-*` artifacts into a temporary folder and rewrites
-  `scripts/ci_timings/*.json` (each file's mean over the runs). `ci_shards.py plan <system>` prints
-  the predicted longest job for each shard count.
+  `scripts/ci_timings/*.json` (each file's median over the runs; the mean until the Heavy files
+  section below). `ci_shards.py plan <system>` prints the predicted longest job for each shard count.
+- On Windows the files `ONE_WORKER` in `scripts/ci_shards.py` names run all their tests on one xdist
+  worker of their part (Heavy files, below).
 - The by-hand `windows-suite` measurement job keeps its own eight round-robin parts.
 
 ## Measured
@@ -126,3 +128,108 @@ What changed after it:
   waits needed.
 - Not done: `MODEL` is not refitted. Its constants only label the plan's predicted minutes; they do
   not change which file goes where.
+
+## Heavy files
+
+The 18-part run (48348332830) did not fix `tests/test_sessions.py`: alone in its part but for ten
+tiny files, it still took 439 test-seconds and one of its waits failed, so the gate failed again.
+A part to itself was not what it needed.
+
+### Evidence
+
+From the `windows-results-*` artifacts of the four runs. The events files are not uploaded, but each
+result file lists a file's tests grouped by the xdist worker that ran them (the driver reads the
+workers' event files in turn), each worker's in the order it ran them. So a stretch of tests that are
+consecutive in collection order is one worker's, and the number of stretches says how many workers
+shared the file.
+
+| Run | Layout | Its part | Its tests of the part's | Test-seconds | Worker stretches | Failed | Part's pytest | Part's job |
+|---|---|---|---|---|---|---|---|---|
+| 48294446732 | 12 round-robin parts | 10, 37 files | 78 of 525 | 141 | 1 | 0 | 206 s | 230 s |
+| 48307128164 | 12 round-robin parts | 10, 37 files | 78 of 526 | 226 | 1 | 0 | 302 s | 335 s |
+| 48345889744 | 16 parts by time | 4, 71 files | 78 of 588 | 495 | 8 | 3 | 318 s | 356 s |
+| 48348332830 | 18 parts by time | 2, 11 files | 78 of 156 | 439 | 7 | 1 | 184 s | 215 s |
+
+- What slows down is its real psmux tests: the ten `test_recovery_reconciles_from_tmux_after_a_crash_at_each_step_of_a_launch`
+  cases took 4 to 12 s each on one worker and 21 to 37 s each in run 48345889744. The failures are the
+  short real-time waits (`inside.wait(5)`, `leaving.join(10)`, a pane not yet listed).
+- Spreading it bought no time: 184 s of pytest spread over the workers (run 48348332830) against 141 to
+  226 s on one worker. Its tests take one worker's time however many workers they are given.
+- The other heavy files, alone or nearly alone in their parts in both new runs, do not slow down:
+  - `tests/test_active_ping.py`: 264 and 398 test-seconds on one worker, 278 and 317 alone on 9 and 10
+    stretches; its part's job went from 336 and 486 s to 131 and 142 s. Spreading it pays.
+  - `tests/test_pipeline.py`: 179 and 297 on one worker, 215 and 188 on 7 and 9 stretches.
+  - `tests/test_daemon_actions.py`: on 8 to 10 stretches in all four runs, 203, 233, 257 and 319 s,
+    every test passed. There is no one-worker run to compare with, and nothing failed, so it is left
+    as it is.
+- Not the same effect: run 48348332830's longest part was part 16 (5.35 min), with 474 test-seconds
+  against 300 predicted, spread over mid-size files (`test_shared_plan_docs.py` 96 s against 59,
+  `test_scoped_checks.py` 96 against 69, on one worker in every run). That is the runner, not spreading.
+
+### Cause
+
+The parts do not pass their files longest first: `ci_shards.assign` sorts each shard, so a part's
+files reach pytest in name order, as round-robin parts did. What changed is the file's company. In
+a round-robin part `tests/test_sessions.py` was 78 of about 525 tests, and xdist's `worksteal` (an
+even split by test count, then each idle worker taking the tail half of the longest queue) left them
+on one worker while the other three ran other files. In a time-balanced part it is a large share of
+fewer tests (78 of 156 at 18 parts), so the first split already cuts it in two and the steals hand
+its tail to the rest. Then three or four of its psmux tests run at once on the 4-vCPU runner, each
+takes 2.4 to 2.7 times as long, and the waits run out.
+
+### Options, by their longest Windows part
+
+With 18 parts, the median timings, and `MODEL` (job = 88 s + share / 2.49; a file on one worker is a
+floor of 88 s plus its seconds under its part's job):
+
+1. Order the files within the part: no order holds 78 of 156 tests to one worker under `worksteal`
+   (they span at least two of the four first quarters, and steals take the tail). Its part as now:
+   3.6 min, with the failing waits.
+2. Weigh it by its seconds beside itself (467 s): it gets a part entirely alone, and the four workers
+   still share it. 4.6 min by `MODEL`; run 48348332830 is all but this layout (3.6 min, one failure).
+3. Split its tests across parts. Each part's result file would need a name of its own (they are named
+   per file, and `test-windows` downloads every part's into one folder); `known_failures.outcomes`
+   and `check` already merge tests by name, and `ci_shards.read_run` already sums a file's seconds
+   over result files. A slice still spreads over its part's workers unless kept on one. Two halves,
+   each on one worker: 3.4 min by `MODEL` (floor 88 + 113 s), level with the rest of the plan.
+4. Keep its tests on one worker: 5.2 min by `MODEL` (88 + 226 s), from 10 parts up. Measured parts
+   whose longest file ran on one worker took 38 to 88 s over that file's seconds (`test_pipeline.py`
+   179 s, job 230 s; 297 s, 335 s; `test_active_ping.py` 264 s, 336 s; 398 s, 486 s), so about 3.0 to
+   5.2 min, near 4.1 min (184 + 62 s) on a middling runner.
+
+Chosen: 4. It is the only layout in which this file's tests have passed (both round-robin runs), it
+costs no time against spreading (the file takes as long either way), and it leaves three workers of
+that part free. Option 3 would bring its part to about 2.6 min, but each half needs option 4 too, so
+it is the next step if the next run shows this part as the longest.
+
+### What changed
+
+- `ONE_WORKER` in `scripts/ci_shards.py` names `tests/test_sessions.py` for Windows.
+  `known_failures.py run` hands the part's named files to `suite_triage.py` (`--one-worker`), whose
+  plugin gives xdist a scheduler (`pytest_xdist_make_scheduler`): xdist's `loadscope` with each named
+  file as one unit, sent first, and every other test a unit of its own for whichever worker has room,
+  so no worker idles at the end. A test the driver stops (a hang) is not run again on the worker that
+  replaces it, as under `worksteal` (`loadscope` would queue it again;
+  `test_shared_workers_record_a_hang_and_the_tests_after_it_still_run[one-worker]` shows it).
+  Parts without a named file keep `worksteal`.
+- `ci_shards.py plan` counts a one-worker file's seconds as a floor under its part's job. The plan
+  flattens at 10 parts now (5.2 min). `SHARDS` stays 18: more parts cost nothing, and they hold every
+  other part near 288 test-seconds (3.4 min), well under the floor, so a part that runs over its
+  prediction as part 16 did (1.58 times) is less likely to become the longest.
+- `ci_shards.py timings` writes each file's median over the runs, not the mean, so one starved part
+  or slow runner does not set a file's weight. `scripts/ci_timings/windows.json` is rewritten from the
+  same three runs: `tests/test_sessions.py` 288 to 226 s, 5,435 to 5,176 test-seconds in all. Linux
+  and macOS come from one run each, so they are unchanged.
+- The deal is unchanged. By test-seconds the part with `tests/test_sessions.py` also gets about 62
+  test-seconds of other files, which the other three workers finish long before it.
+
+### What the next CI run must show
+
+1. `test-windows` passes, with no test of `tests/test_sessions.py` failing.
+2. In the `windows-results-*` artifact of its part, `tests__test_sessions.py.json` lists the file's 78
+   tests in their collection order without a break: one worker.
+3. Its test-seconds back at one-worker values (141 to 226 s), and its part's job about 4.1 min (3.0
+   to 5.2), probably the longest; the other parts about 3 to 3.5 min.
+4. Then `uv run python scripts/ci_shards.py timings <that run> 48307128164 48294446732`, the three runs
+   with `tests/test_sessions.py` on one worker, and if its part was the longest by more than the
+   others' spread, split it (option 3).

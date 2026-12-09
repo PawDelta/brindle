@@ -110,6 +110,27 @@ def test_shared_workers_results_reach_the_gate_one_per_test(tmp_path, monkeypatc
     assert pids["tests/test_a.py::test_passes"] == pids["tests/test_b.py::test_passes"] != pids["tests/test_a.py::test_serial"]
 
 
+@pytest.mark.slow("starts a real pytest run with two xdist workers")
+def test_a_one_worker_file_runs_all_its_tests_on_one_worker(tmp_path, monkeypatch):
+    # In name order test_b's tests fill both workers' halves: worksteal would put them on both.
+    _suite(tmp_path, {"test_a.py": "def test_one(): pass\ndef test_two(): pass\n",
+                      "test_b.py": "".join(f"def test_{n}(): pass\n" for n in range(6))})
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = --dist worksteal\n", encoding="utf-8")
+    unlisted = tmp_path / "unlisted.txt"
+    unlisted.write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")
+    results = tmp_path / "results"
+
+    known_failures.run(results, unlisted, "1/1", stall=60, workers="2", one_worker=frozenset({"tests/test_b.py"}))
+
+    pids = _start_pids(results)
+    pinned = {pid for test, pid in pids.items() if test.startswith("tests/test_b.py")}
+    rest = {pid for test, pid in pids.items() if test.startswith("tests/test_a.py")}
+    assert len(pids) == 8 and len(pinned) == 1 and not pinned & rest
+    assert set(known_failures.outcomes(results)[0].values()) == {None}
+
+
 @pytest.mark.parametrize("events, code, lost", [
     # A test that finished with no result recorded.
     ([{"event": "start", "test": "tests/test_a.py::test_x"}, {"event": "end", "test": "tests/test_a.py::test_x"}],
@@ -142,7 +163,12 @@ def test_a_slow_exit_after_the_session_finished_is_not_a_hang(tmp_path, monkeypa
 
 
 @pytest.mark.slow("waits out the stall deadline of a real pytest run")
-def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path, monkeypatch, real_process_table):
+@pytest.mark.parametrize("one_worker", [
+    frozenset(),
+    pytest.param(frozenset({"tests/test_a.py"}), id="one-worker"),
+])
+def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path, monkeypatch, real_process_table,
+                                                                      one_worker):
     _suite(tmp_path, {
         "test_a.py": """
             import threading
@@ -158,7 +184,8 @@ def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path,
     monkeypatch.setenv(known_failures.suite_triage.LEAVE_OUT, "")
     results = tmp_path / "results"
 
-    known_failures.run(results, unlisted, "1/1", stall=5, workers="1")     # one worker: the rest queue behind the hang
+    # One worker: the rest queue behind the hang.
+    known_failures.run(results, unlisted, "1/1", stall=5, workers="1", one_worker=one_worker)
 
     assert known_failures.outcomes(results)[0] == {
         "tests/test_a.py::test_first": None, "tests/test_a.py::test_hangs": "hangs",
@@ -166,6 +193,10 @@ def test_shared_workers_record_a_hang_and_the_tests_after_it_still_run(tmp_path,
     listed = tmp_path / "known.txt"
     listed.write_text("tests/test_a.py::test_hangs hangs\n", encoding="utf-8")
     assert known_failures.check(results, listed, tmp_path) == []
+    started = [event for path in results.glob("shared.*.events*")
+               for event in map(json.loads, path.read_text(encoding="utf-8").splitlines())
+               if event["event"] == "start" and event["test"] == "tests/test_a.py::test_hangs"]
+    assert len(started) == 1        # stopped once, never handed to the worker that replaced it
 
 
 # --- the driver's runs, scripted: what each pytest run writes, without starting one ----------------

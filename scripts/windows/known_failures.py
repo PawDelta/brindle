@@ -10,7 +10,8 @@ Usage (results folder: the per-file JSON results of scripts/windows/suite_triage
 `run` runs part K of N of the suite (scripts/ci_shards.py's shard K of N: whole test files, balanced
 by the per-file seconds in scripts/ci_timings/windows.json) with suite_triage.py run, in
 shared xdist workers (--per-file: a pytest process per file, for triage only), but leaves out the
-hangs the list names, recorded as left out.
+hangs the list names, recorded as left out. The part's files that ci_shards.ONE_WORKER names run
+all their tests on one worker.
 
 `write` turns a whole-suite run into the list (tests/windows_known_failures.txt by default):
 "<test id> <outcome>" per line, sorted, the ids cleaned as suite_triage.py cleans what it
@@ -95,10 +96,11 @@ def left_out(path: Path) -> list[str]:
 
 
 def run(results: Path, known_path: Path, part: str, stall: float, workers: str = "auto",
-        per_file: bool = False, jobs: int = 2, timings: Path = Path(TIMINGS)) -> int:
+        per_file: bool = False, jobs: int = 2, timings: Path = Path(TIMINGS),
+        one_worker: frozenset[str] = ci_shards.ONE_WORKER["windows"]) -> int:
     """Part K/N of the suite (scripts/ci_shards.py's shard K of N, balanced by the timings) through
-    suite_triage.py run, leaving out the listed hangs. A file whose collection or exit hangs is not
-    run; its result says so."""
+    suite_triage.py run, leaving out the listed hangs, with each of the part's `one_worker` files on one
+    xdist worker. A file whose collection or exit hangs is not run; its result says so."""
     out = Path(results).resolve()
     out.mkdir(parents=True, exist_ok=True)
     k, n = map(int, part.split("/"))
@@ -115,7 +117,8 @@ def run(results: Path, known_path: Path, part: str, stall: float, workers: str =
     if not files:       # an empty list would run the whole suite
         return 0
     return suite_triage.run(argparse.Namespace(results=str(out), files=files, workers=workers, per_file=per_file,
-                                               jobs=jobs, stall=stall, again=False, ci_like=False, unmask=False))
+                                               jobs=jobs, stall=stall, again=False, ci_like=False, unmask=False,
+                                               one_worker=sorted(set(one_worker) & set(files))))
 
 
 def write(results: Path, target: Path) -> int:

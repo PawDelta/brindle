@@ -68,6 +68,7 @@ EVENTS = "BRINDLE_TRIAGE_EVENTS"
 UNMASK = "BRINDLE_TRIAGE_UNMASK"
 SKIPS = "BRINDLE_TRIAGE_SKIPS"
 LEAVE_OUT = "BRINDLE_TRIAGE_LEAVE_OUT"   # known_failures.py run: the known hangs, as clean_id names them
+ONE_WORKER = "BRINDLE_TRIAGE_ONE_WORKER"     # test files whose tests all run on one xdist worker (--one-worker)
 WHOLE_FILE = "::<collection or exit>"   # the name blamed for a hang or exit outside any test of a file
 RUN_FILE = "suite-run"      # what a shared run's own failures (not any one file's) are filed under
 FAILING = ("failed", "error", "hung", "crashed")
@@ -97,6 +98,35 @@ def pytest_configure(config):
     # addopts gives one) runs no workers.
     option = config.option
     _RELAYED = not worker and getattr(option, "dist", "no") != "no" and bool(getattr(option, "tx", None))
+
+
+def pytest_xdist_make_scheduler(config, log):
+    """xdist's scheduler when ONE_WORKER names test files of the run: each such file's tests go to one
+    worker together, first (the largest unit), and every other test goes on its own to whichever worker
+    has room. Tests that slow each other down when run at once (scripts/windows/ci-shards.md, Heavy
+    files) then never run at once. None, xdist's own (--dist), when it names none."""
+    files = frozenset(json.loads(os.environ.get(ONE_WORKER) or "[]"))
+    if not files:
+        return None
+    from xdist.scheduler import LoadScopeScheduling     # here: `known_failures.py check` runs without pytest
+
+    class OneWorkerFiles(LoadScopeScheduling):
+        def _split_scope(self, nodeid: str) -> str:
+            file = nodeid.split("::", 1)[0]
+            return file if file in files else nodeid
+
+        def remove_node(self, node):
+            """A worker that died or that the driver stopped (a hang): the test it was running is not
+            run again, as under worksteal (loadscope would queue it with the rest of its unit)."""
+            workload = self.assigned_work.get(node, {})
+            crashed = next((test for unit in workload.values() for test, done in unit.items() if not done), None)
+            for unit in workload.values():
+                if crashed in unit:
+                    unit[crashed] = True
+            super().remove_node(node)
+            return crashed
+
+    return OneWorkerFiles(config, log)
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -443,6 +473,7 @@ def _environment(args) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in XDIST_VARIABLES and k != "PYTHONDONTWRITEBYTECODE"}
     env["PYTHONPATH"] = str(Path(__file__).parent)
     env["BRINDLE_TEST_DURATION_LIMIT"] = "0"      # a busy VM: durations are recorded, not judged
+    env[ONE_WORKER] = json.dumps(sorted(args.one_worker))      # always: never one a parent run had
     git = {}
     if args.ci_like:
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if "WinGet" not in p)
@@ -611,6 +642,8 @@ def main() -> int:
     running.add_argument("results")
     running.add_argument("files", nargs="*")
     running.add_argument("--workers", default="auto", help="xdist workers for the shared run (default: one per core)")
+    running.add_argument("--one-worker", action="append", default=[], metavar="FILE",
+                         help="a test file whose tests all run on one worker of the shared run (repeatable)")
     running.add_argument("--per-file", action="store_true", help="a pytest process per test file, for triage")
     running.add_argument("--jobs", type=int, default=2, help="with --per-file: test files at once")
     running.add_argument("--stall", type=float, default=STALL, help="seconds a test may go without finishing")
