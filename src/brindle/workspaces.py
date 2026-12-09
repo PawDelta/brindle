@@ -406,7 +406,7 @@ def _reuse_registered(db: DB, repo_root: str, branch: str, base: str) -> Created
             except git.GitError:
                 pass
             # Repairing in place failed: replacing the folder would strand anything in it.
-            if disk.live_in(db, ws.path, own=ws):
+            if disk.live_in(db, ws.path, own=ws, stops_work=True):   # the last check: its session goes next
                 raise WorkspaceError(
                     f"workspace {ws.id} at {ws.path} is damaged and can't be repaired in place, and it "
                     "is in use: a process or a pane is in it, someone is attached to its session (or "
@@ -896,7 +896,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             return
         why: list = []
         if disk.live_in(db, ws.path, own=ws, keep_session=keep_session, stopping=[a.id for a in stop],
-                        why=why):
+                        why=why, stops_work=True):
             cause = ("a process or a pane of another session is in it, someone is attached to its "
                      "session (or that can't be told)")
             if why:   # a process whose folder can't be read: it could be anywhere
@@ -907,14 +907,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 "for a later sweep; pass --force to remove it anyway."
             )
 
-    in_use()   # before teardown, its agents or its session go
-
     def guarded() -> None:
         why_kept = guard() if guard is not None else None
         if why_kept:
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
 
     guarded()   # before anything is stopped or torn down
+    in_use()    # the last check before teardown, its agents or its session go
     stop_them()
 
     cfg = config_for(db, ws)
@@ -925,8 +924,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             raise WorkspaceError(f"teardown failed; fix it or pass --force:\n{teardown.log}")
 
     services.down(ws, cfg)
-    in_use()    # and both again after teardown, which can take long, right before the worktree goes
-    guarded()
+    guarded()   # and both again after teardown, which can take long, right before the worktree goes
+    in_use()
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
