@@ -1,8 +1,19 @@
-/* A thread beside its channel (Team chat card c1; docs/design/team-chat/spec.md, section 5.8). */
+/* A thread, in the rail beside its channel (Team chat card c1; docs/design/team-chat/spec.md, section 5.8;
+   UC-13): the message it answers, its replies and a reply box. The thread is filled from the server when it
+   opens; when the server could not be asked, it says the replies may be out of date. There is no Threads
+   page. */
 
 import type { ReactElement } from "react";
 import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
+import { CloseIcon } from "../../components/icons";
+import { useAppState } from "../../store/useStore";
+import { chatWindow } from "../../store/chat";
+import { Composer, useDraftText } from "../Session/Chat/Composer";
+import { RailShell } from "../Session/Visuals/ReviewRail";
+import { MessageList } from "./MessageList";
+import { MessageRow } from "./MessageRow";
+import { PendingRow, useChatSend } from "./Pending";
+import { useChatWindow } from "./useChat";
 
 export interface ThreadPanelProps {
   client: DaemonClient;
@@ -12,6 +23,46 @@ export interface ThreadPanelProps {
   folded?: boolean;
 }
 
-export function ThreadPanel(_props: ThreadPanelProps): ReactElement {
-  throw new NotBuilt("c1", "ThreadPanel");
+export function ThreadPanel({ client, conv, root, onClose, folded = false }: ThreadPanelProps): ReactElement {
+  const hold = useChatWindow(client, conv, root);
+  const first = useAppState((s) => chatWindow(s.chat, conv)?.messages.find((m) => m.seq === root));
+  const me = useAppState((s) => s.chat.me?.sub ?? "");
+  const [text, setText] = useDraftText(`chat:${conv}:${root}`);
+  const send = useChatSend(client, conv, root);
+  const w = hold.window;
+  return (
+    <RailShell label="Thread" testId="thread-panel" folded={folded}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2.5">
+        <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">Thread</h2>
+        <button type="button" className="inline-flex size-7 items-center justify-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Close thread" onClick={onClose}>
+          <CloseIcon size={13} />
+        </button>
+      </div>
+      {w?.unconfirmed && (
+        <p role="status" data-state="stale" className="shrink-0 border-b border-line bg-surface-2 px-4 py-1.5 text-[12.5px] text-ink-2">
+          These replies may be out of date: the server couldn't be asked just now.
+        </p>
+      )}
+      {hold.failed && <p role="alert" data-state="failed" className="shrink-0 px-4 py-1.5 text-[12.5px] text-sap">Couldn't read this thread just now.</p>}
+      {first && <div className="shrink-0 border-b border-line"><MessageRow message={first} me={me} client={client} navigate={() => {}} compact /></div>}
+      <MessageList
+        label="Replies"
+        messages={w?.messages ?? []}
+        pending={w?.pending ?? []}
+        more={w?.more ?? false}
+        onOlder={hold.older}
+        readSeq={Number.MAX_SAFE_INTEGER}
+        onEnd={() => {}}
+        renderRow={(m) => (
+          <MessageRow message={m} me={me} client={client} navigate={() => {}} compact
+            onEdit={(t) => client.chatEdit(conv, m.seq, t, root)} onDelete={() => client.chatDelete(conv, m.seq, root)} />
+        )}
+        renderPending={(p) => <PendingRow client={client} pending={p} me={me} />}
+        empty={w && !w.stale && <p className="px-4 py-3 text-[12.5px] text-ink-3" data-state="empty">No replies yet.</p>}
+      />
+      <div className="shrink-0 px-3 pb-3">
+        <Composer value={text} onText={setText} onSend={send} placeholder="Reply in thread" draftKey={`chat:${conv}:${root}`} attach={false} testId="thread-composer" />
+      </div>
+    </RailShell>
+  );
 }

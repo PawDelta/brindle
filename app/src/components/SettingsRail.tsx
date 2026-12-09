@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import { SETTINGS_TABS, type RailPage, type SettingsTab } from "../routes";
 import { useAppState } from "../store/useStore";
+import { initials as personInitials } from "./PersonAvatar";
 
 const ICONS: Record<SettingsTab, string> = {
   account: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 21v-2a7 7 0 0 1 14 0v2",
@@ -28,9 +29,8 @@ export function AccountAvatar() {
   const account = useAppState((s) => s.account);
   const name = account?.signed_in ? account.name?.trim() : "";
   const email = account?.signed_in ? account.email?.trim() : "";
-  const initials = name
-    ? name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join("").toUpperCase()
-    : email?.split("@")[0]?.slice(0, 1).toUpperCase();
+  const letters = name ? personInitials(name) : email ? personInitials(email) : "";
+  const initials = letters === "?" ? "" : letters;
   return (
     <span className={`flex size-7 shrink-0 items-center justify-center rounded-full border font-mono text-[10px] ${account?.signed_in ? "border-pass/35 bg-pass-soft text-pass" : "border-dashed border-line-strong text-ink-3"}`}>
       {initials || <Icon id="account" />}

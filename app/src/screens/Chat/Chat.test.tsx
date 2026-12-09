@@ -1,8 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "../../api/client";
 import type { ChatPostDTO, ChatPageDTO } from "../../store/chat";
-import { teamChat } from "../../test/teamChat";
 import { ChannelView } from "./ChannelView";
 
 afterEach(cleanup);
@@ -30,7 +29,7 @@ function fakeChat(messages: ChatPostDTO[]) {
   return { client: client as unknown as DaemonClient, emit, reads };
 }
 
-teamChat("c1")("Chat", () => {
+describe("Chat", () => {
   it("c1 a message arriving by event shows in the open channel without a reload", async () => {
     const rows = [message(1, "first")];
     const { client, emit, reads } = fakeChat(rows);

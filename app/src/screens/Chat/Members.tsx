@@ -1,10 +1,19 @@
-/* A conversation's members: list, add, remove (Team chat card c1;
-   docs/design/team-chat/spec.md, section 5.8). */
+/* A conversation's members, from Members in its header (Team chat card c1; docs/design/team-chat/spec.md,
+   section 5.8; UC-12, UC-35): who is in it, adding a person or a team (any member may), taking someone off,
+   and for a channel the repositories linked to it. A member of a kind this app does not know (a role, an
+   author) is listed by name, generically. A change of links that lost to another member's shows what
+   changed and is not sent again. */
 
-import type { ReactElement } from "react";
-import type { DaemonClient } from "../../api/client";
-import { NotBuilt } from "../../chatStub";
-import type { ChatConvDTO } from "../../store/chat";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import type { DaemonClient, Repo } from "../../api/client";
+import { LoadingButton } from "../../components/LoadingButton";
+import { PersonAvatar } from "../../components/PersonAvatar";
+import { PrincipalPicker, principalName } from "../../components/PrincipalPicker";
+import { Sheet } from "../../components/Sheet";
+import { button, quiet } from "../../components/ui";
+import type { ChatConvDTO, ChatMemberDTO, Who } from "../../store/chat";
+import { useStore } from "../../store/useStore";
+import { ConflictNote, conflictOf } from "./conflict";
 
 export interface MembersProps {
   client: DaemonClient;
@@ -12,6 +21,117 @@ export interface MembersProps {
   onClose(): void;
 }
 
-export function Members(_props: MembersProps): ReactElement {
-  throw new NotBuilt("c1", "Members");
+const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const KNOWN = new Set(["person", "team", "session"]);
+
+export function Members({ client, conv, onClose }: MembersProps): ReactElement {
+  const [members, setMembers] = useState<ChatMemberDTO[] | null>(null);
+  const [adding, setAdding] = useState<Who[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const asked = useRef(conv.conv);
+
+  useEffect(() => {
+    asked.current = conv.conv;
+    client.chatMembers(conv.conv).then(
+      (got) => { if (asked.current === conv.conv) setMembers(got.members); },
+      (e: unknown) => { if (asked.current === conv.conv) setError(said(e)); },
+    );
+  }, [client, conv.conv]);
+
+  const load = useCallback((q: string) => client.chatPeople(q, conv.conv).then((got) => got.people), [client, conv.conv]);
+  const change = (work: () => Promise<{ members: ChatMemberDTO[] }>, done?: () => void) => {
+    setBusy(true);
+    setError(null);
+    work().then((got) => { setMembers(got.members); done?.(); }, (e: unknown) => setError(said(e))).finally(() => setBusy(false));
+  };
+
+  const current = (members ?? []).filter((m) => m.member !== false);
+  return (
+    <Sheet label="Members" title="Members" subtitle={conv.type === "channel" ? `#${conv.name ?? conv.conv}` : conv.name} onClose={onClose} testId="members">
+      <div className="grid gap-5">
+        <section className="grid gap-2">
+          <PrincipalPicker label="Add people or teams" value={adding} onChange={setAdding} load={load} kinds={["person", "team"]} />
+          {adding.length > 0 && (
+            <div><button type="button" className={button} disabled={busy} onClick={() => change(() => client.chatAddMembers(conv.conv, adding), () => setAdding([]))}>
+              Add {adding.length === 1 ? "1" : adding.length} to {conv.type === "channel" ? "the channel" : "the conversation"}
+            </button></div>
+          )}
+        </section>
+        {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+        {members === null && !error && <p role="status" data-state="loading" className="text-[12.5px] text-ink-3">Loading members…</p>}
+        {members !== null && (
+          <ul className="grid gap-1" aria-label="Members">
+            {current.map((m) => {
+              const name = principalName(m);
+              const kind = m.kind ?? "person";
+              return (
+                <li key={`${kind}:${m.sub ?? name}`} data-kind={KNOWN.has(kind) ? kind : "other"} className="flex items-center gap-2.5 rounded-md px-1 py-1">
+                  <PersonAvatar name={name} sub={m.sub} kind={kind === "session" ? "supervisor" : "person"} />
+                  <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink">{name}</span>
+                  {!KNOWN.has(kind) && <span className="text-xs text-ink-3">{kind}</span>}
+                  {kind === "team" && <span className="text-xs text-ink-3">team</span>}
+                  {m.sub && KNOWN.has(kind) && kind !== "session" && (
+                    <button type="button" className={`${quiet} px-1.5 text-xs`} disabled={busy} aria-label={`Remove ${name}`}
+                      onClick={() => change(() => client.chatRemoveMember(conv.conv, m.sub!))}>Remove</button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {conv.type === "channel" && <Links client={client} conv={conv} />}
+      </div>
+    </Sheet>
+  );
+}
+
+/* The repositories linked to a channel: this machine's projects to tick, saved from the version shown. */
+function Links({ client, conv }: { client: DaemonClient; conv: ChatConvDTO }) {
+  const store = useStore();
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const linked = (conv.links ?? []).map((l) => l.repo_root).filter((r): r is string => !!r);
+  const [chosen, setChosen] = useState<string[]>(linked);
+  const [conflict, setConflict] = useState<{ was: ChatConvDTO; now: ChatConvDTO } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    client.repos().then((got) => setRepos(got.filter((r) => !r.demo)), () => setRepos([]));
+  }, [client]);
+  const others = (conv.links ?? []).filter((l) => !l.repo_root);
+  const dirty = chosen.slice().sort().join("\n") !== linked.slice().sort().join("\n");
+  const save = async () => {
+    setConflict(null);
+    setError(null);
+    try {
+      const next = await client.chatLinks(conv.conv, chosen, conv.version ?? undefined);
+      store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...next } });
+    } catch (e) {
+      const now = conflictOf(e);
+      if (now) {
+        setConflict({ was: conv, now });
+        store.dispatch({ type: "chat_conv", conv: conv.conv, row: { ...conv, ...now } });
+      } else setError(said(e));
+    }
+  };
+  return (
+    <section className="grid gap-2" aria-label="Linked repositories">
+      <h3 className="text-[13px] font-semibold text-ink">Linked repositories</h3>
+      {others.length > 0 && <p className="text-[12.5px] text-ink-3">Also linked, not on this machine: {others.map((l) => l.address).join(", ")}</p>}
+      {repos.length === 0 && <p className="text-[12.5px] text-ink-3">No projects on this machine to link.</p>}
+      <ul className="grid gap-1">
+        {repos.map((r) => (
+          <li key={r.repo_root}>
+            <label className="flex items-center gap-2 text-[13px] text-ink">
+              <input type="checkbox" checked={chosen.includes(r.repo_root)}
+                onChange={(e) => setChosen((now) => e.target.checked ? [...now, r.repo_root] : now.filter((x) => x !== r.repo_root))} />
+              {r.name}
+            </label>
+          </li>
+        ))}
+      </ul>
+      {conflict && <ConflictNote was={conflict.was} now={conflict.now} />}
+      {error && <p role="alert" className="text-[12.5px] text-sap">{error}</p>}
+      {repos.length > 0 && <div><LoadingButton className={button} disabled={!dirty} onClick={save}>Save links</LoadingButton></div>}
+    </section>
+  );
 }

@@ -55,6 +55,8 @@ import { accountTicket, type AppState } from "../store/store";
 import Logo from "./Logo";
 import { BrindleAvatar } from "./BrindleAvatar";
 import { Preflight } from "./Preflight";
+import { channelName, CreateChannel } from "../screens/Chat/CreateChannel";
+import { SuggestedChannel } from "../screens/Chat/SuggestedChannel";
 import { SessionContext } from "./SessionContext";
 import { TerminalToggle, useTerminals } from "./TerminalPanel";
 
@@ -697,6 +699,85 @@ function InboxEntry({ route, navigate }: Pick<SidebarProps, "route" | "navigate"
   );
 }
 
+/* Projects whose suggested channel the person turned down ("Not now"): not suggested again on this machine. */
+const DISMISSED_KEY = "brindle.chat.suggestionsDismissed";
+function readDismissed(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((r): r is string => typeof r === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/* Team chat's groups (card c1; spec.md UC-10, UC-11, UC-35, UC-70): Channels and Direct messages, each
+   opening its conversation, with a create control, and a card suggesting a channel for a project of this
+   machine's that no channel links yet. Nothing shows while chat is off. (c2 adds their marks.) */
+function ChatGroups({ route, navigate, repos }: Pick<SidebarProps, "route" | "navigate"> & { repos: { name: string; repo_root: string; demo?: boolean }[] | null }) {
+  const client = useContext(DaemonContext);
+  const store = useStore();
+  const on = useAppState((s) => s.chat.on);
+  const order = useAppState((s) => s.chat.order);
+  const convs = useAppState((s) => s.chat.convs);
+  const settings = useAppState((s) => s.chat.settings);
+  const [creating, setCreating] = useState<null | { direct: boolean; suggested?: { name: string; repo: string } }>(null);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  if (!on) return null;
+  const rows = order.map((c) => convs[c]).filter((r) => r !== undefined);
+  const channels = rows.filter((r) => r.type === "channel");
+  const direct = rows.filter((r) => r.type !== "channel" && r.type !== "session");
+  const linked = new Set(rows.flatMap((r) => (r.links ?? []).map((l) => l.repo_root).filter(Boolean)));
+  const unlinked = (repos ?? []).find((r) => !r.demo && !linked.has(r.repo_root) && !dismissed.includes(r.repo_root));
+  const canPrivate = settings?.private_channels !== false;
+  const open = (conv: string) => navigate({ screen: "chat", conv });
+  const dismiss = (repo: string) => {
+    const next = [...dismissed, repo];
+    setDismissed(next);
+    try { localStorage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* kept for this launch only */ }
+  };
+  const row = (r: (typeof rows)[number]) => {
+    const current = route.screen === "chat" && route.conv === r.conv;
+    return (
+      <li key={r.conv}>
+        <button type="button" data-conv={r.conv} aria-current={current ? "page" : undefined} onClick={() => open(r.conv)}
+          className={`mx-1 flex w-[calc(100%-8px)] items-center gap-1.5 rounded-md py-[5px] pl-2 pr-2 text-left text-[12.5px] ${current ? "bg-surface-2 text-ink" : "text-ink-2 hover:bg-surface-2"}`}>
+          {r.type === "channel" ? <span className="font-mono text-ink-3" aria-hidden="true">#</span> : <span className="size-1.5 rounded-full bg-ink-3" aria-hidden="true" />}
+          <span className="min-w-0 flex-1 truncate">{r.name || (r.type === "channel" ? r.conv : "Direct message")}</span>
+        </button>
+      </li>
+    );
+  };
+  const heading = (label: string, add: string, onAdd: () => void) => (
+    <div className="side-h flex shrink-0 items-center">
+      {label}
+      {client && <button type="button" className="ml-auto inline-flex size-5 items-center justify-center rounded-sm text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={add} title={add} onClick={onAdd}>+</button>}
+    </div>
+  );
+  return (
+    <div className="flex max-h-[38%] shrink-0 flex-col overflow-y-auto" data-testid="chat-groups">
+      {heading("Channels", "Create a channel", () => setCreating({ direct: false }))}
+      <ul aria-label="Channels" className="flex flex-col">{channels.map(row)}</ul>
+      {unlinked && client && (
+        <SuggestedChannel repo={unlinked.repo_root} name={channelName(unlinked.name)}
+          onCreate={() => setCreating({ direct: false, suggested: { name: channelName(unlinked.name), repo: unlinked.repo_root } })}
+          onDismiss={() => dismiss(unlinked.repo_root)} />
+      )}
+      {heading("Direct messages", "New message", () => setCreating({ direct: true }))}
+      <ul aria-label="Direct messages" className="flex flex-col pb-1">{direct.map(row)}</ul>
+      <div className="mx-2 h-px shrink-0 bg-line" role="separator" />
+      {creating && client && (
+        <CreateChannel client={client} canPrivate={canPrivate} direct={creating.direct} suggested={creating.suggested}
+          onClose={() => setCreating(null)}
+          onCreated={(conv) => {
+            setCreating(null);
+            store.dispatch({ type: "chat_conv", conv: conv.conv, row: conv });
+            open(conv.conv);
+          }} />
+      )}
+    </div>
+  );
+}
+
 /* The handle between the context and the tree: drags with the mouse, and
    moves with ↑ ↓ for the keyboard. */
 function Handle({ height, onChange }: { height: number; onChange(next: number): void }) {
@@ -954,6 +1035,7 @@ export function Sidebar({ route, navigate, refresh, openUrl, onBackFromSettings,
       <div hidden={railOpen || libraryOpen} className={railOpen || libraryOpen ? "hidden" : "contents"}>
       <InboxEntry route={route} navigate={navigate} />
       <div className="mx-2 h-px shrink-0 bg-line" role="separator" data-testid="inbox-divider" />
+      <ChatGroups route={route} navigate={navigate} repos={repos} />
       <SessionContext session={selected} route={route} navigate={navigate} refresh={refresh ?? noRefresh} openUrl={openUrl} style={{ height: split }} />
       <Handle height={split} onChange={resize} />
       <div className="side-h shrink-0">

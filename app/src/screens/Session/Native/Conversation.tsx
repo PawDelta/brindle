@@ -21,11 +21,11 @@ import { HunkLines } from "../SessionDiffEditor";
 import { noteOf, planNotes, type TurnNote, type Worker } from "./notes";
 import type { PermissionChoice, PermissionPort } from "./permission";
 import { Prose } from "./Prose";
+import { ReportCard, soft } from "./ReportCard";
 import { CAP, didOf, diffOf, duration, type Did, outcomeOf, outputOf, stepTime, targetIsCode, targetOf, verbOf, type Outcome } from "./steps";
 import { acknowledgementOf, foldOf, forPerson, isOpen, layout, pendingPermission, stopped, tidy, type Conversation as State, type Credit, type Failure, type Item, type Message, type Role, type Said, type Step, type Turn } from "./turns";
 
 /* Level 1: a fill a step off the page, no edge, no shadow. */
-const soft = "bg-[color-mix(in_srgb,var(--surface-2)_55%,transparent)]";
 const hair = "border-[color-mix(in_srgb,var(--line)_70%,transparent)]";
 const credentialsResolved = "Sign-in issue resolved";
 
@@ -356,12 +356,8 @@ function MessageView({ message, acknowledgement }: { message: Message; acknowled
     const preview = tidy(summary.split("\n")[0]).slice(0, 160).trimEnd();
     const summaryClass = "whitespace-pre-wrap break-words text-ink-2";
     return (
-      <div className={`rounded-card ${soft} px-3 py-2 text-[13px] leading-[20px]`} data-testid="worker-report">
-        <div className="mb-1 flex flex-wrap items-baseline gap-x-1.5">
-          <span className="font-medium text-ink">{message.from} finished</span>
-          {branch && <span className="min-w-0 break-words text-ink-2">on {branch}</span>}
-          {time}
-        </div>
+      <ReportCard testId="worker-report" tone="done" title={`${message.from} finished`}
+        from={<>{branch && <span className="min-w-0 break-words text-ink-2">on {branch}</span>}{time}</>}>
         {long ? (
           <details className="group">
             <summary className="cursor-pointer list-none rounded-ctl text-ink-3 [&::-webkit-details-marker]:hidden">
@@ -374,7 +370,7 @@ function MessageView({ message, acknowledgement }: { message: Message; acknowled
             <p className={summaryClass}>{summary}</p>
           </details>
         ) : <p className={summaryClass}>{summary}</p>}
-      </div>
+      </ReportCard>
     );
   }
   return (

@@ -40,6 +40,15 @@ export function useRailWidth(fold = 900) {
   return { setHost, folded };
 }
 
+/* The rail's shell: a column on the right, or under the page when folded. The plan review's rail and a
+   chat thread (Chat/ThreadPanel.tsx) sit in it. */
+export function RailShell({ label, testId, folded, children }: { label: string; testId: string; folded: boolean; children: ReactNode }) {
+  return <aside aria-label={label} data-testid={testId} data-folded={folded}
+    className={folded ? "flex shrink-0 flex-col border-t border-line" : "flex w-[304px] min-h-0 shrink-0 flex-col border-l border-line"}>
+    {children}
+  </aside>;
+}
+
 export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workItem, folded }: {
   children: ReactNode; sheet: ReactNode; plan: Plan; settled(d: Plan["decisions"][number]): boolean;
   jump(id: string): void; folded: boolean;
@@ -48,8 +57,7 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workI
 }) {
   const picks = plan.decisions.map(settled);
   const workTitle = workItem?.title?.trim();
-  return <aside aria-label="Review" data-testid="review-rail" data-folded={folded}
-    className={folded ? "flex shrink-0 flex-col border-t border-line" : "flex w-[304px] min-h-0 shrink-0 flex-col border-l border-line"}>
+  return <RailShell label="Review" testId="review-rail" folded={folded}>
     {!folded && <div className="grid min-h-0 flex-1 content-start gap-[22px] overflow-auto px-4 pb-5 pt-[30px] text-[12.5px] text-ink-2">
       <section className="grid gap-2"><h3 className={heading}>Decisions <small className="font-normal normal-case">{picks.filter(Boolean).length} of {picks.length} decided</small></h3>{plan.decisions.map(d =>
         <button key={d.id} type="button" className="grid grid-cols-[14px_1fr] gap-x-1 text-left hover:underline" onClick={() => jump(d.id)}><span aria-hidden className={settled(d) ? "text-pass" : "text-ink-3"}>{settled(d) ? "✓" : "○"}</span> {d.title}
@@ -66,7 +74,7 @@ export function ReviewRail({ children, sheet, plan, settled, chosen, jump, workI
     </div>}
     {folded && <div className="max-h-24 overflow-auto px-4"><QueuedItems plan={plan} /></div>}
     {children}
-  </aside>;
+  </RailShell>;
 }
 
 /* The planning doc's left column (the owner's layout, plan-owner-polish): decisions and
