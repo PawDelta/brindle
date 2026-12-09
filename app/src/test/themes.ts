@@ -31,19 +31,23 @@ export interface Core {
    adjusted for contrast), else the palette slot its xterm-fg-N class names. */
 export function drawnColours(terminal: Terminal, row: number): { text: string; css: string; ground: string; dim: boolean }[] {
   const core = (terminal as unknown as { _core: Core })._core;
+  const { ansi, background, foreground } = core._themeService.colors;
   const renderer = core._renderService._renderer.value;
   const line = (terminal.buffer.active as unknown as { _buffer: { lines: { get(i: number): unknown } } })._buffer.lines.get(row);
   const spans = renderer._rowFactory.createRow(line, row, false, undefined, undefined, 0, false, 9, renderer._widthCache, -1, -1);
   return spans.filter(span => span.textContent!.trim()).map(span => {
     const style = span.getAttribute("style") ?? "";
     const inline = /(?:^|;)\s*color:\s*([^;]+)/.exec(style)?.[1].trim();
-    const slot = /xterm-fg-(\d+)/.exec(span.className)?.[1];
-    const ground = /background-color:\s*([^;]+)/.exec(style)?.[1].trim() ?? /xterm-bg-(\d+)/.exec(span.className)?.[1];
+    const inlineGround = /background-color:\s*([^;]+)/.exec(style)?.[1].trim();
+    const fgSlot = /xterm-fg-(\d+)/.exec(span.className)?.[1];
+    const bgSlot = /xterm-bg-(\d+)/.exec(span.className)?.[1];
+    // Xterm's renderer reserves class 257 for the default colour switched by SGR 7.
+    const invertedDefault = "257";
     return {
       text: span.textContent!,
       dim: span.classList.contains("xterm-dim"),
-      css: inline ?? (slot === undefined ? core._themeService.colors.foreground.css : core._themeService.colors.ansi[Number(slot)].css),
-      ground: ground === undefined ? core._themeService.colors.background.css : ground.startsWith("#") || ground.startsWith("rgb") ? ground : core._themeService.colors.ansi[Number(ground)].css,
+      css: inline ?? (fgSlot === invertedDefault ? background.css : ansi[Number(fgSlot)]?.css ?? foreground.css),
+      ground: inlineGround ?? (bgSlot === invertedDefault ? foreground.css : ansi[Number(bgSlot)]?.css ?? background.css),
     };
   });
 }
