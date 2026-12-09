@@ -2753,7 +2753,7 @@ def sync_open(db: DB, *, client=None, store=None, now: float | None = None) -> i
     from brindle import plan_ownership
 
     # A release cut short by brindle's end, finished first: the syncs and progress below send what it left.
-    plan_ownership.recover_releases(db, client=client, store=store)     # never raises
+    plan_ownership.recover_releases(db, now=now, client=client, store=store)     # never raises
     done = 0
     # An approved plan's comments keep coming back while this account owns or builds it (finding F3,
     # docs/design/plan-ownership/spec.md): the ownership block a sync stored with the share says so.
