@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 
 from brindle import chat_cache
 from brindle.db import DB
-from brindle.pro.chat_link import ChatLink
+from brindle.pro.chat_link import ChatError, ChatLink
 
 ORG = "org_a"
 
@@ -37,10 +38,16 @@ class FakeApi:
         self.log = convs or {}
         self.calls: list[tuple] = []
         self.members: dict[str, bool] = {conv: True for conv in self.log}
+        self.types: dict[str, str] = {}             # a conversation's type, "channel" if not named
+        self.person: list[dict] = []                # the person log
+        self.refused: dict[str, str] = {}           # conversation -> the code its fetch is refused with
+
+    def device_id(self) -> str:
+        return "d" * 32
 
     def bootstrap(self) -> dict:
         self.calls.append(("bootstrap",))
-        rows = [{"conv": conv, "type": "channel", "head": len(events), "floor": 0}
+        rows = [{"conv": conv, "type": self.types.get(conv, "channel"), "head": len(events), "floor": 0}
                 for conv, events in self.log.items() if self.members.get(conv)]
         return {"settings": {"team_chat": True}, "me": {"sub": "usr_me", "head": 0}, "conversations": rows,
                 "delivery": {"mode": "local", "url": "ws://fake/chat/live", "auth": "frame"}}
@@ -50,10 +57,13 @@ class FakeApi:
 
     def person_events(self, after: int) -> dict:
         self.calls.append(("person_events", after))
-        return {"events": [], "head": after, "more": False}
+        events = [e for e in self.person if e["seq"] > after]
+        return {"events": events, "head": max([after, *(e["seq"] for e in events)]), "more": False}
 
     def events(self, conv: str, after: int, limit: int = 100) -> dict:
         self.calls.append(("events", conv, after))
+        if conv in self.refused:
+            raise ChatError(403, self.refused[conv])
         events = [e for e in self.log.get(conv, []) if e["seq"] > after]
         return {"events": events[:limit], "head": len(self.log.get(conv, [])), "floor": 0,
                 "more": len(events) > limit}
@@ -91,12 +101,10 @@ def cached(db: DB, conv: str) -> list[int]:
     return [row["seq"] for row in chat_cache.messages(db, ORG, conv)]
 
 
-@pytest.mark.team_chat("f3")
 def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     log = [message("c_general", n, f"line {n}") for n in range(1, 6)]
     api = FakeApi(convs={"c_general": log})
     db = DB()
-    chat_cache.ensure(db)
     chat_cache.apply_events(db, ORG, "c_general", log[:2], head=2)       # what it had before it went offline
 
     thin = {"type": "data", "id": "c1", "event": {"v": 1, "org": ORG, "conv": "c_general", "seq": 4, "t": "message"}}
@@ -110,3 +118,69 @@ def test_f3_offline_device_resumes_from_its_last_sequence_once_in_order():
     asyncio.run(link.on_thin_event(thin["event"]))
     assert cached(db, "c_general") == [1, 2, 3, 4, 5]
     assert [c for c in api.calls if c[0] == "events"] == [("events", "c_general", 2)]
+
+
+class BlockingApi(FakeApi):
+    """A fetch for ``hold`` waits inside the server call until the test lets it answer."""
+
+    def __init__(self, hold: str, **kw) -> None:
+        super().__init__(**kw)
+        self.hold, self.asked, self.answer = hold, threading.Event(), threading.Event()
+
+    def events(self, conv: str, after: int, limit: int = 100) -> dict:
+        page = super().events(conv, after, limit)
+        if conv == self.hold:
+            self.asked.set()
+            self.answer.wait()
+        return page
+
+
+def test_f3_a_removed_member_fetches_nothing_and_the_cache_is_deleted():
+    convs = {c: [message(c, n, f"{c} {n}") for n in range(1, 4)] for c in ("c_gone", "c_late", "c_refused")}
+    api = BlockingApi("c_late", convs=convs)
+    db = DB()
+    for conv in convs:
+        chat_cache.apply_events(db, ORG, conv, convs[conv][:1], head=1)
+    link = ChatLink(api, FakeTransport(), clock=FakeClock())
+
+    async def scenario() -> None:
+        # The bootstrap no longer lists c_gone: its cache goes before anything is fetched for it.
+        api.members["c_gone"] = False
+        await link.refresh()
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+        assert not [c for c in api.calls if c[0] == "events" and c[1] == "c_gone"]
+        await link.on_thin_event({"v": 1, "org": ORG, "conv": "c_gone", "seq": 9, "t": "message"})
+        assert chat_cache.conv_row(db, ORG, "c_gone") is None
+
+        # Removed while a fetch for c_late is in flight: the late page is discarded, not applied.
+        fetch = asyncio.create_task(link.catch_up("c_late"))
+        await asyncio.to_thread(api.asked.wait)
+        await link.on_person_event({"seq": 1, "t": "member", "conv": "c_late", "change": "removed"})
+        api.answer.set()
+        await fetch
+
+        # A fetch the server refuses as not_a_member deletes that conversation's cache too.
+        api.refused["c_refused"] = "not_a_member"
+        await link._catch_up_in_turn("c_refused")
+        await link.stop()
+
+    asyncio.run(scenario())
+    assert chat_cache.conv_row(db, ORG, "c_late") is None
+    assert cached(db, "c_late") == []
+    assert chat_cache.conv_row(db, ORG, "c_refused") is None
+    assert cached(db, "c_refused") == []
+
+
+@pytest.mark.variant("a session conversation must be cached in the same tables: a schema change for it is the bug")
+def test_f3_a_session_type_conversation_is_cached_with_no_schema_change():
+    log = [message("s_root1", n, f"step {n}") for n in range(1, 4)]
+    api = FakeApi(convs={"s_root1": log})
+    api.types["s_root1"] = "session"
+    db = DB()
+    schema = db.conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+    link = ChatLink(api, FakeTransport(FakeConnection([])), clock=FakeClock())
+    asyncio.run(link.resume())
+
+    assert cached(db, "s_root1") == [1, 2, 3]
+    assert chat_cache.conv_row(db, ORG, "s_root1")["type"] == "session"
+    assert db.conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema

@@ -1882,6 +1882,60 @@ CREATE TABLE IF NOT EXISTS plan_task_work (
     handed_on TEXT,
     PRIMARY KEY (plan_id, worker_id)
 );
+-- team chat: f3
+-- The device cache of Team chat (docs/design/team-chat/spec.md, 5.4): brindle.chat_cache alone
+-- writes these. A conversation's type and an event's kind are free text with no check, so a new
+-- type needs no schema change (5.14). have: every event at or below it is applied; head: the
+-- highest heard of. The outbox's kind column is _migrate_team_chat_f3's.
+CREATE TABLE IF NOT EXISTS chat_convs (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT '',
+    row TEXT NOT NULL DEFAULT '{}',
+    have INTEGER NOT NULL DEFAULT 0,
+    head INTEGER NOT NULL DEFAULT 0,
+    floor INTEGER NOT NULL DEFAULT 0,
+    read_seq INTEGER NOT NULL DEFAULT 0,
+    mentions INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    follow TEXT NOT NULL DEFAULT '[]',
+    ended_at INTEGER,
+    PRIMARY KEY (org, conv)
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    root INTEGER,
+    thread_seq INTEGER,
+    id TEXT NOT NULL DEFAULT '',
+    by_kind TEXT NOT NULL DEFAULT '',
+    by_sub TEXT NOT NULL DEFAULT '',
+    at INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL DEFAULT '',
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (org, conv, seq)
+);
+CREATE INDEX IF NOT EXISTS chat_messages_at ON chat_messages (org, at);
+CREATE TABLE IF NOT EXISTS chat_person (
+    org TEXT NOT NULL,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (org, name)
+);
+CREATE TABLE IF NOT EXISTS chat_files (
+    org TEXT NOT NULL,
+    conv TEXT NOT NULL,
+    file TEXT NOT NULL,
+    seq INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (org, file)
+);
 """
 
 
@@ -2773,6 +2827,15 @@ class DB:
         for stmt in _AGENT_WAITS_TRIGGER_STATEMENTS:
             c.execute(stmt)
 
+    def _migrate_team_chat_f3(self) -> None:
+        """Team chat f3 (spec.md 5.5): the outbox carries every kind of write that leaves the machine
+        in order; each row is a plan's change ('plan', every row written before this) or a chat
+        kind's ('chat', 'session', 'request', 'file', 'decision')."""
+        if "kind" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_outbox)")}:
+            with self.tx() as c:
+                if "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(plan_outbox)")}:
+                    c.execute("ALTER TABLE plan_outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
+
     def _migrate_agent_waits(self) -> None:
         if self._agent_waits_needs_migration(self.conn):
             self.conn.execute("PRAGMA foreign_keys=OFF")
@@ -2880,6 +2943,7 @@ class DB:
                 # Older votes and sign-offs did not record a pre-send checkpoint.
                 c.execute("UPDATE plan_outbox SET attempted=1 WHERE state='waiting' AND "
                           "(prior_match IS NOT NULL OR tail NOT IN ('/comments','/suggestions'))")
+        self._migrate_team_chat_f3()        # after the attempted migration: every row before it is a plan's
         share_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_share_threads)")}
         if "delivered_at" not in share_cols:
             self.conn.execute("ALTER TABLE plan_share_threads ADD COLUMN delivered_at REAL")

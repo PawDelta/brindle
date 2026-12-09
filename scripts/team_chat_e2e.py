@@ -40,7 +40,6 @@ import sys
 import tempfile
 import threading
 import time
-import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -230,7 +229,7 @@ class Daemon:
 
 # -- inside a daemon's process ---------------------------------------------------------------------
 
-SLICE: dict = {}        # the daemon's chat link and the last error it met, for the slice's routes
+SLICE: dict = {}        # the seed's organization and channel, for the slice's routes
 
 
 def pin(seed: dict) -> None:
@@ -254,78 +253,85 @@ def sign_in_main(seed_path: str, user: str) -> None:
     auth.refresh(auth.Client(seed["base"]), store)
 
 
-async def _pause(seconds: float) -> None:
-    loop = asyncio.get_running_loop()
-    done = loop.create_future()
-    handle = loop.call_later(seconds, lambda: done.done() or done.set_result(None))
-    try:
-        await done
-    finally:
-        handle.cancel()
+def _link(request):
+    """The daemon's own chat link for the signed-in account (``state.chat_link``), or None."""
+    account = getattr(request.app.state, "chat_link", None)
+    return getattr(account, "link", None)
 
 
-def _start_link(seed: dict) -> None:
-    """The chat link on the daemon's loop, following the seed's channel; connected again if it drops.
-    Card f3 replaces this with ``start_chat_link(state)`` in daemon/lifecycle.py."""
-    from brindle.pro.chat_link import ChatApi, ChatLink, ChatTransport
+def _in_server_calls() -> list[str]:
+    """The daemon's threads whose stack is inside a chat server call (``ChatApi``), with the call."""
+    from brindle.pro import chat_link
 
-    chat = seed["chat"]
-    link = ChatLink(ChatApi(chat["org"]), ChatTransport())
-    SLICE["link"] = link
-    url = seed["base"].replace("http://", "ws://", 1) + chat["live"]
-
-    async def keep() -> None:
-        while True:
-            try:
-                await link.follow(url, [chat["conv"]])
-                SLICE["error"] = "the delivery socket closed"
-            except Exception as e:  # noqa: BLE001 - reported through the slice's state route
-                SLICE["error"] = "".join(traceback.format_exception_only(e)).strip()
-            await _pause(1.0)
-
-    SLICE["task"] = asyncio.get_running_loop().create_task(keep())
+    names = {t.ident: t.name for t in threading.enumerate()}
+    inside = []
+    for ident, frame in sys._current_frames().items():
+        while frame is not None:
+            code = frame.f_code
+            if code.co_filename == chat_link.__file__ and code.co_name == "_call" and "self" in frame.f_locals \
+                    and isinstance(frame.f_locals["self"], chat_link.ChatApi):
+                inside.append(f"{names.get(ident, ident)} in {code.co_name}")
+                break
+            frame = frame.f_back
+    return inside
 
 
-def _slice_send(db, params: dict, body: dict) -> dict:
-    link = SLICE["link"]
-    return link.api.send(SLICE["conv"], {"text": body["text"], "idempotency_key": body["key"]})
+async def _slice_send(request):
+    """A message written to the outbox and its conversation's rows sent (section 5.5), as the chat
+    routes of c1 will; with ``direct``, the same body sent to the server again with no outbox, as a
+    row whose first answer was lost is."""
+    from starlette.responses import JSONResponse
+
+    link, body = _link(request), await request.json()
+    if link is None:
+        return JSONResponse({"error": "the chat link has not started"}, 503)
+    if body.get("direct"):
+        reply = await asyncio.to_thread(link.api.send, SLICE["conv"],
+                                        {"text": body["text"], "idempotency_key": body["key"]})
+        return JSONResponse(reply)
+    rows = await link.deliver(SLICE["conv"], (body["key"], "/messages", {"text": body["text"]}))
+    return JSONResponse({"rows": rows})
 
 
-def _slice_state(db, params: dict, body: dict) -> dict:
+async def _slice_state(request):
+    from starlette.responses import JSONResponse
+
     from brindle import chat_cache
+    from brindle.db import DB
 
-    link = SLICE.get("link")
-    chat_cache.ensure(db)
-    rows = chat_cache.messages(db, SLICE["org"], SLICE["conv"])
-    return {"stats": dict(link.stats) if link else {}, "subscribed": sorted(link.subscribed) if link else [],
-            "error": SLICE.get("error"), "row": chat_cache.conv_row(db, SLICE["org"], SLICE["conv"]),
-            "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text")} for r in rows]}
+    link = _link(request)
+
+    def read() -> dict:
+        db = DB()
+        try:
+            rows = chat_cache.messages(db, SLICE["org"], SLICE["conv"])
+            return {"row": chat_cache.conv_row(db, SLICE["org"], SLICE["conv"]),
+                    "messages": [{"seq": r["seq"], "id": r["id"], "text": (r["message"] or {}).get("text")}
+                                 for r in rows]}
+        finally:
+            db.conn.close()
+
+    state = await asyncio.to_thread(read)
+    return JSONResponse({**state, "stats": dict(link.stats) if link else {},
+                         "subscribed": sorted(link.subscribed) if link else [],
+                         "live": bool(link and link.live), "off": link.off if link else None,
+                         "calls": link.calls if link else 0, "in_calls": _in_server_calls()})
 
 
 def daemon_main(argv: list[str]) -> None:
-    """``brindle daemon`` with this run's key pinned, the chat link started beside the live docs
-    manager, and the slice's two routes."""
+    """``brindle daemon`` with this run's key pinned and the slice's two routes; the chat link is the
+    daemon's own (``start_chat_link`` in daemon/lifecycle.py)."""
     from starlette.routing import Route
 
     from brindle.daemon import app as daemon_app
-    from brindle.daemon import lifecycle
-    from brindle.daemon.routes_actions import _endpoint
 
     seed = json.loads(Path(argv[0]).read_text())
     pin(seed)
     SLICE.update(org=seed["chat"]["org"], conv=seed["chat"]["conv"])
     daemon_app.ROUTES.extend([
-        Route("/v1/team-chat-slice/send", _endpoint(_slice_send), methods=["POST"]),
-        Route("/v1/team-chat-slice/state", _endpoint(_slice_state), methods=["GET"]),
+        Route("/v1/team-chat-slice/send", _slice_send, methods=["POST"]),
+        Route("/v1/team-chat-slice/state", _slice_state, methods=["GET"]),
     ])
-    started = lifecycle.start_live_docs
-
-    def start_live_docs(state):
-        manager = started(state)
-        _start_link(seed)
-        return manager
-
-    lifecycle.start_live_docs = start_live_docs
     from brindle.cli import app
 
     app(argv[1:], prog_name="brindle")
@@ -378,17 +384,28 @@ def section_f3(run: Run) -> None:
     """J1 foundation: a message from one device reaches a second once, as a thin event plus a fetch."""
     owner, member = run.daemons["owner"], run.daemons["member"]
 
-    def subscribed(d: Daemon):
-        state = d.api("GET", "/team-chat-slice/state")
-        return state if state["subscribed"] else None
+    def state(d: Daemon) -> dict:
+        return d.api("GET", "/team-chat-slice/state")
+
+    def settled(d: Daemon):
+        """Live, subscribed, caught up to the head, and no server call in flight."""
+        s = state(d)
+        row = s["row"] or {}
+        quiet = not s["calls"] and not s["in_calls"]
+        return s if s["live"] and s["subscribed"] and row.get("have", -1) >= row.get("head", 0) and quiet else None
+
+    def wait_settled(d: Daemon, what: str) -> dict:
+        try:
+            return look(f"{d.name}'s chat link to {what}", lambda: settled(d))
+        except Failed as e:
+            s = state(d)
+            raise Failed(f"{e}; its link: live={s['live']} off={s['off']} subscribed={s['subscribed']} "
+                         f"row={s['row']} calls={s['calls']} in_calls={s['in_calls']}") from None
 
     def both_follow() -> str:
         for d in (owner, member):
-            try:
-                look(f"{d.name}'s chat link to subscribe", lambda d=d: subscribed(d))
-            except Failed as e:
-                raise Failed(f"{e}; its link said: {d.api('GET', '/team-chat-slice/state')['error']}") from None
-        return "both links connected and subscribed to the channel"
+            wait_settled(d, "connect, subscribe and catch up")
+        return "both daemons' own links connected, subscribed to the channel and caught up"
 
     if not run.check("f3", "the chat links follow the channel", both_follow):
         return
@@ -397,43 +414,55 @@ def section_f3(run: Run) -> None:
     key = uuid.uuid4().hex
     sent: dict = {}
 
+    def cached(d: Daemon, words: str):
+        s = state(d)
+        rows = [m for m in s["messages"] if m["text"] == words]
+        return (s, rows) if rows else None
+
     def arrives() -> str:
-        sent.update(owner.api("POST", "/team-chat-slice/send", {"text": text, "key": key}))
-        seq = sent["seq"]
-
-        def there():
-            state = member.api("GET", "/team-chat-slice/state")
-            return state if any(m["seq"] == seq for m in state["messages"]) else None
-
-        state = look("the message to reach the member's cache", there)
-        rows = [m for m in state["messages"] if m["seq"] == seq]
-        if [m["text"] for m in rows] != [text]:
-            raise Failed(f"the member's cache holds {rows} for seq {seq}")
-        stats = state["stats"]
-        if stats.get("thin") != 1 or stats.get("fetches") != 1:
-            raise Failed(f"expected one thin event and one fetch, the member's link counted {stats}")
-        return f"seq {seq} cached once on the member's device after 1 thin event and 1 fetch"
+        before = wait_settled(member, "settle")["stats"]
+        reply = owner.api("POST", "/team-chat-slice/send", {"text": text, "key": key})
+        if reply.get("rows"):
+            raise Failed(f"the owner's outbox still holds {reply['rows']}")
+        s, rows = look("the message to reach the member's cache", lambda: cached(member, text))
+        if len(rows) != 1:
+            raise Failed(f"the member's cache holds {rows} for {text!r}")
+        sent["seq"] = rows[0]["seq"]
+        after = wait_settled(member, "settle after the message")["stats"]
+        thin, fetches = after["thin"] - before["thin"], after["fetches"] - before["fetches"]
+        if (thin, fetches) != (1, 1):
+            raise Failed(f"expected one thin event and one fetch, the member's link counted {thin} and {fetches}")
+        return f"seq {sent['seq']} cached once on the member's device after 1 thin event and 1 fetch"
 
     if not run.check("f3", "a sent message reaches the second device once", arrives):
         return
 
     def once() -> str:
-        again = owner.api("POST", "/team-chat-slice/send", {"text": text, "key": key})
+        before = wait_settled(member, "settle")["stats"]
+        owner.api("POST", "/team-chat-slice/send", {"text": text, "key": key})      # a double click: one row
+        again = owner.api("POST", "/team-chat-slice/send", {"text": text, "key": key, "direct": True})
         if not again.get("duplicate") or again.get("seq") != sent["seq"]:
-            raise Failed(f"the same idempotency key was not a duplicate: {again}")
-        after = owner.api("POST", "/team-chat-slice/send", {"text": text + " (2)", "key": uuid.uuid4().hex})
+            raise Failed(f"the server did not answer the same idempotency key as a duplicate: {again}")
+        nxt = text + " (2)"
+        owner.api("POST", "/team-chat-slice/send", {"text": nxt, "key": uuid.uuid4().hex})
+        look("the next message to reach the member's cache", lambda: cached(member, nxt))
+        s = wait_settled(member, "settle after the next message")
+        seqs = [m["seq"] for m in s["messages"]]
+        if seqs.count(sent["seq"]) != 1 or s["stats"]["thin"] - before["thin"] != 1:
+            raise Failed(f"the repeated send changed the member's cache or link: {seqs} {s['stats']} {before}")
+        return "the repeated key was one row and one message; the server answered it as a duplicate"
 
-        def there():
-            state = member.api("GET", "/team-chat-slice/state")
-            return state if any(m["seq"] == after["seq"] for m in state["messages"]) else None
+    if not run.check("f3", "a repeated send is applied once", once):
+        return
 
-        state = look("the next message to reach the member's cache", there)
-        seqs = [m["seq"] for m in state["messages"]]
-        if seqs.count(sent["seq"]) != 1 or state["stats"].get("thin") != 2:
-            raise Failed(f"the duplicate changed the member's cache or link: {seqs} {state['stats']}")
-        return "the duplicate send was answered as one, and published nothing"
+    def threads_return() -> str:
+        for d in (owner, member):
+            s = wait_settled(d, "return from every server call")
+            if s["in_calls"]:
+                raise Failed(f"{d.name}'s threads are still inside chat server calls: {s['in_calls']}")
+        return "no daemon thread is left inside a chat server call once the links settle"
 
-    run.check("f3", "a repeated send is applied once", once)
+    run.check("f3", "the daemons' worker threads return (real transport)", threads_return)
 
 
 def section_c2(run: Run) -> None:

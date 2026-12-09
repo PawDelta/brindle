@@ -312,3 +312,41 @@ def test_firewall_refusal_of_a_suggestion_is_kept_refused(app, lib, db):
     assert lib.calls.paths().count(route) == 1
     kept, = app.get(ROUTE).json()["outbox"]
     assert (kept["state"], kept["body"]["after"]) == ("refused", body["after"])
+
+
+def _offline(*_):
+    raise TransportError("offline", network="offline")
+
+
+def test_f3_a_chat_send_goes_through_the_plan_outbox(db):
+    doc, item = "org_a/c_general", ("k1", "/messages", {"text": "hello"})
+    rows = plan_outbox.deliver_chat(db, "usr_me", doc, _offline, item=item)["rows"]
+    assert [(r["client_id"], r["state"]) for r in rows] == [("k1", "waiting")]
+
+    # The daemon restarted before the server answered: the row is sent once, with its key.
+    sent = []
+    again = type(db)(db.path)
+    result = plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)) or {"id": "m1"})
+    assert result == {"rows": [], "busy": None}
+    assert sent == [("/messages", {"text": "hello", "idempotency_key": "k1"})]
+    row = again.conn.execute("SELECT state, payload FROM plan_outbox WHERE client_id='k1'").fetchone()
+    assert (row["state"], row["payload"]) == ("sent", "{}")
+
+    # The same key written again (a double click) is not a second message.
+    plan_outbox.deliver_chat(again, "usr_me", doc, lambda tail, body: sent.append((tail, body)), item=item)
+    assert len(sent) == 1
+
+
+@pytest.mark.variant("a waiting chat row beside a plan row: drain_pending without its kind filter hands the chat doc over")
+def test_f3_the_plan_sync_pass_leaves_chat_rows_alone(db, monkeypatch):
+    db.conn.execute("INSERT INTO plan_outbox(owner, doc, client_id, tail, payload) "
+                    "VALUES('usr_me', 'doc_plan', 'p1', '/comments', '{}')")
+    plan_outbox.deliver_chat(db, "usr_me", "org_a/c_general", _offline, item=("k1", "/messages", {"text": "hi"}))
+    before = db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()
+    handed = []
+    monkeypatch.setattr(shared_reader, "_deliver", lambda _db, owner, doc, *_a, **_k: handed.append(doc))
+
+    shared_reader.drain_pending(db, "usr_me", None, None)
+
+    assert handed == ["doc_plan"]
+    assert dict(db.conn.execute("SELECT * FROM plan_outbox WHERE kind='chat'").fetchone()) == dict(before)
