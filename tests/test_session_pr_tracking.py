@@ -64,6 +64,7 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
     lines[25] = "session work\n"
     file.write_text("".join(lines))
     file.chmod(0o755)
+    git.run(["update-index", "--chmod=+x", "file"], ws.path)   # Windows records no mode from chmod
     binary.write_bytes(b"\x00session")
     repeated.write_text(repeated.read_text().replace("enabled = False", "enabled = True", 1))
     git.run(["commit", "-am", "session work"], ws.path)
@@ -152,10 +153,12 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
     git.run(["checkout", "--detach", copied_head], ws.path)
     binary.write_bytes(b"\x00session")
     file.chmod(0o644)
+    git.run(["update-index", "--chmod=-x", "file"], ws.path)
     git.run(["commit", "-am", "different mode"], ws.path)
     candidates[:] = [{**pr, "headRefOid": git.head(ws.path)}]
     assert workspaces.open_pull_request_for_commit(session_head, ws.path) == {}
     file.chmod(0o755)
+    git.run(["update-index", "--chmod=+x", "file"], ws.path)
     file.write_text(file.read_text().replace("session work", "    session work"))
     git.run(["commit", "-am", "different indentation"], ws.path)
     candidates[:] = [{**pr, "headRefOid": git.head(ws.path)}]
