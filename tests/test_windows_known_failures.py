@@ -247,24 +247,64 @@ def test_drive_keeps_the_worst_exit_code_of_its_runs(tmp_path, monkeypatch):
     assert book.results(code, triage.RUN_FILE)[f"{triage.RUN_FILE}::<pytest exited 3>"]["outcome"] == "error"
 
 
-@pytest.mark.parametrize("a_alone, blamed", [
-    ([{"event": "collected", "tests": []}], A),     # test_a's exit hangs when it runs alone too
+@pytest.mark.parametrize("a_alone, code, ended, blamed", [
+    ([{"event": "collected", "tests": []}], -9, False, A),     # test_a's exit hangs when it runs alone too
     # Neither hangs alone: the shared run's own hang, never lost.
-    ([{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}], "suite-run"),
+    ([{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}], 5, True, "suite-run"),
+    # test_a alone breaks before collecting, some other way: that reproduces nothing, the shared hang stands.
+    pytest.param([], 1, True, "suite-run", marks=pytest.mark.variant(
+        "PR 653 review: a probe that crashed before collecting was blamed and the shared hang was lost")),
 ])
-def test_a_shared_exit_hang_names_a_file(tmp_path, monkeypatch, a_alone, blamed):
+def test_a_shared_exit_hang_names_a_file(tmp_path, monkeypatch, a_alone, code, ended, blamed):
     triage = _triage()
     session_ends = [{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}]
     _scripted(triage, monkeypatch, [
         ([A, B], _ran(f"{A}::test_one", f"{B}::test_two"), -9, False),      # every test ran; the session hangs
-        ([A], a_alone, 5 if len(a_alone) > 1 else -9, len(a_alone) > 1),
+        ([A], a_alone, code, ended),
         ([B], session_ends, 5, True),
     ])
+    start, skipped = triage.subprocess.Popen, []
+    triage.subprocess.Popen = lambda command, env, **kw: skipped.append(
+        json.loads(Path(env[triage.SKIPS]).read_text(encoding="utf-8"))) or start(command, env, **kw)
     book = triage._Book(tmp_path, "shared", {}, 60)
 
     triage._drive(book, [A, B], None, None)
 
     assert book.blamed == [blamed + triage.WHOLE_FILE]
+    # The probes run every test of their file: a passing test may be what hangs the exit (PR 653 review).
+    assert not {f"{A}::test_one", f"{B}::test_two"} & {test for skips in skipped[1:] for test in skips}
+
+
+def test_a_stalled_run_whose_tree_cant_be_read_is_stopped_by_its_handle_and_never_waited_on_unbounded(
+        tmp_path, monkeypatch):
+    """PR 653 review: a stop that failed (the process list unreadable) was followed by proc.wait() with
+    no deadline while the run was still alive."""
+    triage = _triage()
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(triage, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(triage, "_stop", lambda pid, root: False)
+    book = triage._Book(tmp_path, "shared", {}, 5)
+    run = book.new_run()
+    run.write_text(json.dumps({"event": "collected", "tests": []}) + "\n", encoding="utf-8")
+
+    class Alive:
+        """A run that never exits by itself; killing it by its handle ends it."""
+        pid, returncode, killed = 0, None, False
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, *seconds):
+            assert seconds, "an unbounded wait on a live run"
+            clock.now += seconds[0]
+            if self.killed:
+                self.returncode = -9
+                return -9
+            raise subprocess.TimeoutExpired("pytest", seconds[0])
+
+    proc = Alive()
+    assert triage._watch(proc, book, run) is False
+    assert proc.killed
 
 
 @pytest.mark.variant("the startup grace is one max() on the deadline line every _watch runs: only a slow start shows it")

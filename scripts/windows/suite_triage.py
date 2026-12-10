@@ -369,8 +369,10 @@ def _watch(proc: subprocess.Popen, book: _Book, run: Path) -> bool:
         elif time.monotonic() > deadline:
             stuck = _in_progress(book.events([run]), book.blamed)
             if not stuck:
-                _stop(proc.pid, proc.pid)
-                proc.wait()
+                if not _stop(proc.pid, proc.pid):
+                    proc.kill()         # its tree can't be read: the run itself, by the handle this driver holds
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(book.stall)       # never unbounded: a run that outlives this is reported hung all the same
                 return False
             for test, pid in stuck.items():
                 if pid and _stop(pid, proc.pid):
@@ -404,6 +406,18 @@ def _one_at_a_time(book: _Book, targets: list[str], marks: str | None) -> tuple[
     return code, len(book.blamed) > blamed
 
 
+def _hangs_alone(book: _Book, targets: list[str], marks: str | None) -> list[str]:
+    """The files of ``targets`` whose own run, alone and from scratch, hangs too: the probes of a shared
+    session hang. Each runs every one of its tests, the finished included (a passing test may be what
+    makes the exit hang), in a book of its own, so nothing a probe records but a reproduced hang counts:
+    a probe that breaks some other way leaves the shared hang standing."""
+    probe = _Book(book.out, f"{book.label}-alone", book.env, book.stall)
+    for file in targets:
+        _drive(probe, [file], marks, None)
+    hung = {e["test"] for e in _events(probe.verdicts) if e["event"] == "result" and e["outcome"] == "hung"}
+    return [file for file in targets if file + WHOLE_FILE in hung]
+
+
 def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | None) -> int:
     """Run ``targets`` until every test the run collects has a result: again, without the tests finished
     or blamed, while tests are left. A run that stalls after every test finished, before its session
@@ -426,7 +440,7 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
                                     env={**book.env, EVENTS: str(run), SKIPS: str(skips)},
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
             busy = _watch(proc, book, run)
-            code = proc.returncode
+            code = proc.returncode if proc.returncode is not None else -9     # stopped, and not yet gone
         seen = book.events(mine)
         for test in _in_progress(seen, book.blamed):        # a test that took its process down
             book.blame(test, "crashed", f"pytest process exited {code}")
@@ -450,8 +464,10 @@ def _drive(book: _Book, targets: list[str], marks: str | None, workers: str | No
             # collection or exit hangs, one at a time (a hang blamed on RUN_FILE could never be listed as
             # a known failure); the run's own when none hangs alone.
             if len(targets) > 1:
-                alone, named = _one_at_a_time(book, targets, marks)
-                worst = _worse(worst, alone)
+                named = _hangs_alone(book, targets, marks)
+                for file in named:
+                    book.blame(file + WHOLE_FILE, "hung", "the shared run's session did not end before the stall "
+                               "deadline, and neither did this file's run alone")
                 if named:
                     return worst
             book.blame(whole, "hung", "every test finished, but the pytest session did not before the stall deadline")
