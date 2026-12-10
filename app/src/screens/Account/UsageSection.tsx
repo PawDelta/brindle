@@ -1,9 +1,9 @@
 /* The Account page's Usage section (design/usage/U2-account-usage.html):
    one card per provider brindle runs, each window it reports as a bar with
    its percent used and the clock time it resets, including one-model caps,
-   and what brindle does about it past 80% and 90%. A provider that
+   and a note when the allowance is nearly used up. A provider that
    refused work says when it is available again; one that reports nothing
-   says why. A card's left edge turns warm past 80%, red past 90% or on a
+   says why. A card's left edge turns warm at 97%, red at 100% or on a
    limit, green when a window resets within the hour; nothing moves. The
    numbers are the store's (store/usage.tsx, GET /usage). */
 

@@ -208,7 +208,7 @@ describe("the Inbox queue", () => {
     const box = within(row("question")).getByTestId("answer-box");
     fireEvent.change(box, { target: { value: "Use Redis." } });
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis." }]));
+    await waitFor(() => expect(posts(daemon, "/inbox/sup1/answer").map((r) => r.body)).toEqual([{ text: "Use Redis.", request_id: asked.request_id }]));
     // The row settles to its line where it stood, and the next row opens.
     await waitFor(() => expect(document.querySelector<HTMLElement>("[data-testid=inbox-line]")?.dataset.what).toBe("Answered"));
     expect(row("question")).toBeNull();

@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import statistics
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from brindle import pricing
@@ -412,13 +413,16 @@ def _tell(db: DB, agent, note: str) -> None:
         log.info("brindle: couldn't deliver the budget note for %s", agent.id)
 
 
-def refusal(task_reasons: list[str]) -> str:
+def refusal(task_reasons: list[str], *, quota_waits: Sequence[str] = ()) -> str:
     try:
         from brindle.pro import cost_centers
 
         hint = cost_centers.refusal_hint()
     except Exception:  # noqa: BLE001
         hint = ""
-    return ("Not started: every candidate is over budget (" + "; ".join(task_reasons) + "). "
+    headline = "Not started: every candidate is over budget"
+    if quota_waits:
+        headline = "Not started. The budget blocks some candidates. " + ". ".join(quota_waits) + ". Budget details"
+    return (headline + " (" + "; ".join(task_reasons) + "). "
             "Raise `budget` in .brindle/config.json, pick a cheaper profile by name, or split the work."
             + hint)
