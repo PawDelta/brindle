@@ -369,6 +369,7 @@ def test_a_launch_survives_psmux_quoting(psmux, brindle_home, monkeypatch, tmp_p
     assert list((brindle_home / "launch").iterdir()) == []
 
 
+@pytest.mark.variant("one more name kept out of the pane's environment: the line runs for every launch")
 def test_psmux_no_warm_not_inherited_by_the_agent(psmux, monkeypatch, tmp_path):
     """Psmux.run sets PSMUX_NO_WARM for brindle's own psmux, and its panes inherit
     it from their server: the program a pane runs doesn't, so a person's psmux
@@ -586,14 +587,12 @@ def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spar
     assert session in left
 
 
-@pytest.mark.parametrize("server", [
-    "default",
-    pytest.param("named", marks=pytest.mark.variant("the named server's spare file is read only once")),
-])
+@pytest.mark.parametrize("server", ["default", "named, its spare file not yet gone"])
 def test_spare_claim_race_leaves_the_claimed_spare_running(psmux, monkeypatch, tmp_path, server):
     """A session claims the spare after its file was last read: the same process,
     with the same pid and start time, is now that session's server. It is asked
-    once the spare can no longer change (windows_end's ``still``), and left."""
+    once the spare can no longer change (windows_end's ``still``), and left.
+    Suspended mid-claim, the session's file names it before the spare's has gone."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     files = tmp_path / ".psmux"
@@ -615,8 +614,9 @@ def test_spare_claim_race_leaves_the_claimed_spare_running(psmux, monkeypatch, t
 
     def end(owned, listed=None, without=frozenset(), still=None):
         # The claim lands after the last read: the spare's files become the session's.
-        for path in files.glob(f"{prefix}__warm__.*"):
-            path.unlink()
+        if "not yet gone" not in server:
+            for path in files.glob(f"{prefix}__warm__.*"):
+                path.unlink()
         (files / claimer).write_text(f"5140:{began}")
         if still is not None and not still():
             return 0
