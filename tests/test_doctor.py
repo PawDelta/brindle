@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from brindle import config, doctor, local_setup, pidctl
+from brindle.daemon import winproc
 
 
 def test_windows_check_concurrency_reads_ram_without_sysconf(monkeypatch):
@@ -34,6 +35,8 @@ def test_windows_leftover_processes_are_read_from_command_lines(db, monkeypatch,
     def answers(listed):
         monkeypatch.setattr(pidctl, "windows_processes", listed)
 
+    if os.name != "nt":
+        monkeypatch.setattr(winproc, "split_command_line", lambda cmd: ["claude.exe", "--mcp-config", json.dumps(mcp)])
     answers(lambda: (100, rows))
     [stray] = doctor._process_check(db)
     assert stray.level == doctor.WARN

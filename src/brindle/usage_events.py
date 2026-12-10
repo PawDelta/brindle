@@ -1,5 +1,6 @@
 """Usage counts: how many times a day a few things happened on this
-install, sent at most once a UTC day (pawdelta-web docs/telemetry.md, part 4).
+install, tagged by launch surface and sent at most once a UTC day
+(pawdelta-web docs/telemetry.md, part 4).
 
 On by default after the notice, except where the region requires an opt-in
 (EU/EEA/UK: brindle.telemetry_region), where they stay off until the person
@@ -26,7 +27,8 @@ from brindle import active_ping, airgap, config
 USAGE_EVENTS = ("session_started", "worker_started", "review_run", "branch_merged", "plan_proposed",
                 "milestone_checked")
 MAX_DAYS = 2        # days a batch may carry (the server refuses more)
-MAX_COUNT = 500     # the largest count of one event on one day the server takes
+MAX_ITEMS = 64      # items a batch may carry
+MAX_COUNT = 500     # the server's total limit for one event on one day
 KEEP_DAYS = 7       # a finished day not sent after this many days is dropped
 SENT_UTC = "usage_sent_utc"     # active-ping.json: the UTC day of the last batch, shared by app and CLI
 # active-ping.json: spooled repo roots whose counts were purged while the repo
@@ -323,14 +325,42 @@ def spool_roots() -> set[str]:
     return roots
 
 
-def count(event: str, repo_root: str | Path | None = None) -> None:
+def _surface_counts(value: object) -> dict:
+    """Read the previous spool's integer counts as untagged counts."""
+    if isinstance(value, dict):
+        return value
+    if type(value) is int:
+        return {"": value}
+    return {}
+
+
+def _batch_counts(counts: dict[str, int]) -> dict[str, int]:
+    """Fit one event and day into the server's count limit."""
+    total = sum(counts.values())
+    if "" in counts:
+        # The server accepts one untagged item or tagged items for this event and day.
+        return {"": min(total, MAX_COUNT)}
+    if total <= MAX_COUNT:
+        return counts
+    if len(counts) == 1:
+        return dict.fromkeys(counts, MAX_COUNT)
+
+    # Split the cap proportionally while keeping both observed surfaces present.
+    app_share = counts["app"] * MAX_COUNT // total
+    app_count = max(1, min(app_share, MAX_COUNT - 1))
+    return {"app": app_count, "cli": MAX_COUNT - app_count}
+
+
+def count(event: str, repo_root: str | Path | None = None, *, db=None, agent_id: str | None = None) -> None:
     """Count one ``event`` today, under ``repo_root``'s main root ("" with no
     repo). Only while the person is opted in and that repo's config allows it
     at this moment, and never in a CI job (active_ping.in_ci), whose counts
-    could never go. Never raises: counting is never worth a failure."""
+    could never go. Use the launch surface of the action or its acting agent.
+    Never raises: counting is never worth a failure."""
     try:
         if event not in USAGE_EVENTS or active_ping.in_ci() or not user_allows():
             return
+        surface = active_ping.launch_surface(db, agent_id)
         # Finding the repo's main root and reading its config are one read,
         # given active_ping.REPO_READ_LIMIT: a repo on a mount that doesn't
         # answer is unknown, and its count is lost rather than waited for.
@@ -348,7 +378,10 @@ def count(event: str, repo_root: str | Path | None = None) -> None:
                 spool = {}
             day = spool.setdefault(active_ping._today(), {})
             events = day.setdefault(root, {})
-            events[event] = int(events.get(event, 0)) + 1 if isinstance(events.get(event), int) else 1
+            counts = _surface_counts(events.get(event))
+            previous = counts.get(surface)
+            counts[surface] = previous + 1 if type(previous) is int else 1
+            events[event] = counts
             _write_spool(spool)
     except Exception:  # noqa: BLE001 - a count lost is all
         pass
@@ -388,7 +421,8 @@ def flush(*, app: bool = False) -> bool:
        counts wait;
     2. the shared UTC-day claim: one batch per install per UTC day;
     3. days older than KEEP_DAYS dropped, then the oldest finished days, at
-       most MAX_DAYS, summed across repos and taken out of the spool;
+       most MAX_DAYS, summed by event and surface across repos and taken out
+       of the spool;
     4. the POST, with the lock let go: once connected, the settings are
        weighed again under it, then the batch is written and its answer
        read without it (active_ping.post), so a slow backend never holds up
@@ -489,17 +523,21 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
         _write_spool(spool)
         return None
 
-    totals: dict[tuple[str, str], int] = {}
+    totals: dict[tuple[str, str], dict[str, int]] = {}
     roots: set[str] = set()
     for day in days:
         for root, events in spool.pop(day).items():
             if not isinstance(events, dict):
                 continue
-            for event, n in events.items():
-                if event in USAGE_EVENTS and isinstance(n, int) and not isinstance(n, bool) and n > 0:
-                    totals[(day, event)] = totals.get((day, event), 0) + n
-                    if root:
-                        roots.add(root)
+            for event, value in events.items():
+                if event not in USAGE_EVENTS:
+                    continue
+                for surface, n in _surface_counts(value).items():
+                    if surface in ("", "app", "cli") and type(n) is int and n > 0:
+                        counts = totals.setdefault((day, event), {})
+                        counts[surface] = counts.get(surface, 0) + n
+                        if root:
+                            roots.add(root)
     _write_spool(spool)
     if not totals:
         return None
@@ -509,9 +547,10 @@ def _flush_locked(app: bool) -> tuple[dict, str, list[str]] | None:
     active_ping._note_sent_to(state, install, base)
     state[SENT_UTC] = utc_today
     config._replace_json(path, state)
-    items = [{"event": event, "count": min(n, MAX_COUNT), "day": day}
-             for (day, event), n in sorted(totals.items())]
-    body: dict[str, object] = {"install": install, "events": items}
+    items = [{"event": event, "count": n, "day": day, **({"surface": surface} if surface else {})}
+             for (day, event), counts in sorted(totals.items())
+             for surface, n in sorted(_batch_counts(counts).items())]
+    body: dict[str, object] = {"install": install, "events": items[:MAX_ITEMS]}
     if staff:
         body["staff"] = True
     return body, base, sorted(roots)

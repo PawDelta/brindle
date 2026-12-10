@@ -13,6 +13,7 @@ from brindle import agents, cull, pidctl, procs, status_cache, tasks, tmux, view
 from brindle.db import Agent, Task, Workspace
 
 SLEEPER = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+CULL_AGENT = "ab" + "c12345"
 
 
 def launch_as(agent_id, *, argv_config=True, env_only=False):
@@ -27,6 +28,8 @@ def launch_as(agent_id, *, argv_config=True, env_only=False):
     env = {**os.environ}
     if env_only:
         env["BRINDLE_AGENT_ID"] = agent_id
+    if argv_config:
+        args.insert(-1, "--mcp-config")
     proc = subprocess.Popen(args, env=env, start_new_session=True)
     # Reaped the moment it exits: on macOS an unreaped child still answers
     # kill(0), so procs.terminate would wait out its whole grace period.
@@ -95,8 +98,8 @@ def add(db, ws, agent_id, **kw):
 
 
 def test_sweep_stops_processes_of_paused_agents(db, ws, proc_cleanup):
-    add(db, ws, "abc12345", status="paused")
-    p = launch_as("abc12345")
+    add(db, ws, CULL_AGENT, status="paused")
+    p = launch_as(CULL_AGENT)
     proc_cleanup.append(p)
     notes = cull.sweep(db)
     p.wait(timeout=5)
@@ -119,8 +122,8 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
     """Killing the chat's tmux session also kills the wrapper that would have
     paused its session (agents._pause_when_done): the sweep must stop every
     agent the chat started, and nothing of another session."""
-    add(db, ws, "abc12345", mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
-    add(db, ws, "w1", parent_id="abc12345", status="processing", tmux_window="%2", status_since=time.time())
+    add(db, ws, CULL_AGENT, mode="interactive", status="processing", profile="supervisor", tmux_window="%1")
+    add(db, ws, "w1", parent_id=CULL_AGENT, status="processing", tmux_window="%2", status_since=time.time())
     add(db, ws, "r1", parent_id="w1", mode="review", status="processing", tmux_window="%3",
         status_since=time.time())
     add(db, ws, "other", mode="interactive", status="processing", profile="supervisor", tmux_window="%4")
@@ -140,9 +143,10 @@ def test_sweep_pauses_agents_whose_window_is_gone(db, ws, proc_cleanup, monkeypa
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     stand_in_for_stopping(monkeypatch, stopped)
+    table[900001].argv = ("claude", "--mcp-config", config)
     cull.sweep(db)
     assert sorted(stopped) == [900001, 900002]
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.status == "paused" and a.dismissed_at is None  # still resumable, still shown
     assert {a: db.get_agent(a).status for a in ("w1", "r1", "other", "w2")} == {
         "w1": "paused", "r1": "paused", "other": "processing", "w2": "processing"}
@@ -548,6 +552,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
+    table[11].argv = _cli_argv_from_env(json.loads(config))
 
     def panes(server=None):
         snapshot = tmux.PaneSnapshot(server or tmux.current_server())
@@ -558,7 +563,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
     monkeypatch.setattr(tmux, "list_panes", panes)
     monkeypatch.setattr(tmux, "window_alive", lambda target, server=None:
                         target == pane and (server or tmux.current_server()) == here)
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.tmux_server == here and agents.is_alive(a)
 
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", "brindle-test-other")
@@ -567,7 +572,7 @@ def test_sweep_on_another_server_leaves_a_live_agent_alone(db, ws, monkeypatch):
 
     assert notes == []
     assert stopped == [], "its process was stopped"
-    a = db.get_agent("abc12345")
+    a = db.get_agent(CULL_AGENT)
     assert a.status == "processing" and a.dismissed_at is None
     # Asked from the other server, it is still known to be running: the
     # answer comes from its own server, not the other one's pane list.
@@ -591,6 +596,7 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     stopped = []
     monkeypatch.setattr(procs, "table", lambda: table)
     monkeypatch.setattr(procs, "terminate", lambda pids, **k: stopped.append(set(pids)) or len(pids))
+    table[11].argv = _cli_argv_from_env(json.loads(config))
     monkeypatch.setenv("BRINDLE_TMUX_SOCKET", other_server)
     # Its own (default) server would be the user's real tmux: stand in for it
     # and record which server was asked.
@@ -600,7 +606,7 @@ def test_sweep_on_another_server_leaves_a_stale_looking_worker_alone(db, ws, oth
     assert cull.prune_stale_agents(db) == []
     assert None in asked and other_server not in asked
     assert stopped == [], "the default server's agent was judged from another server's panes"
-    for aid in ("w1", "w2", "abc12345"):
+    for aid in ("w1", "w2", CULL_AGENT):
         a = db.get_agent(aid)
         assert a.dismissed_at is None and a.status == ("idle" if aid == "w1" else "processing")
 
@@ -805,4 +811,14 @@ def test_the_daemon_is_never_included():
     t = {1: procs.Proc(1, 0, "init"),
          10: procs.Proc(10, 1, f"/usr/bin/claude daemon run --spawned-by {config}"),
          11: procs.Proc(11, 10, f"claude --mcp-config {config}")}
-    assert procs.agent_pids(["abc12345"], procs=t)["abc12345"] == {11}
+    env = {**json.loads(config), "BRINDLE_AGENT_ID": CULL_AGENT}
+    t[11].argv = _cli_argv_from_env(env)
+    t[10].argv = ("/usr/bin/claude", *t[11].argv[1:], "daemon", "run", "--spawned-by", t[11].argv[-1])
+    t[10].cmd = " ".join(t[10].argv)
+    assert procs.root_agent(t[10]) == CULL_AGENT
+    assert procs.agent_pids([CULL_AGENT], procs=t)[CULL_AGENT] == {11}
+
+
+def _cli_argv_from_env(env):
+    config = {"mcpServers": {"brindle": {"env": env}}}
+    return "claude", "--mcp-config", json.dumps(config)

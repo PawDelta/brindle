@@ -18,8 +18,8 @@ import traceback
 from dataclasses import dataclass, field
 
 import brindle
-from brindle import (agents, airgap, check_scope, pricing, quota, redact, sidebar_follow, sidebar_logo, tmux, upgrade,
-                     view, watch_costs)
+from brindle import (agents, airgap, check_scope, pricing, provider_health, quota, redact, sidebar_follow, sidebar_logo,
+                     tmux, upgrade, view, watch_costs)
 from brindle.db import DB
 from brindle.service.inbox import awaiting_review, needs_you, summary  # noqa: F401 - moved; callers keep using watch.*
 
@@ -264,9 +264,10 @@ def render_autopilot(pilot: dict, width: int) -> list[Line]:
     if "quota" in pilot:
         # The per-provider notes (Claude's included); a near-full one is an alert.
         for n in pilot["quota"]:
-            hot = any(int(p) >= 75 for p in re.findall(r"(\d+)% of", n)) or "limit reached" in n
+            hot = (any(int(p) >= provider_health.CLOSING_PERCENT for p in re.findall(r"(\d+)% of", n))
+                   or "limit reached" in n)
             lines += [Line(t, "alert" if hot else "dim") for t in _wrap(n, width, "  ")]
-    elif u and u["used"] >= 75:
+    elif u and u["used"] >= provider_health.CLOSING_PERCENT:
         from brindle.autopilot import usage_note
 
         lines += [Line(t, "alert") for t in _wrap(usage_note(u), width, "  ")]

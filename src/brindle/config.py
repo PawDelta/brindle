@@ -138,7 +138,7 @@ class RepoConfig:
     review_risky_paths: list[str] = field(default_factory=lambda: [
         "*auth*", "*permission*", "*daemon*", "*concurr*", "*thread*", "*lock*", "*async*",
     ])
-    # Weight -> reviewer profile for a second, independent review of work of that weight;
+    # Weight -> preferred reviewer profile for a separate review of work of that weight;
     # the pipeline merges only when both approve. Empty: one review (see brindle.pipeline).
     second_review: dict[str, str] = field(default_factory=dict)
     pre_commit: bool = True            # run pre-commit (the framework) over a branch before merging
@@ -148,8 +148,8 @@ class RepoConfig:
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
     check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
-    usage_limit: int = 90              # routing stops giving a provider new work at this % of its usage limit
-    limit_headroom: float = 10         # percentage points reserved for a heavy task; medium uses half, light a quarter
+    usage_limit: int = 100             # legacy routing setting kept for config compatibility
+    limit_headroom: float = 0          # legacy routing setting kept for config compatibility
     limit_cooldown_minutes: int | None = None  # how long a provider that hit its limit counts as unavailable (default 300 for Antigravity)
     graphify: bool | None = None       # point agents at graphify-out/graph.json (None: if it's there)
     graphify_auto_refresh: bool = True  # rebuild untracked code maps automatically; queries work when false

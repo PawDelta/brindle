@@ -7,10 +7,6 @@ it is told, mid-turn, to commit its work in progress, leave a short
 handover note with the ``handover_note`` tool (done / left / traps), and
 carry on. The note is kept for whoever picks the task up next.
 
-What a worker's pane shows feeds provider_health first (``observe``): the
-CLI's approaching-limit notice, and a 429 it is waiting out mid-turn, which
-no hook reports.
-
 Delivery depends on the CLI: Claude Code gets the instruction as context in
 its next PostToolUse hook reply (``hook_context``); Codex and agy hold input
 typed mid-turn until their current step ends, so the cull sweep queues it
@@ -35,15 +31,12 @@ log = logging.getLogger(__name__)
 
 MARK = "checkpoint"            # agent_marks: {"until", "asks", "at", "pending"} of the last ask
 NOTE_MARK = "handover-note"    # agent_marks: {"note", "at"}, the worker's latest handover note
-SEEN_MARK = "pane-limit-seen"  # agent_marks: the limit lines last read off the worker's pane
 MAX_ASKS = 2
 ASK_AGAIN_SECONDS = 10 * 60
 CLAIM_LOST_SECONDS = 60       # a claimed ask with no message queued this long was lost
 NOTE_LINES = 10
-SCREEN_LINES = 15              # the bottom of a pane, where a CLI shows what it is waiting on
 WORKER_MODES = ("handoff", "handoff_detached", "assign")
 TYPED = ("codex", "antigravity")   # CLIs that keep input typed mid-turn
-WATCHED = ("claude", *TYPED)
 
 
 def instruction(health: provider_health.Health) -> str:
@@ -117,31 +110,6 @@ def hook_context(db: DB, agent: Agent, now: float | None = None) -> dict | None:
                                    "additionalContext": instruction(health)}}
 
 
-def observe(db: DB, agent: Agent, now: float | None = None) -> None:
-    """Feed provider_health what ``agent``'s pane shows of its limit: the
-    CLI's approaching-limit notice, or a 429 it is waiting out. Each line
-    counts when it appears, not again for as long as it stays on screen."""
-    from brindle import agents, tmux
-
-    if agent.headless or not agent.tmux_window:
-        return
-    try:
-        screen = tmux.capture(agent.tmux_window, lines=SCREEN_LINES, server=agents.server_of(agent))
-    except tmux.TmuxError:
-        return
-    lines = [line.strip() for line in screen.splitlines()[-SCREEN_LINES:]]
-    notices = [line for line in lines if provider_health.is_notice(line)]
-    throttles = [line for line in lines if provider_health.is_throttled(line)]
-    seen = json.dumps(notices + throttles) if notices or throttles else None
-    if seen == db.mark(agent.id, SEEN_MARK):
-        return
-    db.set_mark(agent.id, SEEN_MARK, seen)
-    if notices:
-        provider_health.record_notice(agent.provider, now=now)
-    if throttles:
-        provider_health.record_throttle(agent.provider, now=now)
-
-
 def _deliver(db: DB, agent: Agent, mark: str, now: float) -> None:
     """Type in the ask ``mark`` holds pending, after anything queued before
     it; once it is in, it counts from now."""
@@ -179,18 +147,11 @@ def _ask_typed(db: DB, agent: Agent, now: float) -> str | None:
 
 
 def sweep(db: DB, now: float | None = None) -> list[str]:
-    """Read every working worker's pane for its limit, then ask the Codex
-    and agy ones due a checkpoint (Claude's ask from their own hook)."""
+    """Ask the Codex and agy workers due a checkpoint. Claude uses its hook."""
     now = time.time() if now is None else now
     done = []
-    workers = [a for a in db.list_agents() if a.provider in WATCHED and _at_work(a)]
-    for agent in workers:
-        try:
-            observe(db, agent, now)
-        except Exception:  # noqa: BLE001 - one worker never stops the sweep
-            log.exception("brindle: couldn't read %s's pane for its limit", agent.id)
-    for agent in workers:
-        if agent.provider not in TYPED:
+    for agent in db.list_agents():
+        if agent.provider not in TYPED or not _at_work(agent):
             continue
         try:
             line = _ask_typed(db, agent, now)

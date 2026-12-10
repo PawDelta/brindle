@@ -3729,7 +3729,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         run_helper()
         assert len(_bodies(ping)) == 2
         [batch] = _bodies(ping, "/usage")
-        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
+        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day, "surface": "cli"}]
     finally:
         for owned, _ in started:
             _let_go(owned)
