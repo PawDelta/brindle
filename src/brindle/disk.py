@@ -371,10 +371,17 @@ def _held_below(api, real: str, excused_in: list[str]) -> str | None:
             return folder
         with os.scandir(folder) as found:
             for entry in found:
-                junction = getattr(entry, "is_junction", None)   # Python 3.12 and later
-                if entry.is_dir(follow_symlinks=False) and not (junction and junction()):
+                if entry.is_dir(follow_symlinks=False) and not _reparse_point(entry):
                     pending.append(entry.path)
     return None
+
+
+def _reparse_point(entry: os.DirEntry) -> bool:
+    """A junction or other reparse point. Python 3.11's DirEntry has no
+    is_junction and its is_dir(follow_symlinks=False) is true for a
+    junction, so this reads the attribute the listing already holds."""
+    attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 @dataclass

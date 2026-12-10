@@ -1391,3 +1391,33 @@ def test_spotlight_is_kept_out_of_brindle_dirs(db, repo, monkeypatch):
     workspaces.new_worktree_root(str(repo))
     assert (root / disk.NEVER_INDEX).is_file()
     assert (config.brindle_home() / disk.NEVER_INDEX).is_file()
+
+
+def test_the_held_walk_does_not_enter_a_junction_python_3_11_reports_as_a_folder(tmp_path, monkeypatch):
+    """PR 655's review: Python 3.11's DirEntry has no is_junction, and its
+    is_dir(follow_symlinks=False) is true for a junction, so the held walk
+    went through one into a folder outside the worktree."""
+    (tmp_path / "link").mkdir()
+    real_scandir = os.scandir
+
+    class Entry:                                # what 3.11 shows for a junction
+        def __init__(self, entry):
+            self.path, self.name = entry.path, entry.name
+
+        def is_dir(self, follow_symlinks=True):
+            return True
+
+        def stat(self, follow_symlinks=True):
+            return types.SimpleNamespace(st_file_attributes=1024)      # FILE_ATTRIBUTE_REPARSE_POINT
+
+    @contextlib.contextmanager
+    def scandir(folder):
+        with real_scandir(folder) as found:
+            yield [Entry(e) for e in found]
+
+    monkeypatch.setattr(disk.os, "scandir", scandir)
+    asked = []
+    api = types.SimpleNamespace(held=lambda folder: asked.append(folder) and False)
+
+    assert disk._held_below(api, str(tmp_path), []) is None
+    assert asked == [str(tmp_path)]
