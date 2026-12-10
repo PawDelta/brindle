@@ -61,6 +61,17 @@ def when(ts: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
 
 
+def wait_reason(health: provider_health.Health) -> str:
+    """A routing refusal with the reset or cooldown end when known."""
+    if health.state in (provider_health.CLOSING, provider_health.LIMITED):
+        if health.until is None:
+            return f"{health.reason}, reset time unknown"
+        return f"{health.reason}, resets at {when(health.until)}"
+    if health.until is None:
+        return health.reason
+    return f"{health.reason} until {when(health.until)}"
+
+
 def model_of(agent: Agent, ws: Workspace | None) -> str:
     """The model ``agent``'s profile runs, or "" when it's the CLI's default."""
     from brindle.autopilot import effective_profile_model

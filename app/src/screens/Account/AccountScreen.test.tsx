@@ -147,6 +147,7 @@ describe("account screen", () => {
     const now = Date.now() / 1000;
     const usage = usageScenario("normal");
     const claude = usage.providers[0];
+    claude.windows[0].used = 92;
     claude.windows[0].resets_at = now + 7200;
     const antigravity = usage.providers.find((q) => q.provider === "antigravity")!;
     Object.assign(antigravity, {
@@ -163,6 +164,7 @@ describe("account screen", () => {
       </UsageContext.Provider>,
     );
     const claudeCard = screen.getByRole("article", { name: "Claude" });
+    expect(claudeCard.getAttribute("data-state")).toBe("ok");
     const agyCard = screen.getByRole("article", { name: "Antigravity" });
     const claudeRow = within(claudeCard).getAllByRole("meter")[0].parentElement!;
     const meters = within(agyCard).getAllByRole("meter");

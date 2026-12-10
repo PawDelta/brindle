@@ -9,6 +9,7 @@ import threading
 import pytest
 
 from brindle import agents, pidctl, procs, reap, sidebar_follow, spawn, tmux
+from brindle.daemon import winproc
 from brindle.db import Agent, Workspace
 from brindle.service import errors
 
@@ -142,6 +143,7 @@ class _Machine:
         monkeypatch.setattr(pidctl, "_windows_parents",
                             lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
         monkeypatch.setattr(spawn, "read", self.read)
+        monkeypatch.setattr(winproc, "split_command_line", str.split)  # these fixture arguments have no quoting
         monkeypatch.setattr(agents, "same_server", lambda *a: True)
         monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
         monkeypatch.setattr(agents, "is_alive", lambda *a: True)
