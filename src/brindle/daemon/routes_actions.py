@@ -1607,18 +1607,18 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
     return {"landed": True, "url": url, "commit": sha}
 
 
-def _pushed_head(url: str, ws: Workspace, sha: str, recorded: str | None) -> bool | None:
-    """After a push of ``sha`` to the PR at ``url`` failed: True when the PR's
-    head is ``sha`` all the same, False when it is still the commit recorded
-    before (the push never got there), None when GitHub doesn't say."""
+def _pushed_head(ws: Workspace, branch: str, sha: str) -> bool | None:
+    """After git reported the push of ``sha`` to origin's ``branch`` failed:
+    True when origin's branch is ``sha`` all the same, False when origin says
+    it is some other commit (the update was turned down), None when origin
+    couldn't be asked. Origin's ref, not the PR's view of it, which can lag."""
     try:
-        payload = workspaces.pull_request_checks(url, ws.repo_root)
-    except Exception:  # noqa: BLE001 - no answer: the reconciliation asks again
+        found = git.remote_head(ws.path, branch)
+    except git.GitError:
         return None
-    found = payload.get("headRefOid") if payload else None
-    if found and found == sha:
-        return True
-    return False if found and found == recorded else None
+    if found is None:
+        return None
+    return found == sha
 
 
 def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
@@ -1667,11 +1667,11 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 try:
                     git.push(ws.path, head, sha=sha, track=head == ws.branch)
                 except git.GitError as e:
-                    # Git's word, refusals included, doesn't say whether the remote took the commit: the PR's head does.
-                    landed = _pushed_head(url, ws, sha, row["pushed_sha"])
+                    # Git's word, refusals included, doesn't say whether origin took the commit: origin's branch does.
+                    landed = _pushed_head(ws, head, sha)
                     if landed is None:
                         log.warning("brindle: the push of %s to %s ended unclear (%s); the merge's reconciliation"
-                                    " checks the PR first", sha[:12], url, e)
+                                    " checks the PR first", sha[:12], url, type(e).__name__)
                         return None
                     if not landed:
                         known = True

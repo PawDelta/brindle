@@ -135,8 +135,8 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     """A phase's push to a PR a merge failed on (its slot taken all the same) that reached GitHub, the
     landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
     push, the PR's body gets the session review's notes on that commit, with no push made again, the
-    phase lands and the failed merge is still there for the person. A push git calls failed that the
-    PR's head shows arrived lands its phase too."""
+    phase lands and the failed merge is still there for the person. A push git calls failed that
+    origin's branch shows arrived lands its phase too, whatever the PR's lagging view still says."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -180,19 +180,22 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
         ("failed", "merge refused")]
     assert ("db", "pushed") in forge.states()
 
-    # A push git reports as failed (here as a refusal) that the remote took all the same: landed.
-    last = _commit(forge.sess, "c.py", "c\n")
-    pushes = []
+    # A push git reports as failed (here as a refusal) that origin took all the same, while the PR's
+    # view of its head still lags: landed, by origin's own word.
+    last, before = _commit(forge.sess, "c.py", "c\n"), forge.remote["sess"]
+    origin, pushes = dict(forge.remote), []
 
     def taken_but_refused(path, branch, sha=None, track=True):
         pushes.append(sha)
-        forge.remote[branch] = sha
+        origin[branch] = sha
         raise git.PushRefused(branch, "remote: the connection closed")
     monkeypatch.setattr(git, "push", taken_but_refused)
+    monkeypatch.setattr(git, "remote_head", lambda path, branch: origin.get(branch, ""), raising=False)
     forge.land("docs")
     reviewers.verdict(2, True, "Blockers:\nnone\nMinor:\nnone")
     routes_actions._PHASE_WAITING.clear()
     routes_actions.land_phase_prs(db)
+    assert forge.remote["sess"] == before       # the PR's view: still the old head
     assert pushes == [last] and forge.pr()[1] == last and ("docs", "pushed") in forge.states()
     assert "says nothing" not in pr["body"]
 

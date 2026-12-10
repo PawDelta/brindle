@@ -1044,6 +1044,17 @@ def fast_forward(path: str | Path, branch: str) -> str | None:
     return None
 
 
+def remote_head(path: str | Path, branch: str) -> str | None:
+    """The commit origin's ``branch`` is at, as origin says now (not the
+    remote-tracking ref): '' when origin has no such branch, None when origin
+    couldn't be asked."""
+    proc = background(["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], path, QUICK_FETCH_SECONDS)
+    if proc is None or proc.returncode != 0:
+        return None
+    found = [line.split()[0] for line in proc.stdout.splitlines() if line.strip()]
+    return found[0] if found else ""
+
+
 def upstream_gone(path: str | Path, branch: str) -> bool:
     """True if ``branch`` tracks origin and that branch no longer exists there."""
     if run(["config", "--get", f"branch.{branch}.remote"], path, check=False).stdout.strip() != "origin":
