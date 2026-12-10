@@ -287,6 +287,8 @@ def test_queue_resumed_chat_releases_its_head_once_its_prompt_is_up(db, live, mo
     assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Then this"]
 
 
+@pytest.mark.variant("mail still pending when the follow-up looks: the waiter-took-it-at-once test "
+                     "runs the same lines with the mail already claimed")
 def test_queue_resumed_chat_with_mail_waits_for_the_turn_its_poke_starts(db, live, monkeypatch):
     """Mail was queued for the person's chat too: the follow-up's flush only
     pokes it (a person's chat is never typed into), and the waiter that poke
