@@ -526,7 +526,8 @@ def test_remove_forgets_the_row_when_brindle_ran_from_the_removed_worktree(db, f
 
 
 
-@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("held", [True, pytest.param(False, marks=pytest.mark.variant(
+    "nothing held: the guard that asks every subfolder must still let the removal go ahead"))])
 def test_on_windows_a_process_left_out_of_the_listing_in_a_subfolder_keeps_the_workspace_before_anything_stops(
         db, feature, monkeypatch, real_process_scan, held):
     """PR 655's review: Windows' listing leaves out a process of this user
