@@ -4,7 +4,11 @@ work now", on a fixed clock (NOW), never the wall clock.
 provider_health is imported inside the tests, so the caller tests run (and
 fail on their assertions) against a tree without the module."""
 
+import json
+import shutil
+import subprocess
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -319,3 +323,127 @@ def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkey
 
     assert (health.limit("antigravity", "gemini-3-pro", now=later).state,
             health.limit("antigravity", "gemini-3-flash", now=later).state) == ("limited", "ok")
+
+
+def test_lift_evidence_a_limit_recorded_at_the_same_time_survives_a_lift(health, monkeypatch):
+    """PR 644 review: a limit another agent records while a success is lifting an older one,
+    stamped with the same time (a coarse clock), is kept: the lift applies only to the limit
+    it judged, compared whole, not by its time alone."""
+    quota.record_limit("antigravity", now=NOW - HOUR)
+    load, armed = quota._load, [True]
+
+    def load_then_replacement():
+        data = load()
+        if armed:
+            armed.clear()
+            quota.record_limit("antigravity", now=NOW - HOUR, until=NOW + DAY)
+        return data
+
+    monkeypatch.setattr(quota, "_load", load_then_replacement)
+
+    quota.note_success("antigravity", began_at=NOW - HOUR / 2)
+
+    assert health.limit("antigravity", None).until == NOW + DAY
+
+
+def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, health, monkeypatch):
+    """PR 644 review: a prompt cancelled in OpenCode (MessageAbortedError) ended its turn as a
+    success, though no model request was made, and lifted the provider's limit. Replayed
+    through the real plugin."""
+    from brindle import antigravity, opencode
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the OpenCode plugin")
+    program = """
+import { EventEmitter } from 'node:events';
+const sent = [];
+globalThis.fakeSpawn = (cmd, args) => { const p = new EventEmitter(); p.stdout = new EventEmitter();
+  p.stdin = {end(body) { sent.push([args[args.indexOf('_hook') + 1], JSON.parse(body)]);
+                         queueMicrotask(() => p.emit('close', 0, null)) }}; return p; };
+process.env.BRINDLE_AGENT_ID = 'w';
+let source = ''; for await (const chunk of process.stdin) source += chunk;
+const {Brindle} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const hooks = await Brindle({client: {}});
+await hooks['chat.message']({sessionID: 's'}, {parts: [{type: 'text', text: 'go on'}]});
+await hooks.event({event: {type: 'session.error', properties: {sessionID: 's',
+  error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});
+console.log(JSON.stringify(sent));
+"""
+    source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
+                                     'const spawn = globalThis.fakeSpawn').replace("__BRINDLE__", '["fake"]')
+    sent = json.loads(subprocess.run([node, "--input-type=module", "-e", program], input=source, text=True,
+                                     capture_output=True, check=True).stdout)
+    monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: None)
+    _profile(repo, "oc-default", "---\nextends: developer\nprovider: opencode\n---\n")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("w", ws.id, "oc-default", "opencode", None, "interactive", "idle", "@1", None, NOW - DAY))
+    quota.record_limit("opencode", now=NOW - HOUR)
+
+    for event, payload in sent:
+        opencode.hook_main(db, "w", event, json.dumps(payload))
+
+    assert health.limit("opencode", None).state == "limited"
+
+
+def test_lift_evidence_an_older_builds_codex_rollout_limit_outlasts_a_default_success(health):
+    """PR 644 review: the Codex rollout's own limit, as the earlier build stored it (with
+    limited_at, no model), was lifted by a later turn on the CLI's default model."""
+    key, _ = quota._limit_store_key("codex")
+    quota.record("codex", None, limited_until=NOW + HOUR, source="codex rollout", identity_key=key,
+                 limit_meta={"limited_at": NOW - HOUR})
+
+    quota.note_success("codex", began_at=NOW - HOUR / 2)
+
+    assert health.limit("codex", None).state == "limited"
+
+
+def _codex_reading(home, at: float, *, reached: bool) -> None:
+    """A Codex rollout whose newest event, dated ``at``, reads the plan full and its limit
+    reached, or with room."""
+    d = home / "sessions" / "2027" / "01" / "15"
+    d.mkdir(parents=True, exist_ok=True)
+    event = {"timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(), "type": "event_msg",
+             "payload": {"type": "token_count", "rate_limits": {
+                 "limit_id": "codex",
+                 "primary": {"used_percent": 100.0 if reached else 10.0, "window_minutes": 300,
+                             "resets_at": NOW + 5 * HOUR},
+                 "rate_limit_reached_type": "rate_limit_reached" if reached else None}}}
+    (d / "rollout-2027-01-15T08-00-00-x.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def codex_clock(health, monkeypatch):
+    """A clock the test moves, over ``health``'s fixed one."""
+    cur = [NOW]
+    monkeypatch.setattr(time, "time", lambda: cur[0])
+    return cur
+
+
+def test_lift_evidence_a_second_codex_rollout_limit_is_withdrawn_by_a_newer_reading(
+        tmp_path, health, codex_clock):
+    """PR 644 review: limit, room, limit, room in the rollout: the last reading with room was
+    refused (the second limit was taken as one readings can't see) and the hold stood."""
+    home = tmp_path / "codex-home"
+    for step, reached in enumerate((True, False, True, False)):
+        codex_clock[0] = NOW + 300 * step
+        _codex_reading(home, codex_clock[0], reached=reached)
+        quota.refresh_codex(home)
+
+    assert health.limit("codex", None, now=codex_clock[0]).ok
+
+
+def test_lift_evidence_an_older_codex_reading_with_room_keeps_a_newer_limit(tmp_path, health, codex_clock):
+    """PR 644 review: a rollout read later (a newer file, or a refresh that finished late) whose
+    event is older than the rollout's limit withdrew that limit."""
+    home = tmp_path / "codex-home"
+    codex_clock[0] = NOW + 600
+    _codex_reading(home, NOW + 600, reached=True)
+    quota.refresh_codex(home)
+    codex_clock[0] = NOW + 900
+    _codex_reading(home, NOW + 300, reached=False)
+
+    quota.refresh_codex(home)
+
+    assert health.limit("codex", None, now=codex_clock[0]).state == "limited"

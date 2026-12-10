@@ -7848,6 +7848,11 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
+# In a "stop" payload brindle builds itself (antigravity.end_turn): the person
+# cancelled the turn, so its end is no evidence of a provider call.
+TURN_ABORTED = "brindle_turn_aborted"
+
+
 def turn_succeeded(db: DB, agent: Agent) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
     errors (provider_health's erroring) is broken, and a limit recorded on
@@ -8092,7 +8097,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
-        turn_succeeded(db, agent)
+        if payload.get(TURN_ABORTED) is not True:
+            turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
         # turn wasn't approved (or we can't tell): drop it, learn nothing.
         # Terminal approval commands must remain usable after this reply.
