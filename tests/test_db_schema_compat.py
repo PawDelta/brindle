@@ -3,11 +3,12 @@ import sqlite3
 import threading
 import time
 import warnings
+from contextlib import nullcontext
 
 import pytest
 
 from brindle import db as db_module
-from brindle import paths
+from brindle import filelock, paths
 from brindle.db import DB, Task, Workspace, _columns
 
 # Columns of every table v0.5.12's schema and migrations declare (frozen from
@@ -71,6 +72,13 @@ V0_5_12 = {
 }
 
 
+def _open_as_older_engine(path, monkeypatch):
+    # Older engines can open the database without taking the migration file lock.
+    with monkeypatch.context() as patch:
+        patch.setattr(filelock, "locked", lambda path: nullcontext())
+        DB(path).conn.close()
+
+
 @pytest.mark.parametrize("interleaved", [True])
 def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_column(
         tmp_path, monkeypatch, interleaved):
@@ -98,7 +106,7 @@ def test_session_repo_branch_column_moves_out_and_no_released_table_gains_a_colu
         # Another process opens, and so moves, after this one saw the column.
         if not moved:
             moved.append(1)
-            DB(path).conn.close()
+            _open_as_older_engine(path, monkeypatch)
         return real_tx(self)
 
     if interleaved:
@@ -133,7 +141,7 @@ def test_task_wait_noted_column_moves_to_task_notes_keeping_claims(tmp_path, mon
     def tx_after_other_process(self):
         if not moved:
             moved.append(1)
-            DB(path).conn.close()
+            _open_as_older_engine(path, monkeypatch)
         return real_tx(self)
 
     if interleaved:
