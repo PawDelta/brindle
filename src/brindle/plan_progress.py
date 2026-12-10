@@ -157,6 +157,34 @@ def publish_progress(db: DB, plan_id: str, *, client=None, store=None) -> bool:
         return False
 
 
+def publish_stopped(db: DB, plan_id: str, *, client=None, store=None) -> bool:
+    """After the Library refused the board's body (422: a worker id not in the split of the built
+    revision), while the last body it took shows a worker working or in review: the smallest body the
+    contract guarantees it takes, so it no longer holds that running report (it refuses a release or
+    assign, 409 ``task_running``, while it does). Only the worker ids of that last body, which it took
+    under this claim and so are all in the built revision's split, each with its state on the board
+    now (a worker the board no longer names: as it was, or ``queued`` where it was running). True once
+    the Library took it; False when nothing was due or it didn't land (recorded). Never raises."""
+    try:
+        share = _share(db, plan_id)
+        claim = claim_of(share[1]) if share else None
+        row = _row(db, plan_id, claim) if share is not None and claim is not None else None
+        if row is None or row["stopped"] or not row["sent"]:
+            return False
+        last = [w for w in json.loads(row["sent"]).get("workers") or ()
+                if isinstance(w, dict) and isinstance(w.get("id"), str)]
+        if not any(w.get("state") in po.RUNNING for w in last):
+            return False
+        item = body(db, plan_id, claim)
+        now = {w["id"]: w["state"] for w in item["workers"]}
+        item["workers"] = [{"id": w["id"], "state": now.get(w["id"]) or (
+            "queued" if w.get("state") in po.RUNNING else w.get("state"))} for w in last]
+        return _send(db, plan_id, share[0], item, client=client, store=store)
+    except Exception:  # noqa: BLE001 - publishing never fails the work it reports on
+        log.warning("brindle: couldn't publish plan %s's progress", plan_id, exc_info=True)
+        return False
+
+
 def publish_due(db: DB, plan_id: str, *, client=None, store=None) -> bool | None:
     """Publish plan ``plan_id``'s progress if there is something to send: its board changed
     since the Library last took it (an event), or a publish that failed is owed. None when
