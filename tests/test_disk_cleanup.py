@@ -1393,6 +1393,8 @@ def test_spotlight_is_kept_out_of_brindle_dirs(db, repo, monkeypatch):
     assert (config.brindle_home() / disk.NEVER_INDEX).is_file()
 
 
+@pytest.mark.variant("regression: the reparse check runs for every entry the walk lists, but only a junction "
+                     "that 3.11 calls a folder shows it skipped")
 def test_the_held_walk_does_not_enter_a_junction_python_3_11_reports_as_a_folder(tmp_path, monkeypatch):
     """PR 655's review: Python 3.11's DirEntry has no is_junction, and its
     is_dir(follow_symlinks=False) is true for a junction, so the held walk
