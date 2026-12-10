@@ -16,8 +16,12 @@ from brindle.service.inbox import _opened_pr
 
 @pytest.fixture
 def tracking(db, tmp_path, monkeypatch, real_github_lookups):
-    ws = Workspace("home", str(tmp_path), "session", "worktree", "session", "main",
-                   str(tmp_path), None, "session", 0)
+    # The repo is a folder of its own: tmp_path also holds BRINDLE_HOME, whose live database
+    # (its -wal changes with every write) must never be committed by a test's `git add .`.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    ws = Workspace("home", str(repo), "session", "worktree", "session", "main",
+                   str(repo), None, "session", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     db.add_autopilot("root")
