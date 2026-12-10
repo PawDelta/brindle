@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import os
 import signal
 import subprocess
@@ -209,6 +210,67 @@ def test_windows_lists_its_processes_without_starting_one(monkeypatch, real_proc
     }
 
 
+@pytest.mark.variant("a pid reused between the snapshot and the cutoff: the cutoff must come first")
+def test_a_reused_pid_parent_is_not_given_to_a_process_born_after_the_snapshot_began(monkeypatch,
+                                                                                      real_process_table):
+    """PR 655 review: the moment the list is good to was read after the snapshot,
+    so a pid reused in between kept the parent of the process the snapshot saw."""
+    me = os.getpid()
+    kernel = _Kernel32(**{f"p{me}": (4, 100), "p4": (0, 10), "p25": (4, 200), "p41": (25, 300)})
+    kernel.now = 500
+    _on_windows(monkeypatch, kernel)
+
+    def snapshot(k, without=()):
+        parents = {pid: row[0] for pid, row in k.rows.items()}
+        kernel.rows[41] = [4, kernel.now + 1, 259]     # 41 exits once listed; a process of 4's gets its pid
+        kernel.now += 2
+        return parents
+
+    monkeypatch.setattr(pidctl, "_windows_parents", snapshot)
+    monkeypatch.setattr(pidctl, "_windows_line", lambda handle, pid: f"process {pid}")
+    assert procs.windows_table()[41].ppid == 0
+
+
+class _Snapshot(_Kernel32):
+    """Toolhelp32's walk of ``rows``, which stops with Windows error ``last`` after ``listed`` of them."""
+
+    def __init__(self, listed, last, **started):
+        super().__init__(**started)
+        self.walk, self.listed, self.last, self.error = [], listed, last, 0
+
+    def CreateToolhelp32Snapshot(self, flags, pid):
+        self.walk = list(self.rows)[:self.listed]
+        return 1
+
+    def Process32FirstW(self, snapshot, entry):
+        return self.Process32NextW(snapshot, entry)
+
+    def Process32NextW(self, snapshot, entry):
+        if not self.walk:
+            self.error = self.last
+            return 0
+        pid = self.walk.pop(0)
+        entry._obj.pid, entry._obj.parent, entry._obj.exe = pid, self.rows[pid][0], "x.exe"
+        return 1
+
+
+@pytest.mark.parametrize("listed, last", [
+    pytest.param(3, 18, marks=pytest.mark.variant("the walk ends as it should: every process is listed")),
+    (2, 5),     # access denied part way: a partial list, with this process in it
+])
+def test_a_partial_snapshot_is_unlisted_not_taken_for_every_process(monkeypatch, real_process_table, listed, last):
+    me = os.getpid()
+    kernel = _Snapshot(listed, last, **{f"p{me}": (4, 100), "p4": (0, 10), "p40": (me, 400)})
+    _on_windows(monkeypatch, kernel)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: kernel.error, raising=False)
+    monkeypatch.setattr(pidctl, "_windows_line", lambda handle, pid: f"process {pid}")
+    if listed == len(kernel.rows):
+        assert set(procs.windows_table()) == {me, 4, 40}
+    else:
+        with pytest.raises(procs.Unlisted):
+            procs.windows_table()
+
+
 @pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
 @pytest.mark.parametrize("result", [
     None,   # closed unreported, it is paused: continuing it reads the task from its file
@@ -278,6 +340,25 @@ def test_a_pause_whose_windows_process_list_fails_leaves_no_agent_paused_with_it
         assert machine.closed == []
         assert db.get_agent("a1").status == "idle"
     assert machine.kernel.ended == []
+
+
+def test_an_unlisted_pause_rollback_puts_back_subagents_and_the_restart_hold(db, machine):
+    """PR 655 review: a pause that stopped nothing put back only the statuses. The
+    agent's own subagent was left ended and its pending restart's hold dropped,
+    though it all kept running."""
+    import time
+
+    from brindle import supervisor_state
+    from brindle.db import RESTART_HOLD
+
+    machine.code = 1
+    db.start_native_subagent("sub1", "a1", "explore")
+    assert supervisor_state._claim(db, db.get_agent("a1"), time.time()) is not None
+    hold = db.mark("a1", RESTART_HOLD)
+    with pytest.raises(procs.Unlisted):
+        agents.pause(db, "a1")
+    assert [s.ended_at for s in db.native_subagents("a1")] == [None]
+    assert db.mark("a1", RESTART_HOLD) == hold
 
 
 def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):

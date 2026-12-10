@@ -2698,8 +2698,9 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     one of the windows it closes (see _pause_when_done).
 
     Where whose process is whose can't be told (procs.Unlisted, Windows), a
-    pause stops nothing, closes nothing and puts the statuses back as they
-    were, so no agent is left recorded paused with its window running, and
+    pause stops nothing, closes nothing and puts back what it recorded (the
+    statuses, the subagents ended, the root's restart claim: _unrecord_pause),
+    so no agent is left recorded paused with its window running, and
     raises. ``own_exit``: the chat's own exit (ended), which nobody waits on
     and which a second exit couldn't redo: its windows close all the same
     (psmux ends each pane's process tree with it), and what outlives them is
@@ -2797,6 +2798,8 @@ class Closing:
     root_session: str | None    # the chat's own
     repo_root: str | None
     recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
+    subagents_ended: dict[str, float] = field(default_factory=dict)  # agent id: when its subagents were ended
+    restart_claim: str | None = None    # the root's restart claim the pause dropped (supervisor_state.cancel)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -2834,15 +2837,16 @@ def _record_pause(db: DB, root_id: str) -> Closing:
 
     # A supervisor restart under way gives way to the pause: a launch it has
     # begun commits first (so its window is among those closed), and none follows.
-    supervisor_state.cancel(db, root_id)
+    claim = supervisor_state.cancel(db, root_id)
     agents, paused, sessions = tree(db, root_id), [], set()
     recorded: dict[str, tuple[str, str]] = {}
+    subagents_ended: dict[str, float] = {}
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
             sessions.add(ws.tmux_session)
         # Its own SubagentStop hooks will never fire once its process stops.
-        db.end_native_subagents(a.id)
+        subagents_ended[a.id] = db.end_native_subagents(a.id)
         status = "done" if finished_reporting(a) else "paused"
         db.set_status(a.id, status)
         if a.status != status:
@@ -2852,14 +2856,21 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None, recorded)
+                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim)
 
 
 def _unrecord_pause(db: DB, closing: Closing) -> None:
-    """Undo _record_pause's statuses for a pause that closed nothing: each
-    agent goes back to what it was, unless something has moved it on since."""
+    """Undo _record_pause for a pause that closed nothing: each agent's
+    status goes back to what it was, unless something has moved it on since,
+    its subagents run again and the root's restart claim stands again."""
+    from brindle import supervisor_state
+
     for agent_id, (before, status) in closing.recorded.items():
         db.set_status(agent_id, before, only_if=status)
+    for agent_id, ended_at in closing.subagents_ended.items():
+        db.reopen_native_subagents(agent_id, ended_at)
+    if closing.restart_claim is not None:
+        supervisor_state.restore(db, closing.root_id, closing.restart_claim)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:

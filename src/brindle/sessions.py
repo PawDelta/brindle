@@ -408,15 +408,15 @@ def prune_scratch(db: DB, now: float | None = None) -> int:
         has_work = scratch.commit_count(ws) > 0 or bool(git.dirty_files(ws.path))
         if has_work and not scratch.transferred_to(ws.path):
             continue  # untransferred work stays
-        if disk.live_in(db, ws.path, own=ws):
+        if disk.live_in(db, ws.path, own=ws, stops_work=True):   # its paused sessions go next
             continue  # a shell, a pane or a dev server is in it: deleting would strand it
         for s in paused(db, ws.repo_root):
             _forget(db, s)
         # Done sessions aren't paused ones: their records go with the workspace.
         if not history.archive(db, ws, db.list_agents(ws.id), "scratch session dropped"):
             continue
-        if disk.live_in(db, ws.path, own=ws):
-            continue  # read afresh, right before it goes: something came in meanwhile
+        if disk.live_in(db, ws.path, own=ws, stops_work=True):
+            continue  # read afresh, right before its session goes: something came in meanwhile
         tmux.kill_session(ws.tmux_session)
         doomed = ws.path
         if paths.windows():

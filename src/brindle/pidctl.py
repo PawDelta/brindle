@@ -84,6 +84,7 @@ def kill_tree(pid: int) -> None:
 
 _TERMINATE, _QUERY, _SYNCHRONIZE = 0x0001, 0x1000, 0x100000     # OpenProcess access rights
 _ACCESS_DENIED, _INVALID_PARAMETER = 5, 87    # winerror
+_NO_MORE_FILES = 18                           # winerror: how Process32NextW says the walk is over
 _STILL_ACTIVE = 259                           # GetExitCodeProcess; a process that exits with 259 looks alive
 _SNAP_PROCESSES = 0x2                         # CreateToolhelp32Snapshot
 _END_MS = 1000                                # how long one ended process has to be gone
@@ -259,15 +260,17 @@ def windows_processes() -> tuple[int, dict[int, tuple[int, int | None, str]]]:
     protected or system process, or one gone since the snapshot). Each is
     read through a handle of its own after the snapshot, so a process may
     have begun since with the pid of one in it: the first value returned is
-    the moment the snapshot was over (ticks, as a birth), and one born later
-    isn't the process the snapshot saw. OSError when there is no snapshot."""
+    the moment just before the snapshot began (ticks, as a birth). One born
+    by then ran all through the snapshot, so its pid was its own there; one
+    born later may have the pid, and the parent, of a process the snapshot
+    saw. OSError when there is no snapshot, or only part of one."""
     import ctypes
     from ctypes import wintypes
 
     k = _kernel32()
-    parents = _windows_parents(k)
     over = wintypes.FILETIME()
-    k.GetSystemTimeAsFileTime(ctypes.byref(over))
+    k.GetSystemTimeAsFileTime(ctypes.byref(over))       # before the snapshot: see above
+    parents = _windows_parents(k)
     out: dict[int, tuple[int, int | None, str]] = {}
     for pid, parent in parents.items():
         if not pid:     # the System Idle Process: no process at all
@@ -331,6 +334,9 @@ def _windows_parents(k, without: frozenset[str] = frozenset()) -> dict[int, int]
             if entry.exe.lower() not in without:
                 found[entry.pid] = entry.parent
             more = k.Process32NextW(snapshot, ctypes.byref(entry))
+        code = ctypes.get_last_error()  # type: ignore[attr-defined]
+        if code != _NO_MORE_FILES:      # the walk stopped short: never a partial list
+            raise OSError(errno.EIO, f"the process list stopped part way: Windows error {code}")
         return found
     finally:
         k.CloseHandle(snapshot)
