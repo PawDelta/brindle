@@ -2,6 +2,8 @@
 picks the import keeps are the person's own, and a sync sends none of them again."""
 from types import SimpleNamespace
 
+import pytest
+
 from brindle import plans
 from brindle import plan_ownership as po
 from brindle.pro import analysis_docs as ad
@@ -11,6 +13,9 @@ from test_plan_taken import ownership
 from test_plans import session  # noqa: F401 - session is a fixture
 
 
+@pytest.mark.variant(
+    "the builder is the author: the import's voter is a one-line conditional, so the regression (picks shown as "
+    "teammate:<author>, or re-sent as new votes) adds no line or branch coverage over the teammate-builder tests")
 def test_author_builds_own_plan_elsewhere_sees_own_picks_and_sync_sends_none(db, session, monkeypatch):
     boss, _ = session
     maya = {"id": "u_maya", "name": "Maya"}
