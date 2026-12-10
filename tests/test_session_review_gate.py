@@ -9,7 +9,7 @@ import pytest
 from test_daemon_actions import _commit, lead, phase_pr_forge  # noqa: F401 - fixtures
 from test_daemon_api import _repo_template, repo  # noqa: F401 - fixtures
 
-from brindle import agents, autopilot, config, gates, review_verdict, session_review_gate, spawn
+from brindle import agents, autopilot, config, gates, git, review_verdict, session_review_gate, spawn
 from brindle.config import RepoConfig
 from brindle.daemon import routes_actions
 from brindle.daemon import session_review as review
@@ -31,7 +31,7 @@ def reviewers(db, monkeypatch, real_session_review_gate):
     def start(db, ws, profile, *, prompt=None, parent_id=None, mode="interactive", review_sha=None, **kw):
         a = Agent(f"rev{len(started)}", ws.id, profile, "claude", parent_id, mode, "processing", "", None, time.time())
         db.add_agent(a)
-        db.update_agent(a.id, review_sha=review_sha)
+        db.update_agent(a.id, review_sha=review_sha, task=prompt)     # as spawn writes it before the launch
         started.append(SimpleNamespace(id=a.id, sha=review_sha, prompt=prompt, ws=ws.id))
         alive.add(a.id)
         during.pop(len(started) - 1, lambda: None)()
@@ -65,7 +65,9 @@ def test_blocked_session_review_holds_the_phase_landing_until_its_fix_is_reviewe
 
     def read(argv, **kw):
         if argv[:3] == ["gh", "pr", "view"] and argv[-1] == "body":
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": pr["body"]}), stderr="")
+            body = pr["body"]
+            pr.pop("on_view", lambda: None)()       # what happens while this update waits on GitHub
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": body}), stderr="")
         return fake_read(argv, **kw)
 
     def action(argv, **kw):
@@ -112,16 +114,63 @@ def test_blocked_session_review_holds_the_phase_landing_until_its_fix_is_reviewe
     assert forge.remote["sess"] == reviewers.started[2].sha == db_pin
     assert "the name `x` says nothing" in pr["body"]           # gh refused the edit
     pr["edit_fails"] = False
-    sweep()
-    assert "the name `y` says nothing" in pr["body"] and "the name `x`" not in pr["body"]
-    assert "The person's own words." in pr["body"]
 
     docs_pin = _commit(forge.sess, "c.py", "c\n")
     reviewers.during[3] = lambda: reviewers.verdict(3, True, "Blockers:\nnone\nMinor:\nnone")
-    forge.land("docs")
+
+    def next_phase_pushed():    # while the mending update reads the body, the next phase lands
+        forge.land("docs")
+        sweep()
+    pr["on_view"] = next_phase_pushed
     sweep()
     assert forge.remote["sess"] == docs_pin and db.workspace_reviews(lead.id) == []
+    assert "the name `y` says nothing" in pr["body"] and "the name `x`" not in pr["body"]
+    sweep()     # the later push's notes (none) win over the mended ones
     assert "says nothing" not in pr["body"] and pr["body"].rstrip().endswith("The person's own words.")
+
+
+@pytest.mark.variant("the merge path's reconciliation runs these lines too, but never with a body left due")
+def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_again(
+        db, lead, phase_pr_forge, reviewers, monkeypatch):
+    """A phase's push that reached the PR, its process gone before recording it: once the interrupted
+    push is adopted (session_review._reconcile_push), the PR's body gets the session review's notes on
+    that commit, with no push made again."""
+    forge, pr = phase_pr_forge, {"body": None}
+    fake_read, fake_action = spawn.read, spawn.action
+
+    def read(argv, **kw):
+        if argv[:3] == ["gh", "pr", "view"] and argv[-1] == "body":
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"body": pr["body"]}), stderr="")
+        return fake_read(argv, **kw)
+
+    def action(argv, **kw):
+        if argv[:3] in (["gh", "pr", "create"], ["gh", "pr", "edit"]):
+            pr["body"] = argv[argv.index("--body") + 1]
+        return fake_action(argv, **kw)
+    monkeypatch.setattr(spawn, "read", read)
+    monkeypatch.setattr(spawn, "action", action)
+    _commit(forge.sess, "a.py", "a\n")
+    forge.land("api")
+    reviewers.verdict(0, True, CLEAN)
+    routes_actions._PHASE_WAITING.clear()
+    routes_actions.land_phase_prs(db)
+    root, ws = review.session(db, "lead")
+    later = _commit(forge.sess, "b.py", "b\n")
+    session_review_gate.hold(db, root, ws, later)
+    reviewers.verdict(1, True, CLEAN_LATER)
+    url = forge.pr()[0]
+
+    # What the landing of `later` has written when its push reaches GitHub and its process exits.
+    with db.tx() as c:
+        c.execute("INSERT INTO session_pr_merges (url, state, owner) VALUES (?, 'pushing', 'gone')", (url,))
+        c.execute("INSERT INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, later))
+        session_review_gate.intend_pr_body(c, url, root.id, ws.branch, later)
+    forge.remote["sess"] = later
+    monkeypatch.setattr(git, "push", lambda *a, **kw: pytest.fail("pushed again"))
+
+    review._reconcile_push(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws, "gone")
+    routes_actions.land_phase_prs(db)
+    assert forge.pr()[1] == later and "the name `y` says nothing" in pr["body"]
 
 
 def test_prepare_checks_only_a_head_reviewed_clean(db, lead, reviewers, monkeypatch):
@@ -157,8 +206,10 @@ def test_prepare_checks_only_a_head_reviewed_clean(db, lead, reviewers, monkeypa
 
 def test_one_reviewer_at_a_time_per_head_and_stopped_reviewers_fail_open(db, lead, reviewers, monkeypatch):
     """Every trigger for a head under review waits for the same reviewer: one arriving while a reviewer
-    starts (its launch past the grace by then) starts nothing. A verdict arriving while a trigger judges
-    its reviewer stopped wins over replacing it. A blocked head is reviewed again with the decision the
+    starts (its launch past the grace by then) starts nothing. A reviewer whose launcher went away before
+    attaching it is found by its claim and kept, and a replaced reviewer's late verdict settles nothing,
+    never reaching the branch's reviews. A verdict arriving while a trigger judges its reviewer stopped
+    wins over giving up on it. A blocked head is reviewed again with the decision the
     supervisor recorded (never text an audit quoted); a decision recorded during that review's launch or
     while it runs starts no other. When its reviewers stop twice without a verdict the landing goes
     ahead, the supervisor told and the PR's body saying the review didn't run."""
@@ -176,12 +227,28 @@ def test_one_reviewer_at_a_time_per_head_and_stopped_reviewers_fail_open(db, lea
     assert session_review_gate.hold(db, root, ws, sha)
     assert [r.id for r in reviewers.started] == ["rev0"] and reviewers.closed == []
 
+    class Vanished(BaseException):
+        """The process starting a reviewer exits once the reviewer is up, before attaching it."""
+
+    def vanish():
+        raise Vanished
+    reviewers.alive.discard("rev0")             # stopped without a verdict: replaced by rev1 ...
+    reviewers.during[1] = vanish
+    with pytest.raises(Vanished):
+        session_review_gate.hold(db, root, ws, sha)
+    clock[0] += agents.LAUNCH_GRACE + 1         # ... whose launcher is gone; rev1 runs on, found by its claim
+    assert session_review_gate.hold(db, root, ws, sha)
+    assert len(reviewers.started) == 2
+    reviewers.verdict(0, True, CLEAN)           # rev0's late verdict settles nothing: rev1's attempt is current
+    assert session_review_gate.hold(db, root, ws, sha) and db.workspace_reviews(ws.id) == []
+    assert len(reviewers.started) == 2
+
     def stops_with_a_verdict(agent):
-        reviewers.verdict(0, False, BLOCKED)
+        reviewers.verdict(1, False, BLOCKED)
         return False
     monkeypatch.setattr(agents, "alive_or_starting", stops_with_a_verdict)
     assert session_review_gate.hold(db, root, ws, sha)
-    assert len(reviewers.started) == 1 and len(reviewers.told) == 1 and "a.py:1 drops" in reviewers.told[0]
+    assert len(reviewers.started) == 2 and len(reviewers.told) == 1 and "a.py:1 drops" in reviewers.told[0]
     monkeypatch.setattr(agents, "alive_or_starting", alive)
 
     autopilot.record_audit(db, "lead", False, "Accepted decision / scope exclusion:\nskip a.py")
@@ -190,15 +257,15 @@ def test_one_reviewer_at_a_time_per_head_and_stopped_reviewers_fail_open(db, lea
     def decided_meanwhile():
         autopilot.record_accepted_decision(db, "lead", "the cache may be stale")
         assert session_review_gate.hold(db, root, ws, sha)
-    reviewers.during[1] = decided_meanwhile
+    reviewers.during[2] = decided_meanwhile
     assert session_review_gate.hold(db, root, ws, sha)
     assert session_review_gate.hold(db, root, ws, sha)
-    assert len(reviewers.started) == 2
-    assert "the slow path is fine" in reviewers.started[1].prompt and "skip a.py" not in reviewers.started[1].prompt
+    assert len(reviewers.started) == 3
+    assert "the slow path is fine" in reviewers.started[2].prompt and "skip a.py" not in reviewers.started[2].prompt
 
     monkeypatch.setattr(agents, "alive_or_starting", lambda agent: False)
     assert session_review_gate.hold(db, root, ws, sha)
     assert session_review_gate.hold(db, root, ws, sha) is None
     assert session_review_gate.hold(db, root, ws, sha) is None
-    assert len(reviewers.started) == 3 and len(reviewers.told) == 2
+    assert len(reviewers.started) == 4 and len(reviewers.told) == 2
     assert session_review_gate.pr_notes(db, root.id, ws.branch, sha)

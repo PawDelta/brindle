@@ -702,6 +702,9 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
         with db.tx() as c:
             if head and intent and head == intent["sha"]:
                 c.execute("UPDATE session_prs SET pushed_sha = ? WHERE url = ? AND merged_at IS NULL", (head, url))
+                session_review_gate.pushed_pr_body(c, url)     # its body's notes are due now (a sweep's job)
+            else:
+                session_review_gate.dropped_pr_body(c, url)
             if head and (intent and head == intent["sha"] or head == row["pushed_sha"]):
                 c.execute("DELETE FROM session_pr_merges WHERE url = ? AND owner = ?", (url, owner))
             else:

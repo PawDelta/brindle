@@ -1646,22 +1646,31 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 "SELECT state FROM session_pr_merges WHERE url = ?", (url,)).fetchone()
             if attempt is not None and attempt["state"] != "failed":
                 return None
+            pushed = False
             try:
                 payload = workspaces.pull_request_checks(url, ws.repo_root)
                 if not payload or payload.get("state") != "OPEN":
                     return None
                 _check_phase_publication(db, root, ws, phase, sha)
+                # The body's notes on the commit pushed: due with the push's record, kept through an exit
+                # before it (session_review._reconcile_push adopts the push, and them with it).
+                with db.tx() as c:
+                    session_review_gate.intend_pr_body(c, url, root.id, ws.branch, sha)
                 git.push(ws.path, head, sha=sha, track=head == ws.branch)
-                db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
-                                (sha, *key, url))
+                with db.tx() as c:
+                    c.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
+                              (sha, *key, url))
+                    session_review_gate.pushed_pr_body(c, url)
+                pushed = True
             finally:
-                if claimed:
-                    with db.tx() as c:
+                with db.tx() as c:
+                    if not pushed:
+                        session_review_gate.dropped_pr_body(c, url)
+                    if claimed:
                         c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
                         c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ?",
                                   (url, owner))
-        # The session review's notes on the commit pushed: its block in the body replaced, the rest kept.
-        session_review_gate.note_pr_body(db, root.id, ws, url, sha)
+        session_review_gate.update_pr_body(db, url, ws.path)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url
     title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"

@@ -902,20 +902,25 @@ CREATE TABLE IF NOT EXISTS session_review_gates (
     started_at REAL NOT NULL,
     PRIMARY KEY (root_id, branch, sha, decisions)
 );
--- Every reviewer a session review started, current or replaced: its verdict
--- goes to the session review (session_review_gate.record_verdict), never a branch's.
-CREATE TABLE IF NOT EXISTS session_reviewers (
-    agent_id TEXT PRIMARY KEY,
-    root_id TEXT NOT NULL
+-- Every attempt a session review made, current or replaced, by its claim: a
+-- reviewer whose brief names one gives its verdict to the session review
+-- (session_review_gate.record_verdict), never a branch's.
+CREATE TABLE IF NOT EXISTS session_review_attempts (
+    claim TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT NOT NULL
 );
--- An open session PR whose body still needs the session review's notes on
--- the commit pushed to it (session_review_gate.note_pr_body): kept until gh
--- edits it, looked at again from due_at.
+-- An open session PR whose body is to carry the session review's notes on
+-- the commit pushed to it: sha, once pushed (kept until gh edits the body,
+-- looked at again from due_at); intent_sha, while a push of it is under way
+-- (session_review_gate.intend_pr_body).
 CREATE TABLE IF NOT EXISTS session_review_pr_bodies (
     url TEXT PRIMARY KEY,
     root_id TEXT NOT NULL,
     branch TEXT NOT NULL,
-    sha TEXT NOT NULL,
+    sha TEXT,
+    intent_sha TEXT,
     due_at REAL NOT NULL
 );
 -- Findings the supervisor or owner accepted (record_audit_decision), as that
