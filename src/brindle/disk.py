@@ -363,6 +363,10 @@ def _held_below(api, real: str, excused_in: list[str]) -> str | None:
     pending = [real]
     while pending:
         folder = pending.pop()
+        # A folder the removal's own pane is in isn't asked: its hold would answer, and an unread process
+        # (one is always there on a real machine) can't be told apart from it, so asking would keep every
+        # worktree. One sharing that folder costs only the pane, which the removal ends anyway: Windows
+        # then refuses the rename, which keeps the folder whole and says it is in use.
         if not any(_inside(c, folder) and _inside(folder, c) for c in excused_in) and api.held(folder):
             return folder
         with os.scandir(folder) as found:

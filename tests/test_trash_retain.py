@@ -41,3 +41,16 @@ def test_a_kept_entry_no_longer_counts_toward_the_size_cap(brindle_home, monkeyp
     # Without the held one the other two (60) are over the cap (50): the older goes, the newer stays.
     assert trash.retain(now=1003.0, cap=50) == ["older"]
     assert [e["id"] for e in trash.entries()] == ["held", "newer"]
+
+
+def test_a_held_newer_entry_does_not_make_the_size_cap_delete_an_older_one(brindle_home, monkeypatch):
+    # PR 655's follow-up review: entries go oldest first, and a held entry left the total only when the
+    # loop reached it, so a newer one in use had the older ones deleted first, though they fit the cap.
+    from brindle import procs, trash
+
+    monkeypatch.setattr(trash, "_unpin", lambda *a: None)
+    _entry(trash, "older", 1000.0, 30)
+    held = _entry(trash, "held", 1001.0, 100)
+    monkeypatch.setattr(procs, "cwds", lambda *a, **k: {4242: str(held / "tree")})   # a process is in it
+    assert trash.retain(now=1002.0, cap=50) == []
+    assert [e["id"] for e in trash.entries()] == ["older", "held"]

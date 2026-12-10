@@ -462,6 +462,21 @@ def _occupied(folder: Path) -> bool:
     return pid is not None
 
 
+def _held(current: list[dict]) -> set[str]:
+    """The ids of the entries in ``current`` that a process this user can
+    see is in, from one look (``procs.cwds``); none when that can't be read,
+    as in ``_occupied``. One Windows only refuses to rename isn't among
+    them: that is known only once its rename is tried."""
+    from brindle import disk, procs
+
+    try:
+        found = [os.path.realpath(c) for c in procs.cwds().values()]
+    except OSError:
+        return set()
+    return {e["id"] for e in current
+            if any(disk._inside(c, os.path.realpath(directory() / e["id"])) for c in found)}
+
+
 def _delete(folder: Path, entry: dict | None) -> bool:
     """Delete trash entry ``folder`` (``entry`` its record, None for one
     renamed already). Renamed first, which Windows refuses while a process
@@ -498,13 +513,15 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
         # Read once: put, restore and retention all hold this lock, so the
         # entries can't change under us. Oldest first, until under the cap.
         current = entries()
-        total = sum(e["size"] for e in current)
+        held = _held(current)   # out of the total from the start: a newer one would have older ones go for it
+        total = sum(e["size"] for e in current if e["id"] not in held)
         for entry in current:
             if not (empty or now - entry["removed_at"] > RETENTION or total > cap):
                 continue
             folder = directory() / entry["id"]
             kept = _occupied(folder) or not _delete(folder, entry)   # read afresh, right before it goes
-            total -= entry["size"]
+            if entry["id"] not in held:
+                total -= entry["size"]
             if not kept:
                 removed.append(entry["id"])
         for left in directory().glob(f"*{_DELETING}"):

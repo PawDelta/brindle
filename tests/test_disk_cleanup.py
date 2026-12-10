@@ -198,6 +198,34 @@ def test_a_worktree_held_open_on_windows_is_kept_whole_with_its_row(db, repo, mo
     assert isinstance(kept.value.__cause__.__cause__, trash.TrashInUse)
 
 
+def test_on_windows_an_unseen_holder_in_the_panes_shared_cwd_is_kept_by_the_refused_rename(
+        db, repo, as_windows, monkeypatch):
+    """PR 655's follow-up review: a process the listing leaves out, in the
+    very folder of the workspace's own pane, isn't found by ``wincwd.held``
+    before work stops (that pane, which the removal ends, holds the folder
+    too, so it isn't asked). Windows' refused rename then keeps the folder
+    whole, its row, and nothing goes to the trash: the removal says it is in
+    use."""
+    from brindle import trash
+
+    ws = workspaces.create(db, str(repo), "shared-cwd").workspace
+    path = Path(ws.path)
+    deep = path / "src" / "deep"
+    deep.mkdir(parents=True)
+    monkeypatch.setattr(tmux, "session_panes", lambda name: [(4243, str(deep))] if name == ws.tmux_session else [])
+    monkeypatch.setattr(procs, "table", lambda: {4243: procs.Proc(4243, 1, "pwsh.exe")})
+    monkeypatch.setattr(tmux, "kill_session", lambda name: None)
+    as_windows.folders[4243] = str(deep)                                         # the pane, read
+    as_windows.folders[4242] = PermissionError(errno.EACCES, "Access is denied")  # an elevated one, in deep too
+    as_windows.images[4242] = "conhost.exe"
+    as_windows.held.add(str(deep))
+    _as_on_windows(monkeypatch, held=deep)
+    with pytest.raises(workspaces.WorkspaceError) as kept:
+        workspaces.remove(db, ws, delete_branch=False)
+    assert deep.is_dir() and db.get_workspace(ws.id) is not None and not trash.entries()
+    assert isinstance(kept.value.__cause__.__cause__, trash.TrashInUse)
+
+
 @pytest.mark.parametrize("action", ["restore",
     pytest.param("expiry", marks=pytest.mark.variant("Expired trash must be removed without affecting recoverable entries")),
     "refused", "path",
