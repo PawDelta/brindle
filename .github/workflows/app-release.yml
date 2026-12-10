@@ -57,7 +57,7 @@
 # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE; the
 # login is azure/login through GitHub's OIDC, no client secret), Tauri's
 # signCommand (signtool with the Azure dlib) signs the app exe and the
-# installer, the engine build signs each of the engine's .exe, .dll and .pyd
+# installer, the engine build signs each of the engine's PE .exe, .dll and .pyd
 # files that has no valid signature with that same command, signtool verify
 # /pa must accept all of them, and a pushed tag publishes the installer to the
 # same downloads (brindle_x64-setup.exe, brindle_arm64-setup.exe). The ARM64
@@ -1597,8 +1597,8 @@ jobs:
             --setup "$setup" --arch "$ARCH" --version "$VERSION" --work "$(cygpath -w "$RUNNER_TEMP/update-check")"
 
       # What a downloader's Windows will decide, checked on what is about to be
-      # published: the installer, the app exe it installs and every .exe, .dll
-      # and .pyd of the engine it installs must carry a valid Authenticode
+      # published: the installer, the app exe it installs and every PE .exe,
+      # .dll and .pyd of the engine it installs must carry a valid Authenticode
       # signature (signtool verify /pa). Otherwise the job fails and nothing is
       # published. The app exe is checked as extracted from the installer:
       # target/release's copy is not what ships (Tauri patches it per bundle
@@ -1622,13 +1622,8 @@ jobs:
             MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /v "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
           done
           [ -d "$INSTALLED/engine" ] || { echo "::error::no installed engine to verify"; exit 1; }
-          count=0
-          while IFS= read -r -d '' f; do
-            MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /q "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
-            count=$((count + 1))
-          done < <(find "$INSTALLED/engine" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.pyd' \) -print0)
-          [ "$count" -gt 0 ] || { echo "::error::no signed files found in the installed engine"; exit 1; }
-          echo "The engine's $count executables and libraries verify." >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-project --python 3.12 scripts/build_engine_windows.py verify-engine \
+            "$(cygpath -w "$INSTALLED/engine")" --signtool "$SIGNTOOL" >> "$GITHUB_STEP_SUMMARY"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
       # No later step needs the Azure session.
