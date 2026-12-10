@@ -945,25 +945,40 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
         return True
 
 
-def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
-    """Whether Claude's input box came up in session ``root_id``'s pane within
-    RESUME_PROMPT_WAIT. SessionStart marks it idle before a large conversation
-    has finished loading; neither that status nor a live pane means its prompt
-    is up. Read the pane using the provider's existing input detection,
+def _await_resume_prompt(db, root_id: str, recovery: Recovery, until: float) -> bool:
+    """Whether Claude's input box came up in session ``root_id``'s pane by
+    ``until`` (RESUME_PROMPT_WAIT on). SessionStart marks it idle before a
+    large conversation has finished loading; neither that status nor a live
+    pane means its prompt is up. Read the pane using the provider's existing input detection,
     outside the resume/launch locks. False once the daemon is stopping, or for
     other providers and headless sessions (they keep their own readiness path).
+
+    A chat whose live pane the reconcile kept (settle_panes: the last daemon's
+    pause cut short, its Claude Code never stopped) is 'unknown': its screen
+    gives it its true status first (agents.read_kept, as for its kept
+    workers). Idle, its prompt is up; at work, False: the turn under way ends
+    with a Stop hook, which releases the queue then (agents._chat_turn_ended).
+    Still unreadable at the end, the cull's sweep reads it again.
     """
     from brindle import agents, providers, tmux
 
-    until = time.monotonic() + RESUME_PROMPT_WAIT
     while not recovery.stopping.is_set():
         root = db.get_agent(root_id)
         if (root is None or root.provider != "claude" or root.headless or root.mode != "interactive"
-                or root.status not in ("starting", "idle", "processing", "waiting") or not root.tmux_window):
+                or root.status not in ("starting", "idle", "processing", "waiting", "unknown")
+                or not root.tmux_window):
             return False
         left = until - time.monotonic()
         if left <= 0:
             return False
+        if root.status == "unknown":
+            state = agents.read_kept(db, root)
+            if state in ("processing", "waiting"):
+                return False
+            if state is None:   # unreadable, or it changed between reads: looked at again
+                recovery.stopping.wait(min(left, 0.5))
+                continue
+            root = db.get_agent(root_id) or root
         try:
             screen = sweep_timing.run("resume_prompt_capture", tmux.capture, root.tmux_window,
                                       lines=40, server=agents.server_of(root))
@@ -975,35 +990,107 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     return False
 
 
+def _read_kept_workers(db, root_id: str, recovery: Recovery, until: float) -> None:
+    """Give each worker and reviewer of session ``root_id`` whose live pane the
+    reconcile kept (agents.kept_unread) its true status from its screen, by
+    the chat's own read (agents.read_kept): each read once, even when the
+    chat's wait used up the time, then again until ``until``. One still
+    unreadable then stays 'unknown' for the cull's sweep to read."""
+    from brindle import agents
+
+    while not recovery.stopping.is_set():
+        kept = [a for a in agents.tree(db, root_id) if a.id != root_id and agents.kept_unread(a)]
+        if not kept:
+            return
+        for a in kept:
+            if recovery.stopping.is_set():
+                return
+            agents.read_kept(db, a)
+        left = until - time.monotonic()
+        if left <= 0:
+            return
+        recovery.stopping.wait(min(left, 0.5))
+
+
 def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     """What of session ``root_id``'s return needs Claude's input box, off
     recovery's path: the session is back as soon as its panes run (the
     terminal shows Claude loading its conversation in place), and this waits
     for the prompt on a thread of its own, then delivers what was queued for
     the chat meanwhile (agents.flush), unless the daemon is stopping. Returns
-    the thread (``recovery.stopping`` ends it)."""
-    from brindle import agents
+    the thread (``recovery.stopping`` ends it).
+
+    The turn the pause cut short ran no Stop hook, so nothing else releases
+    what the person queued in the chat while it ran (chat.on_turn_end): its
+    head goes in now, as at a turn's end, under this start's own turn id. A
+    turn end or a second follow-up at the same moment respects the delivery
+    in flight and finds the item gone; a repeat of this start's id releases
+    nothing more. An inbox message delivered first makes the chat busy: the
+    item then waits for that turn's end. So does mail a person's chat is
+    woken with rather than typed into (_waiter_wakes): flush only pokes it,
+    and the item waits for the end of the turn the waiter starts.
+
+    A chat the reconcile kept running (agents.kept_unseen) never stopped: its
+    turn's end is seen, by its Stop or its screen read (agents.read_kept,
+    which the wait for its prompt makes), and that releases its head under
+    the kept turn's id. The follow-up releases nothing of its own for it, so
+    a Stop that moved the chat on before the follow-up first looked can't
+    have a second item typed in as the first one's turn starts. Its workers
+    and reviewers kept running are read too, within the same
+    RESUME_PROMPT_WAIT (_read_kept_workers)."""
+    from brindle import agents, chat
     from brindle.db import DB
 
+    resumed_turn = f"resume:{os.getpid()}:{recovery.born:.6f}"
+
     def follow() -> None:
+        until = time.monotonic() + RESUME_PROMPT_WAIT
         try:
             db = DB()
         except Exception:  # noqa: BLE001 - the next flush (a hook, the sweep) delivers it instead
             log.warning("brindle: couldn't follow session %s's prompt", root_id, exc_info=True)
             return
         try:
-            if (_await_resume_prompt(db, root_id, recovery) and not recovery.stopping.is_set()
-                    and db.pending_count(root_id)):
-                agents.flush(db, root_id)
+            root = db.get_agent(root_id)
+            kept = root is not None and agents.kept_unseen(db, root)
+            if _await_resume_prompt(db, root_id, recovery, until) and not recovery.stopping.is_set():
+                if db.pending_count(root_id):
+                    agents.flush(db, root_id)
+                woken = _waiter_wakes(db, root_id)     # a waiter may have taken it before the look above too
+                if not woken and not kept:
+                    chat.on_turn_end(db, root_id, resumed_turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
                         exc_info=True)
+        try:
+            _read_kept_workers(db, root_id, recovery, until)
+        except Exception:  # noqa: BLE001 - the cull's sweep reads them again
+            log.warning("brindle: couldn't read session %s's kept workers", root_id, exc_info=True)
         finally:
             db.conn.close()
 
     thread = threading.Thread(target=follow, name=f"brindle-resume-prompt-{root_id[:8]}", daemon=True)
     thread.start()
     return thread
+
+
+def _waiter_wakes(db, root_id: str) -> bool:
+    """Whether mail the follow-up's flush left queued for chat ``root_id``
+    starts a turn of its own: a waiter (brindle.wake) takes it, the live one
+    or the one a poke starts, and wakes the chat with it. Its prompt is up
+    and its status still idle meanwhile, so a queued chat message typed now
+    would go in as that turn starts; it waits for that turn's Stop instead.
+    Mail a waiter has already taken in this idle spell counts too: nothing is
+    queued any more, but the chat stays idle until that waiter marks it busy
+    (wake.main), and its turn is starting all the same."""
+    from brindle import wake
+
+    root = db.get_agent(root_id)
+    if root is None:
+        return False
+    if root.status == "idle" and db.delivered_since(root_id, root.status_since or root.created_at):
+        return True
+    return bool(db.pending_count(root_id)) and (wake.live(root) or wake.pokeable(root))
 
 
 def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
@@ -1386,6 +1473,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= cull_due:
             cull_due = clock() + CULL_EVERY
             await asyncio.to_thread(_cull_sweep)
+            await asyncio.to_thread(_end_spares)
         if clock() >= jobs_due:
             observed = clock()
             jobs_due = observed + JOB_MONITOR_INTERVAL
@@ -1620,6 +1708,37 @@ def _reset_window_sizes() -> None:
         log.warning("brindle: couldn't reset the old daemon's window sizes", exc_info=True)
 
 
+def _end_spares() -> None:
+    """tmux.end_spares, before the daemon first answers and then with each cull
+    sweep (_watch): the app removes an old engine folder once nothing runs from
+    it, and checks at each launch (native_engine.rs sweep). A spare an older
+    build's psmux left runs from that folder, outlives every session and kept it
+    for good. An older build's session server still running starts its spare
+    again within seconds of it being ended, so the sweep ends the one it left
+    once that session ends too. A failure is only logged."""
+    from brindle import tmux
+
+    try:
+        if ended := tmux.end_spares():
+            log.info("brindle: ended %d processes of a spare psmux server an older build left", ended)
+    except Exception:
+        log.warning("brindle: couldn't end a spare psmux server an older build left", exc_info=True)
+
+
+def _end_idle_terminals() -> None:
+    """session_terminals.end_idle_closed at the daemon's stop: on psmux an idle
+    terminal a session's close left (in use then) is a server of its own that
+    would outlive the daemon. A failure is only logged."""
+    from brindle import session_terminals
+    from brindle.db import DB
+
+    try:
+        if ended := session_terminals.end_idle_closed(DB()):
+            log.info("brindle: ended %d idle terminals of closed sessions", len(ended))
+    except Exception:
+        log.warning("brindle: couldn't end the idle terminals of closed sessions", exc_info=True)
+
+
 def _retheme_sessions() -> None:
     """Re-apply the tmux theme to every live brindle session, off the daemon's
     way: panes started before an update keep the old window-style until
@@ -1813,6 +1932,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
 
     async def run() -> None:
         nonlocal live_docs_close_ms
+        await asyncio.to_thread(_end_spares)
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         reporter = asyncio.create_task(_report_sweeps())
@@ -1865,6 +1985,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 if idle_exit and server.started:
                     with _exit_span("pause sessions"):
                         pause_for_exit(recovery)
+                with _exit_span("end idle terminals of closed sessions"):
+                    _end_idle_terminals()
                 if desktop_swap_started is not None:
                     with _exit_span("wait for bundle vouch after pause"):
                         remaining = max(0.0, desktop_swap_started + UPDATE_SETTLE_SECONDS - time.monotonic())

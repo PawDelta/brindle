@@ -221,6 +221,33 @@ def windows_command_line(pid: int) -> tuple[int, str]:
         k.CloseHandle(handle)
 
 
+def windows_program(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and the
+    full path of its program, both read through one handle, so they are one
+    process's. Windows only; fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        began = _windows_times(k, handle)
+        if began is None:
+            raise _windows_error(pid)
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        query = k.QueryFullProcessImageNameW
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        if not query(handle, 0, path, ctypes.byref(size)):
+            raise _windows_error(pid)
+        return began, path.value
+    finally:
+        k.CloseHandle(handle)
+
+
 def _windows_times(k, handle) -> int | None:
     """When the process of ``handle`` began, in Windows' ticks; None when that can't be read."""
     import ctypes
@@ -485,7 +512,7 @@ def _windows_resume(k, pid: int) -> None:
 
 
 def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
-                without: frozenset[str] = frozenset()) -> int:
+                without: frozenset[str] = frozenset(), still: Callable[[], bool] | None = None) -> int:
     """End the processes ``owned`` (pid: when it began, in microseconds, as
     Windows' process list has it) that are still those: each is identified by
     the handle it is then ended by, so a pid that came round again is left
@@ -494,7 +521,12 @@ def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
     ``listed``: every pid in the list ``owned`` was chosen from. What the owned
     ones have started since that list goes too, except the programs
     ``without``; whatever was in the list and wasn't chosen stays, with all it
-    started. Without ``listed``, only ``owned`` go."""
+    started. Without ``listed``, only ``owned`` go.
+
+    ``still``: asked once every owned process is suspended, so that none can
+    change what it answers (a psmux spare can't be claimed meanwhile): unless
+    it answers True, or if any can't be suspended, nothing is ended and each
+    runs on as it was."""
     k = _kernel32()
     with _Held(k) as held:
         born = {pid: held.born(pid) for pid in owned}
@@ -507,4 +539,59 @@ def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
         def join() -> list[int]:
             return _join_tree(tree, _windows_parents(k, without), since) if listed is not None else []
 
-        return held.end(tree, join)[0] if tree else 0
+        if not tree:
+            return 0
+        if still is None:
+            return held.end(tree, join)[0]
+        # While ``held`` keeps its handles open no pid in ``tree`` is handed on: opened again
+        # by its pid to be suspended, it is still the process found.
+        suspended = _windows_suspend(k, list(tree))
+        try:
+            if suspended is None or not still():
+                return 0
+            return held.end(tree, join)[0]
+        finally:
+            _windows_unsuspend(k, suspended or [])
+
+
+_SUSPEND_RESUME = 0x0800      # OpenProcess right: NtSuspendProcess, NtResumeProcess
+
+
+def _windows_suspend(k, pids: list[int]) -> list[int] | None:
+    """Suspend each of ``pids`` (whose handles the caller holds open); the handles
+    that suspended them, or None, having resumed them all, if any couldn't be."""
+    import ctypes
+    from ctypes import wintypes
+
+    nt = _ntdll()
+    nt.NtSuspendProcess.argtypes = [wintypes.HANDLE]
+    nt.NtSuspendProcess.restype = ctypes.c_long
+    done = []
+    for pid in pids:
+        handle = k.OpenProcess(_SUSPEND_RESUME, False, pid)
+        if not handle:
+            break
+        if nt.NtSuspendProcess(handle) != 0:
+            k.CloseHandle(handle)
+            break
+        done.append(handle)
+    else:
+        return done
+    _windows_unsuspend(k, done)
+    return None
+
+
+def _windows_unsuspend(k, handles: list[int]) -> None:
+    """Resume what _windows_suspend suspended (an ended process too: that changes
+    nothing) and close its handles."""
+    import ctypes
+    from ctypes import wintypes
+
+    nt = _ntdll()
+    nt.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    nt.NtResumeProcess.restype = ctypes.c_long
+    for handle in handles:
+        try:
+            nt.NtResumeProcess(handle)
+        finally:
+            k.CloseHandle(handle)

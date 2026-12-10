@@ -2498,9 +2498,29 @@ def _prepare_launch_health(db: DB, agent: Agent, ws: Workspace, profile, m=_UNRE
 #   died: wait_for_result reports its last lines, the dashboard shows it
 #   stopped, and send_message refuses.
 
+# The pause can land in the middle of a tool call, or between the calls of one
+# batch. Seen on a real update: of three commands sent together only the later
+# two ran, and the agent, told only to look at its work, took a file viewer's
+# empty last line for the missing one and went on past it.
+INTERRUPTED_CALLS = (
+    " The pause may have cut off tool calls that were under way: any of them may not "
+    "have run, including an earlier one in a batch whose later ones did. Do not assume "
+    "they finished: check the exact result of each (the file's actual last lines, the "
+    "command's effect) and run again any that did not take effect."
+)
+
 HEADLESS_CONTINUE = (
     "You were paused and have just been restarted. Check `git status` and `git log` "
     "in your working directory to see what you already did, then continue your task."
+    + INTERRUPTED_CALLS
+)
+
+# The same, for an agent whose process was kept through the pause: it was not restarted.
+KEPT_CONTINUE = (
+    "brindle paused while you were working and is running again; you were not restarted. "
+    "Check `git status` and `git log` in your working directory to see what you already "
+    "did, then continue your task."
+    + INTERRUPTED_CALLS
 )
 
 
@@ -2644,6 +2664,7 @@ def ready(db: DB, agent_id: str) -> None:
 RESUME_NOTE = (
     "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
     "`git status` and `git log` in your working directory to see what you already did."
+    + INTERRUPTED_CALLS
 )
 
 
@@ -3088,6 +3109,8 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
             status = a.status if a.status not in ("paused", "done") else "unknown"
         else:
             status = a.status if a.status in ("paused", "done", "failed") else "paused"
+        # Before its 'unknown' shows: its Stop may move it on at once (kept_unseen).
+        db.set_mark(a.id, KEPT_UNSEEN, kept[a.id] if status == "unknown" and a.id in kept else None)
         if status != a.status:
             db.set_status(a.id, status)
             a.status = status
@@ -4076,19 +4099,28 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     none reported within HOOKS_GRACE of its input box appearing) has only the
     screen to go by: it may leave 'starting', a single read may move it from
     'idle' to busy, and a ``samples`` >= 2 idle read delivers what's queued
-    even when the status was already idle, since no Stop hook ever will."""
+    even when the status was already idle, since no Stop hook ever will.
+
+    'unknown' is read too: a hooks CLI has it only where a daemon's recovery
+    kept a live pane of an agent marked paused (settle_panes: a pause cut
+    short, its CLI never stopped), and only its screen says where it is. Only
+    with ``samples`` >= 2, as an idle read: one that moves it to idle does
+    the work of the turn end no hook reported (_kept_turn_ended), which a
+    single cheap read (the sidebar's render) must never do, nor leave undone
+    by moving it on first."""
     from brindle import prompt_answer
 
     provider = get_provider(agent.provider)
     if (agent.headless or not provider.uses_hooks
-            or agent.status not in ("starting", "idle", "processing", "waiting")):
+            or agent.status not in ("starting", "idle", "processing", "waiting", "unknown")):
         return None  # a headless pane shows output, not a TUI to read
     if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
                                       or agent_state(db, agent) == "waiting"):
         return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
-    if agent.status == "idle" and samples < 2 and not agent.hooks_off:
+    if (agent.status == "idle" and samples < 2 and not agent.hooks_off) or (agent.status == "unknown" and samples < 2):
         return None
+    kept = kept_turn(agent) if agent.status == "unknown" else None
     # An answered hook or menu can return before the CLI redraws the pane.
     # In the processing spell it started, ignore that prompt until the pane changes.
     answered_question = db.mark(agent.id, ANSWERED_QUESTION_PANE) if agent.status == "processing" else None
@@ -4144,7 +4176,89 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
             flush(db, agent.id)
         except tmux.TmuxError:
             pass  # stays queued; its Stop hook hands it over
+    if kept is not None and new == "idle":
+        _kept_turn_ended(db, agent.id, kept)
     return new
+
+
+KEPT_CARRY_ON = "kept-carry-on"   # mark: the stop at which a kept agent was told to carry on (read_kept)
+
+
+def kept_unread(agent: Agent) -> bool:
+    """Whether ``agent`` is one a daemon's recovery kept running whose screen
+    hasn't given it its true status yet: settle_panes's 'unknown', in a hooks
+    CLI's pane of its own, not closed. A CLI with no hooks is 'unknown' for
+    good (Codex runs brindle's hooks: kept, it is read like Claude Code)."""
+    return (agent.status == "unknown" and not agent.headless and bool(agent.tmux_window)
+            and agent.dismissed_at is None and get_provider(agent.provider).uses_hooks)
+
+
+KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running with its turn unseen ('unknown')
+
+
+def kept_unseen(db: DB, agent: Agent) -> bool:
+    """Whether ``agent`` runs in the pane the last reconcile kept running
+    while it was 'unknown' (settle_panes), whether or not its Stop or its
+    screen has given it a status since: its CLI never stopped, so the turn
+    it was in ends seen, by that Stop or that read, which release its chat's
+    queue under kept_turn. Unlike kept_unread, a Stop landing first doesn't
+    change the answer."""
+    return bool(agent.tmux_window) and db.mark(agent.id, KEPT_UNSEEN) == agent.tmux_window
+
+
+def kept_turn(agent: Agent) -> str:
+    """The turn id a kept agent's unseen turn end releases its chat queue
+    under (chat.on_turn_end): its 'unknown' spell's own, the same for every
+    reader of that spell, so they release one item between them."""
+    return f"kept:{agent.status_since}"
+
+
+def read_kept(db: DB, agent: Agent) -> str | None:
+    """Give ``agent``, kept running by a daemon's recovery (kept_unread: the
+    last daemon's pause was cut short, its CLI never stopped), its true status
+    from its screen: the read the resume's follow-up and the cull's sweep
+    (cull.read_kept_screens) make, two samples, so that a read idle does the
+    unseen turn end's work (screen_status, _kept_turn_ended). None while the
+    screen can't be read or classified: it stays 'unknown', is never taken
+    for dead nor restarted, and is read again."""
+    if not kept_unread(agent):
+        return None
+    return screen_status(db, agent, samples=2)
+
+
+def _kept_turn_ended(db: DB, agent_id: str, turn: str) -> None:
+    """A kept agent (kept_unread) read idle by two agreeing samples: the turn
+    it was in ended unseen, and no Stop hook follows, so what that hook would
+    do is done here, by whichever reader moved it on. The chat's queue lets
+    its next item go (under ``turn``, the 'unknown' spell's kept_turn), and a
+    worker or reviewer that still owes its report is told to carry on, as a
+    resume tells one (_carry_on_kept)."""
+    from brindle import chat
+
+    chat.on_turn_end(db, agent_id, turn)
+    _carry_on_kept(db, agent_id)
+
+
+def _carry_on_kept(db: DB, agent_id: str) -> bool:
+    """_kept_turn_ended's carry-on for a kept worker or reviewer that still
+    owes its report (_needs_a_turn, a fix round's included): the words a
+    resume launches one with, queued and delivered. Claimed on the stop it is
+    idle at, so a second reader (the follow-up and the sweep side by side)
+    sends nothing more, and a turn begun meanwhile (a message, its
+    supervisor) makes the claim fail."""
+    a = db.get_agent(agent_id)
+    if a is None or a.status != "idle" or a.dismissed_at is not None or not _needs_a_turn(db, a):
+        return False
+    won, _ = db.claim_stop_mark(a.id, KEPT_CARRY_ON, a.status_since or a.created_at, a.reopened_at,
+                                any_result=a.pipeline in BACK_AT_WORK)
+    if not won:
+        return False
+    db.enqueue(a.id, KEPT_CONTINUE + _fix_round_note(db, a), None)
+    try:
+        flush(db, a.id)
+    except (AgentError, tmux.TmuxError):
+        log.debug("brindle: carry-on for kept agent %s stays queued", a.id, exc_info=True)  # the sweep's flush delivers it
+    return True
 
 
 # How long a hooks CLI may show its input box while still 'starting' before
@@ -7970,7 +8084,8 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
     or one that left the agent busy (brindle's own mail woke it), releases none."""
     from brindle import chat
 
-    if before.status not in ("processing", "waiting"):
+    # 'unknown': a turn running in a pane a daemon's recovery kept (settle_panes) before its screen was read.
+    if before.status not in ("processing", "waiting", "unknown"):
         return   # no turn brindle saw running: a repeated Stop of one already ended
     try:
         agent = db.get_agent(before.id)
