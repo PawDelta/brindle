@@ -1609,16 +1609,17 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
 
 def _pushed_head(ws: Workspace, branch: str, sha: str) -> bool | None:
     """After git reported the push of ``sha`` to origin's ``branch`` failed:
-    True when origin's branch is ``sha`` all the same, False when origin says
-    it is some other commit (the update was turned down), None when origin
-    couldn't be asked. Origin's ref, not the PR's view of it, which can lag."""
+    True when every place the push went to (origin's push URLs) has the
+    branch at ``sha`` all the same, False when none has (the update was turned
+    down), None when they disagree or one couldn't be asked. Their refs, not
+    the PR's view of them, which can lag."""
     try:
-        found = git.remote_head(ws.path, branch)
+        found = git.pushed_heads(ws.path, branch)
     except git.GitError:
         return None
-    if found is None:
+    if not found or len({head == sha for head in found}) > 1:
         return None
-    return found == sha
+    return found[0] == sha
 
 
 def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
@@ -1667,7 +1668,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 try:
                     git.push(ws.path, head, sha=sha, track=head == ws.branch)
                 except git.GitError as e:
-                    # Git's word, refusals included, doesn't say whether origin took the commit: origin's branch does.
+                    # Git's word, refusals included, doesn't say whether origin took the commit: where it pushed to does.
                     landed = _pushed_head(ws, head, sha)
                     if landed is None:
                         log.warning("brindle: the push of %s to %s ended unclear (%s); the merge's reconciliation"

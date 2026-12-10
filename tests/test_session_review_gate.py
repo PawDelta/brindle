@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import sh
 from test_daemon_actions import _commit, lead, phase_pr_forge  # noqa: F401 - fixtures
 from test_daemon_api import _repo_template, repo  # noqa: F401 - fixtures
 
@@ -131,12 +132,13 @@ def test_blocked_session_review_holds_the_phase_landing_until_its_fix_is_reviewe
 
 
 def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_again(
-        db, lead, phase_pr_forge, reviewers, monkeypatch):
+        db, lead, phase_pr_forge, reviewers, monkeypatch, tmp_path):
     """A phase's push to a PR a merge failed on (its slot taken all the same) that reached GitHub, the
     landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
     push, the PR's body gets the session review's notes on that commit, with no push made again, the
     phase lands and the failed merge is still there for the person. A push git calls failed that
-    origin's branch shows arrived lands its phase too, whatever the PR's lagging view still says."""
+    origin's push URL shows arrived lands its phase too, whatever its fetch URL or the PR's lagging
+    view still say."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -180,17 +182,17 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
         ("failed", "merge refused")]
     assert ("db", "pushed") in forge.states()
 
-    # A push git reports as failed (here as a refusal) that origin took all the same, while the PR's
-    # view of its head still lags: landed, by origin's own word.
+    # A push git reports as failed (here as a refusal) that origin's push URL took all the same, its
+    # fetch URL and the PR's view of its head still showing the old one: landed, by the push URL's word.
     last, before = _commit(forge.sess, "c.py", "c\n"), forge.remote["sess"]
-    origin, pushes = dict(forge.remote), []
+    push_side, pushes = tmp_path / "push-side.git", []
+    sh(f"git init -q --bare {push_side} && git config remote.origin.pushurl {push_side}", forge.sess)
 
     def taken_but_refused(path, branch, sha=None, track=True):
         pushes.append(sha)
-        origin[branch] = sha
+        sh(f"git push -q origin {sha}:refs/heads/{branch}", path)
         raise git.PushRefused(branch, "remote: the connection closed")
     monkeypatch.setattr(git, "push", taken_but_refused)
-    monkeypatch.setattr(git, "remote_head", lambda path, branch: origin.get(branch, ""), raising=False)
     forge.land("docs")
     reviewers.verdict(2, True, "Blockers:\nnone\nMinor:\nnone")
     routes_actions._PHASE_WAITING.clear()

@@ -1044,15 +1044,20 @@ def fast_forward(path: str | Path, branch: str) -> str | None:
     return None
 
 
-def remote_head(path: str | Path, branch: str) -> str | None:
-    """The commit origin's ``branch`` is at, as origin says now (not the
-    remote-tracking ref): '' when origin has no such branch, None when origin
-    couldn't be asked."""
-    proc = background(["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], path, QUICK_FETCH_SECONDS)
-    if proc is None or proc.returncode != 0:
-        return None
-    found = [line.split()[0] for line in proc.stdout.splitlines() if line.strip()]
-    return found[0] if found else ""
+def pushed_heads(path: str | Path, branch: str) -> list[str] | None:
+    """The commit ``branch`` is at on each place ``git push origin`` sends to
+    (its push URLs, pushurl and pushInsteadOf applied, not the fetch URL), as
+    each says now: '' where it has no such branch. None when any of them
+    couldn't be named or asked."""
+    urls = run(["remote", "get-url", "--push", "--all", "origin"], path, check=False).stdout.split()
+    heads = []
+    for url in urls:
+        proc = background(["ls-remote", "--heads", url, f"refs/heads/{branch}"], path, QUICK_FETCH_SECONDS)
+        if proc is None or proc.returncode != 0:
+            return None
+        found = [line.split()[0] for line in proc.stdout.splitlines() if line.strip()]
+        heads.append(found[0] if found else "")
+    return heads or None
 
 
 def upstream_gone(path: str | Path, branch: str) -> bool:
