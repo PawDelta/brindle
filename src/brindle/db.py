@@ -908,6 +908,16 @@ CREATE TABLE IF NOT EXISTS session_reviewers (
     agent_id TEXT PRIMARY KEY,
     root_id TEXT NOT NULL
 );
+-- An open session PR whose body still needs the session review's notes on
+-- the commit pushed to it (session_review_gate.note_pr_body): kept until gh
+-- edits it, looked at again from due_at.
+CREATE TABLE IF NOT EXISTS session_review_pr_bodies (
+    url TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    due_at REAL NOT NULL
+);
 -- Findings the supervisor or owner accepted (record_audit_decision), as that
 -- operation recorded them: the session review's brief and re-review key.
 CREATE TABLE IF NOT EXISTS session_review_decisions (

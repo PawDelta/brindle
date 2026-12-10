@@ -7,19 +7,21 @@ routes_actions.land_phase_pr) or prepares one for the person's approval
 (routes_actions.prepare_pr), one reviewer reads the session's whole change,
 merge base to the commit being landed. ``hold`` is the gate both call:
 
-- once per session head: the review of a head is a row of
-  ``session_review_gates``, inserted by one caller only (daemon or CLI), and
-  each attempt at it holds a claim token: only the token's holder starts or
-  attaches a reviewer, so any other trigger for that head waits for the same
-  review, never starting or replacing one;
+- one reviewer at a time per session head: everything that starts, replaces
+  or gives up on a reviewer runs holding the session branch's dispatch lock
+  (a file lock, so daemon and CLI exclude each other), reading the review's
+  row and the accepted decisions afresh under it; any other trigger meanwhile
+  waits for that review. Each attempt's row holds a claim token, and the
+  writes that replace or give up on a reviewer match the reviewer they saw;
 - the reviewer's verdict comes back through submit_review to
   ``record_verdict``, never the branch pipeline (the session checkout is no
-  worker's branch). A clean verdict lets the landing go ahead, its minor
-  findings in the PR's body (``pr_notes``, ``update_pr_body``); one with
-  blockers holds it, and the supervisor is told (once) to assign fix tasks.
-  The landing resumes by itself on the fixed commit: a new HEAD is reviewed
-  afresh, and a held phase landing moves its pin to the commit the phase's
-  checks pass on next;
+  worker's branch), from the moment its row exists, before it is attached to
+  its attempt too (``owns_verdict``). A clean verdict lets the landing go
+  ahead, its minor findings in the PR's body (``pr_notes``, ``note_pr_body``);
+  one with blockers holds it, and the supervisor is told (once) to assign fix
+  tasks. The landing resumes by itself on the fixed commit: a new HEAD is
+  reviewed afresh, and a held phase landing moves its pin to the commit the
+  phase's checks pass on next;
 - a finding the supervisor accepts (record_audit_decision, which records it
   here: ``record_decision``) lets a blocked head be reviewed again, the
   decision in the brief;
@@ -36,11 +38,14 @@ import logging
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
-from brindle import bus, gates, git
+from brindle import bus, filelock, gates, git
 from brindle.config import workspace_config
 from brindle.db import DB, Agent, Workspace
 from brindle.review_verdict import BUG_CHECKLIST   # the branch reviewer's checklist: one copy
@@ -49,6 +54,8 @@ log = logging.getLogger(__name__)
 
 # A reviewer may stop without a verdict: it is replaced once, then the landing goes ahead without it.
 ATTEMPTS = 2
+# A PR body gh couldn't edit is looked at again after this many seconds.
+BODY_AGAIN_SECONDS = 60.0
 
 _SECTION = r"^[#*_\s]*{}\b[^\n:]*:[*_]*"
 _MINOR = re.compile(_SECTION.format("minor"), re.I | re.M)
@@ -56,7 +63,7 @@ _BLOCKERS = re.compile(_SECTION.format("blockers"), re.I | re.M)
 _NOTHING = re.compile(r"^\W*(none|nothing|no (minor )?(issues|findings))\W*$", re.I)
 # The PR body's session review block, replaced (never duplicated) when a later push brings new notes.
 _OPEN, _CLOSE = "<!-- brindle:session-review -->", "<!-- /brindle:session-review -->"
-_BLOCK = re.compile(re.escape(_OPEN) + r".*?" + re.escape(_CLOSE), re.S)
+_BLOCK = re.compile(r"\s*" + re.escape(_OPEN) + r".*?" + re.escape(_CLOSE), re.S)
 
 
 class Pending(Exception):
@@ -113,10 +120,46 @@ def _latest(db: DB, root_id: str, branch: str, sha: str) -> Gate | None:
     return Gate(**dict(r)) if r else None
 
 
+def _launching(db: DB, agent: Agent) -> sqlite3.Row | None:
+    """The attempt ``agent`` was started for, while it isn't attached to it
+    yet: a reviewer of the session's checkout, started by its root, at the sha
+    an attempt under way has no reviewer for."""
+    if agent.mode != "review" or not agent.review_sha or not agent.parent_id:
+        return None
+    root = db.get_agent(agent.parent_id)
+    ws = db.get_workspace(agent.workspace_id)
+    if root is None or ws is None or root.workspace_id != ws.id:
+        return None
+    return db.conn.execute("SELECT * FROM session_review_gates WHERE root_id = ? AND branch = ? AND sha = ?"
+                           " AND state = 'reviewing' AND reviewer_id IS NULL ORDER BY started_at DESC LIMIT 1",
+                           (root.id, ws.branch, agent.review_sha)).fetchone()
+
+
 def is_reviewer(db: DB, agent_id: str) -> bool:
     """Whether ``agent_id`` was started by a session review (current or
-    replaced): not a worker the session waits on, and not a branch's reviewer."""
+    replaced) and attached: not a worker the session waits on."""
     return db.conn.execute("SELECT 1 FROM session_reviewers WHERE agent_id = ?", (agent_id,)).fetchone() is not None
+
+
+def owns_verdict(db: DB, agent: Agent) -> bool:
+    """Whether ``agent``'s submit_review is the session review's (``record_verdict``),
+    from the moment its row exists: attached to its attempt or still starting."""
+    return is_reviewer(db, agent.id) or _launching(db, agent) is not None
+
+
+@contextmanager
+def _dispatching(root_id: str, branch: str) -> Iterator[bool]:
+    """Hold the session branch's dispatch lock, never waiting: True when this
+    caller holds it, False when another caller (in any process) does."""
+    path = gates._marker_file("session-review", f"{root_id}\0{branch}")
+    with open(path, "w") as f:
+        try:
+            filelock.acquire(f, blocking=False)
+        except BlockingIOError:
+            mine = False
+        else:
+            mine = gates._still_ours(path, f)   # one culled meanwhile excludes nobody: the next look takes it
+        yield mine
 
 
 def hold(db: DB, root: Agent, ws: Workspace, sha: str, *, phase: str | None = None,
@@ -124,56 +167,76 @@ def hold(db: DB, root: Agent, ws: Workspace, sha: str, *, phase: str | None = No
     """Why the landing of ``sha`` on the session's PR must wait for the session
     review; None when it may go ahead (reviewed clean, the review turned off,
     or its reviewers stopped without a verdict). Starts the review of ``sha``
-    the first time a landing asks for it; with ``start`` false, a commit due a
-    review is None (a caller's cheap look before its own guards).
-    ``phase``: the goal phase whose pinned landing asks; a blocked pin moves
-    to the commit the phase's checks pass on next, when that commit comes
-    after it."""
+    the first time a landing asks for it; with ``start`` false, nothing is
+    started and a commit due a review is None (a caller's cheap look before
+    its own guards). ``phase``: the goal phase whose pinned landing asks; a
+    blocked pin moves to the commit the phase's checks pass on next, when that
+    commit comes after it."""
     if not workspace_config(ws, session=True).session_review:
         return None
-    decisions = accepted_decisions(db, root.id)
-    current = _decisions_key(decisions)
-    # Each step that loses a race to another caller reads the row again and judges what it finds.
+    if not start:
+        seen = _look(db, root, ws, sha, phase)
+        return None if seen is _DUE else seen
+    with _dispatching(root.id, ws.branch) as mine:
+        if not mine:    # another trigger starts, replaces or gives up on a reviewer right now
+            seen = _look(db, root, ws, sha, phase)
+            return _waiting(sha) if seen is _DUE else seen
+        return _dispatch(db, root, ws, sha, phase)
+
+
+_DUE = object()      # due a review nobody started
+_LOST = object()     # the reviewer's verdict changed the row first: read it again
+
+
+def _look(db: DB, root: Agent, ws: Workspace, sha: str, phase: str | None):
+    """``hold``'s answer from the row as it is, starting nothing: _DUE when ``sha`` needs a review started."""
+    gate = _latest(db, root.id, ws.branch, sha)
+    if gate is None:
+        return _DUE
+    if gate.state == "blocked":
+        if gate.decisions != _decisions_key(accepted_decisions(db, root.id)):
+            return _DUE
+        return _on_blocked(db, root, ws, sha, phase)
+    return _waiting(sha) if gate.state == "reviewing" else None
+
+
+def _dispatch(db: DB, root: Agent, ws: Workspace, sha: str, phase: str | None) -> str | None:
+    """``hold`` holding the dispatch lock: the row and decisions read afresh, a reviewer started,
+    replaced or given up on as they say."""
     for _ in range(3):
+        decisions = accepted_decisions(db, root.id)
+        current = _decisions_key(decisions)
         gate = _latest(db, root.id, ws.branch, sha)
         if gate is None or (gate.state == "blocked" and gate.decisions != current):
             # Not reviewed yet, or blocked before a decision accepted some of it: review it now.
-            if not start:
-                return None
             if unreported := _unreported_worker(db, ws):
-                # Its verdict is that worker's to give, and its commits may still change the checkout.
+                # Its commits may still change the checkout, and its verdict is that worker's to give.
                 return f"{unreported.id} works in the session's checkout and hasn't reported"
             claim = secrets.token_hex(8)
-            with db.tx() as c:
-                inserted = c.execute("INSERT OR IGNORE INTO session_review_gates (root_id, branch, sha, decisions,"
-                                     " state, claim, attempts, started_at) VALUES (?, ?, ?, ?, 'reviewing', ?, 1, ?)",
-                                     (root.id, ws.branch, sha, current, claim, time.time())).rowcount
-            if inserted:
-                _start(db, root, ws, (root.id, ws.branch, sha, current), claim, decisions)
-                return _waiting(sha)
-            continue
+            db.conn.execute("INSERT OR IGNORE INTO session_review_gates (root_id, branch, sha, decisions,"
+                            " state, claim, attempts, started_at) VALUES (?, ?, ?, ?, 'reviewing', ?, 1, ?)",
+                            (root.id, ws.branch, sha, current, claim, time.time()))
+            _start(db, root, ws, (root.id, ws.branch, sha, current), claim, decisions)
+            return _waiting(sha)
         if gate.state == "reviewing":
             outcome = _follow(db, root, ws, gate, decisions)
             if outcome is _LOST:
                 continue
             return outcome
         if gate.state == "blocked":
-            if phase and (moved := _repin(db, root, ws, phase, sha)):
-                return f"its phase now lands at {moved[:12]}, after the fixes"
-            return _blocked(sha)
+            return _on_blocked(db, root, ws, sha, phase)
         return None     # clean, or failed: the landing goes ahead
     return _waiting(sha)
 
 
-_LOST = object()     # another caller changed the row first: read it again
+def _on_blocked(db: DB, root: Agent, ws: Workspace, sha: str, phase: str | None) -> str:
+    if phase and (moved := _repin(db, root, ws, phase, sha)):
+        return f"its phase now lands at {moved[:12]}, after the fixes"
+    return f"the session review of {sha[:12]} found blockers"
 
 
 def _waiting(sha: str) -> str:
     return f"the session review of {sha[:12]} is under way"
-
-
-def _blocked(sha: str) -> str:
-    return f"the session review of {sha[:12]} found blockers"
 
 
 def _unreported_worker(db: DB, ws: Workspace) -> Agent | None:
@@ -184,9 +247,9 @@ def _unreported_worker(db: DB, ws: Workspace) -> Agent | None:
 
 
 def _start(db: DB, root: Agent, ws: Workspace, key: tuple, claim: str, decisions: list[str]) -> None:
-    """Start the reviewer of the attempt ``claim`` holds. A reviewer whose
-    attempt was taken over while it started is closed again; one that can't
-    start counts as one that stopped."""
+    """Start the reviewer of the attempt ``claim`` holds (the dispatch lock
+    held), and attach it. A verdict it gives before that is its attempt's all
+    the same (``owns_verdict``); one that can't start counts as one that stopped."""
     from brindle import agents
 
     sha = key[2]
@@ -200,68 +263,69 @@ def _start(db: DB, root: Agent, ws: Workspace, key: tuple, claim: str, decisions
         db.conn.execute(f"UPDATE session_review_gates SET reviewer_id = '' WHERE {_WHERE} AND claim = ?"
                         " AND reviewer_id IS NULL", (*key, claim))
         return
-    db.conn.execute("INSERT OR IGNORE INTO session_reviewers (agent_id, root_id) VALUES (?, ?)",
-                    (reviewer.id, root.id))
-    attached = db.conn.execute(f"UPDATE session_review_gates SET reviewer_id = ? WHERE {_WHERE} AND claim = ?"
-                               " AND state = 'reviewing' AND reviewer_id IS NULL", (reviewer.id, *key, claim)).rowcount
-    if not attached:
-        # Taken over while it started (another caller judged the launch dead): only one reviewer per attempt.
-        try:
-            agents.close(db, reviewer.id)
-        except agents.AgentError:
-            pass
-        return
+    with db.tx() as c:      # registered and attached at once
+        c.execute("INSERT OR IGNORE INTO session_reviewers (agent_id, root_id) VALUES (?, ?)", (reviewer.id, root.id))
+        c.execute(f"UPDATE session_review_gates SET reviewer_id = ? WHERE {_WHERE} AND claim = ?"
+                  " AND reviewer_id IS NULL", (reviewer.id, *key, claim))
     bus.publish_agent(db, "session.review_started", root.id, reviewer_id=reviewer.id, sha=sha)
 
 
 def _follow(db: DB, root: Agent, ws: Workspace, gate: Gate, decisions: list[str]):
-    """The review under way: its reviewer waited for while it runs, replaced
-    once it stopped without a verdict, then given up on. ``_LOST`` when another
-    caller changed the row first."""
+    """The review under way (the dispatch lock held): its reviewer waited for
+    while it runs, replaced once it stopped without a verdict, then given up
+    on. ``_LOST`` when its verdict changed the row first."""
     from brindle import agents
 
     reviewer = db.get_agent(gate.reviewer_id) if gate.reviewer_id else None
     if gate.reviewer_id is None:
         if time.time() - gate.started_at < agents.LAUNCH_GRACE:
-            return _waiting(gate.sha)     # its claim's holder is starting it
+            return _waiting(gate.sha)     # a launcher that died before attaching its reviewer: given its grace
     elif reviewer is not None and reviewer.result is None and (
             reviewer.status == "paused" or agents.alive_or_starting(reviewer)):
         return _waiting(gate.sha)
-    # Stopped without a verdict, or never started.
+    # Stopped without a verdict, or never started: only the reviewer seen here is replaced or given up on.
+    seen = (*gate.key, gate.claim, gate.reviewer_id)
     if gate.attempts < ATTEMPTS:
         claim = secrets.token_hex(8)
         if not db.conn.execute(f"UPDATE session_review_gates SET claim = ?, reviewer_id = NULL,"
                                f" attempts = attempts + 1, started_at = ? WHERE {_WHERE} AND claim = ?"
-                               " AND state = 'reviewing'", (claim, time.time(), *gate.key, gate.claim)).rowcount:
+                               " AND reviewer_id IS ? AND state = 'reviewing'", (claim, time.time(), *seen)).rowcount:
             return _LOST
         _start(db, root, ws, gate.key, claim, decisions)
         return _waiting(gate.sha)
     if not db.conn.execute(f"UPDATE session_review_gates SET state = 'failed' WHERE {_WHERE} AND claim = ?"
-                           " AND state = 'reviewing'", (*gate.key, gate.claim)).rowcount:
+                           " AND reviewer_id IS ? AND state = 'reviewing'", seen).rowcount:
         return _LOST
     gates.tell(db, root.id, f"[brindle PR] The session review of {gate.sha[:12]} stopped twice without a "
                "verdict, so the landing goes ahead with only the branch reviews; the PR says so.")
     return None
 
 
-def record_verdict(db: DB, reviewer_id: str, approved: bool, summary: str, findings=None) -> str:
-    """A session reviewer's submit_review: settles the review it is the
-    current reviewer of (the branch reviews' rule on tagged findings applies),
-    tells the supervisor of blockers, and returns the reviewer's reply."""
+def record_verdict(db: DB, reviewer: Agent, approved: bool, summary: str, findings=None) -> str:
+    """A session reviewer's submit_review (``owns_verdict``): settles the
+    attempt it is the reviewer of, attached or still starting (the branch
+    reviews' rule on tagged findings applies), tells the supervisor of
+    blockers, and returns the reviewer's reply."""
     from brindle import review_verdict
 
     if (blocker := review_verdict.approval_blocker(findings or [])) is not None:
         if approved:
             summary = f"{blocker}\n\n{summary}"
         approved = False
-    row = db.conn.execute("SELECT * FROM session_review_gates WHERE reviewer_id = ? AND state = 'reviewing'",
-                          (reviewer_id,)).fetchone()
+    row = (db.conn.execute("SELECT * FROM session_review_gates WHERE reviewer_id = ? AND state = 'reviewing'",
+                           (reviewer.id,)).fetchone() or _launching(db, reviewer))
     if row is None:
         return "This session review was already settled or replaced. You're done."
     gate = Gate(**dict(row))
-    if not db.conn.execute(f"UPDATE session_review_gates SET state = ?, summary = ? WHERE {_WHERE} AND claim = ?"
-                           " AND reviewer_id = ? AND state = 'reviewing'",
-                           ("clean" if approved else "blocked", summary, *gate.key, gate.claim, reviewer_id)).rowcount:
+    with db.tx() as c:
+        settled = c.execute(f"UPDATE session_review_gates SET state = ?, summary = ?, reviewer_id = ? WHERE {_WHERE}"
+                            " AND claim = ? AND state = 'reviewing' AND (reviewer_id = ? OR reviewer_id IS NULL)",
+                            ("clean" if approved else "blocked", summary, reviewer.id, *gate.key, gate.claim,
+                             reviewer.id)).rowcount
+        if settled:
+            c.execute("INSERT OR IGNORE INTO session_reviewers (agent_id, root_id) VALUES (?, ?)",
+                      (reviewer.id, gate.root_id))
+    if not settled:
         return "This session review was already settled or replaced. You're done."
     bus.publish_agent(db, "session.review_settled", gate.root_id, approved=approved, sha=gate.sha)
     root = db.get_agent(gate.root_id)
@@ -359,7 +423,7 @@ number). A tagged product-code finding blocks approval, so don't tag minor findi
 
 def pr_notes(db: DB, root_id: str, branch: str, sha: str) -> str:
     """What the session review of ``sha`` adds to the PR's body, as a marked
-    block (``update_pr_body`` replaces it): its minor findings, or that it
+    block (``note_pr_body`` replaces it): its minor findings, or that it
     couldn't run; '' when there is nothing to add."""
     row = db.conn.execute("SELECT state, summary FROM session_review_gates WHERE root_id = ? AND branch = ?"
                           " AND sha = ? AND state IN ('clean', 'failed') ORDER BY started_at DESC LIMIT 1",
@@ -388,31 +452,68 @@ def head_notes(db: DB, root_id: str, ws: Workspace) -> str:
         return ""
 
 
-def update_pr_body(db: DB, root_id: str, ws: Workspace, url: str, sha: str) -> None:
-    """Give the open PR at ``url``, just pushed to ``sha``, the session
-    review's notes on ``sha``: its earlier block replaced, the rest of its
-    description (the person's own words included) kept as it is. Nothing when
-    there is nothing new, or gh can't say or edit."""
+def note_pr_body(db: DB, root_id: str, ws: Workspace, url: str, sha: str) -> None:
+    """The open PR at ``url`` was just pushed to ``sha``: its body is to carry
+    the session review's notes on ``sha``. Recorded until gh has edited it
+    (``update_pr_body``), so a forge error is mended on a later sweep without
+    pushing again."""
+    db.conn.execute("INSERT OR REPLACE INTO session_review_pr_bodies (url, root_id, branch, sha, due_at)"
+                    " VALUES (?, ?, ?, ?, ?)", (url, root_id, ws.branch, sha, time.time()))
+    update_pr_body(db, url, ws.path)
+
+
+def due_pr_bodies(db: DB) -> list[str]:
+    """The PRs whose body update is due now, each claimed until BODY_AGAIN_SECONDS from now."""
+    now, due = time.time(), []
+    for row in db.conn.execute("SELECT url FROM session_review_pr_bodies WHERE due_at <= ?", (now,)).fetchall():
+        if db.conn.execute("UPDATE session_review_pr_bodies SET due_at = ? WHERE url = ? AND due_at <= ?",
+                           (now + BODY_AGAIN_SECONDS, row["url"], now)).rowcount:
+            due.append(row["url"])
+    return due
+
+
+def update_pr_body(db: DB, url: str, cwd: str) -> bool:
+    """Give the PR at ``url`` the session review's notes on the commit last
+    pushed to it (``note_pr_body``): its earlier block replaced, or removed
+    when there is nothing to say, the rest of its description (the person's
+    own words included) kept as it is. True once that is done, its record
+    gone; False when gh couldn't read or edit the body (looked at again later)."""
     from brindle import spawn, workspaces
 
-    notes = pr_notes(db, root_id, ws.branch, sha).strip()
-    if not notes or not shutil.which("gh"):
-        return
-    try:
-        out = spawn.read(["gh", "pr", "view", url, "--json", "body"], cwd=ws.path, text=True,
-                         timeout=workspaces.PR_STATE_SECONDS)
-        body = json.loads(out.stdout).get("body") if out.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError, AttributeError):
-        return
+    row = db.conn.execute("SELECT * FROM session_review_pr_bodies WHERE url = ?", (url,)).fetchone()
+    if row is None:
+        return True
+    notes = pr_notes(db, row["root_id"], row["branch"], row["sha"]).strip()
+    body: str | None = None
+    if shutil.which("gh"):
+        try:
+            out = spawn.read(["gh", "pr", "view", url, "--json", "body"], cwd=cwd, text=True,
+                             timeout=workspaces.PR_STATE_SECONDS)
+            body = json.loads(out.stdout).get("body") if out.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError, AttributeError):
+            body = None
     if not isinstance(body, str):
-        return
-    new = _BLOCK.sub(lambda _: notes, body, count=1) if _BLOCK.search(body) else f"{body.rstrip()}\n\n{notes}"
-    if new == body:
-        return
-    try:
-        spawn.action(["gh", "pr", "edit", url, "--body", new], cwd=ws.path)
-    except (OSError, subprocess.SubprocessError, spawn.Busy) as e:
-        log.warning("brindle: couldn't add the session review's notes to %s: %s", url, e)
+        _put_off(db, url)
+        return False
+    kept = _BLOCK.sub("", body, count=1) if _BLOCK.search(body) else body.rstrip()
+    new = f"{kept.rstrip()}\n\n{notes}" if notes else kept
+    if new != body:
+        try:
+            edited = spawn.action(["gh", "pr", "edit", url, "--body", new], cwd=cwd).returncode == 0
+        except (OSError, subprocess.SubprocessError, spawn.Busy):
+            edited = False
+        if not edited:
+            log.warning("brindle: couldn't give %s the session review's notes; brindle tries again later", url)
+            _put_off(db, url)
+            return False
+    # Only the record this update read: a later push's stays for its own update.
+    db.conn.execute("DELETE FROM session_review_pr_bodies WHERE url = ? AND sha = ?", (url, row["sha"]))
+    return True
+
+
+def _put_off(db: DB, url: str) -> None:
+    db.conn.execute("UPDATE session_review_pr_bodies SET due_at = ? WHERE url = ?",
+                    (time.time() + BODY_AGAIN_SECONDS, url))
 
 
 def minor_findings(summary: str) -> str:

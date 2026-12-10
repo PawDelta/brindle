@@ -125,7 +125,7 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
         # Reaching the goal clears it; "done" is what is left of it.
         out.append("the session has no goal reached yet")
     # The session review's own reviewer is part of the PR's landing, not work the session waits on.
-    if live := [a for a in autopilot.active_workers(db, root.id) if not session_review_gate.is_reviewer(db, a.id)]:
+    if live := [a for a in autopilot.active_workers(db, root.id) if not session_review_gate.owns_verdict(db, a)]:
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
     if queued_tasks is None:
         queued_tasks = tasks.queued(db)

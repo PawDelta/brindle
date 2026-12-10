@@ -1494,6 +1494,17 @@ def land_phase_prs(db: DB) -> list[Job]:
                 started.append(job)
         except Exception:  # noqa: BLE001 - one session's landing never stops the others'
             log.exception("brindle: couldn't land %s's phase %r", row["root_id"], row["phase"])
+    # A pushed PR's body that gh couldn't give the session review's notes: mended without pushing again.
+    for url in session_review_gate.due_pr_bodies(db):
+        try:
+            root, ws = review.session(db, db.conn.execute("SELECT root_id FROM session_review_pr_bodies"
+                                                          " WHERE url = ?", (url,)).fetchone()["root_id"])
+        except Exception:  # noqa: BLE001 - a session gone since: its record goes with it
+            db.conn.execute("DELETE FROM session_review_pr_bodies WHERE url = ?", (url,))
+            continue
+        started.append(start_job("session.pr_body", lambda db, job, url=url, cwd=ws.path:
+                                 session_review_gate.update_pr_body(db, url, cwd),
+                                 root_id=root.id, repo_root=ws.repo_root))
     return started
 
 
@@ -1650,7 +1661,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                         c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ?",
                                   (url, owner))
         # The session review's notes on the commit pushed: its block in the body replaced, the rest kept.
-        session_review_gate.update_pr_body(db, root.id, ws, url, sha)
+        session_review_gate.note_pr_body(db, root.id, ws, url, sha)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url
     title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"
