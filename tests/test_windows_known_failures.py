@@ -250,7 +250,8 @@ def test_drive_keeps_the_worst_exit_code_of_its_runs(tmp_path, monkeypatch):
 @pytest.mark.parametrize("a_alone, code, ended, blamed", [
     ([{"event": "collected", "tests": []}], -9, False, A),     # test_a's exit hangs when it runs alone too
     # Neither hangs alone: the shared run's own hang, never lost.
-    ([{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}], 5, True, "suite-run"),
+    pytest.param([{"event": "collected", "tests": []}, {"event": "finish", "top": True, "exitstatus": 5}], 5, True,
+                 "suite-run", marks=pytest.mark.variant("each probe ends cleanly: the common case of a hang no file has alone")),
     # test_a alone breaks before collecting, some other way: that reproduces nothing, the shared hang stands.
     pytest.param([], 1, True, "suite-run", marks=pytest.mark.variant(
         "PR 653 review: a probe that crashed before collecting was blamed and the shared hang was lost")),
