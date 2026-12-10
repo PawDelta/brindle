@@ -34,20 +34,9 @@ from dataclasses import dataclass
 from brindle import bus, gates, git
 from brindle.config import workspace_config
 from brindle.db import DB, Agent, Workspace
+from brindle.review_verdict import BUG_CHECKLIST   # the branch reviewer's checklist: one copy
 
 log = logging.getLogger(__name__)
-
-# The bugs a review of combined work misses most (from a replay of nine PRs):
-# shared with the branch reviewer's brief.
-BUG_CHECKLIST = (
-    "Every other copy and caller of a changed rule: when a rule, check or format changed, "
-    "find each other place that applies it or relies on it (a second copy of the rule, a "
-    "caller that still assumes the old behaviour) and check it changed too.",
-    "Every refusal, retry and partial-failure path: what happens when a step is refused, "
-    "fails half way, runs twice or is retried, and whether state is left consistent.",
-    "Every new input that isn't checked: a new argument, field, file or message that is "
-    "used without being validated where it enters.",
-)
 
 # A reviewer may stop without a verdict: it is replaced once, then the landing goes ahead without it.
 ATTEMPTS = 2
@@ -72,11 +61,6 @@ class Gate:
     summary: str | None
     attempts: int
     started_at: float
-
-
-def checklist(numbered: bool = True) -> str:
-    """BUG_CHECKLIST as brief text."""
-    return "\n".join(f"{i}. {item}" if numbered else f"- {item}" for i, item in enumerate(BUG_CHECKLIST, 1))
 
 
 def accepted_decisions(history: str | None) -> list[str]:
@@ -273,7 +257,7 @@ commits, and `git log --merges --oneline {start}..{sha}` the branches merged. Re
 not HEAD: the checkout may move on while you work.
 
 Check, across the branches:
-{checklist()}
+{BUG_CHECKLIST}
 Look hardest where branches meet: a rule one branch changed that another branch's code relies on, two
 branches changing the same flow, a caller one branch added for a function another branch changed.
 {prior}
@@ -282,7 +266,10 @@ Call submit_review once, with a summary in two sections:
 "Blockers:" real bugs a user or the landing would hit, each with file:line, what goes wrong (a concrete
 failing scenario) and what would fix it;
 "Minor:" smaller findings worth noting on the PR.
-Write "none" under an empty section. approved=false only when there is a blocker."""
+Write "none" under an empty section. approved=false only when there is a blocker.
+For each blocker that is one of the checklist's bugs, add a `findings` entry to submit_review: `kind`
+`missed_copy`, `failure_path` or `unchecked_input`, and the affected file's repo-relative `path` (no line
+number). A tagged product-code finding blocks approval, so don't tag minor findings."""
 
 
 def pr_notes(db: DB, root_id: str, branch: str, sha: str) -> str:
