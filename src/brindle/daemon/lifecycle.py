@@ -1636,6 +1636,20 @@ def _end_spares() -> None:
         log.warning("brindle: couldn't end a spare psmux server an older build left", exc_info=True)
 
 
+def _end_idle_terminals() -> None:
+    """session_terminals.end_idle_closed at the daemon's stop: on psmux an idle
+    terminal a session's close left (in use then) is a server of its own that
+    would outlive the daemon. A failure is only logged."""
+    from brindle import session_terminals
+    from brindle.db import DB
+
+    try:
+        if ended := session_terminals.end_idle_closed(DB()):
+            log.info("brindle: ended %d idle terminals of closed sessions", len(ended))
+    except Exception:
+        log.warning("brindle: couldn't end the idle terminals of closed sessions", exc_info=True)
+
+
 def _retheme_sessions() -> None:
     """Re-apply the tmux theme to every live brindle session, off the daemon's
     way: panes started before an update keep the old window-style until
@@ -1881,6 +1895,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 if idle_exit and server.started:
                     with _exit_span("pause sessions"):
                         pause_for_exit(recovery)
+                with _exit_span("end idle terminals of closed sessions"):
+                    _end_idle_terminals()
                 if desktop_swap_started is not None:
                     with _exit_span("wait for bundle vouch after pause"):
                         remaining = max(0.0, desktop_swap_started + UPDATE_SETTLE_SECONDS - time.monotonic())

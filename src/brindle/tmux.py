@@ -2348,8 +2348,9 @@ class Psmux(Dialect):
             print(f"brindle: nothing was started, the launch file couldn't be read: {e}", file=sys.stderr)
             return 1
         # The program's environment: this pane's, without ``unset``, then the launch's
-        # own. Windows names are one whatever their case.
-        drop = {name.upper() for name in (*spec["unset"], *spec["env"])}
+        # own. Windows names are one whatever their case. PSMUX_NO_WARM is brindle's own
+        # psmux's (run), which the pane has from its server: a psmux the program starts keeps its spare.
+        drop = {name.upper() for name in (*spec["unset"], *spec["env"], "PSMUX_NO_WARM")}
         env = {**{k: v for k, v in os.environ.items() if k.upper() not in drop}, **spec["env"]}
         # What this process asks is the multiplexer that opened it, whatever its pane inherited.
         os.environ["BRINDLE_TMUX_BIN"] = spec["bin"]
@@ -2615,9 +2616,12 @@ class Psmux(Dialect):
         """End the spare server (``__warm__``) of ``name`` (None: the default
         server, whose files have no ``<name>__``) that a build without
         PSMUX_NO_WARM (``run``) left, with the shells it started, and delete its
-        files. Its ``.pid`` file is read immediately before, and names it by pid
-        and start time: a spare a session has claimed meanwhile has the session's
-        files, and one whose start can't be read is left running. The default
+        files. Its ``.pid`` file names it by pid and start time, and one whose
+        start can't be read is left running. A session that claims the spare
+        keeps its process, pid and start time, and gives it the session's files:
+        so the files are read again once the process is suspended and can't be
+        claimed (pidctl.windows_end's ``still``), and it is ended only if its
+        ``.pid`` file is still the spare's and no other names it. The default
         server is the person's own psmux's too: its spare is ended only if its
         program is in the engine folder this brindle runs from (``_engine``).
         Returns how many processes ended."""
@@ -2641,15 +2645,29 @@ class Psmux(Dialect):
                 return 0
             if engine is None or started != int(began) or not Path(program).is_relative_to(engine):
                 return 0
+
+        def unclaimed() -> bool:
+            """Whether the suspended spare is still unclaimed: its file is the spare's, and no
+            session's names it. What can't be read is no proof."""
+            here = f"{pid}:{began}"
             try:
-                # Read again, now that the checks are done: a person's psmux may have claimed
-                # the spare meanwhile (its file is gone, or names a new spare).
-                if spare.read_text().strip() != f"{pid}:{began}":
-                    return 0
+                if spare.read_text().strip() != here:
+                    return False
+                for path in spare.parent.glob("*.pid"):
+                    try:
+                        if path != spare and path.read_text().strip() == here:
+                            return False
+                    except FileNotFoundError:
+                        continue        # its session ended just now
             except OSError:
-                return 0
-        ended = pidctl.windows_end({pid: int(began) // 10}, listed=())
-        if ended or self._runs(spare) is False:
+                return False
+            return True
+
+        answers: list[bool] = []
+        ended = pidctl.windows_end({pid: int(began) // 10}, listed=(),
+                                   still=lambda: answers.append(unclaimed()) or answers[-1])
+        # A spare that had ended already leaves its files; a claimed one's are a session's, or a new spare's.
+        if ended or (False not in answers and self._runs(spare) is False):
             for path in spare.parent.glob(f"{prefix}__warm__.*"):
                 try:
                     path.unlink()

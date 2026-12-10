@@ -5,7 +5,9 @@ closed (its branch and worktree stay). Its multiplexer session then holds
 nothing but the plain shell ``tmux.ensure_session`` opened for it, and on
 Windows each such session is a psmux server process of its own, which
 outlives ``brindle daemon stop``. ``end_idle`` ends those sessions, and only
-those, after ``service.sessions.close_session`` has closed the agents.
+those, after ``service.sessions.close_session`` has closed the agents. One
+still in use then is left; on psmux the daemon's stop tries the closed
+sessions' terminals again (``end_idle_closed``).
 
 A terminal is ended only on positive evidence that it is idle (``_idle``):
 
@@ -17,14 +19,13 @@ A terminal is ended only on positive evidence that it is idle (``_idle``):
 - every pane is a live, plain shell brindle started (no start command: the
   first window ``tmux.ensure_session`` opens), running nothing in front
   (``tmux.PaneInfo.idle``), whose process the process table shows as that
-  shell, with no child process at all.
-
-Work a shell runs within its own process (a builtin-only loop, a cmdlet such
-as ``Get-Content -Wait``) can't be told from an idle prompt this way, as for
-brindle's other idle rules (``tmux.session_idle``).
+  shell, with no child process at all;
+- and the shell sits at its prompt (``_at_prompt``): work it runs within its
+  own process (a builtin-only loop, a cmdlet such as ``Get-Content -Wait``)
+  starts no child, and leaves the cursor below the prompt it was typed at.
 
 Anything unknown (a session not listed, a pane whose process isn't in the
-table, a table that can't be read) counts as in use. Each session is planned
+table, a table or screen that can't be read) counts as in use. Each session is planned
 again from a fresh listing just before it is ended, and left if anything
 about it changed. Nothing here raises: an error while planning or ending
 one terminal is logged and the rest are still tried, and closing a session
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import ntpath
+import re
 
 from brindle import agents, procs, reap, tmux, view
 from brindle.db import DB, Workspace
@@ -72,6 +74,41 @@ def _is_shell(p: procs.Proc) -> bool:
     return name in tmux.SHELLS | tmux.DIALECT.shells
 
 
+def _screen(pane: str) -> tuple[list[str], int, int] | None:
+    """``pane``'s visible rows and its cursor (column, row); None when they can't be read."""
+    try:
+        rows = tmux._tmux("capture-pane", "-p", "-t", pane, check=False)
+        cursor = tmux._tmux("display-message", "-p", "-t", pane, "#{cursor_x}\t#{cursor_y}", check=False)
+    except (OSError, tmux.TmuxError):
+        return None
+    x, _, y = cursor.stdout.strip().partition("\t")
+    if rows.returncode != 0 or cursor.returncode != 0 or not x.isdigit() or not y.isdigit():
+        return None
+    return rows.stdout.split("\n"), int(x), int(y)
+
+
+# How a shell's prompt ends: PowerShell's ``PS C:\\w>``, cmd's ``C:\\w>``, ``$``, ``%``, ``#``, ``❯``.
+PROMPT_ENDS = (">", "$", "%", "#", "❯")
+# A prompt that continues a command being typed (``>>``, sh's ``>``, zsh's ``quote>``): not one at rest.
+CONTINUES = re.compile(r"\w*>>?")
+
+
+def _at_prompt(screen: tuple[list[str], int, int] | None) -> bool:
+    """Positive evidence that a shell sits at its prompt: the cursor's row ends in
+    a prompt's last character, the cursor is at its end, and nothing is below
+    it. A command running in the shell's own process left the cursor on a row
+    of its own beneath the prompt it was typed at; a half-typed one ends in
+    neither. A screen that couldn't be read is no evidence."""
+    if screen is None:
+        return False
+    rows, x, y = screen
+    if y >= len(rows):
+        return False
+    text = rows[y].rstrip()
+    return (text.endswith(PROMPT_ENDS) and not CONTINUES.fullmatch(text.strip()) and x >= len(text)
+            and not any(row.strip() for row in rows[y + 1:]))
+
+
 def _idle(s: tmux.SessionInfo, live_panes: set[str], live: set[str],
           tags: dict[str, dict[str, str]], table: dict[int, procs.Proc]) -> bool:
     if s.attached or not reap._ours(s) or not s.panes:
@@ -86,6 +123,8 @@ def _idle(s: tmux.SessionInfo, live_panes: set[str], live: set[str],
             return False
         if any(q.ppid == p.pid for q in table.values()):
             return False    # a job it started, in front or in the background
+        if not _at_prompt(_screen(p.id)):
+            return False    # work it runs itself (a cmdlet, a builtin loop), or no proof either way
     return True
 
 
@@ -133,3 +172,28 @@ def end_idle(db: DB, root_id: str) -> list[str]:
             continue
         ended.append(ws.tmux_session)
     return ended
+
+
+def end_idle_closed(db: DB) -> list[str]:
+    """At the daemon's stop, on psmux: ``end_idle`` for each closed session
+    (its root closed) that still has a workspace's terminal listed. A close
+    leaves a terminal that is in use then, and on psmux each is a server of
+    its own that would outlive the daemon. On tmux the close's own pass is
+    all: its terminals are sessions of brindle's one server. Returns the tmux
+    sessions it asked to end; never raises."""
+    if not isinstance(tmux.DIALECT, tmux.Psmux):
+        return []
+    from brindle import autopilot
+
+    try:
+        listed = {s.name for s in tmux.session_infos(prefix="")}
+        roots: set[str] = set()
+        for ws in db.find_workspaces():
+            if ws.kind != "worktree" or ws.tmux_session not in listed:
+                continue
+            ids = {ws.session_root} if ws.session_root else {autopilot.root_of(db, a.id) for a in db.list_agents(ws.id)}
+            roots |= {r for r in ids if (root := db.get_agent(r)) is not None and root.dismissed_at is not None}
+    except Exception:  # noqa: BLE001 - unknown is in use, and a stop never fails for it
+        log.exception("brindle: couldn't tell which closed sessions left a terminal")
+        return []
+    return [name for root_id in sorted(roots) for name in end_idle(db, root_id)]
