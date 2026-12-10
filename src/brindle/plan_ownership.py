@@ -1183,7 +1183,10 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     (422, ``plan_progress.REFUSED``: sending it again gets the same answer, so a 503 would refuse
     every release after it), the release goes on and the server answers it for itself: a repeat of a
     release that landed is answered as one, and a release it refuses (409 ``task_running`` while the
-    last report it took shows a worker running) is a definite refusal, the stopped workers handed back."""
+    last report it took shows a worker running) is a definite refusal, the stopped workers handed back.
+    So that the last report it took doesn't keep a worker running for good, a refused body is followed
+    by the smallest one it must take, the ids of that last report with their states now
+    (``plan_progress.publish_stopped``); one of those that doesn't land refuses the release as above."""
     from brindle import plan_progress
 
     if not stopped and not _library_may_show_running(db, plan_id):
@@ -1193,6 +1196,10 @@ def _report_first(db, plan_id: str, stopped: bool, *, client=None, store=None) -
     share = plan_progress._share(db, plan_id)
     claim = plan_progress.claim_of(share[1]) if share else None
     row = plan_progress._row(db, plan_id, claim) if claim is not None else None
+    if row is not None and not row["stopped"] and row["owed"] == plan_progress.REFUSED:
+        if plan_progress.publish_stopped(db, plan_id, client=client, store=store):
+            return
+        row = plan_progress._row(db, plan_id, claim)
     if row is not None and (row["stopped"] or row["owed"] == plan_progress.REFUSED):
         return
     raise ServiceError(PROGRESS_UNSENT, "The workers are stopped, but brindle couldn't tell the Library, so the "
@@ -1218,13 +1225,41 @@ def _refuse_known(review: dict, action: str, body: dict, members: Collection[str
                            404)
 
 
-def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception) -> None:
+OURS, MOVED, UNKNOWN = "ours", "moved", "unknown"   # _earlier_press: whose the plan is now
+
+
+def _earlier_press(db, p: dict, share, *, client=None, store=None) -> tuple[str, dict | None]:
+    """Before a refusal on this machine (``_refuse_known``) is told as the build still being here: whether
+    an earlier press's release or assign, whose stopped workers are still handed on, reached the Library
+    after all, its reply lost. ``(MOVED, block)`` when the plan is no longer this account's: the block
+    stored here (``share``'s review) says so, or else the design's block read from the server; ``(OURS,
+    None)`` when it still is, or no worker is handed on (nothing to tell, so nothing is read);
+    ``(UNKNOWN, None)`` when the server can't be read or its answer carries no block."""
+    if not _stopped_to_hand_on(db, p):
+        return OURS, None
+    stored = _loads(share["review"])
+    if "owner" in stored and _owner_id(stored) != share["owner"]:
+        return MOVED, stored
+    try:
+        block = _read_design(share["doc_id"], client=client, store=store).get("ownership")
+    except Exception:  # noqa: BLE001 - offline, signed out: whether it landed can't be told
+        log.info("brindle: couldn't read whether plan %s changed hands", p["id"], exc_info=True)
+        return UNKNOWN, None
+    if not isinstance(block, dict) or "owner" not in block:
+        return UNKNOWN, None
+    return (OURS, None) if _owner_id(block) == share["owner"] else (MOVED, block)
+
+
+def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused: Exception, *,
+                 unsure: bool = False) -> None:
     """A release or assign definitely refused, by the Library or failed on this machine before it was
     sent (``_give_up``): the build stays here, so each worker
     stopped to hand it on (its stopped task still ``handed_on``: by this request, or by an earlier one
     that never reached the server and was sent again) is no longer handed on (the card, the reader and
     the next progress the sync sends read it stopped, not queued), and the session's supervisor is told
-    once, in the transaction that clears them, which workers were stopped and on which branches."""
+    once, in the transaction that clears them, which workers were stopped and on which branches.
+    ``unsure``: refused here while whether an earlier press's request landed couldn't be told
+    (``_earlier_press``), so the supervisor is told the build may still be theirs, not that it is."""
     from brindle import plans
 
     stopped = _stopped_to_hand_on(db, p)
@@ -1235,9 +1270,13 @@ def _handed_back(db, p: dict, action: str, edits: dict[str, list[str]], refused:
             (p["id"], w["id"], w["task"].id)).rowcount]
         if cleared:
             code = getattr(refused, "code", None) or type(refused).__name__
-            text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} didn't go through "
-                    f"({code}), so the build is still yours. These workers were stopped for it and "
-                    f"are not running: {_named(db, p, cleared)}. What they committed is on their branches.")
+            what = "release" if action == RELEASE else "assignment"
+            text = (f"Plan {p['id']}'s {what} didn't go through ({code}), and brindle couldn't check whether an "
+                    f"earlier press's {what} reached the Library, so the build may still be yours (the next sync "
+                    f"tells)." if unsure else
+                    f"Plan {p['id']}'s {what} didn't go through ({code}), so the build is still yours.")
+            text += (f" These workers were stopped for it and are not running: {_named(db, p, cleared)}. "
+                     f"What they committed is on their branches.")
             trashed = [w["id"] for w in cleared if w["id"] in edits[TRASHED]]
             if trashed:
                 text += f" Uncommitted edits of {', '.join(trashed)} couldn't be committed and went to the trash."
@@ -1424,16 +1463,17 @@ def _claim(db, row) -> bool:
                          (row["plan_id"], row["token"], row["step"])).rowcount == 1
 
 
-def _went_through(db, p: dict, action: str) -> None:
-    """A release that died after the server accepted it: the workers it stopped stay handed on (they go
-    on with the next builder), and the supervisor, whom its reply never reached, is told which they are."""
+def _went_through(db, p: dict, action: str, how: str = "before brindle stopped") -> None:
+    """A release or assign the server accepted whose reply never came (brindle stopped, or the answer
+    was lost, ``how``): the workers it stopped stay handed on (they go on with the next builder), and
+    the supervisor, whom its reply never reached, is told which they are."""
     from brindle import plans
 
     on = _stopped_to_hand_on(db, p)
     if not on:
         return
     text = (f"Plan {p['id']}'s {'release' if action == RELEASE else 'assignment'} went through on the Library "
-            f"before brindle stopped, so the build is no longer yours. These workers were stopped for it and go on "
+            f"{how}, so the build is no longer yours. These workers were stopped for it and go on "
             f"with the next builder: {_named(db, p, on)}. What they committed is on their branches.")
     with db.tx() as c:
         queued = plans._queue_message(c, p["root_id"], text)
@@ -1544,7 +1584,17 @@ def _give_up_steps(db, plan_id: str, action: str, body: dict, token: str, *, sto
     try:
         _refuse_known(_loads(row["review"]), action, body, members)
     except ServiceError as e:
-        _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e)     # an earlier press may have stopped workers
+        # An earlier press may have stopped workers, and its request may have landed with its reply lost.
+        hands, block = _earlier_press(db, p, row, client=client, store=store)
+        if hands == MOVED:
+            apply_ownership(db, plan_id, block)
+            _went_through(db, plans._row(db, plan_id), action, "but its answer never reached brindle")
+            if (_owner_id(block) or None) == (body.get("to") if action == ASSIGN else None):
+                # What this press asks is in place: answered as the server answers a repeat.
+                return {**_reply(block), "work_saved": [], "work_trashed": [], "work_trashed_entries": [],
+                        "worktrees_left": []}
+            raise
+        _handed_back(db, p, action, {SAVED: [], TRASHED: []}, e, unsure=hands == UNKNOWN)
         raise
     work = _work(db, p)
     running = [w for w in work if w["state"] in RUNNING]
