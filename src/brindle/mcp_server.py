@@ -25,6 +25,7 @@ from brindle.pro import brief_learning
 from brindle.config import load_repo_config, normalize_weight
 from brindle.db import DB, Agent, Task, Workspace, migrated_by_newer, migration_incompatibility
 from brindle.profiles import list_profiles, load_profile
+from brindle.review_verdict import ReviewFinding
 from brindle.view import last_activity
 
 MAX_DIFF_CHARS = 60_000
@@ -2153,18 +2154,20 @@ async def request_review(workspace: str, focus: str | None = None, profile: str 
 
 @mcp.tool()
 def submit_review(approved: bool, summary: str, tests_only: bool = False,
-                  finding_paths: list[str] | None = None) -> str:
+                  finding_paths: list[str] | None = None,
+                  findings: list[ReviewFinding] | None = None) -> str:
     """Reviewers: call this once with your verdict. approved=true only if the
     branch can merge as is. summary: your findings, most severe first.
     tests_only: every finding concerns test code only; finding_paths: the
     test files they concern. Leave tests_only false if any finding concerns
-    product code."""
+    product code. findings: tag each checklist bug with its kind and
+    repo-relative file path. Tagged product-code findings block approval."""
     db = DB()
     caller, _ = _caller(db)
     if not caller:
         return "Only a reviewer started with request_review can submit a review."
     return agents.submit_review(db, caller.id, approved, summary,
-                                tests_only=tests_only, finding_paths=finding_paths)
+                                tests_only=tests_only, finding_paths=finding_paths, findings=findings)
 
 
 @mcp.tool()

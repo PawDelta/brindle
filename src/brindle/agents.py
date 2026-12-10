@@ -29,7 +29,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from brindle import bus, cloud_credential, company_identity, company_login, debuglog, git, keystore, knowledge, pane_auth, providers, secrets, tmux, upgrade, workspaces
-from brindle import model_names
+from brindle import model_names, review_verdict
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
@@ -137,8 +137,13 @@ REVIEW_CLASSIFY = (
 )
 REVIEW_CHECKS_NOTE = ("If you judged checks without running Bash, state clearly which checks you ran "
                       "and which you read from history.")
+# The shared checklist includes graphify affected for changes to rules and predicates.
 REVIEW_APPROVAL = (
+    f"{review_verdict.BUG_CHECKLIST}\n\n"
     "Approve (`approved=true`) only if there are no blockers and no supervisor-action items. If only minor findings remain, approve and list them under minor findings."
+    "\n\nIn `submit_review`, include a `findings` entry for each bug from the checklist. Use `kind` "
+    "`missed_copy`, `failure_path`, or `unchecked_input`, respectively, and a repo-relative `path` "
+    "without a line number for each affected file. A tagged product-code finding blocks approval."
     "\n\nIf you request changes and every finding concerns test code only, pass `tests_only=true` to `submit_review`, with `finding_paths` listing the test files, and cite only those files in your summary. If any finding concerns product code, leave `tests_only` false."
 )
 _REVIEW_BRIEF_HEAD = ("Your brief as a brindle reviewer (your agent id, branch and what to review "
@@ -5053,7 +5058,8 @@ def collect(db: DB, parent_id: str | None, worker_id: str) -> None:
 
 
 def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
-                  tests_only: bool = False, finding_paths: list[str] | None = None) -> str:
+                  tests_only: bool = False, finding_paths: list[str] | None = None,
+                  findings: list[review_verdict.ReviewFinding] | None = None) -> str:
     """A reviewer's verdict: recorded for the merge gate, handed to the
     pipeline if the branch is piped, else sent to the supervisor. The
     reviewer is closed shortly after. ``tests_only`` and ``finding_paths``:
@@ -5102,7 +5108,12 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
     # For the commit it was started on: a branch that moved on since then
     # needs a review of its own, not this one carried over to its new head.
     sha = caller.review_sha or head
-    if not approved and tests_only and pipeline.tests_only_waived(db, ws, sha, summary, finding_paths or []):
+    blocker = review_verdict.approval_blocker(findings or [])
+    if blocker is not None:
+        if approved:
+            summary = f"{blocker}\n\n{summary}"
+        approved = False
+    elif not approved and tests_only and pipeline.tests_only_waived(db, ws, sha, summary, finding_paths or []):
         pipeline.note_tests_only(db, ws, caller, summary)
         approved, summary = True, f"{pipeline.TESTS_ONLY_WAIVED}\n\n{summary}"
     db.add_review(ws.id, sha, caller.id, approved, summary)
