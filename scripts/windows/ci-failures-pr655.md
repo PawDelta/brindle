@@ -179,3 +179,70 @@ What would remove the class:
   above), so even a test that opts in costs milliseconds.
 - Waits and orders are driven by events or a fake clock, never by wall-clock windows. A limit in
   seconds is only a guard against hangs, set where load can't reach it, never a pass condition.
+
+## PR 655's review: two more faults in its own change
+
+Both were found in review of PR 655, both were real, and each is fixed in its own commit.
+
+### A kept trash entry counted toward the size cap
+
+`trash.retain` keeps an entry that a process is in, or whose rename Windows refuses. Before PR 655 no
+entry was ever kept. But `total` was only reduced for an entry that was deleted. So when the kept
+entries alone held the trash over `cap`, every other entry was deleted, oldest first, down to one
+trashed moments ago, and deleting them couldn't free the kept entry's space anyway.
+
+Fix: a kept entry's size leaves the total the cap is checked against. Regression test:
+`tests/test_trash_retain.py::test_a_kept_entry_no_longer_counts_toward_the_size_cap`. On base
+(`brindle baseline`) it gives `['older', 'newer']`, where `['older']` is right.
+
+### A process left out of the listing, in a subfolder, didn't stop teardown
+
+PR 655 leaves a process whose folder can't be read (an elevated terminal's) out of the Windows
+listing. It relies on two checks instead: `disk.live_in` asks `wincwd.held` last, and Windows refuses
+the rename that every Windows removal starts with. `wincwd.held(path)` opens only `path` itself with
+DELETE access and no sharing. A process whose current folder is a subfolder holds a handle on that
+subfolder, so `held` of the worktree answers False. The rename still fails, but these callers stop work
+before they rename:
+
+- `workspaces.remove`: stops the agents, runs teardown and services down, kills the session, and only
+  then does `git.remove_worktree` (rename first on Windows) get refused. The row and folder stay.
+- `sessions.prune_scratch`: forgets the paused sessions, kills the session, then `_moved_aside` is
+  refused.
+- `workspaces.create`'s repair path: kills the session, then removes the worktree.
+
+The pool sweep, `disk.clean` of an unowned tree and `trash.retain` stop nothing before the rename, so
+the refusal alone keeps a held folder whole there.
+
+Main's rule before PR 655 (any unreadable process means every worktree is in use) is not the fix:
+commit a87a9f80 says it is why nothing was ever removed on a machine with an elevated terminal open.
+
+Fix:
+
+- `procs.cwds` on Windows answers a `procs.Listing`. Its `unread` holds the pids of this user's
+  processes it left out because their folder can't be read (not those `live_check_ignore` excuses).
+- `disk.live_in(..., stops_work=True)`, for the three callers above: when `unread` isn't empty, the
+  last check (`_held_below`) asks `wincwd.held` of every folder at or under the worktree. It skips only
+  a folder that a process the removal ends has as its own, and none by name. It doesn't follow links
+  or junctions. A folder it can't list, or can't ask about, is an OSError, so the worktree is kept:
+  a failed walk never answers "free".
+- The walk is the last check right before the first step that stops work. In `workspaces.remove`, the
+  guard now runs before `in_use`, so `in_use` comes immediately before `stop_them()` and again
+  immediately before the session is killed. In `prune_scratch`, both checks walk: the first comes right
+  before the paused sessions are forgotten, the second right before the session is killed. In the
+  repair path, it comes right before the session is killed.
+- Regression test, `tests/test_workspaces.py::test_on_windows_a_process_left_out_of_the_listing_in_a_subfolder_keeps_the_workspace_before_anything_stops`:
+  - `[True]`: one unreadable process is left out of the listing and a subfolder is held. The real
+    `workspaces.remove` stops no agent, kills no session and keeps the row and the folder. It fails on
+    base ("DID NOT RAISE WorkspaceError").
+  - `[False]`: the same listing with nothing held. The removal goes ahead.
+  - `wincwd.API` is faked; no Windows call is made.
+
+Cost: one CreateFileW and CloseHandle per folder, and a directory listing per folder. It is paid only
+on Windows, only while the listing leaves a process out, and only by these three callers. Measured on
+the Mac (`os.scandir` alone, no CreateFileW there): this repo's worktree, with its `.venv` and
+`app/node_modules`, has 1,744 folders and lists in 0.15 s. Opening a folder on NTFS takes some tens of
+microseconds, more with an antivirus scanning, so at about 50 µs that worktree adds about 0.1 s. A
+JavaScript project with a full `node_modules` of 30,000 folders would add 1.5 s or so, and more on a
+cold disk. That wasn't measured on Windows.
+
+What the next CI run must show: both rows pass on every platform, and the trash test passes.

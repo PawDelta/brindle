@@ -213,7 +213,7 @@ def windows_table() -> dict[int, Proc]:
         if any(marker in line for marker in ("--mcp-config", "mcp_servers.brindle.env=", "@brindle_agent")):
             argv = tuple(split_command_line(line))
         cmd = line.replace('\\"', '"')     # Windows' quoting inside an argument
-        # One born after the snapshot has the pid of the process it saw, whose parent that was.
+        # One born since the snapshot began may have the pid of a process it saw, whose parent that was.
         first = rows[parent][1] if parent in rows else None
         real = began is not None and began <= over and first is not None and first <= began
         out[pid] = Proc(pid, parent if real else 0, cmd, cmd, _windows_birth(began), argv)
@@ -519,6 +519,16 @@ class Refused(OSError):
         self.pid, self.name = pid, name
 
 
+class Listing(dict):
+    """``cwds``'s answer: pid -> folder, and in ``unread`` the pids of this
+    user's processes it left out because their folder can't be read
+    (Windows only, see ``_windows_cwds``): each could be anywhere."""
+
+    def __init__(self, folders=(), unread=()):
+        super().__init__(folders)
+        self.unread = tuple(unread)
+
+
 def _is_known_manager(name: str, status: dict[str, list[str]], argv0: str) -> bool:
     """Whether the process is one of NEVER_IN_A_PROJECT: systemd only as the
     user's manager (started by PID 1, argv[0] ``systemd``), not anything
@@ -627,7 +637,8 @@ def cwds(ignore: frozenset[str] | set[str] | list[str] = frozenset()) -> dict[in
     (``Refused``; not one that exited during the scan, one running with
     another's ids, a known service manager or agent, nor one named in
     ``ignore``: see ``_excused``) or an lsof that failed part way. Windows:
-    read from each process's memory (``_windows_cwds``)."""
+    read from each process's memory (``_windows_cwds``), where a process
+    whose folder can't be read is left out instead (see there)."""
     from brindle import wincwd
 
     ignore = frozenset(ignore)
@@ -675,13 +686,29 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
     elsewhere, and so is a protected process (``wincwd.Protected``:
     Windows' or an antivirus's own signed helper, System included) and one
     Windows names no user for that this user may not open at all
-    (``wincwd.Closed``). Any other is this user's: if its folder can't be
-    read it raises ``Refused``, unless ``ignore`` names its image
-    (``node.exe`` or ``node``). One that exited meanwhile holds nothing."""
+    (``wincwd.Closed``). Any other is this user's, and one whose folder
+    can't be read is left out too, logged, not raised as ``Refused``: one
+    of this user's at a higher integrity level (an elevated terminal's
+    conhost.exe, say: same user, but Windows won't let a process that isn't
+    elevated read an elevated one's memory) is always there, and raising
+    kept every worktree and trash entry of the machine for good. That
+    unknown is narrowed, not taken for free: Windows itself refuses to
+    rename a folder while any process holds it or anything in it (its
+    current folder included, whatever its user or integrity level), and on
+    Windows every removal renames first and deletes only what moved
+    (``trash.put``, ``trash.delete_whole``, ``trash.retain``,
+    ``sessions._moved_aside``), so a folder such a process is in is kept
+    whole; and ``disk.live_in`` asks ``wincwd.held`` last, which a process
+    whose current folder is that very folder answers (and every folder
+    under it, for a removal that stops work before it renames: such pids
+    are in the answer's ``unread``). One that exited meanwhile holds
+    nothing. ``ignore`` (an image as ``node.exe`` or ``node``) excuses one:
+    it is neither logged nor in ``unread``."""
     from brindle import wincwd
 
     me = api.me()
-    out: dict[int, str] = {}
+    out = Listing()
+    unread: list[int] = []
     for pid, name, sid in api.processes():
         if sid is not None and sid != me:
             continue    # another user's
@@ -700,11 +727,13 @@ def _windows_cwds(api, ignore: frozenset[str]) -> dict[int, str]:
                 log.debug("brindle: %s (pid %s) has a folder that can't be read; live_check_ignore excuses it",
                           name, pid)
                 continue
-            log.warning("brindle: the folder of process %s (pid %s) of this user can't be read, so it counts "
-                        "as in use: %s", name, pid, e)
-            raise Refused(pid, name) from e
+            log.info("brindle: the folder of process %s (pid %s) of this user can't be read (%s); a folder it "
+                     "is in is still kept, as Windows refuses to move one a process holds", name, pid, e)
+            unread.append(pid)
+            continue
     if os.getpid() not in out:   # this process has a folder too: the list isn't all
         raise OSError("the process list left out this process's folder")
+    out.unread = tuple(unread)
     return out
 
 

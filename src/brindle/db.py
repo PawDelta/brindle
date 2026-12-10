@@ -4160,19 +4160,20 @@ class DB:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
     def claim_stop_mark(self, agent_id: str, kind: str, status_since: float,
-                        reopened_at: float | None) -> tuple[bool, str | None]:
+                        reopened_at: float | None, *, any_result: bool = False) -> tuple[bool, str | None]:
         """``claim_mark`` for a notice about one stop of an idle agent, the
         one its caller read (``status_since``, ``reopened_at``): won only if
-        that stop is still the agent's current one, with no result, and not
-        claimed yet. A stale read of an older stop neither sends its notice
-        nor overwrites a newer stop's mark. Returns whether it won and the
-        value it replaced (for ``release_stop_mark``)."""
+        that stop is still the agent's current one, with no result (or any,
+        with ``any_result``: a worker in a fix round keeps its first report's),
+        and not claimed yet. A stale read of an older stop neither sends its
+        notice nor overwrites a newer stop's mark. Returns whether it won and
+        the value it replaced (for ``release_stop_mark``)."""
         value = repr(status_since)
         with self.tx() as c:
             current = c.execute(
-                "SELECT 1 FROM agents WHERE id=? AND status='idle' AND result IS NULL"
+                "SELECT 1 FROM agents WHERE id=? AND status='idle' AND (result IS NULL OR ?)"
                 " AND COALESCE(status_since, created_at) IS ? AND reopened_at IS ?",
-                (agent_id, status_since, reopened_at)).fetchone()
+                (agent_id, any_result, status_since, reopened_at)).fetchone()
             if current is None:
                 return False, None
             row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
@@ -6464,15 +6465,26 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE native_subagents SET ended_at=? WHERE id=?", (time.time(), sub_id))
 
-    def end_native_subagents(self, parent_id: str) -> None:
+    def end_native_subagents(self, parent_id: str) -> float:
         """Mark every still-running native subagent of ``parent_id`` as ended:
         for when the parent itself stops (paused or killed), since a dead
-        parent's own SubagentStop hooks will never fire."""
+        parent's own SubagentStop hooks will never fire. Returns the time
+        they were marked ended at, which ``reopen_native_subagents`` takes."""
+        now = time.time()
         with self.tx() as c:
             c.execute(
                 "UPDATE native_subagents SET ended_at=? WHERE parent_id=? AND ended_at IS NULL",
-                (time.time(), parent_id),
+                (now, parent_id),
             )
+        return now
+
+    def reopen_native_subagents(self, parent_id: str, ended_at: float) -> None:
+        """Undo ``end_native_subagents`` (which returned ``ended_at``) for a
+        parent that didn't stop after all: those it ended run again, unless
+        their own SubagentStop has ended them since."""
+        with self.tx() as c:
+            c.execute("UPDATE native_subagents SET ended_at=NULL WHERE parent_id=? AND ended_at=?",
+                      (parent_id, ended_at))
 
     def native_subagents(self, parent_id: str) -> list[NativeSubagent]:
         rows = self.conn.execute(

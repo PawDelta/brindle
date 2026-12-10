@@ -126,6 +126,34 @@ def test_one_watch_tick_with_no_sidebar_tells_the_supervisor_of_a_codex_approval
     assert [to for to, body in sent if "w1" in body and "uv run python -m pytest --version" in body] == ["boss"]
 
 
+def test_the_cull_cadence_ends_a_spare_an_older_build_restarted(db, tmp_path, monkeypatch):
+    # An older build's session server, still running at the daemon's start, starts its psmux spare
+    # again after _end_spares ended it: only a later sweep can end that one.
+    from brindle import tmux
+    from brindle.daemon import lifecycle, session_review
+    from brindle.upgrade import InstallWatch
+
+    a_session(db, tmp_path, monkeypatch, "processing")
+    ended = []
+    monkeypatch.setattr(tmux, "end_spares", lambda: ended.append(1) or 4)
+    monkeypatch.setattr(session_review.ReadinessWatch, "sweep_safely", lambda self: None)
+    for quiet in ("_purge_typed_words", "_sync_shared_docs", "_cull_sweep", "_provider_switch_sweep"):
+        monkeypatch.setattr(lifecycle, quiet, lambda: None)
+    monkeypatch.setattr(lifecycle, "_keep_codex_hook", lambda settle=0.0: None)
+    monkeypatch.setattr(lifecycle, "_provider_update_sweep", lambda refresh_policy: None)
+    monkeypatch.setattr(InstallWatch, "changed", lambda self: False)
+    now = [0.0]
+    server = SimpleNamespace(should_exit=False)
+
+    async def one_minute(seconds):
+        now[0] += 60.0
+        server.should_exit = True
+
+    asyncio.run(lifecycle._watch(server, None, False, wait=one_minute, clock=lambda: now[0]))
+
+    assert ended == [1]
+
+
 @pytest.mark.variant("audit gap: the provider switch sweep had no periodic caller")
 def test_one_watch_tick_runs_the_provider_switch_sweep(db, tmp_path, monkeypatch):
     from brindle import provider_switch

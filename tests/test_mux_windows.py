@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, cull, doctor, spawn, tmux, view, workspaces
+from brindle import agents, cull, doctor, pidctl, spawn, tmux, view, workspaces
 from brindle.daemon import pty_view
 from brindle.db import Agent
 
@@ -131,6 +131,7 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setenv("BRINDLE_TMUX_BIN", sys.executable)      # something _tmux finds installed
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
     monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
+    monkeypatch.setenv("PSMUX_NO_WARM", "1")    # as Psmux.run leaves it: restored after the test
     return fake
 
 
@@ -368,6 +369,23 @@ def test_a_launch_survives_psmux_quoting(psmux, brindle_home, monkeypatch, tmp_p
     assert list((brindle_home / "launch").iterdir()) == []
 
 
+@pytest.mark.variant("one more name kept out of the pane's environment: the line runs for every launch")
+def test_psmux_no_warm_not_inherited_by_the_agent(psmux, monkeypatch, tmp_path):
+    """Psmux.run sets PSMUX_NO_WARM for brindle's own psmux, and its panes inherit
+    it from their server: the program a pane runs doesn't, so a person's psmux
+    started from an agent's shell still keeps its spare."""
+    tmux.new_window("brindle_a", "w", str(tmp_path), ["prog"], {"NOTE": "n"}, tag=(tmux.AGENT_TAG, "agent-1"))
+    call, = psmux.sent("new-window")
+    argv = call[call.index("--") + 1:]
+    monkeypatch.setenv("PSMUX_NO_WARM", "1")      # the pane's environment, from the server Psmux.run started
+    ran = []
+    monkeypatch.setattr(tmux.Psmux, "run_child", lambda self, *a: ran.append(a) or 0)
+    monkeypatch.setattr(tmux.Psmux, "own_pane", lambda self: "%300009")
+    assert tmux.DIALECT.pane_main(list(argv[4:])) == 0
+    (_, _, env), = ran
+    assert env["NOTE"] == "n" and "PSMUX_NO_WARM" not in env
+
+
 @workaround
 def test_a_gated_launch_waits_for_its_gate(psmux, monkeypatch, tmp_path):
     command, gate = tmux.gated(["prog"])
@@ -502,6 +520,113 @@ def test_servers_are_found_by_their_files(psmux, monkeypatch, tmp_path):
     assert tmux.abandoned("brindle-x")
     tmux.remove_socket("brindle-x")
     assert tmux.other_servers() == ["brindle-y"]
+
+
+@pytest.mark.variant("the environment a server starts with, not a line of its own: psmux started able to "
+                     "keep a spare is what held the old engine folder on a real update")
+def test_a_session_starts_no_spare_server(psmux, monkeypatch):
+    """A session's server started a spare (__warm__) from its own psmux.exe that
+    outlived the update and kept the old engine folder: none is started."""
+    monkeypatch.setenv("PSMUX_NO_WARM", "0")
+    told = []
+    start = psmux.start
+    monkeypatch.setattr(tmux, "_start", lambda base, args, *a, **kw: told.append(os.environ.get("PSMUX_NO_WARM"))
+                        or start(base, args, *a, **kw))
+    tmux._tmux("new-session", "-d", "-s", "brindle_c")
+    assert told == ["1"]
+
+
+@pytest.mark.parametrize(("spare", "ends"), [
+    pytest.param("own", True, marks=pytest.mark.variant("this daemon's own server's spare: the one that is ended")),
+    pytest.param("another servers", False, marks=pytest.mark.variant("only this daemon's server's spare")),
+    pytest.param("start unknown", False, marks=pytest.mark.variant("no proof which process the pid is")),
+    # The app runs on psmux's default server (no BRINDLE_TMUX_SOCKET): its files have no "<name>__".
+    pytest.param("default, engine's", True, marks=pytest.mark.variant("the app's own server, the default one")),
+    ("default, the person's", False),
+    ("default, engine's, claimed while it was checked", False),
+])
+def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spare, ends):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    files = tmp_path / ".psmux"
+    files.mkdir()
+    engine = tmp_path / "brindle" / "engine"
+    monkeypatch.setattr(sys, "executable", str(engine / "60e1" / "python" / "python.exe"))
+    began = "0" if spare == "start unknown" else "134411769521092679"
+    if spare.startswith("default"):
+        monkeypatch.delenv("BRINDLE_TMUX_SOCKET", raising=False)
+        prefix, session = "", "brindle_a.pid"
+        program = engine / "dadd" / "bin" / "psmux.exe" if "engine" in spare else tmp_path / "scoop" / "psmux.exe"
+    else:
+        prefix = f"{'brindle-other' if spare == 'another servers' else tmux.current_server()}__"
+        session = f"{tmux.current_server()}__brindle_a.pid"
+        program = tmp_path / "anywhere" / "psmux.exe"
+    for kind in ("pid", "port", "key"):
+        (files / f"{prefix}__warm__.{kind}").write_text(f"5140:{began}" if kind == "pid" else "1")
+    (files / session).write_text("5036:134411769507391822")
+    def its_program(pid):
+        if "claimed" in spare:      # a person's psmux took the spare and started a new one
+            (files / "__warm__.pid").write_text("6200:134411769599999999")
+        return int(began), str(program)
+
+    monkeypatch.setattr(pidctl, "windows_program", its_program)
+    ended = []
+
+    # What Windows' process list would name it by: its pid and start, in microseconds.
+    def end(owned, listed=None, without=frozenset(), still=None):
+        if still is not None and not still():
+            return 0
+        ended.append(owned)
+        return 3
+
+    monkeypatch.setattr(pidctl, "windows_end", end)
+    assert tmux.end_spares() == (3 if ends else 0)
+    assert ended == ([{5140: 13441176952109267}] if ends else [])
+    left = sorted(p.name for p in files.iterdir())
+    assert any("__warm__" in n for n in left) is not ends
+    assert session in left
+
+
+@pytest.mark.parametrize("server", ["default", "named, its spare file not yet gone"])
+def test_spare_claim_race_leaves_the_claimed_spare_running(psmux, monkeypatch, tmp_path, server):
+    """A session claims the spare after its file was last read: the same process,
+    with the same pid and start time, is now that session's server. It is asked
+    once the spare can no longer change (windows_end's ``still``), and left.
+    Suspended mid-claim, the session's file names it before the spare's has gone."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    files = tmp_path / ".psmux"
+    files.mkdir()
+    engine = tmp_path / "brindle" / "engine"
+    monkeypatch.setattr(sys, "executable", str(engine / "60e1" / "python" / "python.exe"))
+    began = "134411769521092679"
+    if server == "default":
+        monkeypatch.delenv("BRINDLE_TMUX_SOCKET", raising=False)
+        prefix, claimer = "", "brindle_b.pid"
+    else:
+        prefix = f"{tmux.current_server()}__"
+        claimer = f"{prefix}brindle_b.pid"
+    for kind in ("pid", "port", "key"):
+        (files / f"{prefix}__warm__.{kind}").write_text(f"5140:{began}" if kind == "pid" else "1")
+    monkeypatch.setattr(pidctl, "windows_program",
+                        lambda pid: (int(began), str(engine / "dadd" / "bin" / "psmux.exe")))
+    ended = []
+
+    def end(owned, listed=None, without=frozenset(), still=None):
+        # The claim lands after the last read: the spare's files become the session's.
+        if "not yet gone" not in server:
+            for path in files.glob(f"{prefix}__warm__.*"):
+                path.unlink()
+        (files / claimer).write_text(f"5140:{began}")
+        if still is not None and not still():
+            return 0
+        ended.append(owned)
+        return 1
+
+    monkeypatch.setattr(pidctl, "windows_end", end)
+    assert tmux.end_spares() == 0
+    assert ended == []
+    assert (files / claimer).exists()
 
 
 # ---- views ----
