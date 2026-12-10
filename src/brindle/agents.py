@@ -60,6 +60,14 @@ from brindle.sidebar_follow import (
 )
 
 log = logging.getLogger(__name__)
+# The steps of a chat's exit, timed: silent unless `brindle _ended` turns it on (hooks.log).
+EXIT_STEPS = "brindle.exit_steps"
+_exit_steps = logging.getLogger(EXIT_STEPS)
+
+
+def _exit_step(step: str) -> None:
+    _exit_steps.debug("brindle: exit step %s at monotonic %.3f", step, time.monotonic())
+
 
 TEST_GUIDANCE = """Full coverage is not a goal. A new feature needs a test proving its main path
 works; add a failure-path test only when that path matters. A bug fix needs one
@@ -2126,8 +2134,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     Each step runs in its own thread with a copy of this context, alongside
     the sessions' key loads. A launch takes the prepared result or waits
     for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
-    launch tries again. Its threads, unjoined."""
-    from brindle import provider_homes
+    launch tries again. Its threads, unjoined: each keeps the brindle home
+    this call was made in (config.pin_home), so one still running once the
+    environment has moved on (a later test's BRINDLE_HOME) never writes there."""
+    from brindle import config, provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     routes: set[tuple[str, str, str | None]] = set()
@@ -2154,7 +2164,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps += [(repo, lambda r=repo, p=provider, h=home: warm_routing(r, p, h))
               for repo, provider, home in routes]
 
+    home = config.brindle_home()
+
     def warm(repo_root: str, step) -> None:
+        config.pin_home(home)       # in this thread's own copy of the context
         try:
             step()
         except Exception:  # noqa: BLE001 - only a head start: the launch reads it again
@@ -2667,7 +2680,7 @@ def session_paused(db: DB, a: Agent) -> bool:
 
 
 def pause(db: DB, root_id: str, *, stop_procs: bool = True,
-          stop_local_models: bool = True) -> list[Agent]:
+          stop_local_models: bool = True, own_exit: bool = False) -> list[Agent]:
     """Stop a supervisor and everything it started, keeping their work.
 
     Worktrees, branches, queued messages and each CLI's own session stay; the
@@ -2682,11 +2695,21 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     another session is about to start and would only start it again.
 
     Records every status first and closes windows last: this can run inside
-    one of the windows it closes (see _pause_when_done)."""
+    one of the windows it closes (see _pause_when_done).
+
+    Where whose process is whose can't be told (procs.Unlisted, Windows), a
+    pause stops nothing, closes nothing and puts the statuses back as they
+    were, so no agent is left recorded paused with its window running, and
+    raises. ``own_exit``: the chat's own exit (ended), which nobody waits on
+    and which a second exit couldn't redo: its windows close all the same
+    (psmux ends each pane's process tree with it), and what outlives them is
+    left to the next cull, which stops paused agents' processes."""
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
+    _exit_step("pause.owners")
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
     last, taken = _closed_last(closing, windows)
+    _exit_step(f"pause.recorded (closed last: {last})")
     # Before the windows close: closing one ends the CLI in it, and what that
     # CLI started in a session of its own (a Bash tool's shell, a background
     # job) is left with launchd as its parent, out of reach of the agent's
@@ -2695,9 +2718,19 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_procs:
         from brindle import procs
 
-        procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        try:
+            procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        except procs.Unlisted:
+            if not own_exit:
+                _unrecord_pause(db, closing)
+                raise
+            log.warning("brindle: session %s's chat exited and its processes can't be listed: "
+                        "closing its windows anyway, leaving what outlives them to the next cull",
+                        root_id, exc_info=True)
+            _exit_step("pause.processes_unlisted")
     else:   # left to a cull: it ends what the close orphans from this note
         _hand_off_panes(windows)
+    _exit_step("pause.processes")
     # The sidebar follows the person around, so it may not be sitting in any
     # of the windows about to close: find it wherever it is and stop it too,
     # rather than leaving it running with nothing left to show it. Status was
@@ -2719,6 +2752,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
             assert sidebar is not None
             tmux.kill_pane(sidebar)
             db.clear_sidebar_pane(root_id)
+    _exit_step("pause.windows")
     others = _sessions_in_use(closing)
     for session in closing.sessions - others - {last}:
         if closing.closes(session, tmux.windows(session)):
@@ -2726,8 +2760,10 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_local_models:
         _stop_local_models(db)
     _paused(db, closing)
+    _exit_step("pause.noted")
     if last:
-        tmux.kill_session(last)
+        tmux.kill_session(last)     # where it kills this process (psmux), the step below never shows
+        _exit_step("pause.last_session")
     return closing.paused
 
 
@@ -2760,6 +2796,7 @@ class Closing:
     sessions: set[str]          # their workspaces' tmux sessions
     root_session: str | None    # the chat's own
     repo_root: str | None
+    recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -2799,21 +2836,30 @@ def _record_pause(db: DB, root_id: str) -> Closing:
     # begun commits first (so its window is among those closed), and none follows.
     supervisor_state.cancel(db, root_id)
     agents, paused, sessions = tree(db, root_id), [], set()
+    recorded: dict[str, tuple[str, str]] = {}
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
             sessions.add(ws.tmux_session)
         # Its own SubagentStop hooks will never fire once its process stops.
         db.end_native_subagents(a.id)
-        if finished_reporting(a):
-            db.set_status(a.id, "done")
-        else:
-            db.set_status(a.id, "paused")
+        status = "done" if finished_reporting(a) else "paused"
+        db.set_status(a.id, status)
+        if a.status != status:
+            recorded[a.id] = (a.status, status)
+        if status == "paused":
             paused.append(a)
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None)
+                   root_ws.repo_root if root_ws else None, recorded)
+
+
+def _unrecord_pause(db: DB, closing: Closing) -> None:
+    """Undo _record_pause's statuses for a pause that closed nothing: each
+    agent goes back to what it was, unless something has moved it on since."""
+    for agent_id, (before, status) in closing.recorded.items():
+        db.set_status(agent_id, before, only_if=status)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:
@@ -3527,6 +3573,7 @@ def ended(db: DB, agent_id: str) -> None:
     """An interactive agent's CLI exited (the person closed the chat): pause
     its whole session. The chat's window, dashboard and workers stop; their
     work is kept for `brindle --continue`."""
+    _exit_step("ended")
     agent = db.get_agent(agent_id)
     for _ in range(20):  # a CLI that exits instantly can beat the window id to the DB
         if agent is None or agent.tmux_window:
@@ -3534,8 +3581,10 @@ def ended(db: DB, agent_id: str) -> None:
         time.sleep(0.1)
         agent = db.get_agent(agent_id)
     if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
+        _exit_step(f"ended.left ({'no agent' if agent is None else agent.status})")
         return
-    pause(db, agent_id)
+    pause(db, agent_id, own_exit=True)
+    _exit_step("ended.paused")
 
 
 def ended_at_launch(db: DB, agent: Agent) -> bool:
@@ -7856,13 +7905,48 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
-def turn_succeeded(agent: Agent) -> None:
+# In a "stop" payload brindle builds itself (antigravity.end_turn): the person
+# cancelled the turn, so its end is no evidence of a provider call.
+TURN_ABORTED = "brindle_turn_aborted"
+
+
+def turn_succeeded(db: DB, agent: Agent) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
-    errors (provider_health's erroring) is broken. Every provider's turn-end
-    path calls this, including ones that skip the Stop hook."""
-    from brindle import provider_health
+    errors (provider_health's erroring) is broken, and a limit recorded on
+    its route before the turn began is lifted (``quota.note_success``).
+    ``agent`` is its row as the turn ended, before the turn end changes it.
+    Every provider's turn-end path calls this, including ones that skip the
+    Stop hook."""
+    from brindle import provider_health, quota
 
     _note_health(provider_health.record_success, agent.provider)
+    if not agent.provider or agent.status != "processing" or not agent.status_since:
+        # When the turn began isn't known: it proves nothing about a limit.
+        return
+    try:
+        if not quota.recorded_limit(agent.provider):
+            return
+        from brindle import connections, limit_report
+        from brindle.profiles import load_profile
+
+        ws = db.get_workspace(agent.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        try:
+            # model_of and the route env read the profile and swallow a
+            # failure, which would read as the subscription route on the CLI's
+            # default model: an unreadable profile proves nothing.
+            connections.apply(load_profile(agent.profile, repo_root), repo_root)
+        except Exception:  # noqa: BLE001
+            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
+            return
+        # status_since: when it last went into "processing", no earlier than
+        # the turn began (a permission prompt in between moves it later, past
+        # the model calls that resumed the turn).
+        quota.note_success(agent.provider, began_at=agent.status_since,
+                           model=limit_report.model_of(agent, ws) or None,
+                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
+    except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
+        log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
 
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
@@ -8070,7 +8154,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
-        turn_succeeded(agent)
+        if payload.get(TURN_ABORTED) is not True:
+            turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
         # turn wasn't approved (or we can't tell): drop it, learn nothing.
         # Terminal approval commands must remain usable after this reply.
@@ -8138,7 +8223,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
-            turn_succeeded(agent)
+            turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
                 _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
@@ -8221,7 +8306,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             route_env = limit_report._agent_route_env(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
                          until=quota.parse_limit_reset(raw_err),
-                         repo_root=ws.repo_root if ws else None, env=route_env)
+                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         model=limit_report.model_of(agent, ws) or None)
             try:
                 provider_switch.sweep(db, time.time())
             except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep

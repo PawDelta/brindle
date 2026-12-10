@@ -36,7 +36,7 @@ def test_a_failure_whose_line_moved_still_lands_in_its_bucket(tmp_path):
 
 def test_what_a_passing_test_recorded_reaches_its_result(tmp_path, monkeypatch):
     events = tmp_path / "events.jsonl"
-    monkeypatch.setenv(suite_triage.EVENTS, str(events))
+    monkeypatch.setattr(suite_triage, "_PATH", str(events))     # this module's own copy, never a run's plugin
     report = SimpleNamespace(nodeid="tests/test_t.py::test_t", when="call", outcome="passed", failed=False,
                              skipped=False, duration=1.0, user_properties=[("handles", {"File": 3})])
 
