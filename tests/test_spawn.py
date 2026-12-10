@@ -454,7 +454,12 @@ def _a_stop_finishes_when_client_leaves_during_process_listing(db, repo, tmp_pat
     monkeypatch.setattr(tmux, "kill_window", closed.append)
     monkeypatch.setattr(procs, "PROC", tmp_path / "no-proc")    # ps, not /proc, on Linux too
     monkeypatch.setattr(subprocess, "Popen", _FakePs)
-    monkeypatch.setattr(procs.pidctl, "windows_processes", _windows_process_list)
+
+    def listed_as_the_client_leaves():     # Windows lists natively: the client leaves during that read
+        spawn.current().stop()
+        return _windows_process_list()
+
+    monkeypatch.setattr(procs.pidctl, "windows_processes", listed_as_the_client_leaves)
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: terminated.update(pids) or len(pids))
     # Windows ends the processes listed, those still the ones that began then.
     monkeypatch.setattr(procs.pidctl, "windows_end",
