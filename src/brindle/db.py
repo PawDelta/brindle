@@ -885,6 +885,21 @@ CREATE TABLE IF NOT EXISTS session_pr_prep (
     prepared_at REAL NOT NULL,
     PRIMARY KEY (root_id, branch)
 );
+-- The whole-session review a landing of the session's PR waits on
+-- (session_review_gate): one per commit landed, and per set of accepted decisions.
+-- state: reviewing, clean, blocked or failed (its reviewers stopped without a verdict).
+CREATE TABLE IF NOT EXISTS session_review_gates (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    decisions TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    reviewer_id TEXT,
+    summary TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    started_at REAL NOT NULL,
+    PRIMARY KEY (root_id, branch, sha, decisions)
+);
 -- Notification acknowledgements, separate from the requests they describe.
 CREATE TABLE IF NOT EXISTS inbox_dismissed (
     key TEXT PRIMARY KEY

@@ -39,7 +39,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_sync
+from brindle import session_review_gate, session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -1402,12 +1402,14 @@ def prepare_pr(db: DB, root_id: str) -> Job | None:
     failure is also told to the supervisor). Once per HEAD. Nothing once its
     branch has a PR (new commits wait for the person's Push), while the
     session belongs to another identity, or while this daemon is already
-    preparing it."""
+    preparing it. The checks wait for the session review of its HEAD
+    (session_review_gate): a HEAD it found blockers in is never prepared."""
     if not _preparation_pending(db, root_id):
         return None
     root, ws = review.session(db, root_id)
     key = (root.id, ws.branch)
-    if identity_lock.locked_by(root.id) or review.open_pr(db, root, ws) or not _start_pr_work(key):
+    if (identity_lock.locked_by(root.id) or review.open_pr(db, root, ws)
+            or session_review_gate.hold(db, root, ws, git.head(ws.path)) or not _start_pr_work(key)):
         return None
     try:
         job = _prepare_pr(db, root, ws, key)
@@ -1513,7 +1515,8 @@ def land_phase_pr(db: DB, root_id: str, phase: str, sha: str) -> Job | None:
     waited, since = _PHASE_WAITING.get(key, (None, 0.0))
     if waited == sha and time.monotonic() - since < PREPARE_AGAIN_SECONDS:
         return None
-    if not _start_pr_work(key):
+    # A session review under way or blocked: no job (with its fetch) until its verdict lets the landing go.
+    if session_review_gate.hold(db, root, ws, sha, phase=phase, start=False) or not _start_pr_work(key):
         return None
 
     def work(db: DB, job: Job) -> Any:
@@ -1568,6 +1571,9 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            if held := session_review_gate.hold(db, root, ws, sha, phase=phase):
+                _PHASE_WAITING[key] = (sha, time.monotonic())
+                return {"landed": False, "waiting": held}
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
@@ -1640,7 +1646,7 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
     title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"
     done = [m for m in db.milestones(root.id) if m.phase_name == phase]
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
-                      "", *(f"- [x] {m.title}" for m in done)])
+                      "", *(f"- [x] {m.title}" for m in done)]) + session_review_gate.pr_notes(db, root.id, ws.branch, sha)
     _check_phase_publication(db, root, ws, phase, sha)
     url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
     if url is None:

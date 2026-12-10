@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import paths, sweep_timing
+from brindle import paths, session_review_gate, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -124,7 +124,8 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
     elif ap.state != "done":
         # Reaching the goal clears it; "done" is what is left of it.
         out.append("the session has no goal reached yet")
-    if live := autopilot.active_workers(db, root.id):
+    # The session review's own reviewer is part of the PR's landing, not work the session waits on.
+    if live := [a for a in autopilot.active_workers(db, root.id) if not session_review_gate.is_reviewer(db, a.id)]:
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
     if queued_tasks is None:
         queued_tasks = tasks.queued(db)
@@ -1586,7 +1587,8 @@ def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     parts = [detail.strip()] if detail and detail.strip() else []
     if titles:
         parts.append("Milestones, each verified by its check:\n" + "\n".join(f"- {t}" for t in titles))
-    return {"title": goal.strip().splitlines()[0], "body": "\n\n".join(parts),
+    notes = session_review_gate.pr_notes(db, root.id, ws.branch, git.head(ws.path))
+    return {"title": goal.strip().splitlines()[0], "body": ("\n\n".join(parts) + notes).strip(),
             "base": workspaces.require_base(ws), "branch": ws.branch}
 
 

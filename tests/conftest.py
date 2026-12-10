@@ -939,6 +939,26 @@ def daemon_read_caches_fresh(monkeypatch):
     return dispatch     # the daemon's own, for a test that asks for this fixture by name
 
 
+@pytest.fixture(autouse=True)
+def session_review_gate_passes(monkeypatch):
+    """Every session PR landing goes ahead without the whole-session review
+    (session_review_gate.hold), which would start a reviewer agent in tests
+    of other things. Returns the real gate, for ``real_session_review_gate``."""
+    from brindle import session_review_gate
+
+    real = session_review_gate.hold
+    monkeypatch.setattr(session_review_gate, "hold", lambda *a, **kw: None)
+    return real
+
+
+@pytest.fixture
+def real_session_review_gate(session_review_gate_passes, monkeypatch):
+    """Opts a test out of ``session_review_gate_passes``: it tests the gate."""
+    from brindle import session_review_gate
+
+    monkeypatch.setattr(session_review_gate, "hold", session_review_gate_passes)
+
+
 @pytest.fixture
 def real_github_lookups():
     """Opts a test out of ``background_reads_end_with_the_test``'s stubbed PR

@@ -147,6 +147,7 @@ class RepoConfig:
     pipeline: bool = True              # brindle reviews and merges reported branches itself (brindle.pipeline)
     review_start_delay: int = 60       # seconds before recovering a reported branch with no review in progress
     goal_audit: bool = True            # an adversarial reviewer checks a finished goal against the original request before it counts as reached
+    session_review: bool = True        # one review of the session's whole change before brindle lands its PR (brindle.session_review_gate)
     # A small request goes straight to one light/medium worker: no goal, milestones
     # or completion audit; one light review and the checks, then the merge (assign(fast_path=true)).
     fast_path: bool = True
@@ -537,7 +538,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "usage_limit", "limit_headroom", "pool_size", "graphify", "graphify_auto_refresh", "stale_after", "stall_alert_after", "pipeline",
                 "long_command_alert_after", "waiting_state", "wait_ceiling_minutes",
                 "idle_supervisor_days", "superseded_after",
-                "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "fast_path",
+                "review_rounds", "review_stall_stop", "review_start_delay", "fable_escalation", "fable_for_design_only", "goal_audit", "session_review", "fast_path",
                 "supervisor_state", "supervisor_restart_tokens", "prompt_cache_prefix", "overlap",
                 "overlap_granularity", "coordinator", "local_models", "merge_into",
                 "auto_merge_default_branch", "auto_merge_session_prs", "delete_merged_branches", "shared_cargo_target", "delegation", "max_weight", "sidebar", "pr_footer", "plan_first", "learning",
