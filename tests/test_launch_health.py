@@ -263,22 +263,36 @@ def test_trust_cleans_up_what_it_made_when_it_fails(tmp_path, claude_config, mon
 
 # -- the foreground launch path never waits on slow work -------------------------
 
-BUDGET = 5.0  # seconds; each stubbed slow step below takes longer than this alone
+HANG_GUARD = 30.0  # seconds a background step waits for start to return: only a hang guard
 
 
 @pytest.fixture
-def slow_background(monkeypatch):
-    def slow(*a, **k):
-        time.sleep(BUDGET + 1)
+def background_steps(monkeypatch):
+    """The slow background steps, each recording how it ran, instead of a
+    wall-clock budget a loaded runner misses: on start's own thread (the
+    foreground), or on another thread, where it goes on only once start has
+    returned (``returned``); start waiting for it records it as waited on."""
+    caller, returned, ran = threading.current_thread(), threading.Event(), []
 
-    monkeypatch.setattr(sessions, "enforce", slow)
-    monkeypatch.setattr(cull, "sweep", slow)
-    monkeypatch.setattr(pool, "fill_in_background", slow)
-    monkeypatch.setattr(procs, "stop", slow)
-    monkeypatch.setattr(ClaudeCode, "after_launch", lambda self, target: slow())
+    def step(name):
+        def run(*a, **k):
+            if threading.current_thread() is caller:
+                ran.append((name, "on start's thread"))
+            else:
+                ran.append((name, "after start returned" if returned.wait(HANG_GUARD) else "start waited on it"))
+        return run
+
+    monkeypatch.setattr(sessions, "enforce", step("sessions.enforce"))
+    monkeypatch.setattr(cull, "sweep", step("cull.sweep"))
+    monkeypatch.setattr(pool, "fill_in_background", step("pool.fill_in_background"))
+    monkeypatch.setattr(procs, "stop", step("procs.stop"))
+    after_launch = step("ClaudeCode.after_launch")
+    monkeypatch.setattr(ClaudeCode, "after_launch", lambda self, target: after_launch())
+    yield SimpleNamespace(ran=ran, returned=returned)
+    returned.set()
 
 
-def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, slow_background):
+def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, background_steps):
     monkeypatch.setattr(cli.git, "require_user_identity", lambda path: None)
     monkeypatch.chdir(repo)
     ws = workspaces.adopt_root(db, str(repo))
@@ -293,18 +307,18 @@ def test_brindle_start_returns_within_budget(db, repo, monkeypatch, detached, sl
 
     monkeypatch.setattr(subprocess, "run", counted)
     try:
-        t0 = time.monotonic()
         cli.start(prompt=None, provider="shell", attach=False,
                   watch=False, autopilot=False, branch=None, worktree=None)
-        elapsed = time.monotonic() - t0
+        background_steps.returned.set()
     finally:
         tmux.kill_session(ws.tmux_session)
-    assert elapsed < BUDGET
+    # Each subprocess start waits on costs wall time: about 30 now, 83 before.
+    assert len(calls) <= 40, calls
+    # No slow step ran in the foreground: none on start's thread, none that start waited for.
+    assert all(how == "after start returned" for _, how in background_steps.ran), background_steps.ran
     assert db.get_agent(old.id).status != "paused"
     # Retention and culling went to the detached helper instead.
     assert ["_cull", "--repo", ws.repo_root] in [argv[4:] for argv in detached]
-    # Each subprocess start waits on costs wall time: about 30 now, 83 before.
-    assert len(calls) <= 40, calls
     styled = [c for c in calls if "window-style" in " ".join(c)]
     # One batched tmux call; psmux takes a chain a command at a time and is sent no window styles.
     assert len(styled) == (0 if isinstance(tmux.DIALECT, tmux.Psmux) else 1)

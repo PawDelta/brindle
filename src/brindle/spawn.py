@@ -811,10 +811,11 @@ def orphaned(argv: list[str]) -> list[str]:
     return [*([sys.executable, *_ORPHANING_WINDOWS] if pidctl.WINDOWS else _ORPHANING), *argv]
 
 
-def orphan(argv: list[str], output: Any = subprocess.DEVNULL) -> None:
+def orphan(argv: list[str], output: Any = subprocess.DEVNULL) -> int:
     """:func:`detach` a helper that outlives this process and whatever stops
-    its descendants. ``output``: a file for what it prints (Windows only)."""
-    detach(orphaned(argv), stdout=output, stderr=output).wait()
+    its descendants. ``output``: a file for what it prints (Windows only).
+    Returns the exit status of what started it (0: it was started)."""
+    return detach(orphaned(argv), stdout=output, stderr=output).wait()
 
 
 def command_line(argv: list[str]) -> str:

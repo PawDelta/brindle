@@ -257,12 +257,15 @@ PS_SECONDS = 5
 
 def _is_ollama_serve(pid: int) -> bool:
     """Whether ``pid`` runs an ``ollama serve``. Raises when that can't be
-    told (OSError, SubprocessError, procs.Unlisted)."""
-    from brindle import procs
-
+    told (OSError, SubprocessError). On Windows the command line is read for
+    that process alone (``pidctl.windows_command_line``), never from a listing
+    of every process (``procs.table``: a PowerShell call a loaded machine may
+    not answer within its limit, and then no server was ever stopped)."""
     if pidctl.WINDOWS:
-        found = procs.table().get(pid)
-        out = procs.command_line(found) if found else ""
+        try:
+            out = pidctl.windows_command_line(pid)[1]
+        except ProcessLookupError:
+            return False
     else:
         out = spawn.read(["ps", "-ww", "-o", "command=", "-p", str(pid)], timeout=PS_SECONDS).stdout
     return "ollama" in out and "serve" in out
@@ -275,14 +278,18 @@ def _stop_group(pid: int, birth: str, grace: float) -> bool:
     On POSIX, SIGTERM to its process group (it leads one: started with
     ``start_new_session``, and its runners share it), then SIGKILL to whatever
     is left after ``grace`` seconds. Windows has no group and no request: the
-    server and its descendants end at once, each identified by its birth."""
+    server, if it is still the one born at ``birth``, and its descendants end
+    at once, each identified by its birth and found by Windows' own snapshot
+    (``pidctl.windows_end``), with no listing of every process through
+    PowerShell."""
     from brindle import procs
 
     if pidctl.WINDOWS:
-        listed = procs.table()
-        if pid not in listed or listed[pid].birth != birth:
+        try:
+            began = int(birth)
+        except ValueError:
             return False
-        return procs.end(procs.descendants([pid], listed), listed) > 0
+        return pidctl.windows_end({pid: began}, listed=()) > 0
     if procs.birth_of(pid, steady=True) != birth:
         return False
     try:
@@ -336,7 +343,7 @@ def stop_unused(db, grace: float = 5.0) -> list[str]:
     if not records:
         return []
     in_use = hosts_in_use(db)
-    unknown = (OSError, subprocess.SubprocessError, procs.Unlisted)
+    unknown = (OSError, subprocess.SubprocessError)
     lines = []
     for host, (pid, birth) in list(records.items()):
         if host in in_use:

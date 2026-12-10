@@ -118,11 +118,9 @@ def test_reviewer_prompt_mentions_do_not_make_it_another_agents_process(monkeypa
         rows[5004][0][-1] += " " + " ".join(launcher)
         owned[claude].add(5005)
         commands = {subprocess.list2cmdline(argv): argv for argv, _ in rows.values()}
-        listing = [{"ProcessId": pid, "ParentProcessId": 1, "CommandLine": subprocess.list2cmdline(argv)}
-                   for pid, (argv, _) in rows.items()]
-        listing.append({"ProcessId": os.getpid(), "ParentProcessId": 1, "CommandLine": "python"})
-        monkeypatch.setattr(spawn, "read", lambda argv, **kw:
-                            subprocess.CompletedProcess(argv, 0, json.dumps(listing)))
+        listing = {pid: (1, None, subprocess.list2cmdline(argv)) for pid, (argv, _) in rows.items()}
+        listing[os.getpid()] = (1, None, "python")
+        monkeypatch.setattr(procs.pidctl, "windows_processes", lambda: (0, listing))
         if os.name != "nt":
             monkeypatch.setattr(winproc, "split_command_line", commands.__getitem__, raising=False)
         listed = procs.windows_table()

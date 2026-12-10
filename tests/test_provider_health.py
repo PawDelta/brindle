@@ -4,7 +4,11 @@ work now", on a fixed clock (NOW), never the wall clock.
 provider_health is imported inside the tests, so the caller tests run (and
 fail on their assertions) against a tree without the module."""
 
+import json
+import shutil
+import subprocess
 import time
+from datetime import datetime, timezone
 
 import pytest
 
@@ -215,3 +219,241 @@ def _status_line_jitter(ph):
 def test_limit_states(health, setup, model, expected):
     setup(health)
     assert health.limit("antigravity", model).state == expected
+
+
+def _agy_profiles(repo):
+    for name, model in (("gemini-pro", "gemini-3-pro"), ("gemini-flash", "gemini-3-flash")):
+        _profile(repo, name, f"---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: {model}\n---\n")
+    _profile(repo, "gemini-default", "---\nextends: developer\nprovider: antigravity\n---\n")
+    _profile(repo, "gpt-mini", "---\nextends: developer\nprovider: antigravity\nenv.GEMINI_MODEL: gpt-5-mini\n---\n")
+
+
+@pytest.mark.parametrize("limit_model,profile,began,pro,flash,default,other", [
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - HOUR / 2, "ok", "ok", "ok", None,
+                 id="same model after the limit lifts it",
+                 marks=pytest.mark.variant("regression 2026-12-06: a named model's later success must lift "
+                                           "the limit that model hit")),
+    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok", None,
+                 id="another model after the limit holds only the limit's model",
+                 marks=pytest.mark.variant("the Stop hook's success on another model, from a limit the "
+                                           "stop-failure hook recorded")),
+    pytest.param("gemini-3-pro", "gemini-pro", NOW - 2 * HOUR, "limited", "limited", "limited", None,
+                 id="a turn begun before the limit proves nothing",
+                 marks=pytest.mark.variant("a success from a turn begun before the limit must not lift it")),
+    pytest.param(None, "gemini-flash", NOW - HOUR / 2, "limited", "limited", "limited", None,
+                 id="unknown_model limit outlasts a named model's success",
+                 marks=pytest.mark.variant("the CLI's default may be another model than the one that "
+                                           "succeeded")),
+    pytest.param("gemini-3-pro", "gemini-default", NOW - HOUR / 2, "limited", "limited", "limited", None,
+                 id="unknown_model success leaves a named limit whole",
+                 marks=pytest.mark.variant("the CLI's default may be the limit's own model, so its "
+                                           "success neither lifts nor narrows the limit")),
+    pytest.param(None, "gemini-default", NOW - HOUR / 2, "ok", "ok", "ok", None,
+                 id="unknown_model success lifts an unknown_model limit",
+                 marks=pytest.mark.variant("the same default model's success lifts its limit")),
+    pytest.param("gpt-5", "gpt-mini", NOW - HOUR / 2, "ok", "ok", "ok", ("gpt-5", "limited"),
+                 id="similar_named_model success leaves the limit's model held",
+                 marks=pytest.mark.variant("PR 644 review: a gpt-5-mini success read as gpt-5's (cap-name "
+                                           "match) and lifted gpt-5's limit with no hold")),
+    pytest.param("gemini-3-pro", "gemini-flash", NOW - HOUR / 2, "limited", "ok", "ok",
+                 ("gemini-3-pro-preview", "ok"),
+                 id="similar_named_model is not limited by another model's hold",
+                 marks=pytest.mark.variant("PR 644 review: a hold on gemini-3-pro limited "
+                                           "gemini-3-pro-preview (cap-name match)")),
+])
+def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, limit_model, profile, began,
+                                                         pro, flash, default, other):
+    """Regression 2026-12-06: a limit recorded with no reset time held every
+    model of the provider for five hours after credits were added, though
+    turns were completing again. ``other``: one more (model, state) to check."""
+    _agy_profiles(repo)
+    quota.record_limit("antigravity", now=NOW - HOUR, model=limit_model)
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("w", ws.id, profile, "antigravity", None,
+                       "interactive", "processing", "@1", None, NOW - DAY, status_since=began))
+
+    agents.handle_hook(db, "w", "stop", {})
+
+    assert (health.limit("antigravity", "gemini-3-pro").state,
+            health.limit("antigravity", "gemini-3-flash").state,
+            health.limit("antigravity", None).state) == (pro, flash, default)
+    if other is not None:
+        assert health.limit("antigravity", other[0]).state == other[1]
+
+
+@pytest.mark.variant("a newer limit recorded at another time while a lift is under way: the same-time "
+                     "lift_evidence test runs these lines with equal times")
+def test_quota_cooldown_concurrent_limit_survives_a_lift(health, monkeypatch):
+    """A limit another agent records while a success is lifting an older one
+    is kept: the lift applies only to the limit it judged."""
+    quota.record_limit("antigravity", now=NOW - HOUR)
+    load, armed = quota._load, [True]
+
+    def load_then_newer_limit():
+        data = load()
+        if armed:
+            armed.clear()
+            quota.record_limit("antigravity", now=NOW - 60)
+        return data
+
+    monkeypatch.setattr(quota, "_load", load_then_newer_limit)
+
+    quota.note_success("antigravity", began_at=NOW - HOUR / 2)
+
+    assert health.limit("antigravity", None).state == "limited"
+
+
+@pytest.mark.variant("the limit comes from agy's own turn end, not the stop-failure hook: another model's "
+                     "success must leave it held")
+def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkeypatch):
+    """A limit agy's own turn end records (a 429 the stop-failure hook doesn't
+    read as a limit) keeps the model that hit it, so another model's success
+    leaves that model held."""
+    from brindle import antigravity
+
+    monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: None)
+    monkeypatch.setattr(antigravity, "_tell_parent_stopped_on_error", lambda *a: None)
+    _agy_profiles(repo)
+    ws = workspaces.adopt_root(db, str(repo))
+    for agent_id, profile in (("pro", "gemini-pro"), ("flash", "gemini-flash")):
+        db.add_agent(Agent(agent_id, ws.id, profile, "antigravity", None,
+                           "interactive", "processing", f"@{agent_id}", None, NOW - DAY, status_since=NOW - DAY))
+    antigravity.end_turn(db, db.get_agent("pro"), {}, "429 Too Many Requests")
+    later = NOW + HOUR
+    monkeypatch.setattr(time, "time", lambda: later)
+    db.update_agent("flash", status_since=later - 60)
+
+    antigravity.end_turn(db, db.get_agent("flash"), {}, "")
+
+    assert (health.limit("antigravity", "gemini-3-pro", now=later).state,
+            health.limit("antigravity", "gemini-3-flash", now=later).state) == ("limited", "ok")
+
+
+@pytest.mark.variant("PR 644 review: a replacement limit with the same limited_at was lifted, its identity "
+                     "being the time alone")
+def test_lift_evidence_a_limit_recorded_at_the_same_time_survives_a_lift(health, monkeypatch):
+    """PR 644 review: a limit another agent records while a success is lifting an older one,
+    stamped with the same time (a coarse clock), is kept: the lift applies only to the limit
+    it judged, compared whole, not by its time alone."""
+    quota.record_limit("antigravity", now=NOW - HOUR)
+    load, armed = quota._load, [True]
+
+    def load_then_replacement():
+        data = load()
+        if armed:
+            armed.clear()
+            quota.record_limit("antigravity", now=NOW - HOUR, until=NOW + DAY)
+        return data
+
+    monkeypatch.setattr(quota, "_load", load_then_replacement)
+
+    quota.note_success("antigravity", began_at=NOW - HOUR / 2)
+
+    assert health.limit("antigravity", None).until == NOW + DAY
+
+
+def test_lift_evidence_a_cancelled_opencode_prompt_lifts_no_limit(db, repo, health, monkeypatch):
+    """PR 644 review: a prompt cancelled in OpenCode (MessageAbortedError) ended its turn as a
+    success, though no model request was made, and lifted the provider's limit. Replayed
+    through the real plugin."""
+    from brindle import antigravity, opencode
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to execute the OpenCode plugin")
+    program = """
+import { EventEmitter } from 'node:events';
+const sent = [];
+globalThis.fakeSpawn = (cmd, args) => { const p = new EventEmitter(); p.stdout = new EventEmitter();
+  p.stdin = {end(body) { sent.push([args[args.indexOf('_hook') + 1], JSON.parse(body)]);
+                         queueMicrotask(() => p.emit('close', 0, null)) }}; return p; };
+process.env.BRINDLE_AGENT_ID = 'w';
+let source = ''; for await (const chunk of process.stdin) source += chunk;
+const {Brindle} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const hooks = await Brindle({client: {}});
+await hooks['chat.message']({sessionID: 's'}, {parts: [{type: 'text', text: 'go on'}]});
+await hooks.event({event: {type: 'session.error', properties: {sessionID: 's',
+  error: {name: 'MessageAbortedError', data: {message: 'The operation was aborted.'}}}}});
+await hooks.event({event: {type: 'session.idle', properties: {sessionID: 's'}}});
+console.log(JSON.stringify(sent));
+"""
+    source = opencode.PLUGIN.replace('import { spawn } from "node:child_process"',
+                                     'const spawn = globalThis.fakeSpawn').replace("__BRINDLE__", '["fake"]')
+    sent = json.loads(subprocess.run([node, "--input-type=module", "-e", program], input=source, text=True,
+                                     capture_output=True, check=True).stdout)
+    monkeypatch.setattr(antigravity, "_flush_soon", lambda agent_id: None)
+    _profile(repo, "oc-default", "---\nextends: developer\nprovider: opencode\n---\n")
+    ws = workspaces.adopt_root(db, str(repo))
+    db.add_agent(Agent("w", ws.id, "oc-default", "opencode", None, "interactive", "idle", "@1", None, NOW - DAY))
+    quota.record_limit("opencode", now=NOW - HOUR)
+
+    for event, payload in sent:
+        opencode.hook_main(db, "w", event, json.dumps(payload))
+
+    assert health.limit("opencode", None).state == "limited"
+
+
+@pytest.mark.variant("PR 644 review: a stored entry with limited_at but no limit_source (an earlier build's "
+                     "rollout limit) was lifted by a default-model success")
+def test_lift_evidence_an_older_builds_codex_rollout_limit_outlasts_a_default_success(health):
+    """PR 644 review: the Codex rollout's own limit, as the earlier build stored it (with
+    limited_at, no model), was lifted by a later turn on the CLI's default model."""
+    key, _ = quota._limit_store_key("codex")
+    quota.record("codex", None, limited_until=NOW + HOUR, source="codex rollout", identity_key=key,
+                 limit_meta={"limited_at": NOW - HOUR})
+
+    quota.note_success("codex", began_at=NOW - HOUR / 2)
+
+    assert health.limit("codex", None).state == "limited"
+
+
+def _codex_reading(home, at: float, *, reached: bool) -> None:
+    """A Codex rollout whose newest event, dated ``at``, reads the plan full and its limit
+    reached, or with room."""
+    d = home / "sessions" / "2027" / "01" / "15"
+    d.mkdir(parents=True, exist_ok=True)
+    event = {"timestamp": datetime.fromtimestamp(at, timezone.utc).isoformat(), "type": "event_msg",
+             "payload": {"type": "token_count", "rate_limits": {
+                 "limit_id": "codex",
+                 "primary": {"used_percent": 100.0 if reached else 10.0, "window_minutes": 300,
+                             "resets_at": NOW + 5 * HOUR},
+                 "rate_limit_reached_type": "rate_limit_reached" if reached else None}}}
+    (d / "rollout-2027-01-15T08-00-00-x.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def codex_clock(health, monkeypatch):
+    """A clock the test moves, over ``health``'s fixed one."""
+    cur = [NOW]
+    monkeypatch.setattr(time, "time", lambda: cur[0])
+    return cur
+
+
+@pytest.mark.variant("PR 644 review: limit, room, limit, room: the second rollout limit was made firm "
+                     "(limit_overruled) and the last reading couldn't withdraw it")
+def test_lift_evidence_a_second_codex_rollout_limit_is_withdrawn_by_a_newer_reading(
+        tmp_path, health, codex_clock):
+    """PR 644 review: limit, room, limit, room in the rollout: the last reading with room was
+    refused (the second limit was taken as one readings can't see) and the hold stood."""
+    home = tmp_path / "codex-home"
+    for step, reached in enumerate((True, False, True, False)):
+        codex_clock[0] = NOW + 300 * step
+        _codex_reading(home, codex_clock[0], reached=reached)
+        quota.refresh_codex(home)
+
+    assert health.limit("codex", None, now=codex_clock[0]).ok
+
+
+def test_lift_evidence_an_older_codex_reading_with_room_keeps_a_newer_limit(tmp_path, health, codex_clock):
+    """PR 644 review: a rollout read later (a newer file, or a refresh that finished late) whose
+    event is older than the rollout's limit withdrew that limit."""
+    home = tmp_path / "codex-home"
+    codex_clock[0] = NOW + 600
+    _codex_reading(home, NOW + 600, reached=True)
+    quota.refresh_codex(home)
+    codex_clock[0] = NOW + 900
+    _codex_reading(home, NOW + 300, reached=False)
+
+    quota.refresh_codex(home)
+
+    assert health.limit("codex", None, now=codex_clock[0]).state == "limited"

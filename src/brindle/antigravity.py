@@ -341,11 +341,13 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> dict | None:
     return None
 
 
-def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity") -> None:
+def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity", *,
+             aborted: bool = False) -> None:
     """A turn ended (agy's Stop; OpenCode's session.idle, see brindle.opencode),
     on ``error`` if it isn't empty. Neither can continue a turn the way
     Claude Code's Stop hook does, so whatever brindle has to say next is typed
-    in as a new turn."""
+    in as a new turn. ``aborted``: the person cancelled it, which says nothing
+    of the provider, so it isn't taken as a success (``turn_succeeded``)."""
     from brindle import agents
 
     agent_id = agent.id
@@ -353,11 +355,13 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity") -
         limited = bool(LIMIT_ERROR.search(error))
         autherr = bool(AUTH_ERROR.search(error))
         if limited:
-            from brindle import provider_switch, quota
+            from brindle import limit_report, provider_switch, quota
             from brindle.config import RepoConfig, load_repo_config
 
             ws = db.get_workspace(agent.workspace_id)
-            quota.record_limit(provider, load_repo_config(ws.repo_root) if ws else RepoConfig())
+            # With its model: a success on another model then holds this one only.
+            quota.record_limit(provider, load_repo_config(ws.repo_root) if ws else RepoConfig(),
+                               model=limit_report.model_of(agent, ws) or None)
             provider_switch.sweep(db, time.time())
         error_type = "rate_limit" if limited else ("auth" if autherr else "error")
         agents.handle_hook(db, agent_id, "stop-failure",
@@ -372,7 +376,8 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity") -
             if not limit_report.told(db, failed):   # at its limit: stop-failure told its parent in full
                 _tell_parent_stopped_on_error(db, failed, error_type)
         return
-    agents.turn_succeeded(agent)   # before the queued-mail path, which skips the Stop hook
+    if not aborted:
+        agents.turn_succeeded(db, agent)   # before the queued-mail path, which skips the Stop hook
     if db.pending_count(agent_id):
         # A new turn, not a continuation: only then does agy give the
         # agent its MCP tools.
@@ -381,7 +386,8 @@ def end_turn(db, agent, base: dict, error: str, provider: str = "antigravity") -
         _flush_soon(agent_id)
         return
     out = agents.handle_hook(db, agent_id, "stop",
-                             {**base, "stop_hook_active": bool(agent.stop_blocked)})
+                             {**base, "stop_hook_active": bool(agent.stop_blocked),
+                              **({agents.TURN_ABORTED: True} if aborted else {})})
     if out and out.get("decision") == "block":
         # Typed in as a new turn too: a turn the Stop hook continues has
         # no MCP tools, so the agent couldn't call report_result in it.

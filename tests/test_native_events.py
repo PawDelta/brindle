@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from urllib.error import HTTPError
 
 from starlette.testclient import TestClient
 
-from brindle import usage
+from brindle import private_file, usage
 from brindle.daemon import holds, peer
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Workspace
@@ -228,3 +229,37 @@ def test_streamed_deltas_are_masked_even_when_a_secret_is_split_across_them(tmp_
     assert streamed == (f"Here is the key [redacted] and {key} = [redacted] {password}: [redacted] "
                         "then [redacted]\nok\n")
     assert not events.deltas_path(path).exists()     # emptied once the reply landed
+
+
+def _held_open(monkeypatch, path):
+    """``path`` open elsewhere without sharing delete (a virus scanner, a reader's plain
+    open), as Windows treats it: removing or replacing it is refused."""
+    unlink, replace, safe_replace = os.unlink, os.replace, private_file.replace
+
+    def refused(target):
+        if os.path.abspath(target) == os.path.abspath(path):
+            raise PermissionError(13, "The process cannot access the file", os.fspath(target))
+
+    monkeypatch.setattr(os, "unlink", lambda target, **kw: refused(target) or unlink(target, **kw))
+    monkeypatch.setattr(os, "replace", lambda src, dst, **kw: refused(dst) or replace(src, dst, **kw))
+    monkeypatch.setattr(private_file, "replace", lambda src, dst: refused(dst) or safe_replace(src, dst))
+
+
+def test_a_turn_goes_on_while_its_streamed_text_is_held_open(tmp_path, monkeypatch):
+    # The daemon follows the sidecar while the agent writes it: on Windows, cutting it
+    # (past max_bytes) or removing it (the reply landed) then failed the agent's turn.
+    path = tmp_path / "n1.jsonl"
+    log = events.EventLog(path)
+    log.deltas.max_bytes = 300
+    log.record("turn_start", content="go")
+    _held_open(monkeypatch, events.deltas_path(path))
+    for _ in range(10):
+        log.deltas.write("Working on it ")
+    follower = events.Follower(path)
+    follower.events()
+    assert "".join(d["text"] for d in follower.deltas()).startswith("Working on it ")
+
+    log.record("assistant", content="Working on it")
+    log.deltas.write("Next reply ")
+    assert follower.events()[-1]["type"] == "assistant"
+    assert [d["text"] for d in follower.deltas()] == ["Next reply "]

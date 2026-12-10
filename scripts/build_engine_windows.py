@@ -540,6 +540,51 @@ def signature_status(files: list[Path]) -> dict[Path, str]:
     return {f: status.get(f, "Unknown") for f in files}
 
 
+def _certificate_table_entry(data: bytes) -> int | None:
+    """Where a PE file's header keeps its certificate table entry (file offset
+    and size of the Authenticode signature), or None when it has none."""
+    if len(data) < 64 or data[:2] != b"MZ":
+        return None
+    pe = int.from_bytes(data[60:64], "little")
+    optional = pe + 24
+    if data[pe:pe + 4] != b"PE\0\0" or len(data) < optional + 2:
+        return None
+    magic = int.from_bytes(data[optional:optional + 2], "little")
+    if magic not in (0x10B, 0x20B):
+        return None
+    count_at = optional + (108 if magic == 0x20B else 92)
+    entry = count_at + 4 + 8 * 4    # IMAGE_DIRECTORY_ENTRY_SECURITY is the fifth
+    if len(data) < entry + 8 or int.from_bytes(data[count_at:count_at + 4], "little") < 5:
+        return None
+    return entry
+
+
+def clear_dangling_certificate_table(path: Path) -> bool:
+    """Empty `path`'s certificate table entry when the table it names is not in
+    the file. python-build-standalone's stripped zlib1.dll is one: stripping cut
+    the signature off the end and left the header pointing at it, and signtool
+    refuses such a file (0x800700C1, "bad exe format") instead of signing it.
+    A table that lies within the file is a signature and is never touched.
+    Whether it changed the file."""
+    data = path.read_bytes()
+    entry = _certificate_table_entry(data)
+    if entry is None:
+        return False
+    offset = int.from_bytes(data[entry:entry + 4], "little")
+    size = int.from_bytes(data[entry + 4:entry + 8], "little")
+    if not (offset or size) or (size and offset + size <= len(data)):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data[:entry] + bytes(8) + data[entry + 8:])
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
 def sign_engine(root: Path, command: dict,
                 status_of: Callable[[list[Path]], dict[Path, str]] = signature_status,
                 execute: Callable[[list[str]], object] = lambda argv: run(argv)) -> int:
@@ -547,6 +592,9 @@ def sign_engine(root: Path, command: dict,
     with `command`, then require all of them to verify. How many it signed."""
     files = signed_files(root)
     unsigned = [f for f, state in status_of(files).items() if state != "Valid"]
+    for f in unsigned:
+        if clear_dangling_certificate_table(f):
+            print(f"build_engine_windows: {f.relative_to(root)} named a signature it no longer carries; cleared")
     for argv in sign_argvs(command, unsigned):
         execute(argv)
     bad = [f"{f.relative_to(root)} ({state})" for f, state in status_of(files).items() if state != "Valid"]

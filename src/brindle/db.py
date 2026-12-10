@@ -2685,6 +2685,11 @@ class DB:
         self.conn.create_function("path_key", 1, _path_key, deterministic=True)
         try:
             self.conn.execute("PRAGMA foreign_keys=ON")
+            # With WAL, NORMAL syncs the log at checkpoints, not at every commit: SQLite's recommended
+            # pairing. No corruption either way; a power cut can lose the last commits, which recovery
+            # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
+            # (0.007): scripts/windows/test-sqlite-sync.md. A connection's own setting, so set on every open.
+            self.conn.execute("PRAGMA synchronous=NORMAL")
             version = self._user_version()
             if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh

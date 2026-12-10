@@ -10,7 +10,6 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -405,10 +404,10 @@ def _an_edit_whose_client_leaves_as_it_commits_keeps_the_commit(repo, monkeypatc
     assert (repo / "app.py").read_bytes() == b"new\n"
 
 
-def _windows_process_list() -> str:
-    """What procs.windows_table reads from PowerShell: this process, and the
-    agent's pane launcher (5001, whose launch file is in this brindle home)
-    with the tree that outlived its window."""
+def _windows_process_list() -> tuple[int, dict[int, tuple[int, int, str]]]:
+    """What procs.windows_table reads natively (pidctl.windows_processes): this
+    process, and the agent's pane launcher (5001, whose launch file is in this
+    brindle home) with the tree that outlived its window."""
     import base64
 
     from brindle.config import brindle_home
@@ -417,8 +416,7 @@ def _windows_process_list() -> str:
     launcher = f"C:\\py\\python.exe -I -m brindle.tmux {tmux.AGENT_TAG} a1 0123456789ab {spec}"
     rows = [(os.getpid(), 0, "python -m pytest", 1), (5001, 1, launcher, 10),
             (5002, 5001, "node dev-server", 11), (5003, 5002, "python -m pytest", 12)]
-    return json.dumps([{"ProcessId": pid, "ParentProcessId": ppid, "CommandLine": cmd, "Began": began}
-                       for pid, ppid, cmd, began in rows])
+    return 100, {pid: (ppid, began, cmd) for pid, ppid, cmd, began in rows}
 
 
 class _FakePs:
@@ -436,8 +434,6 @@ class _FakePs:
             self.polled = True
             spawn.current().stop()
             raise subprocess.TimeoutExpired("ps", timeout)
-        if sys.platform == "win32":
-            return _windows_process_list(), ""
         return "5001 1 cat\n5002 5001 node dev-server\n5003 5002 python -m pytest\n", ""
 
 
@@ -458,6 +454,12 @@ def _a_stop_finishes_when_client_leaves_during_process_listing(db, repo, tmp_pat
     monkeypatch.setattr(tmux, "kill_window", closed.append)
     monkeypatch.setattr(procs, "PROC", tmp_path / "no-proc")    # ps, not /proc, on Linux too
     monkeypatch.setattr(subprocess, "Popen", _FakePs)
+
+    def listed_as_the_client_leaves():     # Windows lists natively: the client leaves during that read
+        spawn.current().stop()
+        return _windows_process_list()
+
+    monkeypatch.setattr(procs.pidctl, "windows_processes", listed_as_the_client_leaves)
     monkeypatch.setattr(procs, "terminate", lambda pids, grace=3.0: terminated.update(pids) or len(pids))
     # Windows ends the processes listed, those still the ones that began then.
     monkeypatch.setattr(procs.pidctl, "windows_end",
