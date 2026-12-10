@@ -136,9 +136,10 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     """A phase's push to a PR a merge failed on (its slot taken all the same) that reached GitHub, the
     landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
     push, the PR's body gets the session review's notes on that commit, with no push made again, the
-    phase lands and the failed merge is still there for the person. A push git calls failed waits for
-    reconciliation while only some of its destinations answer, and lands its phase once every one
-    shows it arrived, whatever origin's fetch URL, a URL rewritten twice or the PR's lagging view say."""
+    phase lands and the failed merge is still there for the person. A push git calls failed waits while
+    only some of its destinations answer, even once the PR shows it; one they show partial is pushed
+    again, and lands its phase once every destination shows it arrived, whatever origin's fetch URL, a
+    URL rewritten twice or the PR's lagging view say."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -192,9 +193,11 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
        f" && git config url.{tmp_path}/push/.insteadOf pushed:"
        f" && git config url.{tmp_path}/other/.insteadOf {tmp_path}/push/", forge.sess)
 
-    def taken_but_refused(path, branch, sha=None, track=True):
+    def taken_but_refused(path, branch, sha=None, track=True):     # by the destinations that can take it
         pushes.append(sha)
         sh(f"git push -q pushed:repo.git {sha}:refs/heads/{branch}", path)
+        if (tmp_path / "gone" / "repo.git").exists():
+            sh(f"git push -q {tmp_path}/gone/repo.git {sha}:refs/heads/{branch}", path)
         raise git.PushRefused(branch, "remote: the connection closed")
     monkeypatch.setattr(git, "push", taken_but_refused)
     forge.land("docs")
@@ -208,14 +211,20 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     review._reconcile_pr_merge(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws)
     assert forge.pr()[1] == later and ("docs", "pending") in forge.states()
     assert [r["state"] for r in db.conn.execute("SELECT state FROM session_pr_merges")] == ["pushing"]
-    forge.remote["sess"] = before
 
-    # The unreadable one gone, the merge's reconciliation reads the PR's lagging view (the old head) and
-    # gives the slot back; the phase's next try pushes again, and git calls that failed too, while the
-    # fetch URL, the PR's view and a repo a second rewrite of the push URL names (where asking that URL
-    # again would land) still show the old head: landed, by the destination's own word.
-    sh(f"git config --unset remote.origin.pushurl {tmp_path}/gone/repo.git", forge.sess)
+    # That destination answers again, still at the old head: the push is known partial, so the slot is
+    # given back as it was (the failed merge's), nothing recorded as pushed.
+    sh(f"git init -q --bare {tmp_path}/gone/repo.git && git push -q {tmp_path}/gone/repo.git {before}:refs/heads/sess",
+       forge.sess)
     review._reconcile_pr_merge(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws)
+    assert forge.pr()[1] == later and ("docs", "pending") in forge.states()
+    assert [tuple(r) for r in db.conn.execute("SELECT state, error FROM session_pr_merges")] == [
+        ("failed", "merge refused")]
+
+    # The phase's next try pushes again, and git calls that failed too, while the fetch URL, the PR's view
+    # and a repo a second rewrite of the push URL names (where asking that URL again would land) still
+    # show the old head: landed, every destination saying so.
+    forge.remote["sess"] = before
     routes_actions._PHASE_WAITING.clear()
     routes_actions.land_phase_prs(db)
     assert forge.remote["sess"] == before       # the PR's view: still the old head

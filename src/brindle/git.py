@@ -1050,8 +1050,20 @@ def push_arrived(path: str | Path, branch: str, sha: str) -> bool | None:
     resolves where it goes exactly as for the push: pushurl, insteadOf, every
     push URL; nothing is sent, no hook runs). True when every destination
     already has it, False when every one would have to move to take it (or
-    turns it down), None when they differ or not every destination answered
-    (git stops at one it can't reach, having reported those before it)."""
+    turns it down), None when they differ or not every destination answered."""
+    flags = push_destinations(path, branch, sha)
+    if flags is None:
+        return None
+    if set(flags) == {"="}:
+        return True
+    return False if "=" not in flags else None
+
+
+def push_destinations(path: str | Path, branch: str, sha: str) -> list[str] | None:
+    """What a dry run of that push says of the ref at each destination, in
+    order: '=' where it already has ``sha``, another porcelain flag where it
+    would move or turn it down. None unless every destination answered (git
+    stops at one it can't reach, having reported those before it)."""
     urls = [line for line in run(["remote", "get-url", "--push", "--all", "origin"], path,
                                  check=False).stdout.splitlines() if line.strip()]
     proc = background(["push", "--dry-run", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/{branch}"],
@@ -1066,10 +1078,7 @@ def push_arrived(path: str | Path, branch: str, sha: str) -> bool | None:
             answers[-1].add(line[0])
     if len(answers) != len(urls) or any(len(flags) != 1 for flags in answers):
         return None
-    flags = set().union(*answers)
-    if flags == {"="}:
-        return True
-    return False if "=" not in flags else None
+    return [flags.pop() for flags in answers]
 
 
 def upstream_gone(path: str | Path, branch: str) -> bool:

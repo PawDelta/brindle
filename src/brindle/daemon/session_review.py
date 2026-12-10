@@ -697,11 +697,22 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
                                  (url,)).fetchone()
         payload = workspaces.pull_request_checks(url, ws.repo_root)
         head = payload.get("headRefOid") if payload else None
-        if payload is None or (head and intent and head == intent["sha"] and intent["unsettled_branch"]
-                               and git.push_arrived(ws.path, intent["unsettled_branch"], head) is not True):
-            # No answer from GitHub, or a push the landing couldn't hear back from every destination
-            # of: the PR showing it isn't enough until they all have it. Asked again next round.
+        # A push the landing couldn't hear back from every destination of: the PR showing it isn't
+        # enough until they all have it.
+        unsettled = (git.push_destinations(ws.path, intent["unsettled_branch"], head)
+                     if payload and head and intent and head == intent["sha"] and intent["unsettled_branch"]
+                     else ["="])
+        if payload is None or unsettled is None:
+            # No answer from GitHub, or from one of the destinations: asked again next round.
             db.conn.execute("UPDATE session_pr_merges SET owner = NULL WHERE url = ? AND owner = ?", (url, owner))
+            return
+        if set(unsettled) != {"="}:
+            # Every destination answered and one still lacks it: the slot is given back as it was
+            # (pushed_sha unchanged), and the phase's next landing pushes again (a no-op where it got).
+            with db.tx() as c:
+                session_review_gate.dropped_pr_body(c, url)
+                release_push(c, url, owner)
+            bus.publish_agent(db, "session.pr_checks", row["root_id"], url=url)
             return
         with db.tx() as c:
             if head and intent and head == intent["sha"]:
