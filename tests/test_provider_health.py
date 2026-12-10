@@ -325,6 +325,8 @@ def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkey
             health.limit("antigravity", "gemini-3-flash", now=later).state) == ("limited", "ok")
 
 
+@pytest.mark.variant("PR 644 review: a replacement limit with the same limited_at was lifted, its identity "
+                     "being the time alone")
 def test_lift_evidence_a_limit_recorded_at_the_same_time_survives_a_lift(health, monkeypatch):
     """PR 644 review: a limit another agent records while a success is lifting an older one,
     stamped with the same time (a coarse clock), is kept: the lift applies only to the limit
@@ -387,6 +389,8 @@ console.log(JSON.stringify(sent));
     assert health.limit("opencode", None).state == "limited"
 
 
+@pytest.mark.variant("PR 644 review: a stored entry with limited_at but no limit_source (an earlier build's "
+                     "rollout limit) was lifted by a default-model success")
 def test_lift_evidence_an_older_builds_codex_rollout_limit_outlasts_a_default_success(health):
     """PR 644 review: the Codex rollout's own limit, as the earlier build stored it (with
     limited_at, no model), was lifted by a later turn on the CLI's default model."""
@@ -421,6 +425,8 @@ def codex_clock(health, monkeypatch):
     return cur
 
 
+@pytest.mark.variant("PR 644 review: limit, room, limit, room: the second rollout limit was made firm "
+                     "(limit_overruled) and the last reading couldn't withdraw it")
 def test_lift_evidence_a_second_codex_rollout_limit_is_withdrawn_by_a_newer_reading(
         tmp_path, health, codex_clock):
     """PR 644 review: limit, room, limit, room in the rollout: the last reading with room was
