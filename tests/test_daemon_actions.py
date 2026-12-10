@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import run_scenario, sh
+from conftest import run_scenario
+from git_lines import adopt_root, sh
 from platform_marks import WINDOWS
 from test_daemon_api import _repo_template, repo  # noqa: F401 - a copied template repo, not conftest's rebuild
 from test_reliability import CLAUDE_BUSY, CLAUDE_IDLE
@@ -148,7 +149,7 @@ def world(db, repo, monkeypatch):
     jobs run inline."""
     from brindle import provider_homes
 
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     db.add_workspace(Workspace("w-1", root.repo_root, "feat", "worktree", "feat", "main", str(repo),
                                None, "brindle-x", time.time()))
     db.add_workspace(Workspace("proj/w-2", root.repo_root, "feat2", "worktree", "feat2", "main",
@@ -1614,12 +1615,38 @@ def test_a_permission_answer_resolves_through_the_hook(db, repo, world, answerin
         assert [e["payload"]["choice"] for e in bus.tail(db, kinds=("permission.answered",))] == [choice]
 
 
-@WAITS_OUT_THE_HOLD
+LONG_HOLD = 600        # a hold no runner's slowness outlasts
+HANG_GUARD = 30        # seconds a join or wait gives up after: only a hang guard
+
+
+class _Ahead:
+    """The time module, ``ahead`` seconds on: the hook's clock, moved with the daemon's."""
+
+    def __init__(self, ahead):
+        self.ahead = ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self):
+        return time.time() + self.ahead[0]
+
+    def monotonic(self):
+        return time.monotonic() + self.ahead[0]
+
+
 def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, world, answering, monkeypatch):
     from brindle import permissions
+    from brindle.daemon import holds
     from brindle.db import DB
     from brindle.service import inbox
 
+    # Both holds last until the test has offered and answered them; the last one ends on a
+    # fake clock, the daemon's and the hook's together, not on a real wait.
+    config.set_local(world.repo_root, "permission_hold_seconds", LONG_HOLD)
+    ahead = [0.0]
+    monkeypatch.setattr(holds.HOLDS, "clock", lambda: time.time() + ahead[0])
+    monkeypatch.setattr(agents, "time", _Ahead(ahead))
     asked, publish = threading.Semaphore(0), bus.publish_agent
     monkeypatch.setattr(bus, "publish_agent", lambda d, kind, *a, **k: (
         kind == "permission.pending" and asked.release(), publish(d, kind, *a, **k))[1])
@@ -1632,7 +1659,7 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     hooks = [threading.Thread(target=hook, args=(c,)) for c in ("npm test", "npm run lint")]
     for t in hooks:     # one after the other: the older one is held first
         t.start()
-        assert asked.acquire(timeout=5)
+        assert asked.acquire(timeout=HANG_GUARD)
     # The newest row says 'hook', but nothing holds it.
     stale = permissions.Request("claude", "bash", "Bash", command="rm -rf important-data").to_dict()
     db.add_permission_request("wk", "stale", json.dumps(stale), "", None, "hook")
@@ -1642,10 +1669,12 @@ def test_every_held_request_is_offered_and_answered_by_its_own_id(db, repo, worl
     code, reply = _send("POST", "/v1/inbox/wk/permission",
                         {"request": shown[0].request_id, "digest": shown[0].digest, "choice": "allow_once"})
     assert code == 200, reply
-    hooks[0].join(5)
+    hooks[0].join(HANG_GUARD)
     assert _verdict(out["npm test"]) == "allow" and "npm run lint" not in out    # the newer one still waits
     assert [p.dto.target for p in inbox.pending_permissions(db, wk)] == ["npm run lint"]
-    hooks[1].join(HOLD + 5)
+    ahead[0] = LONG_HOLD + 1    # past its hold_until
+    assert holds.HOLDS.outcome(shown[1].request_id) == "expired"
+    hooks[1].join(HANG_GUARD)
     assert out["npm run lint"] is None      # its hold ran out: the CLI's own prompt asks
 
 
@@ -2002,7 +2031,7 @@ def lead(db, repo, tmp_path, monkeypatch):
     # Files checked out as committed, whatever the machine's git says (Git for Windows' own config: CRLF).
     sh("git config core.autocrlf false", repo)
     sh(f"git worktree add -q -b sess {tmp_path / 'sess'} main", repo)
-    ws = workspaces.adopt_root(db, str(tmp_path / "sess"))
+    ws = adopt_root(db, str(tmp_path / "sess"))
     db.add_agent(Agent("lead", ws.id, "supervisor", "claude", None, "interactive", "idle", "%9", None, time.time()))
     db.add_autopilot("lead")
     db.update_autopilot("lead", state="done")

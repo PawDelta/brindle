@@ -1,5 +1,4 @@
 import base64
-import json
 import os
 import signal
 import subprocess
@@ -73,6 +72,12 @@ class _Kernel32:
     def WaitForSingleObject(self, pid, ms):
         return 0
 
+    now = 10**6
+
+    def GetSystemTimeAsFileTime(self, filetime):
+        filetime._obj.dwLowDateTime = self.now
+        return None
+
     def CloseHandle(self, handle):
         return 1
 
@@ -142,7 +147,7 @@ class _Machine:
         _on_windows(monkeypatch, self.kernel)
         monkeypatch.setattr(pidctl, "_windows_parents",
                             lambda k, without=(): {pid: row[0] for pid, row in k.rows.items()})
-        monkeypatch.setattr(spawn, "read", self.read)
+        monkeypatch.setattr(pidctl, "windows_processes", self.listed)
         monkeypatch.setattr(winproc, "split_command_line", str.split)  # these fixture arguments have no quoting
         monkeypatch.setattr(agents, "same_server", lambda *a: True)
         monkeypatch.setattr(agents, "owns_pane", lambda *a: True)
@@ -153,15 +158,55 @@ class _Machine:
         db.add_workspace(Workspace("w", "/repo", "w", "worktree", "main", "main", "/repo", None, "s", 1.0))
         db.add_agent(Agent("a1", "w", "developer", "claude", None, "interactive", "idle", "%7", None, 1.0))
 
-    def read(self, argv, **kw):
-        rows = [{"ProcessId": pid, "ParentProcessId": parent, "CommandLine": command, "Began": began}
-                for pid, (parent, began, command) in self.rows.items()]
-        return subprocess.CompletedProcess(argv, self.code, "" if self.code else json.dumps(rows), "")
+    def listed(self):
+        """What Windows' snapshot and each process's own read give (pidctl.windows_processes)."""
+        if self.code:
+            raise OSError("no process list")
+        return 10**6, {pid: (parent, began, command) for pid, (parent, began, command) in self.rows.items()}
 
 
 @pytest.fixture
 def machine(db, monkeypatch, real_process_table):
     return _Machine(db, monkeypatch)
+
+
+def test_windows_lists_its_processes_without_starting_one(monkeypatch, real_process_table):
+    """CI runs 48348228828 and 48368799682: PowerShell's Get-CimInstance list of every
+    process ran 30 s on a loaded runner without answering, and a chat's exit closed
+    nothing. The list is Toolhelp32's snapshot, each process then read by a handle."""
+    me = os.getpid()
+    kernel = _Kernel32(**{f"p{me}": (4, 100), "p4": (0, 10), "p40": (me, 400), "p41": (40, 350),
+                          "p42": (40, 900)})
+    kernel.now = 800        # the snapshot was over before 42 began: its pid was another's then
+    _on_windows(monkeypatch, kernel)
+    lines = {me: "python -m pytest", 40: r'claude.exe --mcp-config {\"BRINDLE_AGENT_ID\": \"a1\"}',
+             41: "older than 40: its parent was another 40", 42: "began after the snapshot"}
+
+    def line(handle, pid):
+        if pid not in lines:
+            raise OSError("protected")
+        return lines[pid]
+
+    monkeypatch.setattr(pidctl, "_windows_parents",
+                        lambda k, without=(): {0: 0, 5: me, **{pid: row[0] for pid, row in k.rows.items()}})
+    monkeypatch.setattr(pidctl, "_windows_line", line, raising=False)     # absent where PowerShell listed
+
+    def started(*a, **kw):
+        raise AssertionError("a process was started to list processes")
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+    monkeypatch.setattr(spawn, "read", started)
+    argv = ("claude.exe", "--mcp-config", '{"BRINDLE_AGENT_ID": "a1"}')
+    monkeypatch.setattr(winproc, "split_command_line", lambda cmd: list(argv))   # CommandLineToArgvW's answer
+    assert procs.windows_table() == {
+        me: procs.Proc(me, 4, "python -m pytest", "python -m pytest", "10"),
+        4: procs.Proc(4, 0, "", "", "1"),                       # its command line can't be read
+        5: procs.Proc(5, 0, "", "", None),                      # gone since the snapshot
+        40: procs.Proc(40, me, 'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}',
+                       'claude.exe --mcp-config {"BRINDLE_AGENT_ID": "a1"}', "40", argv),
+        41: procs.Proc(41, 0, lines[41], lines[41], "35"),
+        42: procs.Proc(42, 0, lines[42], lines[42], "90"),
+    }
 
 
 @pytest.mark.variant("the one close that must reach all of the tree: the others each miss a part of it")
@@ -212,6 +257,27 @@ def test_nothing_is_ended_on_windows_when_the_process_list_fails(db, machine):
     assert errors.from_exception(told.value).code == "busy"
     assert machine.kernel.ended == machine.closed == []
     assert db.get_agent("a1").dismissed_at is None
+
+
+@pytest.mark.parametrize("own_exit", [
+    True,   # the chat's own exit: its windows close (psmux ends their trees), the session is paused
+    pytest.param(False, marks=pytest.mark.variant("a pause nobody's exit asked for closes nothing, and "
+                                                  "must not leave the agents recorded paused")),
+])
+def test_a_pause_whose_windows_process_list_fails_leaves_no_agent_paused_with_its_window_open(
+        db, machine, monkeypatch, own_exit):
+    machine.code = 1
+    monkeypatch.setattr(tmux, "kill_session", machine.closed.append)
+    if own_exit:
+        agents.ended(db, "a1")      # brindle _ended
+        assert "%7" in machine.closed
+        assert db.get_agent("a1").status == "paused"
+    else:
+        with pytest.raises(procs.Unlisted):
+            agents.pause(db, "a1")
+        assert machine.closed == []
+        assert db.get_agent("a1").status == "idle"
+    assert machine.kernel.ended == []
 
 
 def test_a_windows_session_being_reaped_loses_only_this_homes_panes(machine):

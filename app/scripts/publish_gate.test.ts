@@ -232,7 +232,7 @@ describe("app-release publish gate", () => {
     ];
     for (const [env, staffFile, key] of keys) expect(updaterKey(env, staffFile), JSON.stringify(env)).toBe(key);
     // A scheduled run builds no release (and so signs and publishes nothing): only the nightly smoke runs.
-    // A release-branch push builds the Apple Silicon Mac and Windows, beside staff-gate's wait, and publishes them only from release-publish, past staff-gate's go.
+    // A release-branch push builds the Apple Silicon Mac and Windows at once, and publishes them only from release-publish, past staff-gate's go.
     // A pushed tag builds only past release-gate: its commit on main, approved in the secret-free release-gate environment.
     const release = "(github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !inputs.nightly)";
     for (const name of ["macos", "macos-publish", "linux", "windows"]) {
@@ -248,9 +248,8 @@ describe("app-release publish gate", () => {
       expect(job(name), name).toContain("    needs: [staff-identity, release-gate]\n");
     }
     expect(job("release-publish")).toContain("needs.staff-gate.outputs.go == 'true'");
-    for (const name of ["staff-identity", "staff-gate"]) {
-      expect(job(name), name).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
-    }
+    expect(job("staff-identity")).toContain("if: github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(job("staff-gate")).toContain("&& github.event_name == 'push' && github.ref == 'refs/heads/main'");
     expect(job("nightly")).toContain("if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly)");
     expect(text).toContain('[ "$REF_NAME" != "app-v$version" ]');
     const channel = text.match(/^\s+(case "\$version" in .*esac)$/m)?.[1] ?? "";

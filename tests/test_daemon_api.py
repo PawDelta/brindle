@@ -206,17 +206,34 @@ def _daemon_stop_waits_for_the_pause_on_the_way_out(monkeypatch):
         assert sent == signals, pausing_until
 
 
+def _threads_where() -> str:
+    """Where each thread of this process is now: what a late answer was waiting on."""
+    import traceback
+
+    names = {t.ident: t.name for t in threading.enumerate()}
+    return "\n".join(f"--- {names.get(ident, ident)}\n{''.join(traceback.format_stack(frame))}"
+                     for ident, frame in sys._current_frames().items())
+
+
 def _ws_over_tcp(port: int, first: str) -> object:
     """Open WS /v1/events on the daemon's TCP port and send ``first`` as the
-    first frame: the close code, or the type of the first message back."""
+    first frame: the close code, or the type of the first message back. One
+    that doesn't answer fails saying what it waited for, and where every
+    thread was then."""
     ws = WSConnection(ConnectionType.CLIENT)
+    waiting = "the upgrade (101)"
     with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
         s.sendall(ws.send(Request(host=f"127.0.0.1:{port}", target="/v1/events?since=999999")))
         while True:
-            ws.receive_data(s.recv(4096) or None)
+            try:
+                data = s.recv(4096)
+            except TimeoutError:
+                pytest.fail(f"WS /v1/events: no answer to {waiting}; the threads then:\n{_threads_where()}")
+            ws.receive_data(data or None)
             for event in ws.events():
                 if isinstance(event, AcceptConnection):
                     s.sendall(ws.send(TextMessage(first)))
+                    waiting = "the first frame"
                 elif isinstance(event, CloseConnection):
                     return event.code
                 elif isinstance(event, TextMessage):
@@ -235,6 +252,9 @@ def test_tcp_daemon_needs_the_token_on_requests_and_as_the_ws_first_frame(tmp_pa
     assert conn["url"] == f"http://127.0.0.1:{info['port']}" and "token" not in conn
     expected = os.path.join(os.getcwd(), "relative-home", "daemon.json").replace("/", "\\")
     assert conn["windows_info_path"] == "\\\\wsl$\\Ubuntu" + expected
+    # A daemon has its database before it listens (serve's _recover_jobs opens it): the events
+    # feed's first answer reads it, and is never the one that makes it.
+    DB().conn.close()
     socks[0].listen()   # connections made before the server is up wait in the backlog
     server = lifecycle.make_server(build_app(TOKEN, port=info["port"]))
     thread = threading.Thread(target=asyncio.run, args=(server.serve(sockets=socks),))
@@ -258,6 +278,10 @@ def test_tcp_daemon_needs_the_token_on_requests_and_as_the_ws_first_frame(tmp_pa
 
 
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
+# Seconds a wait in _heavy_lane gives up after: only a hang guard. What it checks is shedding and
+# lane separation, never latency: a starved cheap read or a queued heavy one waits for the
+# release that only comes after these waits, so it hangs, however slow the runner.
+HANG_GUARD = 10
 
 
 def _heavy_lane(db, monkeypatch):
@@ -291,11 +315,11 @@ def _heavy_lane(db, monkeypatch):
         pending = [asyncio.create_task(_read_request(app, paths[0], AUTH)) for _ in range(4)]
         try:
             for _ in pending:
-                await asyncio.wait_for(entered.get(), 1)
-            assert (await asyncio.wait_for(_read_request(app, "/v1/meta", AUTH), 1))[0] == 200
-            assert (await asyncio.wait_for(_read_request(app, "/v1/repos", AUTH), 1))[0] == 200
+                await asyncio.wait_for(entered.get(), HANG_GUARD)
+            assert (await asyncio.wait_for(_read_request(app, "/v1/meta", AUTH), HANG_GUARD))[0] == 200
+            assert (await asyncio.wait_for(_read_request(app, "/v1/repos", AUTH), HANG_GUARD))[0] == 200
             for path in paths:
-                code, body = await asyncio.wait_for(_read_request(app, path, AUTH), 1)
+                code, body = await asyncio.wait_for(_read_request(app, path, AUTH), HANG_GUARD)
                 assert code == 503 and body["error"]["code"] == "busy"
             code, body = await _read_request(app, "/v1/sessions/draft/pr/draft", AUTH)
             assert code == 200 and body["title"] == "Small draft"

@@ -113,7 +113,19 @@ def _kernel32():
     k.CreateJobObjectW.restype = wintypes.HANDLE
     k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k.GetSystemTimeAsFileTime.argtypes = [ctypes.POINTER(wintypes.FILETIME)]
     return k
+
+
+def _ntdll():
+    import ctypes
+    from ctypes import wintypes
+
+    nt = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                             ctypes.POINTER(wintypes.ULONG)]
+    nt.NtQueryInformationProcess.restype = ctypes.c_long
+    return nt
 
 
 def _windows_error(pid: int) -> OSError:
@@ -186,6 +198,28 @@ def windows_began(pid: int) -> int:
         k.CloseHandle(handle)
 
 
+_COMMAND_LINE = 60      # NtQueryInformationProcess: ProcessCommandLineInformation (Windows 8.1 and later)
+
+
+def windows_command_line(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and its
+    command line, both read through one handle, so they are one process's:
+    what Windows' process list (``procs.windows_table``) gives for it, without
+    listing every process. Windows only; fails as ``probe`` does."""
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        began = _windows_times(k, handle)
+        if began is None:
+            raise _windows_error(pid)
+        return began, _windows_line(handle, pid)
+    finally:
+        k.CloseHandle(handle)
+
+
 def windows_program(pid: int) -> tuple[int, str]:
     """When the running process ``pid`` began (as ``windows_began``) and the
     full path of its program, both read through one handle, so they are one
@@ -199,8 +233,8 @@ def windows_program(pid: int) -> tuple[int, str]:
         raise _windows_error(pid)
     try:
         _windows_running(k, handle, pid)
-        times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
-        if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+        began = _windows_times(k, handle)
+        if began is None:
             raise _windows_error(pid)
         size = wintypes.DWORD(32768)
         path = ctypes.create_unicode_buffer(size.value)
@@ -208,9 +242,76 @@ def windows_program(pid: int) -> tuple[int, str]:
         query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
         if not query(handle, 0, path, ctypes.byref(size)):
             raise _windows_error(pid)
-        return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime, path.value
+        return began, path.value
     finally:
         k.CloseHandle(handle)
+
+
+def _windows_times(k, handle) -> int | None:
+    """When the process of ``handle`` began, in Windows' ticks; None when that can't be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+    if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+        return None
+    return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+
+def _windows_line(handle, pid: int) -> str:
+    """The command line of the process of ``handle`` (NtQueryInformationProcess,
+    which needs only the right to query a little: _QUERY). OSError when it can't be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Text(ctypes.Structure):       # UNICODE_STRING, at the start of what the query writes
+        _fields_ = [("length", wintypes.USHORT), ("maximum", wintypes.USHORT), ("buffer", ctypes.c_void_p)]
+
+    nt = _ntdll()
+    size = wintypes.ULONG(0)
+    nt.NtQueryInformationProcess(handle, _COMMAND_LINE, None, 0, ctypes.byref(size))     # asks how much
+    buf = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(Text)))
+    status = nt.NtQueryInformationProcess(handle, _COMMAND_LINE, buf, len(buf), ctypes.byref(size))
+    if status != 0:
+        raise OSError(errno.EIO, f"process {pid}: its command line can't be read (0x{status & 0xFFFFFFFF:08x})")
+    text = Text.from_buffer(buf)
+    return ctypes.wstring_at(text.buffer, text.length // 2) if text.buffer and text.length else ""
+
+
+def windows_processes() -> tuple[int, dict[int, tuple[int, int | None, str]]]:
+    """Every process now, from one Toolhelp32 snapshot (no PowerShell, no WMI,
+    no process started): pid -> (the pid of its parent as the snapshot gives
+    it, which Windows never updates; when it began, in Windows' ticks, None
+    when that can't be read; its command line, "" when that can't be read: a
+    protected or system process, or one gone since the snapshot). Each is
+    read through a handle of its own after the snapshot, so a process may
+    have begun since with the pid of one in it: the first value returned is
+    the moment the snapshot was over (ticks, as a birth), and one born later
+    isn't the process the snapshot saw. OSError when there is no snapshot."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    parents = _windows_parents(k)
+    over = wintypes.FILETIME()
+    k.GetSystemTimeAsFileTime(ctypes.byref(over))
+    out: dict[int, tuple[int, int | None, str]] = {}
+    for pid, parent in parents.items():
+        if not pid:     # the System Idle Process: no process at all
+            continue
+        began, line = None, ""
+        handle = k.OpenProcess(_QUERY, False, pid)
+        if handle:
+            try:
+                began = _windows_times(k, handle)
+                try:
+                    line = _windows_line(handle, pid)
+                except OSError:
+                    line = ""
+            finally:
+                k.CloseHandle(handle)
+        out[pid] = (parent, began, line)
+    return over.dwHighDateTime << 32 | over.dwLowDateTime, out
 
 
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:

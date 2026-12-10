@@ -183,40 +183,40 @@ class Unlisted(spawn.Busy):
     unknown: nothing was stopped, and asking again is safe."""
 
 
-_WINDOWS_LIST = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                 "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine,"
-                 "@{n='Began';e={if ($_.CreationDate) {$_.CreationDate.ToFileTimeUtc()}}} "
-                 "| ConvertTo-Json -Compress")
-
-
 def windows_table() -> dict[int, Proc]:
     """Every Windows process with its parent, its command line (no environment
-    can be read) and its birth (microseconds, all the precision the list has).
+    can be read; "" for one that can't be read) and its birth (microseconds, as
+    birth_of gives it), read natively (pidctl.windows_processes): no process is
+    started, so a loaded machine answers as fast as an idle one.
     A parent's pid is never updated, and may be a newer process's by now: a
     parent that has gone, or that isn't known to have begun first, is given as
     0, which nothing has, so a walk down the tree never enters another's.
     Raises Unlisted when the list can't be read, never returning a partial one."""
     from brindle.daemon.winproc import split_command_line
 
+    steps = logging.getLogger("brindle.exit_steps")     # agents.EXIT_STEPS: a chat's exit, timed
+    begun = time.monotonic()
     try:
-        done = spawn.read(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_LIST],
-                          timeout=PS_LIMIT)
-        if done.returncode:
-            raise OSError(f"Get-CimInstance failed ({done.stderr.strip()[:200] or done.returncode})")
-        rows = {row["ProcessId"]: row for row in json.loads(done.stdout) if row["ProcessId"]}
-        if not (rows.get(os.getpid()) or {}).get("CommandLine"):
+        steps.debug("brindle: exit step process_list.begin at monotonic %.3f", begun)
+        over, rows = pidctl.windows_processes()
+        steps.debug("brindle: exit step process_list.end at monotonic %.3f", time.monotonic())
+        if not (rows.get(os.getpid()) or (0, None, ""))[2]:
             raise OSError("it is incomplete: this process isn't in it")
-    except (OSError, ValueError, TypeError, KeyError, spawn.Busy, subprocess.SubprocessError) as e:
+    except OSError as e:
+        # A chat's exit closes its windows all the same (agents.pause): say why nothing was stopped first.
+        steps.debug("brindle: exit step process_list.failed after %.3f s (%s: %s) at monotonic %.3f",
+                    time.monotonic() - begun, type(e).__name__, str(e)[:200], time.monotonic())
         raise Unlisted(f"Windows' process list can't be read, so nothing was stopped: {e}") from e
     out = {}
-    for pid, row in rows.items():
-        cmd = row["CommandLine"] or ""
+    for pid, (parent, began, line) in rows.items():
         argv = ()
-        if any(marker in cmd for marker in ("--mcp-config", "mcp_servers.brindle.env=", "@brindle_agent")):
-            argv = tuple(split_command_line(cmd))
-        began, parent = row.get("Began"), rows.get(row["ParentProcessId"], {}).get("Began")
-        real = began is not None and parent is not None and parent <= began
-        out[pid] = Proc(pid, row["ParentProcessId"] if real else 0, cmd, cmd, _windows_birth(began), argv)
+        if any(marker in line for marker in ("--mcp-config", "mcp_servers.brindle.env=", "@brindle_agent")):
+            argv = tuple(split_command_line(line))
+        cmd = line.replace('\\"', '"')     # Windows' quoting inside an argument
+        # One born after the snapshot has the pid of the process it saw, whose parent that was.
+        first = rows[parent][1] if parent in rows else None
+        real = began is not None and began <= over and first is not None and first <= began
+        out[pid] = Proc(pid, parent if real else 0, cmd, cmd, _windows_birth(began), argv)
     return out
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from conftest import sh
+from git_lines import adopt_root, sh
 from portable import py
 from brindle import agents, autopilot, bus, cli, cull, gates, pidctl, pipeline, procs, providers, workspaces
 from brindle.config import RepoConfig
@@ -30,7 +30,7 @@ def test_dead_reviewer_restarts_once_then_needs_the_person(db, repo, monkeypatch
     from brindle import launch_health, tmux
     from brindle.service import inbox
 
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     sha = gates.head(ws)
@@ -176,7 +176,7 @@ def test_reviewer_dead_of_provider_failure_moves_to_another_provider(db, repo, m
     from brindle.profiles import load_profile
     from brindle.service import inbox
 
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     sha = gates.head(ws)
@@ -225,7 +225,7 @@ def test_reviewer_dead_of_provider_failure_moves_to_another_provider(db, repo, m
 
 
 def test_reviewer_without_verdict_gets_fallback_then_an_escalation_event(db, repo, monkeypatch):
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")  # busy: messages queue
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done", pipeline="reviewing")
@@ -257,7 +257,7 @@ def test_reviewer_without_verdict_gets_fallback_then_an_escalation_event(db, rep
 
 
 def test_stalled_reviewer_reopens_own_session_once_before_fallback(db, repo, tmp_path, monkeypatch):
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done", pipeline="reviewing")
@@ -324,7 +324,7 @@ def test_fallback_reviewer_reuses_cached_checks_and_partial_findings(db, repo, t
         "---\nname: review.claude-sonnet.low\nextends: reviewer\nmodel: haiku\neffort: low\n---\n"
     )
     (repo / ".brindle" / "config.json").write_text(json.dumps({"checks": ["pytest -q"]}))
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     (Path(ws.path) / "big.py").write_text("".join(f"line_{i} = {i}\n" for i in range(50)))
@@ -397,7 +397,7 @@ def test_fallback_reviewer_reuses_cached_checks_and_partial_findings(db, repo, t
 def test_small_diff_stalled_reviewer_escalates_summary_to_supervisor(db, repo, tmp_path, monkeypatch):
     (repo / ".brindle").mkdir()
     (repo / ".brindle" / "config.json").write_text(json.dumps({"checks": ["pytest -q"]}))
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     (Path(ws.path) / "small.py").write_text("x = 1\ny = 2\n")
@@ -426,7 +426,7 @@ def test_small_diff_stalled_reviewer_escalates_summary_to_supervisor(db, repo, t
 
 
 def test_reviewer_stopping_on_a_deleted_worktree_tells_the_supervisor(db, repo, monkeypatch):
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done", pipeline="reviewing")
@@ -445,7 +445,7 @@ def test_a_reported_branch_that_moves_during_its_checks_is_not_dropped(db, repo,
     """#168: the base moved and the branch took new commits while its checks
     ran, with no new report to start another run. The branch is checked
     again on its new head, or, if it keeps moving, handed to the supervisor."""
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done", pipeline="reviewing")
@@ -478,7 +478,7 @@ def _reported(db, repo, reviewing_since=None):
     (repo / ".brindle").mkdir()
     (repo / ".brindle" / "config.json").write_text(
         json.dumps({"checks": [py("pass")], "review_profile": "reviewer"}))   # `true`, which cmd.exe lacks
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", result="done")
@@ -710,7 +710,7 @@ def test_fix_round_resumes_exited_worker(db, repo, monkeypatch, session, exits_m
     with the findings past the suggested cap, which notifies the supervisor once."""
     (repo / ".brindle").mkdir(exist_ok=True)
     (repo / ".brindle" / "config.json").write_text(json.dumps({"review_stall_stop": False}))
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")  # busy: messages queue
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", status="done", result="done", task="Add the None check")
@@ -742,7 +742,7 @@ def test_fix_round_resumes_exited_worker(db, repo, monkeypatch, session, exits_m
 
 
 def _reported_branch_in_a_paused_session(db, repo, monkeypatch):
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="paused")
     ws = workspaces.create(db, str(repo), "feat").workspace
     add(db, ws, "w1", "assign", parent="boss", status="done", result="reported", pipeline="reviewing")
@@ -962,7 +962,7 @@ def test_issue186_review_state_tells_silence_apart(db, repo, tmp_path, monkeypat
 
     (repo / ".brindle").mkdir()
     (repo / ".brindle" / "config.json").write_text(json.dumps({"review": True}))
-    root = workspaces.adopt_root(db, str(repo))
+    root = adopt_root(db, str(repo))
     add(db, root, "boss", "interactive", "supervisor", status="processing")
     ws = workspaces.create(db, str(repo), "feat").workspace
     (Path(ws.path) / "new.py").write_text("x = 1\n")
@@ -1034,7 +1034,7 @@ def test_merge_reuses_checks_only_when_the_merged_tree_is_unchanged(
     sh("git add shared.py && git commit -qm shared", repo)
     (repo / ".brindle").mkdir()
     (repo / ".brindle" / "config.json").write_text(json.dumps({"checks": ["fake-check"]}))
-    workspaces.adopt_root(db, str(repo))
+    adopt_root(db, str(repo))
     ws = workspaces.create(db, str(repo), "feat").workspace
     path = Path(ws.path)
     (path / "shared.py").write_text("changed\n" + "".join(f"line{i}\n" for i in range(1, 10)))

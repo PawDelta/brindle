@@ -279,6 +279,23 @@ def test_codex_corporate_rollout_parses_individual_limit_model_cap_credits_and_s
     expected_deadline = NOW + quota.FALLBACK_COOLDOWN_MINUTES * 60
     health = provider_health.limit("codex", now=NOW)
     assert health.state == provider_health.LIMITED and health.until == expected_deadline
+    # The provider's own reported limit: a later turn on the CLI's default model doesn't lift it.
+    quota.note_success("codex", began_at=NOW + 60, now=NOW + 120)
+    assert provider_health.limit("codex", now=NOW + 120).state == provider_health.LIMITED
+    # The rollout itself may withdraw it: a newer event with room and no limit reached (credits added).
+    reached = quota._load()["codex"]
+    _write_codex_rollout(tmp_path, monkeypatch, [
+        {"timestamp": "2026-11-21T12:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+            "limit_id": "codex",
+            "primary": {"used_percent": 10.0, "window_minutes": 300, "resets_at": NOW + HOUR},
+            "spend_control_reached": False,
+            "rate_limit_reached_type": None,
+        }}},
+    ])
+    clock[0] = NOW + 300
+    assert quota.refresh_codex()
+    assert provider_health.limit("codex", now=clock[0]).ok
+    quota._save({"codex": reached})
 
     clock[0] = NOW + DAY
     assert not quota.refresh_codex()

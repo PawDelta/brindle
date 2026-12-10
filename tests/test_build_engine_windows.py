@@ -99,6 +99,35 @@ def test_only_unsigned_engine_files_are_signed_and_all_must_then_verify(tmp_path
         bew.sign_engine(tmp_path, command, status_of, lambda argv: None)
 
 
+def _pe_naming_a_signature(table_at: int, table_size: int, length: int) -> bytes:
+    """A 64-bit PE image of `length` bytes whose header names a certificate table."""
+    optional = bytearray(240)
+    optional[0:2] = (0x20B).to_bytes(2, "little")
+    optional[108:112] = (16).to_bytes(4, "little")              # NumberOfRvaAndSizes
+    optional[144:152] = table_at.to_bytes(4, "little") + table_size.to_bytes(4, "little")
+    head = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + bytes(20) + bytes(optional)
+    return head + bytes(length - len(head))
+
+
+def test_a_file_naming_a_signature_it_no_longer_carries_is_made_signable_and_a_carried_one_is_kept(tmp_path):
+    # 0.6.18's Windows build: signtool refused python-build-standalone's stripped zlib1.dll (0x800700C1).
+    stripped, carried = tmp_path / "python/DLLs/zlib1.dll", tmp_path / "python/DLLs/tk86t.dll"
+    stripped.parent.mkdir(parents=True)
+    stripped.write_bytes(_pe_naming_a_signature(table_at=1024, table_size=512, length=1024))
+    carried.write_bytes(_pe_naming_a_signature(table_at=1024, table_size=512, length=1536))
+    kept = carried.read_bytes()
+    entry = 64 + 24 + 144       # where _pe_naming_a_signature puts the certificate table entry
+    as_signed = {}      # what signtool is handed
+
+    def execute(argv):
+        as_signed.update({Path(p).name: Path(p).read_bytes() for p in argv[2:]})
+
+    bew.sign_engine(tmp_path, {"cmd": "signtool.exe", "args": ["sign", "%1"]},
+                    lambda files: {f: "Valid" if as_signed else "NotSigned" for f in files}, execute)
+    assert as_signed["zlib1.dll"][entry:entry + 8] == bytes(8)
+    assert as_signed["tk86t.dll"] == kept
+
+
 def test_sign_commands_split_long_file_lists_and_keep_an_embedded_placeholder_per_file(monkeypatch):
     files = [Path(f"C:/engine/{name}.dll") for name in "abc"]
     monkeypatch.setattr(bew, "SIGN_BATCH_CHARS", 40)
