@@ -6393,15 +6393,26 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE native_subagents SET ended_at=? WHERE id=?", (time.time(), sub_id))
 
-    def end_native_subagents(self, parent_id: str) -> None:
+    def end_native_subagents(self, parent_id: str) -> float:
         """Mark every still-running native subagent of ``parent_id`` as ended:
         for when the parent itself stops (paused or killed), since a dead
-        parent's own SubagentStop hooks will never fire."""
+        parent's own SubagentStop hooks will never fire. Returns the time
+        they were marked ended at, which ``reopen_native_subagents`` takes."""
+        now = time.time()
         with self.tx() as c:
             c.execute(
                 "UPDATE native_subagents SET ended_at=? WHERE parent_id=? AND ended_at IS NULL",
-                (time.time(), parent_id),
+                (now, parent_id),
             )
+        return now
+
+    def reopen_native_subagents(self, parent_id: str, ended_at: float) -> None:
+        """Undo ``end_native_subagents`` (which returned ``ended_at``) for a
+        parent that didn't stop after all: those it ended run again, unless
+        their own SubagentStop has ended them since."""
+        with self.tx() as c:
+            c.execute("UPDATE native_subagents SET ended_at=NULL WHERE parent_id=? AND ended_at=?",
+                      (parent_id, ended_at))
 
     def native_subagents(self, parent_id: str) -> list[NativeSubagent]:
         rows = self.conn.execute(

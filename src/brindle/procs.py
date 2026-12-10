@@ -207,7 +207,7 @@ def windows_table() -> dict[int, Proc]:
         if any(marker in line for marker in ("--mcp-config", "mcp_servers.brindle.env=", "@brindle_agent")):
             argv = tuple(split_command_line(line))
         cmd = line.replace('\\"', '"')     # Windows' quoting inside an argument
-        # One born after the snapshot has the pid of the process it saw, whose parent that was.
+        # One born since the snapshot began may have the pid of a process it saw, whose parent that was.
         first = rows[parent][1] if parent in rows else None
         real = began is not None and began <= over and first is not None and first <= began
         out[pid] = Proc(pid, parent if real else 0, cmd, cmd, _windows_birth(began), argv)
