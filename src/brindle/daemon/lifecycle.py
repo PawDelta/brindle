@@ -960,9 +960,13 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     woken with rather than typed into (_waiter_wakes): flush only pokes it,
     and the item waits for the end of the turn the waiter starts.
 
-    A chat the reconcile kept running releases under its own unseen turn's id
-    (agents.kept_turn), as its screen read does, so the two release one item.
-    Its workers and reviewers kept running are read too, within the same
+    A chat the reconcile kept running (agents.kept_unseen) never stopped: its
+    turn's end is seen, by its Stop or its screen read (agents.read_kept,
+    which the wait for its prompt makes), and that releases its head under
+    the kept turn's id. The follow-up releases nothing of its own for it, so
+    a Stop that moved the chat on before the follow-up first looked can't
+    have a second item typed in as the first one's turn starts. Its workers
+    and reviewers kept running are read too, within the same
     RESUME_PROMPT_WAIT (_read_kept_workers)."""
     from brindle import agents, chat
     from brindle.db import DB
@@ -978,14 +982,13 @@ def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
             return
         try:
             root = db.get_agent(root_id)
-            turn = agents.kept_turn(root) if root is not None and agents.kept_unread(root) else resumed_turn
+            kept = root is not None and agents.kept_unseen(db, root)
             if _await_resume_prompt(db, root_id, recovery, until) and not recovery.stopping.is_set():
-                woken = False
                 if db.pending_count(root_id):
                     agents.flush(db, root_id)
-                    woken = _waiter_wakes(db, root_id)
-                if not woken:
-                    chat.on_turn_end(db, root_id, turn)
+                woken = _waiter_wakes(db, root_id)     # a waiter may have taken it before the look above too
+                if not woken and not kept:
+                    chat.on_turn_end(db, root_id, resumed_turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
                         exc_info=True)
@@ -1006,12 +1009,18 @@ def _waiter_wakes(db, root_id: str) -> bool:
     starts a turn of its own: a waiter (brindle.wake) takes it, the live one
     or the one a poke starts, and wakes the chat with it. Its prompt is up
     and its status still idle meanwhile, so a queued chat message typed now
-    would go in as that turn starts; it waits for that turn's Stop instead."""
+    would go in as that turn starts; it waits for that turn's Stop instead.
+    Mail a waiter has already taken in this idle spell counts too: nothing is
+    queued any more, but the chat stays idle until that waiter marks it busy
+    (wake.main), and its turn is starting all the same."""
     from brindle import wake
 
     root = db.get_agent(root_id)
-    return (root is not None and bool(db.pending_count(root_id))
-            and (wake.live(root) or wake.pokeable(root)))
+    if root is None:
+        return False
+    if root.status == "idle" and db.delivered_since(root_id, root.status_since or root.created_at):
+        return True
+    return bool(db.pending_count(root_id)) and (wake.live(root) or wake.pokeable(root))
 
 
 def _join(threads: list[threading.Thread], recovery: Recovery) -> None:

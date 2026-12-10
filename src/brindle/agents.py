@@ -3052,6 +3052,8 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
             status = a.status if a.status not in ("paused", "done") else "unknown"
         else:
             status = a.status if a.status in ("paused", "done", "failed") else "paused"
+        # Before its 'unknown' shows: its Stop may move it on at once (kept_unseen).
+        db.set_mark(a.id, KEPT_UNSEEN, kept[a.id] if status == "unknown" and a.id in kept else None)
         if status != a.status:
             db.set_status(a.id, status)
             a.status = status
@@ -4129,6 +4131,19 @@ def kept_unread(agent: Agent) -> bool:
     good (Codex runs brindle's hooks: kept, it is read like Claude Code)."""
     return (agent.status == "unknown" and not agent.headless and bool(agent.tmux_window)
             and agent.dismissed_at is None and get_provider(agent.provider).uses_hooks)
+
+
+KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running with its turn unseen ('unknown')
+
+
+def kept_unseen(db: DB, agent: Agent) -> bool:
+    """Whether ``agent`` runs in the pane the last reconcile kept running
+    while it was 'unknown' (settle_panes), whether or not its Stop or its
+    screen has given it a status since: its CLI never stopped, so the turn
+    it was in ends seen, by that Stop or that read, which release its chat's
+    queue under kept_turn. Unlike kept_unread, a Stop landing first doesn't
+    change the answer."""
+    return bool(agent.tmux_window) and db.mark(agent.id, KEPT_UNSEEN) == agent.tmux_window
 
 
 def kept_turn(agent: Agent) -> str:
