@@ -1609,17 +1609,14 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
 
 def _pushed_head(ws: Workspace, branch: str, sha: str) -> bool | None:
     """After git reported the push of ``sha`` to origin's ``branch`` failed:
-    True when every place the push went to (origin's push URLs) has the
-    branch at ``sha`` all the same, False when none has (the update was turned
-    down), None when they disagree or one couldn't be asked. Their refs, not
-    the PR's view of them, which can lag."""
+    True when every place the push goes to has the branch at ``sha`` all the
+    same, False when none has (the update was turned down), None when they
+    disagree or couldn't be asked (git.push_arrived). Their refs, not the
+    PR's view of them, which can lag."""
     try:
-        found = git.pushed_heads(ws.path, branch)
+        return git.push_arrived(ws.path, branch, sha)
     except git.GitError:
         return None
-    if not found or len({head == sha for head in found}) > 1:
-        return None
-    return found[0] == sha
 
 
 def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:

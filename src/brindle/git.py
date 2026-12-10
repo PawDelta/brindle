@@ -1044,20 +1044,23 @@ def fast_forward(path: str | Path, branch: str) -> str | None:
     return None
 
 
-def pushed_heads(path: str | Path, branch: str) -> list[str] | None:
-    """The commit ``branch`` is at on each place ``git push origin`` sends to
-    (its push URLs, pushurl and pushInsteadOf applied, not the fetch URL), as
-    each says now: '' where it has no such branch. None when any of them
-    couldn't be named or asked."""
-    urls = run(["remote", "get-url", "--push", "--all", "origin"], path, check=False).stdout.split()
-    heads = []
-    for url in urls:
-        proc = background(["ls-remote", "--heads", url, f"refs/heads/{branch}"], path, QUICK_FETCH_SECONDS)
-        if proc is None or proc.returncode != 0:
-            return None
-        found = [line.split()[0] for line in proc.stdout.splitlines() if line.strip()]
-        heads.append(found[0] if found else "")
-    return heads or None
+def push_arrived(path: str | Path, branch: str, sha: str) -> bool | None:
+    """Whether origin's ``branch`` is at ``sha`` everywhere ``push(path,
+    branch, sha=sha)`` sends it, asked by a dry run of that same push (git
+    resolves where it goes exactly as for the push: pushurl, insteadOf, every
+    push URL; nothing is sent, no hook runs). True when every destination
+    already has it, False when every one would have to move to take it (or
+    turns it down), None when they differ or git couldn't ask."""
+    proc = background(["push", "--dry-run", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/{branch}"],
+                      path, QUICK_FETCH_SECONDS)
+    if proc is None:
+        return None
+    flags = {line[0] for line in proc.stdout.splitlines() if len(line) > 1 and line[1] == "\t"}
+    if flags == {"="}:
+        return True
+    if flags and "=" not in flags and (proc.returncode == 0 or flags == {"!"}):
+        return False
+    return None
 
 
 def upstream_gone(path: str | Path, branch: str) -> bool:

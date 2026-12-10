@@ -137,8 +137,8 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
     push, the PR's body gets the session review's notes on that commit, with no push made again, the
     phase lands and the failed merge is still there for the person. A push git calls failed that
-    origin's push URL shows arrived lands its phase too, whatever its fetch URL or the PR's lagging
-    view still say."""
+    the push's own destination shows arrived lands its phase too, whatever origin's fetch URL, a
+    URL rewritten twice or the PR's lagging view still say."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -182,11 +182,15 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
         ("failed", "merge refused")]
     assert ("db", "pushed") in forge.states()
 
-    # A push git reports as failed (here as a refusal) that origin's push URL took all the same, its
-    # fetch URL and the PR's view of its head still showing the old one: landed, by the push URL's word.
+    # A push git reports as failed (here as a refusal) that its destination took all the same, while
+    # the fetch URL, the PR's view of its head and a repo a second rewrite of the push URL names (where
+    # asking that URL again would land) still show the old one: landed, by the destination's word.
     last, before = _commit(forge.sess, "c.py", "c\n"), forge.remote["sess"]
-    push_side, pushes = tmp_path / "push-side.git", []
-    sh(f"git init -q --bare {push_side} && git config remote.origin.pushurl {push_side}", forge.sess)
+    pushes = []
+    sh(f"git init -q --bare {tmp_path}/push/repo.git && git init -q --bare {tmp_path}/other/repo.git"
+       f" && git config remote.origin.pushurl pushed:repo.git"
+       f" && git config url.{tmp_path}/push/.insteadOf pushed:"
+       f" && git config url.{tmp_path}/other/.insteadOf {tmp_path}/push/", forge.sess)
 
     def taken_but_refused(path, branch, sha=None, track=True):
         pushes.append(sha)
