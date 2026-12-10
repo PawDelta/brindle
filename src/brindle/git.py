@@ -1050,17 +1050,26 @@ def push_arrived(path: str | Path, branch: str, sha: str) -> bool | None:
     resolves where it goes exactly as for the push: pushurl, insteadOf, every
     push URL; nothing is sent, no hook runs). True when every destination
     already has it, False when every one would have to move to take it (or
-    turns it down), None when they differ or git couldn't ask."""
+    turns it down), None when they differ or not every destination answered
+    (git stops at one it can't reach, having reported those before it)."""
+    urls = [line for line in run(["remote", "get-url", "--push", "--all", "origin"], path,
+                                 check=False).stdout.splitlines() if line.strip()]
     proc = background(["push", "--dry-run", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/{branch}"],
                       path, QUICK_FETCH_SECONDS)
-    if proc is None:
+    if not urls or proc is None:
         return None
-    flags = {line[0] for line in proc.stdout.splitlines() if len(line) > 1 and line[1] == "\t"}
+    answers: list[set[str]] = []     # each destination's flags for the ref, in the order git reports them
+    for line in proc.stdout.splitlines():
+        if line.startswith("To "):
+            answers.append(set())
+        elif answers and len(line) > 1 and line[1] == "\t":
+            answers[-1].add(line[0])
+    if len(answers) != len(urls) or any(len(flags) != 1 for flags in answers):
+        return None
+    flags = set().union(*answers)
     if flags == {"="}:
         return True
-    if flags and "=" not in flags and (proc.returncode == 0 or flags == {"!"}):
-        return False
-    return None
+    return False if "=" not in flags else None
 
 
 def upstream_gone(path: str | Path, branch: str) -> bool:
