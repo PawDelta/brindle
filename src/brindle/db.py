@@ -888,17 +888,33 @@ CREATE TABLE IF NOT EXISTS session_pr_prep (
 -- The whole-session review a landing of the session's PR waits on
 -- (session_review_gate): one per commit landed, and per set of accepted decisions.
 -- state: reviewing, clean, blocked or failed (its reviewers stopped without a verdict).
+-- claim: the current attempt's token; only its holder starts or attaches a reviewer.
 CREATE TABLE IF NOT EXISTS session_review_gates (
     root_id TEXT NOT NULL,
     branch TEXT NOT NULL,
     sha TEXT NOT NULL,
     decisions TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL,
+    claim TEXT NOT NULL,
     reviewer_id TEXT,
     summary TEXT,
     attempts INTEGER NOT NULL DEFAULT 1,
     started_at REAL NOT NULL,
     PRIMARY KEY (root_id, branch, sha, decisions)
+);
+-- Every reviewer a session review started, current or replaced: its verdict
+-- goes to the session review (session_review_gate.record_verdict), never a branch's.
+CREATE TABLE IF NOT EXISTS session_reviewers (
+    agent_id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL
+);
+-- Findings the supervisor or owner accepted (record_audit_decision), as that
+-- operation recorded them: the session review's brief and re-review key.
+CREATE TABLE IF NOT EXISTS session_review_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 -- Notification acknowledgements, separate from the requests they describe.
 CREATE TABLE IF NOT EXISTS inbox_dismissed (

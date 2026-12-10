@@ -659,7 +659,7 @@ class ChecksFailed(workspaces.WorkspaceError):
 
 @contextmanager
 def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str]] | None = None,
-               checked: list[str] | None = None, *, root_id: str | None = None):
+               checked: list[str] | None = None, *, root_id: str | None = None, waits_for=None):
     """Hold ``ws``'s branch (the base and checkout locks a session edit or a
     merge into it also take) while it is checked for a PR, and yield the
     verified sha: the push inside the ``with`` must publish exactly that.
@@ -672,7 +672,9 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
     still runs); ``ChecksFailed`` on the first failure, ``WorkspaceError`` if
     the checkout was dirty, busy or moved meanwhile. ``progress(text)`` hears
     about lock contention and each check start; ``checked`` gets each command
-    verified, by the time it yields."""
+    verified, by the time it yields. ``waits_for(sha)``: why the HEAD found once the
+    branch is held (upstream synced in) may not be checked yet, raised as
+    ``session_review_gate.Pending`` before any check runs."""
     from brindle import pipeline
     from brindle.config import load_repo_config
 
@@ -703,6 +705,9 @@ def pr_checked(db: DB, ws: Workspace, progress=None, passed: tuple[str, list[str
         if keeps_up and (behind := session_sync.pr_block(ws)):
             raise workspaces.WorkspaceError(f"not opening a PR: {behind}.")
         sha = head(ws)
+        if waits_for is not None and (reason := waits_for(sha)):
+            from brindle.session_review_gate import Pending
+            raise Pending(reason)
         if root_id is None:
             roots = [root for root in session_sync.supervisors(db, ws) if root.workspace_id == ws.id]
             root_id = roots[-1].id if roots else None

@@ -1445,10 +1445,18 @@ def _prepare_pr(db: DB, root: Agent, ws: Workspace, key: tuple[str, str]) -> Job
 
     def work(db: DB, job: Job) -> Any:
         checked: list[str] = []
+        # The HEAD the checks find (a merge, or the sync of upstream, may have moved it since this
+        # job was started) is checked only once the session review cleared that very commit.
+        cleared = functools.partial(session_review_gate.hold, db, root, ws)
         try:
             identity_lock.ensure(root)
-            with _checked(db, ws, job, checked=checked, root_id=root.id) as sha:
+            with gates.pr_checked(db, ws, lambda t: bus.publish(db, "job.progress", job=job.id, text=t),
+                                  checked=checked, root_id=root.id, waits_for=cleared) as sha:
                 settle(db, "passed", sha, checks=checked)
+        except session_review_gate.Pending as e:    # prepared once its review is: the next sweep starts it again
+            db.conn.execute(f"DELETE FROM session_pr_prep WHERE {_SESSION_PR} AND sha = ? AND state = 'checking'",
+                            (*key, head))
+            return {"passed": False, "waiting": str(e)}
         except gates.ChecksFailed as e:
             settle(db, "failed", head, e.cmd, str(e))
             gates.tell(db, root.id, f"[brindle PR] The pre-PR checks failed, so the session's PR waits: {e}\n"
@@ -1641,6 +1649,8 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                         c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
                         c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ?",
                                   (url, owner))
+        # The session review's notes on the commit pushed: its block in the body replaced, the rest kept.
+        session_review_gate.update_pr_body(db, root.id, ws, url, sha)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url
     title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"
