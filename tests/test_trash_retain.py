@@ -43,6 +43,7 @@ def test_a_kept_entry_no_longer_counts_toward_the_size_cap(brindle_home, monkeyp
     assert [e["id"] for e in trash.entries()] == ["held", "newer"]
 
 
+@pytest.mark.variant("a held entry newer than the ones over the cap: on base the older ones went for it")
 def test_a_held_newer_entry_does_not_make_the_size_cap_delete_an_older_one(brindle_home, monkeypatch):
     # PR 655's follow-up review: entries go oldest first, and a held entry left the total only when the
     # loop reached it, so a newer one in use had the older ones deleted first, though they fit the cap.
