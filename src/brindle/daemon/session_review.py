@@ -45,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from brindle import agents, autopilot, bus, gates, git, knowledge, pipeline, session_sync, spawn, status_cache, tasks, workspaces
-from brindle import paths, sweep_timing
+from brindle import paths, session_review_gate, sweep_timing
 from brindle.config import brindle_home, load_repo_config
 from brindle.db import DB, Agent, Autopilot, Task, Workspace
 from brindle.service.errors import ServiceError
@@ -124,7 +124,8 @@ def reasons(db: DB, root: Agent, ws: Workspace, *, queued_tasks: list[Task] | No
     elif ap.state != "done":
         # Reaching the goal clears it; "done" is what is left of it.
         out.append("the session has no goal reached yet")
-    if live := autopilot.active_workers(db, root.id):
+    # The session review's own reviewer is part of the PR's landing, not work the session waits on.
+    if live := [a for a in autopilot.active_workers(db, root.id) if not session_review_gate.owns_verdict(db, a)]:
         out.append(f"{len(live)} worker(s) still running: {', '.join(a.id for a in live)}")
     if queued_tasks is None:
         queued_tasks = tasks.queued(db)
@@ -692,22 +693,64 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
         if not db.conn.execute("UPDATE session_pr_merges SET owner = ? WHERE url = ? AND state = 'pushing'"
                                " AND owner IS ?", (owner, url, departed)).rowcount:
             return
-        intent = db.conn.execute("SELECT sha FROM session_pr_pushes WHERE url = ?", (url,)).fetchone()
+        intent = db.conn.execute("SELECT sha, unsettled_branch FROM session_pr_pushes WHERE url = ?",
+                                 (url,)).fetchone()
         payload = workspaces.pull_request_checks(url, ws.repo_root)
-        if payload is None:
+        head = payload.get("headRefOid") if payload else None
+        # A push the landing couldn't hear back from every destination of: the PR showing it isn't
+        # enough until they all have it.
+        unsettled = (git.push_destinations(ws.path, intent["unsettled_branch"], head)
+                     if payload and head and intent and head == intent["sha"] and intent["unsettled_branch"]
+                     else ["="])
+        if payload is None or unsettled is None:
+            # No answer from GitHub, or from one of the destinations: asked again next round.
             db.conn.execute("UPDATE session_pr_merges SET owner = NULL WHERE url = ? AND owner = ?", (url, owner))
             return
-        head = payload.get("headRefOid")
+        if set(unsettled) != {"="}:
+            # Every destination answered and one still lacks it: the slot is given back as it was
+            # (pushed_sha unchanged), and the phase's next landing pushes again (a no-op where it got).
+            with db.tx() as c:
+                session_review_gate.dropped_pr_body(c, url)
+                release_push(c, url, owner)
+            bus.publish_agent(db, "session.pr_checks", row["root_id"], url=url)
+            return
         with db.tx() as c:
             if head and intent and head == intent["sha"]:
                 c.execute("UPDATE session_prs SET pushed_sha = ? WHERE url = ? AND merged_at IS NULL", (head, url))
+                session_review_gate.pushed_pr_body(c, url)     # its body's notes are due now (a sweep's job)
+            else:
+                session_review_gate.dropped_pr_body(c, url)
             if head and (intent and head == intent["sha"] or head == row["pushed_sha"]):
-                c.execute("DELETE FROM session_pr_merges WHERE url = ? AND owner = ?", (url, owner))
+                release_push(c, url, owner)
             else:
                 c.execute("UPDATE session_pr_merges SET state = 'failed', error = ? WHERE url = ? AND owner = ?",
                           (INTERRUPTED_PUSH, url, owner))
-            c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
+                c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=url)
+
+
+def claim_push(c, url: str, owner: str, sha: str) -> bool:
+    """Take the PR's merge slot for a phase landing's push of ``sha``, with
+    the commit it pushes kept beside it (in the caller's transaction): a free
+    slot, or one a failed merge left (which keeps its error, given back by
+    ``release_push``). False while a merge or another push holds it."""
+    claimed = c.execute("INSERT OR IGNORE INTO session_pr_merges (url, state, owner) VALUES (?, 'pushing', ?)",
+                        (url, owner)).rowcount or c.execute(
+        "UPDATE session_pr_merges SET state = 'pushing', owner = ? WHERE url = ? AND state = 'failed'"
+        " AND error IS NOT NULL", (owner, url)).rowcount
+    if claimed:
+        c.execute("INSERT OR REPLACE INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, sha))
+    return bool(claimed)
+
+
+def release_push(c, url: str, owner: str) -> None:
+    """A phase landing's push by ``owner`` ended as known: the PR's merge
+    slot is free again, or a failed merge's again where the push took one."""
+    c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
+    c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ? AND error IS NULL",
+              (url, owner))
+    c.execute("UPDATE session_pr_merges SET state = 'failed', owner = NULL WHERE url = ? AND state = 'pushing'"
+              " AND owner = ?", (url, owner))
 
 
 def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:
@@ -1586,7 +1629,8 @@ def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     parts = [detail.strip()] if detail and detail.strip() else []
     if titles:
         parts.append("Milestones, each verified by its check:\n" + "\n".join(f"- {t}" for t in titles))
-    return {"title": goal.strip().splitlines()[0], "body": "\n\n".join(parts),
+    notes = session_review_gate.head_notes(db, root.id, ws)
+    return {"title": goal.strip().splitlines()[0], "body": ("\n\n".join(parts) + notes).strip(),
             "base": workspaces.require_base(ws), "branch": ws.branch}
 
 

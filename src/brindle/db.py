@@ -859,7 +859,9 @@ CREATE TABLE IF NOT EXISTS session_pr_merges (
 -- the claim, so a push whose owner went away is reconciled against the PR's head before any merge.
 CREATE TABLE IF NOT EXISTS session_pr_pushes (
     url TEXT PRIMARY KEY,
-    sha TEXT NOT NULL
+    sha TEXT NOT NULL,
+    unsettled_branch TEXT           -- the branch pushed to, when not every push destination answered after
+                                    -- git's error: reconciliation asks them all again before adopting it
 );
 -- A session PR adopted from one opened with gh on another branch name: where it really lives,
 -- so a Push of the session branch is refused instead of missing it.
@@ -884,6 +886,52 @@ CREATE TABLE IF NOT EXISTS session_pr_prep (
     output TEXT,
     prepared_at REAL NOT NULL,
     PRIMARY KEY (root_id, branch)
+);
+-- The whole-session review a landing of the session's PR waits on
+-- (session_review_gate): one per commit landed, and per set of accepted decisions.
+-- state: reviewing, clean, blocked or failed (its reviewers stopped without a verdict).
+-- claim: the current attempt's token; only its holder starts or attaches a reviewer.
+CREATE TABLE IF NOT EXISTS session_review_gates (
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    decisions TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    claim TEXT NOT NULL,
+    reviewer_id TEXT,
+    summary TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    started_at REAL NOT NULL,
+    PRIMARY KEY (root_id, branch, sha, decisions)
+);
+-- Every attempt a session review made, current or replaced, by its claim: a
+-- reviewer whose brief names one gives its verdict to the session review
+-- (session_review_gate.record_verdict), never a branch's.
+CREATE TABLE IF NOT EXISTS session_review_attempts (
+    claim TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT NOT NULL
+);
+-- An open session PR whose body is to carry the session review's notes on
+-- the commit pushed to it: sha, once pushed (kept until gh edits the body,
+-- looked at again from due_at); intent_sha, while a push of it is under way
+-- (session_review_gate.intend_pr_body).
+CREATE TABLE IF NOT EXISTS session_review_pr_bodies (
+    url TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    sha TEXT,
+    intent_sha TEXT,
+    due_at REAL NOT NULL
+);
+-- Findings the supervisor or owner accepted (record_audit_decision), as that
+-- operation recorded them: the session review's brief and re-review key.
+CREATE TABLE IF NOT EXISTS session_review_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 -- Notification acknowledgements, separate from the requests they describe.
 CREATE TABLE IF NOT EXISTS inbox_dismissed (
@@ -2897,6 +2945,8 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "unsettled_branch" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_pushes)")}:
+            self.conn.execute("ALTER TABLE session_pr_pushes ADD COLUMN unsettled_branch TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
         if "observer" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN observer INTEGER NOT NULL DEFAULT 0")

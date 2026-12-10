@@ -5083,6 +5083,12 @@ def submit_review(db: DB, caller_id: str, approved: bool, summary: str,
             db.enqueue(root_id, text, None)   # handed over at the supervisor's next Stop
         close_later(caller.id)
         return "Audit recorded and sent to the supervisor. You're done."
+    from brindle import session_review_gate
+    if session_review_gate.owns_verdict(db, caller):   # the whole-session review, not a branch's
+        text = session_review_gate.record_verdict(db, caller, approved, summary, findings)
+        report_result(db, caller.id, text, forward=False, docs_checked=True)
+        close_later(caller.id)
+        return text
     # Already recorded: closing this reviewer is its verdict's job, once
     # whatever the verdict set off is done.
     if caller.result is not None:

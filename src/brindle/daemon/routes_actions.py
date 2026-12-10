@@ -39,7 +39,7 @@ from starlette.routing import Route
 
 from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
                      safe_dir, scratch, spawn, tmux, wake_event, workspaces)
-from brindle import session_sync
+from brindle import session_review_gate, session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
 from brindle.daemon import terminal
@@ -1402,12 +1402,14 @@ def prepare_pr(db: DB, root_id: str) -> Job | None:
     failure is also told to the supervisor). Once per HEAD. Nothing once its
     branch has a PR (new commits wait for the person's Push), while the
     session belongs to another identity, or while this daemon is already
-    preparing it."""
+    preparing it. The checks wait for the session review of its HEAD
+    (session_review_gate): a HEAD it found blockers in is never prepared."""
     if not _preparation_pending(db, root_id):
         return None
     root, ws = review.session(db, root_id)
     key = (root.id, ws.branch)
-    if identity_lock.locked_by(root.id) or review.open_pr(db, root, ws) or not _start_pr_work(key):
+    if (identity_lock.locked_by(root.id) or review.open_pr(db, root, ws)
+            or session_review_gate.hold(db, root, ws, git.head(ws.path)) or not _start_pr_work(key)):
         return None
     try:
         job = _prepare_pr(db, root, ws, key)
@@ -1443,10 +1445,18 @@ def _prepare_pr(db: DB, root: Agent, ws: Workspace, key: tuple[str, str]) -> Job
 
     def work(db: DB, job: Job) -> Any:
         checked: list[str] = []
+        # The HEAD the checks find (a merge, or the sync of upstream, may have moved it since this
+        # job was started) is checked only once the session review cleared that very commit.
+        cleared = functools.partial(session_review_gate.hold, db, root, ws)
         try:
             identity_lock.ensure(root)
-            with _checked(db, ws, job, checked=checked, root_id=root.id) as sha:
+            with gates.pr_checked(db, ws, lambda t: bus.publish(db, "job.progress", job=job.id, text=t),
+                                  checked=checked, root_id=root.id, waits_for=cleared) as sha:
                 settle(db, "passed", sha, checks=checked)
+        except session_review_gate.Pending as e:    # prepared once its review is: the next sweep starts it again
+            db.conn.execute(f"DELETE FROM session_pr_prep WHERE {_SESSION_PR} AND sha = ? AND state = 'checking'",
+                            (*key, head))
+            return {"passed": False, "waiting": str(e)}
         except gates.ChecksFailed as e:
             settle(db, "failed", head, e.cmd, str(e))
             gates.tell(db, root.id, f"[brindle PR] The pre-PR checks failed, so the session's PR waits: {e}\n"
@@ -1484,6 +1494,17 @@ def land_phase_prs(db: DB) -> list[Job]:
                 started.append(job)
         except Exception:  # noqa: BLE001 - one session's landing never stops the others'
             log.exception("brindle: couldn't land %s's phase %r", row["root_id"], row["phase"])
+    # A pushed PR's body that gh couldn't give the session review's notes: mended without pushing again.
+    for url in session_review_gate.due_pr_bodies(db):
+        try:
+            root, ws = review.session(db, db.conn.execute("SELECT root_id FROM session_review_pr_bodies"
+                                                          " WHERE url = ?", (url,)).fetchone()["root_id"])
+        except Exception:  # noqa: BLE001 - a session gone since: its record goes with it
+            db.conn.execute("DELETE FROM session_review_pr_bodies WHERE url = ?", (url,))
+            continue
+        started.append(start_job("session.pr_body", lambda db, job, url=url, cwd=ws.path:
+                                 session_review_gate.update_pr_body(db, url, cwd),
+                                 root_id=root.id, repo_root=ws.repo_root))
     return started
 
 
@@ -1513,7 +1534,8 @@ def land_phase_pr(db: DB, root_id: str, phase: str, sha: str) -> Job | None:
     waited, since = _PHASE_WAITING.get(key, (None, 0.0))
     if waited == sha and time.monotonic() - since < PREPARE_AGAIN_SECONDS:
         return None
-    if not _start_pr_work(key):
+    # A session review under way or blocked: no job (with its fetch) until its verdict lets the landing go.
+    if session_review_gate.hold(db, root, ws, sha, phase=phase, start=False) or not _start_pr_work(key):
         return None
 
     def work(db: DB, job: Job) -> Any:
@@ -1568,6 +1590,9 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
                 reason = f"{sha[:12]} has no commits ahead of {base}"
                 _settle_phase_pr(db, root.id, phase, "refused", reason)
                 return {"landed": False, "refused": [reason]}
+            if held := session_review_gate.hold(db, root, ws, sha, phase=phase):
+                _PHASE_WAITING[key] = (sha, time.monotonic())
+                return {"landed": False, "waiting": held}
             url = _land_phase(db, root, ws, key, phase, sha)
         except BlockingIOError as e:
             return {"landed": False, "waiting": str(e)}
@@ -1580,6 +1605,18 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
     _PHASE_WAITING.pop(key, None)
     _settle_phase_pr(db, root.id, phase, "pushed")
     return {"landed": True, "url": url, "commit": sha}
+
+
+def _pushed_head(ws: Workspace, branch: str, sha: str) -> bool | None:
+    """After git reported the push of ``sha`` to origin's ``branch`` failed:
+    True when every place the push goes to has the branch at ``sha`` all the
+    same, False when none has (the update was turned down), None when they
+    disagree or couldn't be asked (git.push_arrived). Their refs, not the
+    PR's view of them, which can lag."""
+    try:
+        return git.push_arrived(ws.path, branch, sha)
+    except git.GitError:
+        return None
 
 
 def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
@@ -1607,40 +1644,55 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
             raise workspaces.WorkspaceError(f"its PR is on {head}, which isn't a branch on origin")
         # A claim on the PR's merge slot (session_pr_merges, as the automatic merge takes it): no merge
         # is submitted while the push is under way, and none under way is pushed over.
-        # The commit it pushes is kept with the claim: should this process go before the record below is
-        # written, the merge reconciles the PR's head with it first (session_review._reconcile_push).
+        # A failed merge's slot is taken too (the PR is still open), and given back failed after.
+        # The commit it pushes, and the body's notes on it, are kept with the claim: should the push's
+        # outcome go unrecorded (this process gone, or an error once it started that the PR's head
+        # doesn't settle), the claim stays, the phase waits, and the merge reconciles the PR's head
+        # with them first (session_review._reconcile_push); the phase's next try then finds it there.
         owner = secrets.token_hex(16)
         with gates.marker("session-pr-merge", owner):
             with db.tx() as c:
-                claimed = c.execute("INSERT OR IGNORE INTO session_pr_merges (url, state, owner)"
-                                    " VALUES (?, 'pushing', ?)", (url, owner)).rowcount
-                if claimed:
-                    c.execute("INSERT OR REPLACE INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, sha))
-            # A failed merge's row keeps the automatic merge away too: the PR is still open.
-            attempt = None if claimed else db.conn.execute(
-                "SELECT state FROM session_pr_merges WHERE url = ?", (url,)).fetchone()
-            if attempt is not None and attempt["state"] != "failed":
-                return None
+                if not review.claim_push(c, url, owner, sha):
+                    return None
+                session_review_gate.intend_pr_body(c, url, root.id, ws.branch, sha)
+            known = True        # how the push ended is known: nothing sent, refused, or recorded
             try:
                 payload = workspaces.pull_request_checks(url, ws.repo_root)
                 if not payload or payload.get("state") != "OPEN":
                     return None
                 _check_phase_publication(db, root, ws, phase, sha)
-                git.push(ws.path, head, sha=sha, track=head == ws.branch)
-                db.conn.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
-                                (sha, *key, url))
+                known = False
+                try:
+                    git.push(ws.path, head, sha=sha, track=head == ws.branch)
+                except git.GitError as e:
+                    # Git's word, refusals included, doesn't say whether origin took the commit: where it pushed to does.
+                    landed = _pushed_head(ws, head, sha)
+                    if landed is None:
+                        db.conn.execute("UPDATE session_pr_pushes SET unsettled_branch = ? WHERE url = ? AND sha = ?",
+                                        (head, url, sha))
+                        log.warning("brindle: the push of %s to %s ended unclear (%s); the merge's reconciliation"
+                                    " checks the PR first", sha[:12], url, type(e).__name__)
+                        return None
+                    if not landed:
+                        known = True
+                        raise
+                with db.tx() as c:
+                    c.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
+                              (sha, *key, url))
+                    session_review_gate.pushed_pr_body(c, url)
+                    review.release_push(c, url, owner)
             finally:
-                if claimed:
+                if known:
                     with db.tx() as c:
-                        c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
-                        c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ?",
-                                  (url, owner))
+                        session_review_gate.dropped_pr_body(c, url)
+                        review.release_push(c, url, owner)
+        session_review_gate.update_pr_body(db, url, ws.path)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url
     title = review.goal_pr_title(db.get_autopilot(root.id)) or f"Phase {phase}"
     done = [m for m in db.milestones(root.id) if m.phase_name == phase]
     body = "\n".join([f"Phase {phase!r} of the session's goal, at {sha[:12]}, the commit its checks passed on.",
-                      "", *(f"- [x] {m.title}" for m in done)])
+                      "", *(f"- [x] {m.title}" for m in done)]) + session_review_gate.pr_notes(db, root.id, ws.branch, sha)
     _check_phase_publication(db, root, ws, phase, sha)
     url = workspaces.open_pull_request(ws, title, body=body, sha=sha)
     if url is None:

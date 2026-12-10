@@ -1044,6 +1044,43 @@ def fast_forward(path: str | Path, branch: str) -> str | None:
     return None
 
 
+def push_arrived(path: str | Path, branch: str, sha: str) -> bool | None:
+    """Whether origin's ``branch`` is at ``sha`` everywhere ``push(path,
+    branch, sha=sha)`` sends it, asked by a dry run of that same push (git
+    resolves where it goes exactly as for the push: pushurl, insteadOf, every
+    push URL; nothing is sent, no hook runs). True when every destination
+    already has it, False when every one would have to move to take it (or
+    turns it down), None when they differ or not every destination answered."""
+    flags = push_destinations(path, branch, sha)
+    if flags is None:
+        return None
+    if set(flags) == {"="}:
+        return True
+    return False if "=" not in flags else None
+
+
+def push_destinations(path: str | Path, branch: str, sha: str) -> list[str] | None:
+    """What a dry run of that push says of the ref at each destination, in
+    order: '=' where it already has ``sha``, another porcelain flag where it
+    would move or turn it down. None unless every destination answered (git
+    stops at one it can't reach, having reported those before it)."""
+    urls = [line for line in run(["remote", "get-url", "--push", "--all", "origin"], path,
+                                 check=False).stdout.splitlines() if line.strip()]
+    proc = background(["push", "--dry-run", "--porcelain", "--no-verify", "origin", f"{sha}:refs/heads/{branch}"],
+                      path, QUICK_FETCH_SECONDS)
+    if not urls or proc is None:
+        return None
+    answers: list[set[str]] = []     # each destination's flags for the ref, in the order git reports them
+    for line in proc.stdout.splitlines():
+        if line.startswith("To "):
+            answers.append(set())
+        elif answers and len(line) > 1 and line[1] == "\t":
+            answers[-1].add(line[0])
+    if len(answers) != len(urls) or any(len(flags) != 1 for flags in answers):
+        return None
+    return [flags.pop() for flags in answers]
+
+
 def upstream_gone(path: str | Path, branch: str) -> bool:
     """True if ``branch`` tracks origin and that branch no longer exists there."""
     if run(["config", "--get", f"branch.{branch}.remote"], path, check=False).stdout.strip() != "origin":
