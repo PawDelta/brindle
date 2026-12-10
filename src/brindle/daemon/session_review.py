@@ -1587,7 +1587,7 @@ def draft(db: DB, root: Agent, ws: Workspace) -> dict[str, Any]:
     parts = [detail.strip()] if detail and detail.strip() else []
     if titles:
         parts.append("Milestones, each verified by its check:\n" + "\n".join(f"- {t}" for t in titles))
-    notes = session_review_gate.pr_notes(db, root.id, ws.branch, git.head(ws.path))
+    notes = session_review_gate.head_notes(db, root.id, ws)
     return {"title": goal.strip().splitlines()[0], "body": ("\n\n".join(parts) + notes).strip(),
             "base": workspaces.require_base(ws), "branch": ws.branch}
 

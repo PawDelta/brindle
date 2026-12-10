@@ -287,6 +287,18 @@ def pr_notes(db: DB, root_id: str, branch: str, sha: str) -> str:
     return f"\n\nSession review, minor findings:\n{minor}" if minor else ""
 
 
+def head_notes(db: DB, root_id: str, ws: Workspace) -> str:
+    """``pr_notes`` for the session checkout's HEAD; git is asked only once a
+    review of the branch has finished, and a HEAD git can't read adds nothing."""
+    if not db.conn.execute("SELECT 1 FROM session_review_gates WHERE root_id = ? AND branch = ?"
+                           " AND state IN ('clean', 'failed')", (root_id, ws.branch)).fetchone():
+        return ""
+    try:
+        return pr_notes(db, root_id, ws.branch, git.head(ws.path))
+    except (git.GitError, OSError):
+        return ""
+
+
 def minor_findings(summary: str) -> str:
     """The "Minor:" section of a clean review's summary ('' when it lists nothing)."""
     found = _MINOR.search(summary)
