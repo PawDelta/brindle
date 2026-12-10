@@ -2593,9 +2593,9 @@ _app_launch = ContextVar("active_ping_app_launch", default=False)
 
 
 @contextmanager
-def app_session_launch():
-    """Identify a desktop start before its CLI can submit the positional prompt."""
-    token = _app_launch.set(True)
+def app_session_launch(app: bool = True):
+    """Keep the desktop launch source before its CLI can submit a prompt."""
+    token = _app_launch.set(app)
     try:
         yield
     finally:
@@ -2603,11 +2603,19 @@ def app_session_launch():
 
 
 def mark_app_session(conn, agent) -> None:
-    """Record the launch source in the transaction that creates the agent."""
-    if (_app_launch.get() and agent.provider == "claude" and agent.profile == "supervisor"
-            and agent.mode == "interactive" and agent.parent_id is None and not agent.headless):
-        conn.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
-                     (agent.id, _APP_SESSION, "1"))
+    """Record the desktop source in the agent's creation transaction.
+
+    Delegated agents keep their parent's source across processes.
+    """
+    conn.execute("INSERT INTO agent_marks (agent_id, kind, value) SELECT ?, ?, '1' "
+                 "WHERE ? OR EXISTS (SELECT 1 FROM agent_marks WHERE agent_id = ? AND kind = ?)",
+                 (agent.id, _APP_SESSION, _app_launch.get(), agent.parent_id, _APP_SESSION))
+
+
+def launch_surface(db=None, agent_id: str | None = None) -> str:
+    """The surface that started this action or launched its acting agent."""
+    app = _app_launch.get() or (db is not None and agent_id is not None and db.mark(agent_id, _APP_SESSION))
+    return "app" if app else "cli"
 
 
 def _app_view_attached(agent) -> bool:

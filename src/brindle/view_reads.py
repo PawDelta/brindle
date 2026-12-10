@@ -15,6 +15,9 @@ from brindle.chat import _QUEUE as chat_queue
 from brindle.db import DB, Agent, AgentWait, Autopilot, Review, SessionRepo, Workspace, _load
 
 
+_BATCHED_MARKS = (chat_queue, "pipeline-escalated")
+
+
 class ViewReads(DB):
     def __init__(self, db: DB) -> None:
         self.conn = db.conn
@@ -99,18 +102,19 @@ class ViewReads(DB):
         return self._messages.get(agent_id, (0, 0))[1] or 0
 
     @cached_property
-    def _chat_queues(self):
-        return dict(self.conn.execute("SELECT agent_id, value FROM agent_marks WHERE kind=?", (chat_queue,)))
+    def _marks(self):
+        return {(agent_id, kind): value for agent_id, kind, value in self.conn.execute(
+            "SELECT agent_id, kind, value FROM agent_marks WHERE kind IN (?, ?)", _BATCHED_MARKS)}
 
     def mark(self, agent_id: str, kind: str) -> str | None:
-        if kind == chat_queue:
-            return self._chat_queues.get(agent_id)
+        if kind in _BATCHED_MARKS:
+            return self._marks.get((agent_id, kind))
         return super().mark(agent_id, kind)
 
     def set_mark(self, agent_id: str, kind: str, value: str | None) -> None:
         self.writer.set_mark(agent_id, kind, value)
-        if kind == chat_queue:
-            self.__dict__.pop("_chat_queues", None)
+        if kind in _BATCHED_MARKS:
+            self.__dict__.pop("_marks", None)
 
     @cached_property
     def _reviews(self):

@@ -229,8 +229,8 @@ def _ancestor(pid: int, identity: bool, climb: bool) -> procs.Proc | None:
 def _launched_by(p: procs.Proc) -> str | None:
     """The agent whose environment, launch command or brindle MCP server
     makes ``p`` one of its processes (see :mod:`brindle.procs`)."""
-    if (m := re.search(r"(?:^|\s)BRINDLE_AGENT_ID=(\S+)", p.text)):
-        return m.group(1)
+    if aid := p.env.get("BRINDLE_AGENT_ID"):
+        return aid
     if (aid := procs.root_agent(p)) is not None:
         return aid
     if procs.is_spare(p):

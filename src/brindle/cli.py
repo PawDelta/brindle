@@ -4076,12 +4076,13 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
                             second: Annotated[bool, typer.Option("--second-review")] = False,
                             slot: Annotated[Optional[str], typer.Option("--review-slot")] = None,
                             report: Annotated[Optional[float], typer.Option("--report")] = None,
-                            auto_profile: Annotated[bool, typer.Option("--auto-profile")] = False) -> None:
+                            auto_profile: Annotated[bool, typer.Option("--auto-profile")] = False,
+                            app_launch: Annotated[bool, typer.Option("--app-launch")] = False) -> None:
     """Run a repo's checks, then start the reviewer with their results in its
     prompt (or, when a check fails, send the worker the failing output and
     start none). Started detached from start_review, so the review still starts
     even if the MCP server that asked for it has exited."""
-    from brindle import gates, pipeline
+    from brindle import active_ping, gates, pipeline
 
     db = _helper_db()
     ws = db.get_workspace(workspace_id)
@@ -4093,9 +4094,10 @@ def review_after_checks_cmd(workspace_id: str, caller: Optional[str] = typer.Opt
         with agents.review_dispatch_lock(ws.id):
             report = pipeline.review_claim(db, ws)
     try:
-        agents.review_after_checks(db, caller, ws, profile, focus, workspaces.config_for(db, ws),
-                                   request_id=request_id, second=second, slot=slot, report=report,
-                                   **({"auto_profile": True} if auto_profile else {}))
+        with active_ping.app_session_launch(app_launch):
+            agents.review_after_checks(db, caller, ws, profile, focus, workspaces.config_for(db, ws),
+                                       request_id=request_id, second=second, slot=slot, report=report,
+                                       **({"auto_profile": True} if auto_profile else {}))
     except (agents.AgentError, ValueError) as e:
         if report is not None:
             pipeline.review_start_failed(db, ws, report, str(e))
