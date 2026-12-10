@@ -281,6 +281,8 @@ def test_quota_cooldown_lifts_on_a_later_successful_turn(db, repo, health, limit
         assert health.limit("antigravity", other[0]).state == other[1]
 
 
+@pytest.mark.variant("a newer limit recorded at another time while a lift is under way: the same-time "
+                     "lift_evidence test runs these lines with equal times")
 def test_quota_cooldown_concurrent_limit_survives_a_lift(health, monkeypatch):
     """A limit another agent records while a success is lifting an older one
     is kept: the lift applies only to the limit it judged."""
@@ -301,6 +303,8 @@ def test_quota_cooldown_concurrent_limit_survives_a_lift(health, monkeypatch):
     assert health.limit("antigravity", None).state == "limited"
 
 
+@pytest.mark.variant("the limit comes from agy's own turn end, not the stop-failure hook: another model's "
+                     "success must leave it held")
 def test_quota_cooldown_keeps_an_agy_limit_on_its_model(db, repo, health, monkeypatch):
     """A limit agy's own turn end records (a 429 the stop-failure hook doesn't
     read as a limit) keeps the model that hit it, so another model's success
