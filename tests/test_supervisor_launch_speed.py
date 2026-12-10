@@ -1,8 +1,10 @@
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
+from brindle import config as config_module
 from brindle import (
     agents, codemap, git, knowledge, profiles, prompt_answer, provider_health, provider_homes, signin_pause,
     status_cache, wake,
@@ -100,6 +102,31 @@ def test_recovery_keeps_cascade_order_and_shares_account_probes(db, supervisor_r
 
     assert selected == ["sonnet-4-6", "haiku", "sonnet", "sonnet", "sonnet-4-6"]
     assert clock() == 2 * 7.786
+
+
+@pytest.mark.variant("BRINDLE_HOME changes while a warm-up still runs: it must keep its own home, not create the next")
+def test_a_warm_up_still_running_keeps_the_home_it_was_started_for(db, supervisor_recovery, tmp_path, monkeypatch):
+    # A warm-up outlived its recovery and read BRINDLE_HOME only when it got there: on a
+    # Windows runner one created the next test's fresh home (test_updates' FileExistsError).
+    _, panes, *_ = supervisor_recovery
+    home = config_module.brindle_home()
+    moved_on = threading.Event()
+    seen = []
+
+    def managed(repo_root):
+        moved_on.wait()
+        seen.append(config_module.brindle_home())
+
+    monkeypatch.setattr(agents, "_shared_managed", managed)
+    try:
+        with agents.shared_launch_checks():
+            warmers = agents.warm_launch_profiles(db, [panes[0].id])
+        monkeypatch.setenv("BRINDLE_HOME", str(tmp_path / "next-home"))     # the next test's
+    finally:
+        moved_on.set()
+    for thread in warmers:
+        thread.join()
+    assert seen == [home]
 
 
 def test_recovery_shares_policy_reads_and_sees_policy_edits(db, supervisor_recovery, monkeypatch):

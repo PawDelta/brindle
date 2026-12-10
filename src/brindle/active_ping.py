@@ -2339,12 +2339,14 @@ class _Cutoff:
     """Shuts a request's connection down at its deadline, whatever it is
     doing then: a proxy's CONNECT, the TLS handshake, the request's write,
     or an answer that dribbles in a byte at a time (each of which a socket
-    timeout alone bounds only per call). It holds its own descriptor of the
-    connection's socket (TLS takes over the one http.client made)."""
+    timeout alone bounds only per call). It holds its own duplicate of the
+    connection's socket (TLS takes over the one http.client made), made by
+    socket.dup: Windows' os.dup refuses a socket's handle, which failed
+    every request there."""
 
     def __init__(self, deadline: float) -> None:
         self._lock = threading.Lock()
-        self._fd: int | None = None
+        self._sock: socket.socket | None = None
         self._over = False
         self.fired = False      # the deadline came: whatever was read since is cut short
         self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
@@ -2355,17 +2357,16 @@ class _Cutoff:
         with self._lock:
             if self._over:
                 raise TimeoutError("past the request's deadline")
-            if self._fd is None:
-                self._fd = os.dup(sock.fileno())
+            if self._sock is None:
+                self._sock = sock.dup()
 
     def _cut(self) -> None:
         with self._lock:
             if self._over:
                 return
             self._over = self.fired = True
-            fd, self._fd = self._fd, None
-        if fd is not None:
-            cut = socket.socket(fileno=fd)
+            cut, self._sock = self._sock, None
+        if cut is not None:
             try:
                 cut.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -2377,9 +2378,9 @@ class _Cutoff:
         self._timer.cancel()
         with self._lock:
             self._over = True
-            fd, self._fd = self._fd, None
-        if fd is not None:
-            os.close(fd)
+            held, self._sock = self._sock, None
+        if held is not None:
+            held.close()
 
 
 def _bounded_socket(deadline: float, cutoff: _Cutoff):
@@ -2429,7 +2430,6 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
     from brindle.pro import auth
 
     seconds = ACTIVE_DEADLINE if route == "/active" else NETWORK_DEADLINE
-    deadline = time.monotonic() + seconds
     url = auth.check_url(base or auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
@@ -2449,6 +2449,11 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
             # A plain request goes to the proxy whole, in absolute form.
             path = f"http://{url.hostname}:{port}{path}"
             _proxy_headers[id(client)] = auth_header
+    # The deadline starts once the connection is set up: making an https one
+    # builds its TLS context, which reads the system's certificates (on
+    # Windows, its certificate stores). That took the whole deadline on a busy
+    # machine, and the request was dropped before its name lookup.
+    deadline = time.monotonic() + seconds
     cutoff = _Cutoff(deadline)
     client._create_connection = _bounded_socket(deadline, cutoff)
     _deadlines[id(client)] = deadline

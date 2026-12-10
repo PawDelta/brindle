@@ -2778,10 +2778,16 @@ class DB:
             if (version == SCHEMA_VERSION and p in _set_up
                     and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
                 self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
+                self.conn.execute("PRAGMA synchronous=NORMAL")  # so is this one (see below)
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
                 return
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
+            # With WAL, NORMAL syncs the log at checkpoints, not at every commit: SQLite's recommended
+            # pairing. No corruption either way; a power cut can lose the last commits, which recovery
+            # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
+            # (0.007): scripts/windows/test-sqlite-sync.md.
+            self.conn.execute("PRAGMA synchronous=NORMAL")
             # A new database's schema is one transaction: run statement by statement (autocommit) each of
             # its ~190 would commit, and sync the disk, alone: seconds on Windows, at every first start.
             # One that has its schema keeps the statements apart, so opening it never takes the write lock.

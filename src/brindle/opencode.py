@@ -25,7 +25,9 @@ OpenCode's events, mapped onto brindle's hooks (agents.handle_hook):
   ``tool-done`` (it's working again).
 - ``session.idle``: the turn ended, as agy's Stop (antigravity.end_turn): a
   queued message, or what brindle's Stop hook would block with, is typed in
-  as a new turn. A ``session.error`` earlier in the turn travels with it.
+  as a new turn. A ``session.error`` earlier in the turn travels with it; a
+  cancelled prompt's (``MessageAbortedError``) as ``aborted``, which is no
+  provider error and no success either.
 Events from OpenCode's own subagent sessions (a ``parentID``) are left out.
 
 Verified against OpenCode 1.19.3.
@@ -61,7 +63,8 @@ export const Brindle = async ({ client }) => {
   const approvals = new Map()
   const key = (session, call) => JSON.stringify([session, call])
   let error = null
-  const send = (event, payload) => new Promise((resolve) => {
+  let aborted = false   // the turn was cancelled: no provider error, and no evidence of a provider call
+  const send =(event, payload) => new Promise((resolve) => {
     try {
       let out = ""
       const p = spawn(BRINDLE[0], [...BRINDLE.slice(1), "_hook", event, "--agent", agent],
@@ -111,6 +114,7 @@ export const Brindle = async ({ client }) => {
     "chat.message": async (input, output) => {
       if (!mine(input.sessionID)) return
       error = null
+      aborted = false
       const prompt = (output.parts || []).filter((p) => p.type === "text").map((p) => p.text).join("\\n")
       await send("opencode-prompt", { session_id: input.sessionID, prompt })
     },
@@ -164,10 +168,12 @@ export const Brindle = async ({ client }) => {
         await send("opencode-permission-replied", { session_id: p.sessionID, permission_id: answered })
       } else if (event.type === "session.error") {
         const e = p.error || {}
-        if (e.name !== "MessageAbortedError") error = [e.name, e.data && e.data.message].filter(Boolean).join(": ") || "error"
+        if (e.name === "MessageAbortedError") aborted = true
+        else error = [e.name, e.data && e.data.message].filter(Boolean).join(": ") || "error"
       } else if (event.type === "session.idle") {
-        const payload = { session_id: p.sessionID, error }
+        const payload = { session_id: p.sessionID, error, aborted }
         error = null
+        aborted = false
         await send("opencode-stop", payload)
       }
     },
@@ -527,7 +533,8 @@ def handle_hook(db, agent_id: str, event: str, payload: dict) -> None:
 
         if login_pause.expired_hook(db, agent, str(payload.get("error") or "")):
             return
-        antigravity.end_turn(db, agent, base, str(payload.get("error") or ""), provider="opencode")
+        antigravity.end_turn(db, agent, base, str(payload.get("error") or ""), provider="opencode",
+                             aborted=payload.get("aborted") is True)
 
 
 def pre_tool(db, agent_id: str, payload: dict) -> str:

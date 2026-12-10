@@ -405,7 +405,7 @@ def test_offer_is_created_at_the_limit_recording_hook(db, repo, world, monkeypat
                        "@2", None, NOW))
     monkeypatch.setattr(antigravity.time, "time", lambda: NOW)
 
-    def record(provider, cfg):
+    def record(provider, cfg, **kw):
         world["quotas"][provider] = _limited(provider, NOW + HOUR)
         return NOW + HOUR
 
