@@ -1607,6 +1607,20 @@ def _land_phase_now(db: DB, root_id: str, key: tuple[str, str], phase: str, sha:
     return {"landed": True, "url": url, "commit": sha}
 
 
+def _pushed_head(url: str, ws: Workspace, sha: str, recorded: str | None) -> bool | None:
+    """After a push of ``sha`` to the PR at ``url`` failed: True when the PR's
+    head is ``sha`` all the same, False when it is still the commit recorded
+    before (the push never got there), None when GitHub doesn't say."""
+    try:
+        payload = workspaces.pull_request_checks(url, ws.repo_root)
+    except Exception:  # noqa: BLE001 - no answer: the reconciliation asks again
+        return None
+    found = payload.get("headRefOid") if payload else None
+    if found and found == sha:
+        return True
+    return False if found and found == recorded else None
+
+
 def _check_phase_publication(db: DB, root: Agent, ws: Workspace, phase: str, sha: str) -> None:
     """A final landing must pass on the commit being published. Earlier phase pins carry their own checks."""
     ms = db.milestones(root.id)
@@ -1634,8 +1648,9 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
         # is submitted while the push is under way, and none under way is pushed over.
         # A failed merge's slot is taken too (the PR is still open), and given back failed after.
         # The commit it pushes, and the body's notes on it, are kept with the claim: should the push's
-        # outcome go unrecorded (this process gone, or an error once it started), the claim stays and
-        # the merge reconciles the PR's head with them first (session_review._reconcile_push).
+        # outcome go unrecorded (this process gone, or an error once it started that the PR's head
+        # doesn't settle), the claim stays, the phase waits, and the merge reconciles the PR's head
+        # with them first (session_review._reconcile_push); the phase's next try then finds it there.
         owner = secrets.token_hex(16)
         with gates.marker("session-pr-merge", owner):
             with db.tx() as c:
@@ -1651,9 +1666,16 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                 known = False
                 try:
                     git.push(ws.path, head, sha=sha, track=head == ws.branch)
-                except git.PushRefused:
-                    known = True
-                    raise
+                except git.GitError as e:
+                    # Git's word, refusals included, doesn't say whether the remote took the commit: the PR's head does.
+                    landed = _pushed_head(url, ws, sha, row["pushed_sha"])
+                    if landed is None:
+                        log.warning("brindle: the push of %s to %s ended unclear (%s); the merge's reconciliation"
+                                    " checks the PR first", sha[:12], url, e)
+                        return None
+                    if not landed:
+                        known = True
+                        raise
                 with db.tx() as c:
                     c.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
                               (sha, *key, url))

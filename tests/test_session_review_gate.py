@@ -134,8 +134,9 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
         db, lead, phase_pr_forge, reviewers, monkeypatch):
     """A phase's push to a PR a merge failed on (its slot taken all the same) that reached GitHub, the
     landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
-    push, the PR's body gets the session review's notes on that commit, with no push made again, and
-    the failed merge is still there for the person."""
+    push, the PR's body gets the session review's notes on that commit, with no push made again, the
+    phase lands and the failed merge is still there for the person. A push git calls failed that the
+    PR's head shows arrived lands its phase too."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -177,6 +178,23 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     assert forge.pr()[1] == later and "the name `y` says nothing" in pr["body"]
     assert [tuple(r) for r in db.conn.execute("SELECT state, error FROM session_pr_merges")] == [
         ("failed", "merge refused")]
+    assert ("db", "pushed") in forge.states()
+
+    # A push git reports as failed (here as a refusal) that the remote took all the same: landed.
+    last = _commit(forge.sess, "c.py", "c\n")
+    pushes = []
+
+    def taken_but_refused(path, branch, sha=None, track=True):
+        pushes.append(sha)
+        forge.remote[branch] = sha
+        raise git.PushRefused(branch, "remote: the connection closed")
+    monkeypatch.setattr(git, "push", taken_but_refused)
+    forge.land("docs")
+    reviewers.verdict(2, True, "Blockers:\nnone\nMinor:\nnone")
+    routes_actions._PHASE_WAITING.clear()
+    routes_actions.land_phase_prs(db)
+    assert pushes == [last] and forge.pr()[1] == last and ("docs", "pushed") in forge.states()
+    assert "says nothing" not in pr["body"]
 
 
 def test_prepare_checks_only_a_head_reviewed_clean(db, lead, reviewers, monkeypatch):
