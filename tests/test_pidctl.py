@@ -210,6 +210,7 @@ def test_windows_lists_its_processes_without_starting_one(monkeypatch, real_proc
     }
 
 
+@pytest.mark.variant("a pid reused between the snapshot and the cutoff: the cutoff must come first")
 def test_a_reused_pid_parent_is_not_given_to_a_process_born_after_the_snapshot_began(monkeypatch,
                                                                                       real_process_table):
     """PR 655 review: the moment the list is good to was read after the snapshot,
