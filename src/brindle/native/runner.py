@@ -29,6 +29,8 @@ from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
+from pydantic import TypeAdapter, ValidationError
+
 from brindle import agents, codemap, git, paths, wake_event, workspaces
 from brindle.config import brindle_home
 from brindle.db import DB, NATIVE_RECOVERY, NATIVE_STOP_EVENT, Workspace
@@ -41,6 +43,7 @@ from brindle.native.tools import Tool, Toolbox, ToolResult, core_tools
 from brindle.profiles import Profile, load_profile, subscription_token_problem
 from brindle.providers import DELIVERY_NOTE
 from brindle.redact import mask
+from brindle.review_verdict import ReviewFinding
 
 DEFAULT_CONTEXT_TOKENS = 32_000
 _log = logging.getLogger(__name__)
@@ -345,8 +348,14 @@ def brindle_tools(db: DB, agent_id: str, ws: Workspace, mode: str) -> list[Tool]
         tests_only = args.get("tests_only") in (True, "true", "True", "yes", "1")
         paths = args.get("finding_paths")
         paths = [str(p) for p in paths] if isinstance(paths, list) else []
+        findings = args.get("findings")
+        if findings is not None:
+            try:
+                findings = TypeAdapter(list[ReviewFinding]).validate_python(findings)
+            except ValidationError:
+                return ToolResult("findings must be a list of entries with a valid kind and a file path", True)
         return ToolResult(agents.submit_review(db, agent_id, approved, summary,
-                                               tests_only=tests_only, finding_paths=paths))
+                                               tests_only=tests_only, finding_paths=paths, findings=findings))
 
     def send(args: dict) -> ToolResult:
         to, message = str(args.get("to_agent_id") or ""), str(args.get("message") or "")
@@ -403,10 +412,13 @@ def brindle_tools(db: DB, agent_id: str, ws: Workspace, mode: str) -> list[Tool]
     if mode == "review":
         tools.append(Tool("submit_review", "Reviewers: call this once with your verdict. approved=true "
                           "only if the branch can merge as is. summary: your findings, most severe first. "
-                          "tests_only: every finding concerns test code only; finding_paths: those test files.",
+                          "tests_only: every finding concerns test code only; finding_paths: those test files. "
+                          "findings: tag each checklist bug with its kind and repo-relative file path. "
+                          "Tagged product-code findings block approval.",
                           {**obj, "properties": {"approved": {"type": "boolean"}, "summary": {"type": "string"},
                                                  "tests_only": {"type": "boolean"},
-                                                 "finding_paths": {"type": "array", "items": {"type": "string"}}},
+                                                 "finding_paths": {"type": "array", "items": {"type": "string"}},
+                                                 "findings": {"type": "array", "items": ReviewFinding.model_json_schema()}},
                            "required": ["approved", "summary"]}, review))
     else:
         tools.append(Tool("report_result", "Call this once when your task is done (after committing), "

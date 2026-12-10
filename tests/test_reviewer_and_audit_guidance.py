@@ -132,6 +132,25 @@ def test_request_review_prompt_carries_files_finish_line_restrictions_and_the_fu
     assert "Owner changed scope: export CSV only" not in prompts[0]
 
 
+def test_submit_review_records_changes_requested_for_failure_path(db, ws, monkeypatch):
+    from brindle import gates
+
+    reviewer = add(db, ws, "rev", "reviewer", mode="review")
+    sha = gates.head(ws)
+    monkeypatch.setattr(mcp_server, "_caller", lambda db: (reviewer, ws))
+    monkeypatch.setattr(agents, "finish_review_later", lambda *args: None)
+
+    asyncio.run(mcp_server.mcp.call_tool("submit_review", {
+        "approved": True,
+        "summary": "A failed export leaves a partial file.",
+        "findings": [{"kind": "failure_path", "path": "src/export.py"}],
+    }))
+
+    review = db.latest_review(ws.id, sha)
+    assert review is not None and not review.approved
+    assert "failure_path" in review.summary and "src/export.py" in review.summary
+
+
 def test_submit_review_succeeds_for_completion_auditor(db, ws, monkeypatch, fake_agent_cli):
     """The one test here that launches for real: an autopilot supervisor with
     a task and its auditor, two Claude processes on a fresh tmux server."""
