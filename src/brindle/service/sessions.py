@@ -21,7 +21,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
-from brindle import agents, app_install, codemap, debuglog, git, scratch, session_sync, spawn, tmux, view, workspaces
+from brindle import (agents, app_install, codemap, debuglog, git, scratch, session_sync, session_terminals, spawn,
+                     tmux, view, workspaces)
 from brindle import sessions as sessions_mod
 from brindle.db import DB, Agent, Workspace
 from brindle.service.dto import SessionDTO
@@ -957,9 +958,13 @@ def close(db: DB, agent_id: str) -> tuple[Agent, bool]:
 def close_session(db: DB, root_id: str) -> list[tuple[Agent, bool]]:
     """Close a session's supervisor and every agent under it, as ``close`` does
     one (branches and worktrees stay). Each comes back with whether it had to
-    be stopped; agents already closed are skipped, so closing twice is a no-op."""
+    be stopped; agents already closed are skipped, so closing twice is a no-op.
+    Then each of its workspaces' terminals left holding only an idle shell is
+    ended (session_terminals.end_idle: on Windows each is a psmux server)."""
     root = agents.get(db, root_id)
-    return [close(db, a.id) for a in agents.tree(db, root.id) if a.dismissed_at is None]
+    closed = [close(db, a.id) for a in agents.tree(db, root.id) if a.dismissed_at is None]
+    session_terminals.end_idle(db, root.id)
+    return closed
 
 
 def close_exited(db: DB, repo_root: str | None = None) -> list[Agent]:

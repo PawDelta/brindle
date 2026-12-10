@@ -1491,6 +1491,12 @@ def remove_socket(name: str) -> None:
         pass
 
 
+def end_spares() -> int:
+    """End the spare servers an older build's psmux left on the server brindle
+    uses (Psmux.end_spares); tmux has none. Returns how many processes ended."""
+    return DIALECT.end_spares(current_server()) if isinstance(DIALECT, Psmux) else 0
+
+
 def other_servers(prefix: str = "brindle-") -> list[str]:
     """Names of the named tmux servers (sockets) starting with ``prefix``,
     other than the one brindle is using, live or not."""
@@ -1978,7 +1984,16 @@ class Psmux(Dialect):
             authorize: Callable[[], None] | None = None) -> subprocess.CompletedProcess:
         """A chain is sent one command at a time, stopping at the first failure:
         psmux hands a whole chain to one session's process, goes on past a
-        rejected command, and keeps the ``\\;`` that stands for a literal ``;``."""
+        rejected command, and keeps the ``\\;`` that stands for a literal ``;``.
+
+        Every psmux this process starts, and every server it starts, runs with
+        PSMUX_NO_WARM=1: without it a session's server starts a spare (``server -s
+        __warm__``) from its own psmux.exe, which outlives every session and the
+        daemon, and holds its engine folder open after an update. A new session
+        claims any spare, whichever build started it; one started with it set
+        neither makes nor claims one (tried on Windows 11, psmux 3.4.0)."""
+        if os.environ.get("PSMUX_NO_WARM") != "1":
+            os.environ["PSMUX_NO_WARM"] = "1"
         out = ""
         for cmd in self.split(args):
             proc = self.send(base, cmd, input, authorize)
@@ -2333,8 +2348,9 @@ class Psmux(Dialect):
             print(f"brindle: nothing was started, the launch file couldn't be read: {e}", file=sys.stderr)
             return 1
         # The program's environment: this pane's, without ``unset``, then the launch's
-        # own. Windows names are one whatever their case.
-        drop = {name.upper() for name in (*spec["unset"], *spec["env"])}
+        # own. Windows names are one whatever their case. PSMUX_NO_WARM is brindle's own
+        # psmux's (run), which the pane has from its server: a psmux the program starts keeps its spare.
+        drop = {name.upper() for name in (*spec["unset"], *spec["env"], "PSMUX_NO_WARM")}
         env = {**{k: v for k, v in os.environ.items() if k.upper() not in drop}, **spec["env"]}
         # What this process asks is the multiplexer that opened it, whatever its pane inherited.
         os.environ["BRINDLE_TMUX_BIN"] = spec["bin"]
@@ -2595,6 +2611,76 @@ class Psmux(Dialect):
         """Whether the server process of one of ``name``'s sessions runs (see
         live_sessions). What can't be read counts as running: no proof of "no server"."""
         return self.live_sessions(name) != set()
+
+    def end_spares(self, name: str | None) -> int:
+        """End the spare server (``__warm__``) of ``name`` (None: the default
+        server, whose files have no ``<name>__``) that a build without
+        PSMUX_NO_WARM (``run``) left, with the shells it started, and delete its
+        files. Its ``.pid`` file names it by pid and start time, and one whose
+        start can't be read is left running. A session that claims the spare
+        keeps its process, pid and start time, and gives it the session's files:
+        so the files are read again once the process is suspended and can't be
+        claimed (pidctl.windows_end's ``still``), and it is ended only if its
+        ``.pid`` file is still the spare's and no other names it. The default
+        server is the person's own psmux's too: its spare is ended only if its
+        program is in the engine folder this brindle runs from (``_engine``).
+        Returns how many processes ended."""
+        from brindle import pidctl
+
+        default = not name or name == DEFAULT_SOCKET
+        prefix = "" if default else f"{name}__"
+        spare = Path.home() / ".psmux" / f"{prefix}__warm__.pid"
+        try:
+            pid_text, _, began = spare.read_text().strip().partition(":")
+            pid = int(pid_text)
+        except (OSError, ValueError, OverflowError):
+            return 0
+        if pid <= 0 or not began.isdigit() or int(began) == 0:
+            return 0
+        if default:
+            engine = self._engine()
+            try:
+                started, program = pidctl.windows_program(pid)
+            except OSError:
+                return 0
+            if engine is None or started != int(began) or not Path(program).is_relative_to(engine):
+                return 0
+
+        def unclaimed() -> bool:
+            """Whether the suspended spare is still unclaimed: its file is the spare's, and no
+            session's names it. What can't be read is no proof."""
+            here = f"{pid}:{began}"
+            try:
+                if spare.read_text().strip() != here:
+                    return False
+                for path in spare.parent.glob("*.pid"):
+                    try:
+                        if path != spare and path.read_text().strip() == here:
+                            return False
+                    except FileNotFoundError:
+                        continue        # its session ended just now
+            except OSError:
+                return False
+            return True
+
+        answers: list[bool] = []
+        ended = pidctl.windows_end({pid: int(began) // 10}, listed=(),
+                                   still=lambda: answers.append(unclaimed()) or answers[-1])
+        # A spare that had ended already leaves its files; a claimed one's are a session's, or a new spare's.
+        if ended or (False not in answers and self._runs(spare) is False):
+            for path in spare.parent.glob(f"{prefix}__warm__.*"):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+        return ended
+
+    @staticmethod
+    def _engine() -> Path | None:
+        """The app's ``engine`` folder, every build's (``engine\\<BUILD>\\python\\python.exe``
+        runs this brindle), or None for a brindle not run from the app's engine."""
+        parents = Path(sys.executable).resolve().parents
+        return parents[2] if len(parents) > 2 and parents[2].name.lower() == "engine" else None
 
     def forget_server(self, name: str) -> None:
         """Delete an abandoned ``name``'s files. Never the default server's, which
