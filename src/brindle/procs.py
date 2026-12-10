@@ -194,12 +194,18 @@ def windows_table() -> dict[int, Proc]:
     Raises Unlisted when the list can't be read, never returning a partial one."""
     from brindle.daemon.winproc import split_command_line
 
+    steps = logging.getLogger("brindle.exit_steps")     # agents.EXIT_STEPS: a chat's exit, timed
+    begun = time.monotonic()
     try:
+        steps.debug("brindle: exit step process_list.begin at monotonic %.3f", begun)
         over, rows = pidctl.windows_processes()
+        steps.debug("brindle: exit step process_list.end at monotonic %.3f", time.monotonic())
         if not (rows.get(os.getpid()) or (0, None, ""))[2]:
             raise OSError("it is incomplete: this process isn't in it")
     except OSError as e:
-        # A chat's exit closes its windows all the same (agents.pause).
+        # A chat's exit closes its windows all the same (agents.pause): say why nothing was stopped first.
+        steps.debug("brindle: exit step process_list.failed after %.3f s (%s: %s) at monotonic %.3f",
+                    time.monotonic() - begun, type(e).__name__, str(e)[:200], time.monotonic())
         raise Unlisted(f"Windows' process list can't be read, so nothing was stopped: {e}") from e
     out = {}
     for pid, (parent, began, line) in rows.items():

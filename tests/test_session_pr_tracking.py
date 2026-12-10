@@ -16,8 +16,12 @@ from brindle.service.inbox import _opened_pr
 
 @pytest.fixture
 def tracking(db, tmp_path, monkeypatch, real_github_lookups):
-    ws = Workspace("home", str(tmp_path), "session", "worktree", "session", "main",
-                   str(tmp_path), None, "session", 0)
+    # The repo is a folder of its own: tmp_path also holds BRINDLE_HOME, whose live database
+    # (its -wal changes with every write) must never be committed by a test's `git add .`.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    ws = Workspace("home", str(repo), "session", "worktree", "session", "main",
+                   str(repo), None, "session", 0)
     db.add_workspace(ws)
     db.add_agent(Agent("root", ws.id, "supervisor", "claude", None, "interactive", "idle", "", None, 0))
     db.add_autopilot("root")
@@ -60,6 +64,7 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
     lines[25] = "session work\n"
     file.write_text("".join(lines))
     file.chmod(0o755)
+    git.run(["update-index", "--chmod=+x", "file"], ws.path)   # Windows records no mode from chmod
     binary.write_bytes(b"\x00session")
     repeated.write_text(repeated.read_text().replace("enabled = False", "enabled = True", 1))
     git.run(["commit", "-am", "session work"], ws.path)
@@ -148,10 +153,12 @@ def test_goal_tracks_exact_head_pr_alongside_other_candidates(db, tracking, monk
     git.run(["checkout", "--detach", copied_head], ws.path)
     binary.write_bytes(b"\x00session")
     file.chmod(0o644)
+    git.run(["update-index", "--chmod=-x", "file"], ws.path)
     git.run(["commit", "-am", "different mode"], ws.path)
     candidates[:] = [{**pr, "headRefOid": git.head(ws.path)}]
     assert workspaces.open_pull_request_for_commit(session_head, ws.path) == {}
     file.chmod(0o755)
+    git.run(["update-index", "--chmod=+x", "file"], ws.path)
     file.write_text(file.read_text().replace("session work", "    session work"))
     git.run(["commit", "-am", "different indentation"], ws.path)
     candidates[:] = [{**pr, "headRefOid": git.head(ws.path)}]

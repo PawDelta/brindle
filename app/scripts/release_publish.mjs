@@ -8,9 +8,13 @@
    ci-gate   the commit (GITHUB_SHA) must be on main (MAIN_REF, default
              origin/main) and the newest App run for exactly that commit, on
              main, must pass, and CI's too when ci.yml has one (it skips
-             app-only pushes). Both start on the same push, so it waits for
-             them, every CI_GATE_INTERVAL_SECONDS (default 30), for at most
-             CI_GATE_DEADLINE_MINUTES (default 45).
+             app-only pushes). It looks once, after the build: go, or
+             go=false with state=pending (a check still running; it exits
+             0, so the run stays green) or state=refused (it exits 1).
+             rerun-gate re-runs a pending gate once the checks have passed.
+   rerun-gate  (app-staff-gate.yml, when CI, App or App release completes for
+             HEAD_SHA) re-runs that commit's staff-gate job if rerunDecision
+             allows it; it never publishes anything itself.
    identity  the build's app version <package.json version>+release.<run>.<sha12>,
              its file stem and its immutable directory.
    verify    both Mac builds' status files in DIR must be signed, notarized,
@@ -35,6 +39,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const REQUIRED = [".github/workflows/ci.yml", ".github/workflows/app.yml"];
 /** Of those, the ones a commit may have no run of: ci.yml ignores app-only pushes. */
 const WHEN_RUN = new Set([".github/workflows/ci.yml"]);
+/** The workflow whose staff-gate job rerun-gate re-runs. */
+export const RELEASE = ".github/workflows/app-release.yml";
+/** The staff-gate step that runs only when the gate found a check still running: how rerun-gate tells pending from go and refused. */
+export const PENDING_STEP = "Checks still pending";
 const IDENTITY = /^release\.(\d+)\.([0-9a-f]{12})$/;
 
 /**
@@ -137,10 +145,7 @@ export function ciState(workflows, sha) {
   for (const path of REQUIRED) {
     const workflow = workflows.find((w) => w.path === path);
     if (!workflow) return { refusal: `${path} is not an active workflow`, pending: null };
-    const runs = workflow.runs
-      .filter((r) => r.head_sha === sha && r.head_branch === "main" && ["push", "workflow_dispatch"].includes(r.event))
-      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-    const newest = runs[0];
+    const newest = newestRun(workflow.runs, sha, ["push", "workflow_dispatch"]);
     if (!newest) {
       if (!WHEN_RUN.has(path)) pending ??= `${path} has no run on main for ${sha}`;
       continue;
@@ -153,24 +158,59 @@ export function ciState(workflows, sha) {
 }
 
 /**
- * Why the checks `look` reports refuse the build, or null once they all passed:
- * looks again every `intervalSeconds` while some are pending. Only the first
- * look counts whenever it lands; a later one taken past `deadlineMinutes`
- * refuses, even if everything has passed by then.
- * @param {() => Promise<{ refusal: string | null, pending: string | null }>} look
- * @param {{ deadlineMinutes: number, intervalSeconds: number, now?: () => number, pause?: (ms: number) => Promise<void> }} opts
+ * The newest of `runs` for exactly the commit `sha` on main, started by one of `events`, or undefined.
+ * @param {any[]} runs @param {string} sha @param {string[]} events
  */
-export async function waitForChecks(look, { deadlineMinutes, intervalSeconds, now = Date.now, pause }) {
-  const wait = pause ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
-  const waitUntil = now() + deadlineMinutes * 60_000;
-  for (let first = true; ; first = false) {
-    const state = await look();
-    if (state.refusal) return state.refusal;
-    if (!state.pending && (first || now() <= waitUntil)) return null;
-    if (now() >= waitUntil) return `still waiting after ${deadlineMinutes} minutes: ${state.pending ?? "they passed only past the deadline"}`;
-    console.log(`waiting: ${state.pending}`);
-    await wait(Math.min(intervalSeconds * 1000, waitUntil - now()));
+function newestRun(runs, sha, events) {
+  return runs
+    .filter((r) => r.head_sha === sha && r.head_branch === "main" && events.includes(r.event))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id)[0];
+}
+
+/**
+ * Whether app-staff-gate.yml re-runs the staff-gate job of the commit `sha`'s
+ * App release run: only once the commit is on main and every check passed,
+ * the release run (`release`, its newest push run, with `jobs`, each job's
+ * latest execution) has completed with its Mac build kept, and its gate's
+ * latest execution recorded pending (its PENDING_STEP ran: a check was still
+ * running), never one that went or refused. When the gate looked does not
+ * matter: re-running a pending gate whose checks have all passed is
+ * harmless, and a gate that looked just after a check finished, while the
+ * runs it read still showed it running, is re-run all the same. A release
+ * run still running (a re-run already started by an earlier trigger
+ * included) is left for its own completion, so one finish never starts two
+ * re-runs. `job` is the gate's job id when it re-runs; `reason` says why not.
+ * @param {{ sha: string, onMain: boolean, workflows: { path: string, runs: any[] }[], release: any, jobs: any[] }} state
+ * @returns {{ job: number | null, reason: string }}
+ */
+export function rerunDecision({ sha, onMain, workflows, release, jobs }) {
+  /** @param {string} reason */
+  const no = (reason) => ({ job: null, reason });
+  if (!onMain) return no(`${sha} is not on main`);
+  const checks = ciState(workflows, sha);
+  if (checks.refusal || checks.pending) return no(checks.refusal ?? checks.pending ?? "");
+  if (!release) return no(`no App release run on main for ${sha}`);
+  if (release.status !== "completed") return no(`App release run ${release.id} is ${release.status}: its completion decides`);
+  const macs = jobs.filter((j) => j.name.startsWith("macos ("));
+  if (!macs.length || macs.some((j) => j.conclusion !== "success")) return no(`App release run ${release.id} has no successful Mac build`);
+  const gate = jobs.find((j) => j.name === "staff-gate");
+  if (!gate) return no(`App release run ${release.id} has no staff-gate`);
+  // The recorded state, not the job's conclusion: a pending gate ends green.
+  const pending = gate.steps?.find((/** @type {{ name: string }} */ s) => s.name === PENDING_STEP);
+  if (pending?.conclusion !== "success") return no(`App release run ${release.id}'s staff-gate was not pending (job ${gate.conclusion}): not re-run`);
+  return { job: gate.id, reason: `re-running staff-gate (job ${gate.id}) of App release run ${release.id}` };
+}
+
+/**
+ * Each REQUIRED workflow that is active, with its runs for the commit `sha`.
+ * @param {any[]} active @param {string} repo @param {string} sha @param {string} token
+ */
+async function runsOf(active, repo, sha, token) {
+  const workflows = [];
+  for (const w of active.filter((w) => REQUIRED.includes(w.path))) {
+    workflows.push({ path: w.path, runs: await list(`${repo}/actions/workflows/${w.id}/runs?head_sha=${sha}&per_page=100`, "workflow_runs", token) });
   }
+  return workflows;
 }
 
 /**
@@ -267,26 +307,56 @@ async function main(args) {
       const repo = `${env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${need("GITHUB_REPOSITORY")}`;
       const token = need("GITHUB_TOKEN");
       const mainRef = env.MAIN_REF ?? "origin/main";
-      const deadlineMinutes = Number(env.CI_GATE_DEADLINE_MINUTES || "45");
-      const intervalSeconds = Number(env.CI_GATE_INTERVAL_SECONDS || "30");
-      if (!(deadlineMinutes >= 0) || !(intervalSeconds >= 0)) throw new Error("bad CI_GATE_DEADLINE_MINUTES / CI_GATE_INTERVAL_SECONDS");
-      let refusal = isAncestor(sha, mainRef) ? null : `${sha} is not on ${mainRef}`;
-      if (!refusal) {
+      // One look: a check still running is "pending", which rerun-gate re-runs
+      // this job for once it passes, and exits 0 (an ordinary push whose build
+      // beats CI is no failure); anything else that is not a pass refuses.
+      let state = { refusal: isAncestor(sha, mainRef) ? null : `${sha} is not on ${mainRef}`, pending: /** @type {string | null} */ (null) };
+      if (!state.refusal) {
         const active = (await list(`${repo}/actions/workflows?per_page=100`, "workflows", token)).filter((w) => w.state === "active");
-        refusal = await waitForChecks(async () => {
-          const workflows = [];
-          for (const w of active.filter((w) => REQUIRED.includes(w.path))) {
-            workflows.push({ path: w.path, runs: await list(`${repo}/actions/workflows/${w.id}/runs?head_sha=${sha}&per_page=100`, "workflow_runs", token) });
-          }
-          return ciState(workflows, sha);
-        }, { deadlineMinutes, intervalSeconds });
+        state = ciState(await runsOf(active, repo, sha, token), sha);
       }
-      if (refusal) {
-        console.log(`::error::not building ${sha}: ${refusal}`);
-        output({ go: false });
+      if (state.refusal) {
+        console.log(`::error::not publishing ${sha}: ${state.refusal}`);
+        output({ go: false, state: "refused" });
         return 1;
       }
-      output({ go: true });
+      if (state.pending) {
+        console.log(`::notice::not publishing ${sha} yet: ${state.pending}`);
+        output({ go: false, state: "pending" });
+        return 0;
+      }
+      output({ go: true, state: "go" });
+      return 0;
+    }
+    case "rerun-gate": {
+      const sha = need("HEAD_SHA");
+      if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`bad commit ${sha}`);
+      const repo = `${env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${need("GITHUB_REPOSITORY")}`;
+      const token = need("GITHUB_TOKEN");
+      const onMain = isAncestor(sha, env.MAIN_REF ?? "origin/main");
+      const active = (await list(`${repo}/actions/workflows?per_page=100`, "workflows", token)).filter((w) => w.state === "active");
+      const releaseWorkflow = active.find((w) => w.path === RELEASE);
+      const releaseRuns = releaseWorkflow
+        ? await list(`${repo}/actions/workflows/${releaseWorkflow.id}/runs?head_sha=${sha}&per_page=100`, "workflow_runs", token)
+        : [];
+      const release = newestRun(releaseRuns, sha, ["push"]);
+      // Each job's latest execution, whichever attempt ran it: a job a later
+      // attempt did not re-run (the Mac build) still counts.
+      const jobs = release?.status === "completed"
+        ? await list(`${repo}/actions/runs/${release.id}/jobs?filter=latest&per_page=100`, "jobs", token)
+        : [];
+      const decision = rerunDecision({ sha, onMain, workflows: await runsOf(active, repo, sha, token), release, jobs });
+      console.log(decision.reason);
+      if (decision.job === null) {
+        output({ rerun: false });
+        return 0;
+      }
+      const res = await fetch(`${repo}/actions/jobs/${decision.job}/rerun`, {
+        method: "POST",
+        headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "X-GitHub-Api-Version": "2022-11-28" },
+      });
+      if (!res.ok) throw new Error(`POST re-run of job ${decision.job}: ${res.status}`);
+      output({ rerun: true, job: String(decision.job) });
       return 0;
     }
     case "identity": {
@@ -328,7 +398,7 @@ async function main(args) {
       }
     }
     default:
-      throw new Error(`usage: release_publish.mjs ci-gate|identity|verify DIR|promote CURRENT NEXT|oidc-token`);
+      throw new Error(`usage: release_publish.mjs ci-gate|rerun-gate|identity|verify DIR|promote CURRENT NEXT|oidc-token`);
   }
 }
 

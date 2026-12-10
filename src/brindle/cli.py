@@ -3842,7 +3842,21 @@ def ended_cmd(agent_id: str) -> None:
     redact.guard_std()                  # its output is appended to hooks.log
     # Runs inside the window it's about to close; don't die with it.
     _outlive_terminal()
-    agents.ended(DB(), agent_id)
+    # Each step's time in hooks.log, beside pane_run's: what makes a chat's close slow.
+    import logging
+
+    steps = logging.getLogger(agents.EXIT_STEPS)
+    steps.addHandler(logging.StreamHandler(sys.stderr))
+    steps.setLevel(logging.DEBUG)
+    steps.propagate = False
+    agents._exit_step(f"_ended started for {agent_id} (pid {os.getpid()})")
+    try:
+        agents.ended(DB(), agent_id)
+    except BaseException as e:
+        # Why the chat's session may be left open, with its traceback.
+        steps.debug("brindle: exit step _ended failed (%s: %s) at monotonic %.3f",
+                    type(e).__name__, str(e)[:200], time.monotonic(), exc_info=True)
+        raise
 
 
 @app.command("_quit", hidden=True)

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import shutil
+import struct
 import sys
 import tarfile
 from pathlib import Path
@@ -74,8 +75,11 @@ def test_sign_config_merges_the_sign_command_into_the_engine_overlay(tmp_path, m
 
 
 def test_only_unsigned_engine_files_are_signed_and_all_must_then_verify(tmp_path):
-    for rel in ("python/python.exe", "python/vcruntime140.dll", "python/DLLs/_ssl.PYD", "bin/psmux.exe",
-                "python/Lib/os.py", "BUILD"):
+    for rel, machine in (("python/python.exe", 0x8664), ("python/vcruntime140.dll", 0x8664),
+                         ("python/DLLs/_ssl.PYD", 0x014C), ("bin/psmux.exe", 0xAA64)):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        _pe(tmp_path / rel, machine)
+    for rel in ("python/Lib/os.py", "BUILD"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("")
     command = {"cmd": "signtool.exe", "args": ["sign", "/fd", "SHA256", "%1"]}
@@ -98,6 +102,36 @@ def test_only_unsigned_engine_files_are_signed_and_all_must_then_verify(tmp_path
         bew.sign_engine(tmp_path, command, status_of, lambda argv: None)
 
 
+def _pe_naming_a_signature(table_at: int, table_size: int, length: int) -> bytes:
+    """A 64-bit PE image of `length` bytes whose header names a certificate table."""
+    optional = bytearray(240)
+    optional[0:2] = (0x20B).to_bytes(2, "little")
+    optional[108:112] = (16).to_bytes(4, "little")              # NumberOfRvaAndSizes
+    optional[144:152] = table_at.to_bytes(4, "little") + table_size.to_bytes(4, "little")
+    coff = struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, len(optional), 0x22)  # AMD64, one section, an image
+    head = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + coff + bytes(optional) + bytes(40)
+    return head + bytes(length - len(head))
+
+
+def test_a_file_naming_a_signature_it_no_longer_carries_is_made_signable_and_a_carried_one_is_kept(tmp_path):
+    # 0.6.18's Windows build: signtool refused python-build-standalone's stripped zlib1.dll (0x800700C1).
+    stripped, carried = tmp_path / "python/DLLs/zlib1.dll", tmp_path / "python/DLLs/tk86t.dll"
+    stripped.parent.mkdir(parents=True)
+    stripped.write_bytes(_pe_naming_a_signature(table_at=1024, table_size=512, length=1024))
+    carried.write_bytes(_pe_naming_a_signature(table_at=1024, table_size=512, length=1536))
+    kept = carried.read_bytes()
+    entry = 64 + 24 + 144       # where _pe_naming_a_signature puts the certificate table entry
+    as_signed = {}      # what signtool is handed
+
+    def execute(argv):
+        as_signed.update({Path(p).name: Path(p).read_bytes() for p in argv[2:]})
+
+    bew.sign_engine(tmp_path, {"cmd": "signtool.exe", "args": ["sign", "%1"]},
+                    lambda files: {f: "Valid" if as_signed else "NotSigned" for f in files}, execute)
+    assert as_signed["zlib1.dll"][entry:entry + 8] == bytes(8)
+    assert as_signed["tk86t.dll"] == kept
+
+
 def test_sign_commands_split_long_file_lists_and_keep_an_embedded_placeholder_per_file(monkeypatch):
     files = [Path(f"C:/engine/{name}.dll") for name in "abc"]
     monkeypatch.setattr(bew, "SIGN_BATCH_CHARS", 40)
@@ -106,6 +140,23 @@ def test_sign_commands_split_long_file_lists_and_keep_an_embedded_placeholder_pe
     assert all(argv[:2] == ["st", "sign"] and argv[-1] == "/q" for argv in batches)
     per_file = bew.sign_argvs({"cmd": "st", "args": ["sign", "/f:%1"]}, files)
     assert per_file == [["st", "sign", f"/f:{f}"] for f in files]
+
+
+def test_staged_signing_prunes_tk_zlib_and_skips_non_pe_files(tmp_path):
+    dlls = tmp_path / "python" / "DLLs"
+    dlls.mkdir(parents=True)
+    zlib = _pe(dlls / "zlib1.dll", 0x8664)
+    native = _pe(dlls / "_ssl.PYD", 0x8664)
+    data = dlls / "data.dll"
+    data.write_bytes(native.read_bytes()[:70])  # MZ and PE magic, but no complete header.
+    package = tmp_path / "python" / "Lib" / "site-packages" / "some_package"
+    package.mkdir(parents=True)
+    package_zlib = _pe(package / "zlib1.dll", 0x8664)
+
+    bew.prune(tmp_path)
+    assert set(bew.signed_files(tmp_path)) == {native, package_zlib}
+    assert not zlib.exists()
+    assert data.is_file()
 
 
 def test_pruning_keeps_a_complete_engine_and_a_gap_is_named(tmp_path):
@@ -307,8 +358,17 @@ def test_crate_licence_expressions_pass_when_a_permissive_way_through_them_exist
 
 
 def _pe(path, machine):
-    """A file with a PE header for `machine` (IMAGE_FILE_MACHINE_*), as far as pe_machine reads."""
-    path.write_bytes(b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little"))
+    """A PE header and one file-backed section for the requested machine."""
+    image = bytearray(1024)
+    image[:2] = b"MZ"
+    struct.pack_into("<I", image, 60, 64)
+    is_32_bit = machine == 0x014C
+    optional_size = 224 if is_32_bit else 240
+    struct.pack_into("<4sHHIIIHH", image, 64, b"PE\0\0", machine, 1, 0, 0, 0, optional_size, 2)
+    struct.pack_into("<H", image, 88, 0x10B if is_32_bit else 0x20B)
+    struct.pack_into("<I", image, 88 + optional_size - 132, 16)  # NumberOfRvaAndSizes
+    struct.pack_into("<II", image, 88 + optional_size + 16, 512, 512)  # SizeOfRawData, PointerToRawData
+    path.write_bytes(image)
     return path
 
 

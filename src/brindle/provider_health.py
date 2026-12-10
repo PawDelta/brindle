@@ -11,7 +11,8 @@ states only this module records:
   ERROR_SPAN_SECONDS with no success between; out for ERROR_OUT_SECONDS.
 - ``closing``: a live window reads CLOSING_PERCENT or more and resets more
   than CLOSING_MIN_RESET_SECONDS away. ``closing`` reads this alone,
-  unmasked by a rate limit, for brindle.checkpoint.
+  unmasked by a rate limit, for brindle.checkpoint. ``check`` still allows
+  work during this warning.
 
 Those live in ``provider_health.json`` beside ``quota.json``, keyed by
 subscription identity (``subscription_usage.cache_key``) and written
@@ -172,6 +173,14 @@ def _cap_applies(name: str, model: str | None) -> bool:
     return bool(words) and all(w in flat for w in words)
 
 
+def _window_applies(w: quota.Window, model: str | None) -> bool:
+    """Whether the one-model window ``w`` is ``model``'s: a reading's cap by
+    its name, a held limit (named by the model id that hit it) by that id."""
+    if w.held:
+        return quota.same_model(w.name, model)
+    return w.name is not None and _cap_applies(w.name, model)
+
+
 def _quota_state(provider: str, model: str | None, now: float, *,
                  repo_root: str | None = None, env: dict[str, str] | None = None,
                  observe_quota: Callable[[quota.Quota], None] | None = None) -> Health | None:
@@ -196,14 +205,20 @@ def _quota_state(provider: str, model: str | None, now: float, *,
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
     state = _windows_state(provider, model, now, q)
     if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env):
-        return None
+        # A limit error kept on its model only (quota.note_success) is no
+        # subscription window: it holds that model on any route.
+        held = [w for w in q.windows if w.held and _window_applies(w, model)]
+        if not held:
+            return None
+        w = max(held, key=lambda w: w.resets_at or 0)
+        return Health(LIMITED, w.resets_at, f"{label} {w.name} limit reached")
     return state
 
 
 def _windows_state(provider: str, model: str | None, now: float, q: quota.Quota) -> Health | None:
     label = quota.NAMES.get(provider, provider)
     serving_plan, plan_limited_until, has_overage_buffer = quota.effective_windows(q, now=now)
-    caps = [w for w in q.windows if w.name is not None and _cap_applies(w.name, model)
+    caps = [w for w in q.windows if _window_applies(w, model)
             and (w.resets_at is None or w.resets_at > now)]
     full_caps = [w for w in caps if w.used >= FULL_PERCENT and w.resets_at is not None]
     if plan_limited_until is not None or full_caps:
@@ -287,4 +302,5 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
                 else Health(NOT_INSTALLED, None, why)
-    return limit(provider, model, now=now, repo_root=repo_root, env=env)
+    health = limit(provider, model, now=now, repo_root=repo_root, env=env)
+    return _OK if health.state == CLOSING else health
