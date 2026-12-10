@@ -51,6 +51,8 @@ def test_kept_chat_turn_end_releases_one_queued_message_from_hook_and_screen_rea
     assert [item.text for item in chat.queue_snapshot(db, "chat")] == ["SECOND"]
 
 
+@pytest.mark.variant("PR 642 review: Stop records idle before the follow-up's first look, the order the "
+                     "kept-id test missed")
 def test_kept_chat_one_item_per_turn_end_when_its_stop_lands_before_the_follow_up_looks(db, repo, monkeypatch):
     # The resume keeps the chat's live pane ('unknown'), and its turn ends before the resume's
     # follow-up first reads the chat: the Stop releases the head under the kept turn's id and

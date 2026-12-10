@@ -34,6 +34,7 @@ def kept_worker(db, tmp_path, fake_tmux, monkeypatch):  # noqa: F811 - the impor
     return fake_tmux
 
 
+@pytest.mark.variant("a kept workspace's terminal, ended on close: the daemon-stop test runs the same cleanup")
 def test_closing_a_session_ends_the_idle_terminal_of_its_kept_workspace(db, kept_worker):
     sessions.close_session(db, "boss")
 

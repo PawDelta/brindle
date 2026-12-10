@@ -537,7 +537,7 @@ def test_a_session_starts_no_spare_server(psmux, monkeypatch):
 
 
 @pytest.mark.parametrize(("spare", "ends"), [
-    ("own", True),
+    pytest.param("own", True, marks=pytest.mark.variant("this daemon's own server's spare: the one that is ended")),
     pytest.param("another servers", False, marks=pytest.mark.variant("only this daemon's server's spare")),
     pytest.param("start unknown", False, marks=pytest.mark.variant("no proof which process the pid is")),
     # The app runs on psmux's default server (no BRINDLE_TMUX_SOCKET): its files have no "<name>__".
