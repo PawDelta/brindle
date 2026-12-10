@@ -513,8 +513,11 @@ def retain(*, now: float | None = None, cap: int = SIZE_CAP, empty: bool = False
         # Read once: put, restore and retention all hold this lock, so the
         # entries can't change under us. Oldest first, until under the cap.
         current = entries()
-        held = _held(current)   # out of the total from the start: a newer one would have older ones go for it
-        total = sum(e["size"] for e in current if e["id"] not in held)
+        total = sum(e["size"] for e in current)
+        held: set[str] = set()
+        if empty or total > cap or any(now - e["removed_at"] > RETENTION for e in current):   # one could go
+            held = _held(current)   # out of the total from the start: a newer one would have older ones go for it
+            total -= sum(e["size"] for e in current if e["id"] in held)
         for entry in current:
             if not (empty or now - entry["removed_at"] > RETENTION or total > cap):
                 continue
