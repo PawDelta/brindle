@@ -1632,44 +1632,38 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
             raise workspaces.WorkspaceError(f"its PR is on {head}, which isn't a branch on origin")
         # A claim on the PR's merge slot (session_pr_merges, as the automatic merge takes it): no merge
         # is submitted while the push is under way, and none under way is pushed over.
-        # The commit it pushes is kept with the claim: should this process go before the record below is
-        # written, the merge reconciles the PR's head with it first (session_review._reconcile_push).
+        # A failed merge's slot is taken too (the PR is still open), and given back failed after.
+        # The commit it pushes, and the body's notes on it, are kept with the claim: should the push's
+        # outcome go unrecorded (this process gone, or an error once it started), the claim stays and
+        # the merge reconciles the PR's head with them first (session_review._reconcile_push).
         owner = secrets.token_hex(16)
         with gates.marker("session-pr-merge", owner):
             with db.tx() as c:
-                claimed = c.execute("INSERT OR IGNORE INTO session_pr_merges (url, state, owner)"
-                                    " VALUES (?, 'pushing', ?)", (url, owner)).rowcount
-                if claimed:
-                    c.execute("INSERT OR REPLACE INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, sha))
-            # A failed merge's row keeps the automatic merge away too: the PR is still open.
-            attempt = None if claimed else db.conn.execute(
-                "SELECT state FROM session_pr_merges WHERE url = ?", (url,)).fetchone()
-            if attempt is not None and attempt["state"] != "failed":
-                return None
-            pushed = False
+                if not review.claim_push(c, url, owner, sha):
+                    return None
+                session_review_gate.intend_pr_body(c, url, root.id, ws.branch, sha)
+            known = True        # how the push ended is known: nothing sent, refused, or recorded
             try:
                 payload = workspaces.pull_request_checks(url, ws.repo_root)
                 if not payload or payload.get("state") != "OPEN":
                     return None
                 _check_phase_publication(db, root, ws, phase, sha)
-                # The body's notes on the commit pushed: due with the push's record, kept through an exit
-                # before it (session_review._reconcile_push adopts the push, and them with it).
-                with db.tx() as c:
-                    session_review_gate.intend_pr_body(c, url, root.id, ws.branch, sha)
-                git.push(ws.path, head, sha=sha, track=head == ws.branch)
+                known = False
+                try:
+                    git.push(ws.path, head, sha=sha, track=head == ws.branch)
+                except git.PushRefused:
+                    known = True
+                    raise
                 with db.tx() as c:
                     c.execute(f"UPDATE session_prs SET pushed_sha = ? WHERE {_SESSION_PR} AND url = ?",
                               (sha, *key, url))
                     session_review_gate.pushed_pr_body(c, url)
-                pushed = True
+                    review.release_push(c, url, owner)
             finally:
-                with db.tx() as c:
-                    if not pushed:
+                if known:
+                    with db.tx() as c:
                         session_review_gate.dropped_pr_body(c, url)
-                    if claimed:
-                        c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
-                        c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ?",
-                                  (url, owner))
+                        review.release_push(c, url, owner)
         session_review_gate.update_pr_body(db, url, ws.path)
         bus.publish_agent(db, "session.pr_pushed", root.id, url=url, commit=sha)
         return url

@@ -706,12 +706,36 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
             else:
                 session_review_gate.dropped_pr_body(c, url)
             if head and (intent and head == intent["sha"] or head == row["pushed_sha"]):
-                c.execute("DELETE FROM session_pr_merges WHERE url = ? AND owner = ?", (url, owner))
+                release_push(c, url, owner)
             else:
                 c.execute("UPDATE session_pr_merges SET state = 'failed', error = ? WHERE url = ? AND owner = ?",
                           (INTERRUPTED_PUSH, url, owner))
-            c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
+                c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
     bus.publish_agent(db, "session.pr_checks", row["root_id"], url=url)
+
+
+def claim_push(c, url: str, owner: str, sha: str) -> bool:
+    """Take the PR's merge slot for a phase landing's push of ``sha``, with
+    the commit it pushes kept beside it (in the caller's transaction): a free
+    slot, or one a failed merge left (which keeps its error, given back by
+    ``release_push``). False while a merge or another push holds it."""
+    claimed = c.execute("INSERT OR IGNORE INTO session_pr_merges (url, state, owner) VALUES (?, 'pushing', ?)",
+                        (url, owner)).rowcount or c.execute(
+        "UPDATE session_pr_merges SET state = 'pushing', owner = ? WHERE url = ? AND state = 'failed'"
+        " AND error IS NOT NULL", (owner, url)).rowcount
+    if claimed:
+        c.execute("INSERT OR REPLACE INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, sha))
+    return bool(claimed)
+
+
+def release_push(c, url: str, owner: str) -> None:
+    """A phase landing's push by ``owner`` ended as known: the PR's merge
+    slot is free again, or a failed merge's again where the push took one."""
+    c.execute("DELETE FROM session_pr_pushes WHERE url = ?", (url,))
+    c.execute("DELETE FROM session_pr_merges WHERE url = ? AND state = 'pushing' AND owner = ? AND error IS NULL",
+              (url, owner))
+    c.execute("UPDATE session_pr_merges SET state = 'failed', owner = NULL WHERE url = ? AND state = 'pushing'"
+              " AND owner = ?", (url, owner))
 
 
 def _auto_merge_session_pr(db: DB, row, ws: Workspace) -> None:

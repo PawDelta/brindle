@@ -1,6 +1,7 @@
 """The whole-session review a session PR's landing waits on (brindle.session_review_gate)."""
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -129,12 +130,12 @@ def test_blocked_session_review_holds_the_phase_landing_until_its_fix_is_reviewe
     assert "says nothing" not in pr["body"] and pr["body"].rstrip().endswith("The person's own words.")
 
 
-@pytest.mark.variant("the merge path's reconciliation runs these lines too, but never with a body left due")
 def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_again(
         db, lead, phase_pr_forge, reviewers, monkeypatch):
-    """A phase's push that reached the PR, its process gone before recording it: once the interrupted
-    push is adopted (session_review._reconcile_push), the PR's body gets the session review's notes on
-    that commit, with no push made again."""
+    """A phase's push to a PR a merge failed on (its slot taken all the same) that reached GitHub, the
+    landing failing before recording it: its claim stays, and once the merge's reconciliation adopts the
+    push, the PR's body gets the session review's notes on that commit, with no push made again, and
+    the failed merge is still there for the person."""
     forge, pr = phase_pr_forge, {"body": None}
     fake_read, fake_action = spawn.read, spawn.action
 
@@ -155,22 +156,27 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     routes_actions._PHASE_WAITING.clear()
     routes_actions.land_phase_prs(db)
     root, ws = review.session(db, "lead")
-    later = _commit(forge.sess, "b.py", "b\n")
-    session_review_gate.hold(db, root, ws, later)
-    reviewers.verdict(1, True, CLEAN_LATER)
     url = forge.pr()[0]
+    db.conn.execute("INSERT INTO session_pr_merges (url, state, error) VALUES (?, 'failed', 'merge refused')", (url,))
+    later = _commit(forge.sess, "b.py", "b\n")
+    forge.land("db")
+    reviewers.verdict(1, True, CLEAN_LATER)
+    recorded = session_review_gate.pushed_pr_body
 
-    # What the landing of `later` has written when its push reaches GitHub and its process exits.
-    with db.tx() as c:
-        c.execute("INSERT INTO session_pr_merges (url, state, owner) VALUES (?, 'pushing', 'gone')", (url,))
-        c.execute("INSERT INTO session_pr_pushes (url, sha) VALUES (?, ?)", (url, later))
-        session_review_gate.intend_pr_body(c, url, root.id, ws.branch, later)
-    forge.remote["sess"] = later
+    def lost(c, url):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(session_review_gate, "pushed_pr_body", lost)
+    routes_actions._PHASE_WAITING.clear()
+    routes_actions.land_phase_prs(db)
+    assert forge.remote["sess"] == later and forge.pr()[1] != later       # pushed, never recorded
+
+    monkeypatch.setattr(session_review_gate, "pushed_pr_body", recorded)
     monkeypatch.setattr(git, "push", lambda *a, **kw: pytest.fail("pushed again"))
-
-    review._reconcile_push(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws, "gone")
+    review._reconcile_pr_merge(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws)
     routes_actions.land_phase_prs(db)
     assert forge.pr()[1] == later and "the name `y` says nothing" in pr["body"]
+    assert [tuple(r) for r in db.conn.execute("SELECT state, error FROM session_pr_merges")] == [
+        ("failed", "merge refused")]
 
 
 def test_prepare_checks_only_a_head_reviewed_clean(db, lead, reviewers, monkeypatch):
