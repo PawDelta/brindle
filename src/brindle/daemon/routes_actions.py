@@ -1668,6 +1668,8 @@ def _land_phase(db: DB, root: Agent, ws: Workspace, key: tuple[str, str], phase:
                     # Git's word, refusals included, doesn't say whether origin took the commit: where it pushed to does.
                     landed = _pushed_head(ws, head, sha)
                     if landed is None:
+                        db.conn.execute("UPDATE session_pr_pushes SET unsettled_branch = ? WHERE url = ? AND sha = ?",
+                                        (head, url, sha))
                         log.warning("brindle: the push of %s to %s ended unclear (%s); the merge's reconciliation"
                                     " checks the PR first", sha[:12], url, type(e).__name__)
                         return None

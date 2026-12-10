@@ -859,7 +859,9 @@ CREATE TABLE IF NOT EXISTS session_pr_merges (
 -- the claim, so a push whose owner went away is reconciled against the PR's head before any merge.
 CREATE TABLE IF NOT EXISTS session_pr_pushes (
     url TEXT PRIMARY KEY,
-    sha TEXT NOT NULL
+    sha TEXT NOT NULL,
+    unsettled_branch TEXT           -- the branch pushed to, when not every push destination answered after
+                                    -- git's error: reconciliation asks them all again before adopting it
 );
 -- A session PR adopted from one opened with gh on another branch name: where it really lives,
 -- so a Push of the session branch is refused instead of missing it.
@@ -2943,6 +2945,8 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "unsettled_branch" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_pushes)")}:
+            self.conn.execute("ALTER TABLE session_pr_pushes ADD COLUMN unsettled_branch TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
         if "observer" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN observer INTEGER NOT NULL DEFAULT 0")

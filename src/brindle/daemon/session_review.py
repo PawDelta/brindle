@@ -693,12 +693,16 @@ def _reconcile_push(db: DB, row, ws: Workspace, departed: str | None) -> None:
         if not db.conn.execute("UPDATE session_pr_merges SET owner = ? WHERE url = ? AND state = 'pushing'"
                                " AND owner IS ?", (owner, url, departed)).rowcount:
             return
-        intent = db.conn.execute("SELECT sha FROM session_pr_pushes WHERE url = ?", (url,)).fetchone()
+        intent = db.conn.execute("SELECT sha, unsettled_branch FROM session_pr_pushes WHERE url = ?",
+                                 (url,)).fetchone()
         payload = workspaces.pull_request_checks(url, ws.repo_root)
-        if payload is None:
+        head = payload.get("headRefOid") if payload else None
+        if payload is None or (head and intent and head == intent["sha"] and intent["unsettled_branch"]
+                               and git.push_arrived(ws.path, intent["unsettled_branch"], head) is not True):
+            # No answer from GitHub, or a push the landing couldn't hear back from every destination
+            # of: the PR showing it isn't enough until they all have it. Asked again next round.
             db.conn.execute("UPDATE session_pr_merges SET owner = NULL WHERE url = ? AND owner = ?", (url, owner))
             return
-        head = payload.get("headRefOid")
         with db.tx() as c:
             if head and intent and head == intent["sha"]:
                 c.execute("UPDATE session_prs SET pushed_sha = ? WHERE url = ? AND merged_at IS NULL", (head, url))

@@ -203,6 +203,12 @@ def test_a_push_the_landing_didnt_live_to_record_gets_its_notes_without_pushing_
     routes_actions.land_phase_prs(db)
     assert pushes == [last] and ("docs", "pending") in forge.states()
     assert [r["state"] for r in db.conn.execute("SELECT state FROM session_pr_merges")] == ["pushing"]
+    # Nor does the PR showing it, to the merge's reconciliation, while that destination still can't answer.
+    forge.remote["sess"] = last
+    review._reconcile_pr_merge(db, db.conn.execute("SELECT * FROM session_prs").fetchone(), ws)
+    assert forge.pr()[1] == later and ("docs", "pending") in forge.states()
+    assert [r["state"] for r in db.conn.execute("SELECT state FROM session_pr_merges")] == ["pushing"]
+    forge.remote["sess"] = before
 
     # The unreadable one gone, the merge's reconciliation reads the PR's lagging view (the old head) and
     # gives the slot back; the phase's next try pushes again, and git calls that failed too, while the
