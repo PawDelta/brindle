@@ -331,11 +331,24 @@ class PlanSection(BaseModel):
     caption: str | None = None
 
 
+class PlanEdit(BaseModel):
+    op: str = Field(description="replace (the fields given replace section id's own), add (a new section id, "
+                    "placed after section `after`, else last), remove (section id) or lede (markdown: the "
+                    "text before the sections)")
+    id: str | None = Field(default=None, description="the section's id, as read_plan lists it")
+    title: str | None = None
+    kind: str | None = Field(default=None, description="markdown, mermaid or svg")
+    markdown: str | None = Field(default=None, description="the section's new text, or the lede's")
+    caption: str | None = None
+    after: str | None = Field(default=None, description="add: the id of the section the new one follows")
+
+
 @mcp.tool()
-def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
+def propose_plan(markdown: str = "", decisions: list[PlanDecision] | None = None,
                  split: list[PlanWorker] | None = None, title: str | None = None,
                  plan_id: str | None = None, ask: str | None = None,
-                 sections: list[PlanSection] | None = None, base: str | None = None) -> str:
+                 sections: list[PlanSection] | None = None, base: str | None = None,
+                 edits: list[PlanEdit] | None = None) -> str:
     """Supervisors: show the person a design doc, ONLY when they explicitly
     asked for one (never on your own because a request is large). Pass
     `sections` (each markdown, mermaid or svg; the person comments, suggests
@@ -368,7 +381,12 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
     becomes your suggestion instead. With a doc template set (Settings ›
     Doc format), a template heading you leave out is added empty and the
     reply names the required ones still empty, with what belongs in each:
-    they must be filled before the plan is signed off."""
+    they must be filled before the plan is signed off. To revise a plan
+    without sending all of it again, pass plan_id and `edits` alone (no
+    markdown, sections or base): each replaces, adds or removes one section
+    by its id, or replaces the lede, and the rest of the plan, its decisions
+    and split stay as they are unless you pass new ones. An id the plan
+    doesn't have refuses the whole call."""
     from brindle import doc_templates, plans
     from brindle.service.errors import ServiceError
 
@@ -376,8 +394,15 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
     caller, ws = _caller(db)
     dump = lambda items: [i.model_dump() if isinstance(i, BaseModel) else i for i in items or []]  # noqa: E731
     try:
-        p = plans.propose(db, caller, markdown, dump(decisions), dump(split), title, plan_id, ask,
-                          sections=dump(sections) if sections is not None else None, base=base)
+        if edits is not None:
+            if plan_id is None or markdown.strip() or sections is not None or base is not None:
+                raise ServiceError("invalid", "edits revise an existing plan: pass plan_id and edits, without "
+                                   "markdown, sections or base (an edit with op lede changes the lede)", 400)
+            p = plans.edit(db, caller, plan_id, dump(edits), dump(decisions) if decisions is not None else None,
+                           dump(split) if split is not None else None, title, ask)
+        else:
+            p = plans.propose(db, caller, markdown, dump(decisions), dump(split), title, plan_id, ask,
+                              sections=dump(sections) if sections is not None else None, base=base)
     except ServiceError as e:
         raise ToolError(e.message) from e
     if plan_id is None:
