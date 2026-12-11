@@ -1304,10 +1304,17 @@ def c1_members_add(c: C1) -> str:
     status, texts = c.reads("outsider", conv)
     if status != 200 or text not in texts:
         raise Failed(f"the person added reads HTTP {status} {texts}")
-    # A team: the organization's grouping, with the third person in it, added to a channel they are not in.
-    team = c.server("owner", "POST", f"/orgs/{c.org}/teams", {"name": f"c1 search {uuid.uuid4().hex[:4]}"})
-    team_id = team.get("team_id") or team.get("id") or (team.get("team") or {}).get("id")
-    c.server("owner", "PUT", f"/orgs/{c.org}/members/outsider/team", {"team": team_id})
+    # A team: the organization's grouping, with the third person in it (set up by the admin), found by the
+    # member in their own picker (the daemon's people route) and added to a channel the person is not in.
+    name = f"c1 search {uuid.uuid4().hex[:4]}"
+    team = c.server("owner", "POST", f"/orgs/{c.org}/teams", {"name": name})
+    c.server("owner", "PUT", f"/orgs/{c.org}/members/outsider/team",
+             {"team": team.get("team_id") or team.get("id") or (team.get("team") or {}).get("id")})
+    offered = [p for p in c.member.api("GET", f"/chat/people?q={urllib.parse.quote(name)}&conv={conv}")["people"]
+               if p.get("kind") == "team"]
+    if [(p.get("name"), p.get("size")) for p in offered] != [(name, 1)]:
+        raise Failed(f"the member's picker does not offer the team with its one person: {offered}")
+    team_id = offered[0]["sub"]
     other = c.owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"c1-team-{uuid.uuid4().hex[:4]}",
                                                          "visibility": "private", "members": [{"kind": "person", "id": "member"}]})
     if c.reads("outsider", other["conv"])[0] != 404:
@@ -1580,10 +1587,11 @@ NOTES.insert(-1,
     "for a moment (`not_a_member`); it now caches the create reply (D-92). With that, UC-35's step found that a "
     "message posted between another member's bootstrap and their new subscription reached their device only with "
     "the next message; the link now reads a newly joined conversation once its subscription is confirmed (D-94). "
-    "**Server difference.** UC-12: the "
-    "server adds a team to a channel, but its people route lists people and sessions only and no route lists "
-    "teams to a chat member (`/orgs/{org}/teams` needs the budgets permission), so the app's Members picker "
-    "cannot offer a team yet; the journey adds one through the daemon's route. A server fix is queued.")
+    "**Server difference, fixed.** UC-12: the server added a team to a channel, but its people route listed "
+    "people and sessions only, and no route listed teams to a chat member (`/orgs/{org}/teams` needs the "
+    "budgets permission), so the app's Members picker could not offer a team. The server's people route now "
+    "lists the organization's teams (pawdelta-web `team-chat/fix-chat-teams-list`), the daemon passes them on "
+    "with their size, and the journey's member finds the team in their own picker (D-96).")
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
 

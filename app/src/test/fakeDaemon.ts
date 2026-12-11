@@ -231,6 +231,8 @@ export interface FakeChat {
   logs?: Record<string, Record<string, unknown>[]>;
   /* c1: a checkout's chat address by its root (null: no remote); by default github.com/acme/<folder>. */
   addresses?: Record<string, string | null>;
+  /* c1: each team's people by the team's id (a team row is in `people` with kind "team"). */
+  teams?: Record<string, string[]>;
 }
 
 /* A checkout's chat address, as GET /chat/repos and the links route answer it. */
@@ -3565,9 +3567,12 @@ export class FakeDaemon {
       if (method === "GET" && !item) return json({ members: list });
       if (method === "POST" && !item) {
         if (row.type !== "channel") return error("invalid_request", "a direct conversation has a fixed set of people", 422);
-        for (const w of (body.add as { kind: string; id: string }[]) ?? []) {
-          if (!list.some((p) => p.sub === w.id)) list.push({ kind: "person", sub: w.id, member: true,
-            ...chat.people.find((p) => p.sub === w.id), });
+        // A team is added as its people (the server's require_named_teams), each a member of their own.
+        const subs = ((body.add as { kind: string; id: string }[]) ?? [])
+          .flatMap((w) => (w.kind === "team" ? chat.teams?.[w.id] ?? [] : [w.id]));
+        for (const sub of subs) {
+          if (!list.some((p) => p.sub === sub)) list.push({ kind: "person", sub, member: true,
+            ...chat.people.find((p) => p.sub === sub), });
         }
         return json({ members: list });
       }

@@ -688,6 +688,10 @@ creator's first send (D-92).
 `brindle.inbox.filter:<sub>` for the signed-in person. With nobody signed in to chat, the device-wide key
 is used as before.
 
-**Reported to the supervisor (server differs from the spec):** UC-12's teams cannot be listed by a chat
-member: the people route gives people and sessions, and `/orgs/{org}/teams` needs the budgets permission.
-A server fix is queued so that the people route lists the organization's teams too.
+**D-96. The picker lists the organization's teams (UC-12).** The server's people route gave people and
+sessions only, and `/orgs/{org}/teams` needs the budgets permission, so a chat member could not find a team
+to add. The server's people route now also returns `teams` (id, name, member count; pawdelta-web
+`team-chat/fix-chat-teams-list`). `GET /v1/chat/people` passes each on as a `ChatPrincipalDTO` of kind
+`team`: `sub` is the team's id, and the new field `size` is its people. The picker shows a team with its
+size in Members and in the create form, but never for a direct conversation. (Reported to the
+supervisor; the server fix was the supervisor's decision.)

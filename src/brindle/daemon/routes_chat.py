@@ -441,17 +441,21 @@ def chat_links(db: DB, params: Params, body: Body) -> dict:
 
 
 def chat_people(db: DB, params: Params, body: Body) -> dict:
-    """The picker's rows, from the server and not cached: people, then supervisor sessions."""
+    """The picker's rows, from the server and not cached: people, the organization's teams (UC-12: any
+    member may add one), then supervisor sessions."""
     org, _sub, link = _account(db)
     conv = params.get("conv") or None
     got = _server(link.api.people, params.get("q", ""), conv)
     people = [ChatPrincipalDTO(kind="person", sub=p.get("sub"), handle=p.get("handle"), name=p.get("name"),
                                member=p.get("member")).to_json()
               for p in got.get("people") or [] if isinstance(p, dict)]
+    teams = [ChatPrincipalDTO(kind="team", sub=t["id"], name=t.get("name"),
+                              size=t["members"] if isinstance(t.get("members"), int) else None).to_json()
+             for t in got.get("teams") or [] if isinstance(t, dict) and isinstance(t.get("id"), str)]
     sessions = [ChatPrincipalDTO(kind="session", sub=s.get("session"), handle=s.get("handle"), tag=s.get("tag"),
                                  goal=s.get("goal"), owner=s.get("handle")).to_json()
                 for s in got.get("sessions") or [] if isinstance(s, dict)]
-    return {"people": people + sessions}
+    return {"people": people + teams + sessions}
 
 
 def chat_repos(db: DB, params: Params, body: Body) -> dict:

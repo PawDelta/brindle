@@ -936,6 +936,7 @@ export interface ChatMemberDTO {
   member?: boolean | null;
   name?: string | null;
   owner?: string | null;
+  size?: number | null;
   sub?: string | null;
   tag?: string | null;
 }
@@ -1090,7 +1091,8 @@ export interface ChatPrefsDTO {
 }
 /**
  * A row of the picker or of Members. ``member``: whether in the conversation named by
- * ``conv``; ``owner``: a session's owner handle.
+ * ``conv``; ``owner``: a session's owner handle; ``size``: how many people a team has (a team's
+ * ``sub`` is its id).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatPrincipalDTO".
@@ -1102,6 +1104,7 @@ export interface ChatPrincipalDTO {
   member?: boolean | null;
   name?: string | null;
   owner?: string | null;
+  size?: number | null;
   sub?: string | null;
   tag?: string | null;
 }

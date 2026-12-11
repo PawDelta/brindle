@@ -1957,7 +1957,8 @@ class ChatSlackLinkDTO(_DTO):
 
 class ChatPrincipalDTO(_DTO):
     """A row of the picker or of Members. ``member``: whether in the conversation named by
-    ``conv``; ``owner``: a session's owner handle."""
+    ``conv``; ``owner``: a session's owner handle; ``size``: how many people a team has (a team's
+    ``sub`` is its id)."""
     kind: Literal["person", "team", "session"] = "person"
     sub: str | None = None
     handle: str | None = None
@@ -1966,6 +1967,7 @@ class ChatPrincipalDTO(_DTO):
     goal: str | None = None
     member: bool | None = None
     owner: str | None = None
+    size: int | None = None
 
 
 class ChatMemberDTO(ChatPrincipalDTO):

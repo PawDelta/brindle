@@ -185,6 +185,7 @@ export interface ChatPrincipalDTO {
   goal?: string;
   member?: boolean;
   owner?: string;
+  size?: number;          // a team's people
 }
 
 export type ChatMemberDTO = ChatPrincipalDTO;

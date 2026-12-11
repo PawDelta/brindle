@@ -4240,6 +4240,18 @@
           "default": null,
           "title": "Owner"
         },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
         "sub": {
           "anyOf": [
             {
@@ -5859,7 +5871,7 @@
       "type": "object"
     },
     "ChatPrincipalDTO": {
-      "description": "A row of the picker or of Members. ``member``: whether in the conversation named by\n``conv``; ``owner``: a session's owner handle.",
+      "description": "A row of the picker or of Members. ``member``: whether in the conversation named by\n``conv``; ``owner``: a session's owner handle; ``size``: how many people a team has (a team's\n``sub`` is its id).",
       "properties": {
         "goal": {
           "anyOf": [
@@ -5930,6 +5942,18 @@
           ],
           "default": null,
           "title": "Owner"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
         },
         "sub": {
           "anyOf": [

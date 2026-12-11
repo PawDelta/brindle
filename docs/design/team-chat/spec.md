@@ -967,7 +967,7 @@ chat setting names and which forwards them to the server's chat settings route.
 | `ChatPendingDTO` | `client_id`, `conv`, `root`, `text`, `state` (`"waiting"` or `"refused"`), `code`, `at` |
 | `ChatPageDTO` | `messages: [ChatPostDTO]`, `pending: [ChatPendingDTO]`, `more`, `have`, `head`, `floor`, `stale` (a thread the server could not be asked about just now) |
 | `ChatSendDTO` | `text` (required), `client_id` (required), `root`, `mentions`, `here`, `files`, `library` (one Library doc id, as server.md's `Send.library`; not a list), `as_session` (a root id; s2), `kind` (`update`, `question`, `answer`; s2), `expects_answer` (s2) |
-| `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`; for Members, false for a `former` member), `owner` (a session's owner handle) |
+| `ChatMemberDTO`, `ChatPrincipalDTO` | `kind` (`person`, `team`, `session`), `sub`, `handle`, `name`, `tag`, `goal`, `member` (whether in the conversation named by `conv`; for Members, false for a `former` member), `owner` (a session's owner handle), `size` (a team's people; a team's `sub` is its id, D-96) |
 | `ChatRepoDTO` | `repo_root`, `address` (its origin as `host/owner/name`, the server's `normalise_repo` rule) |
 | `ChatHitDTO` | `conv`, `seq`, `root`, `snippet`, `at`, `by` |
 | `ChatSessionDTO` | `root_id`, `tag`, `private`, `conv`, `state`, `request`, `preset` |

@@ -135,6 +135,22 @@ def test_c1_a_conversation_just_created_takes_its_creators_first_message_before_
     assert sent.status_code == 202
 
 
+class PeopleApi(FakeApi):
+    """The server's picker answer: people, the organization's teams, and a channel's sessions."""
+
+    def people(self, q: str, conv: str | None = None) -> dict:
+        return {"people": [{"sub": "usr_maya", "handle": "maya", "name": "Maya", "member": False}],
+                "teams": [{"id": "t_search", "name": "Search", "members": 3}], "sessions": []}
+
+
+def test_c1_the_picker_offers_the_organizations_teams_beside_its_people(monkeypatch):
+    signed_in(monkeypatch, PeopleApi(convs={"c_general": []}))
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    rows = client.get("/v1/chat/people", params={"q": "", "conv": "c_general"}).json()["people"]
+    assert [(r["kind"], r["sub"], r.get("size")) for r in rows] == [("person", "usr_maya", None), ("team", "t_search", 3)]
+
+
 def test_c1_each_checkout_is_listed_with_its_chat_address_and_one_without_a_remote_is_left_out(db, tmp_path, monkeypatch):
     """UC-70's suggestion is per root Git address: two checkouts of one repository, cloned by https and by
     ssh, answer the same address; a checkout with no remote has none and is not listed."""

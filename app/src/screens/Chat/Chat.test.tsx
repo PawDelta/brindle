@@ -69,6 +69,8 @@ describe("Chat", () => {
 const PEOPLE: ChatPrincipalDTO[] = [
   { kind: "person", sub: "u_maya", handle: "maya", name: "Maya" },
   { kind: "person", sub: "u_jon", handle: "jon", name: "Jon" },
+  { kind: "person", sub: "u_ana", handle: "ana", name: "Ana" },
+  { kind: "team", sub: "t_search", name: "Search", size: 1 },      // Ana's team
 ];
 const CLONE = "/home/u/work/proj-copy";          // a second checkout of REPO's address
 const channelRow =(conv: string, fields: Partial<ChatConvDTO> = {}): ChatConvDTO =>
@@ -79,7 +81,8 @@ function chatApp(conversations: ChatConvDTO[] = [], extra: Partial<ConstructorPa
   addresses?: Record<string, string | null>) {
   const state: ChatStateDTO = { on: true, link: "live", org: "o_acme", me: { sub: "u_me", handle: "me" }, conversations };
   const daemon = new FakeDaemon({ repos: [{ repo_root: REPO, name: "proj" }], inbox: [], ...extra,
-    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE, addresses } });
+    chat: { state, messages: Object.fromEntries(conversations.map((c) => [c.conv, []])), threads: {}, pending: [], members: {}, people: PEOPLE, addresses,
+      teams: { t_search: ["u_ana"] } } });
   const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: daemon.fetch });
   const { store, sync } = connectDaemon(daemon, client);
   store.dispatch({ type: "chat_state", state });
@@ -107,10 +110,10 @@ const sidebarRow = (conv: string) => waitFor(() => {
 });
 
 /* Choose someone in a PrincipalPicker (search, pick, Add). */
-async function choose(picker: HTMLElement, sub: string) {
+async function choose(picker: HTMLElement, sub: string, kind: "person" | "team" = "person") {
   const list = within(picker).getByRole("combobox");
-  await waitFor(() => expect(within(list).queryByRole("option", { name: PEOPLE.find((p) => p.sub === sub)!.name })).toBeTruthy());
-  fireEvent.change(list, { target: { value: `person:${sub}` } });
+  await waitFor(() => expect(list.querySelector(`option[value="${kind}:${sub}"]`)).toBeTruthy());
+  fireEvent.change(list, { target: { value: `${kind}:${sub}` } });
   fireEvent.click(within(picker).getByRole("button", { name: "Add" }));
 }
 
@@ -140,8 +143,13 @@ describe("Chat screens", () => {
     await choose(within(sheet).getByTestId("principal-picker"), "u_jon");
     fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
     await waitFor(() => expect(within(within(sheet).getByRole("list", { name: "Members" })).getByText("Jon")).toBeTruthy());
+
+    // A team, from the organization's teams the picker lists: its people join.
+    await choose(within(sheet).getByTestId("principal-picker"), "t_search", "team");
+    fireEvent.click(within(sheet).getByRole("button", { name: "Add 1 to the channel" }));
+    await waitFor(() => expect(within(within(sheet).getByRole("list", { name: "Members" })).getByText("Ana")).toBeTruthy());
     expect(daemon.requests.filter((r) => r.method === "POST" && r.path === "/chat/conversations/c_search-infra/members").map((r) => r.body))
-      .toEqual([{ add: [{ kind: "person", id: "u_jon" }] }]);
+      .toEqual([{ add: [{ kind: "person", id: "u_jon" }] }, { add: [{ kind: "team", id: "t_search" }] }]);
   });
 
   it("c1 a direct conversation becomes a group conversation when a third person is added from Members", async () => {

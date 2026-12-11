@@ -70,7 +70,8 @@ export function PrincipalPicker({ value, onChange, load, kinds, label }: Princip
   const offered = rows.filter((p) => p.sub && kinds.includes(p.kind ?? "person") && p.member !== true
     && !chosen.has(`${p.kind ?? "person"}:${p.sub}`));
   const groups = kinds.map((k) => ({ label: GROUP_LABEL[k], rows: offered.filter((p) => (p.kind ?? "person") === k)
-    .map((p) => ({ value: `${k}:${p.sub}`, label: principalName(p) + (p.kind === "session" && p.goal ? ` · ${p.goal}` : "") })) }));
+    .map((p) => ({ value: `${k}:${p.sub}`, label: principalName(p) + (p.kind === "session" && p.goal ? ` · ${p.goal}`
+      : p.kind === "team" && typeof p.size === "number" ? ` · ${p.size} ${p.size === 1 ? "person" : "people"}` : "") })) }));
   const add = () => {
     const [kind, ...rest] = picked.split(":");
     const id = rest.join(":");
