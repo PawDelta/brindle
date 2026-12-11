@@ -594,3 +594,60 @@ status body; joining the two is left for a follow-up.
 agent by its id alone, and listing agents needs an org admin, so the session's remote sender is
 `remote:agent:<agent id>`, not the agent's name; and a request failed for a missing preset is settled
 `failed` on the server, so "accept it again" (5.12) is impossible: the sender has to send a new one.
+
+## Card l2 (files and the Library in chat; 2026-12-11)
+
+**D-84. The Library card's route answers one item per document.** The server's
+`GET /orgs/{org}/chat/library/{doc}/links` gives back-links (conv, name, seq, root, at, by), while
+`ChatLibraryLinkDTO` is (doc, title, kind, stage, access). The daemon returns one DTO for the document.
+Title and kind come from the linking message's snapshot (`Message.library`), overlaid by the Library's
+own answer when the person may read it. `access` comes from that read: a 403 or 404 means false.
+`stage` is the board's `stageOf`, computed from the document's design view (`_stage` in
+routes_chat.py), and is left empty when access is false. (Supervisor's decision.)
+
+**D-85. A member's supervisor proposes Library items through brindle's local paths.** The server's
+propose route is for outside agents only. So `team_propose` with `area=library` for a member's session
+works locally:
+- a decision goes to `knowledge.propose_decision`, until someone records it;
+- a document or backlog item is written to the branch's docs folder, and reaches the Library when the
+  branch merges.
+
+(Supervisor's decision.)
+
+**D-86. "Allow always" on a supervisor's attachment saves brindle's exact rule.** It works as the
+Inbox's allow-always does: `permissions.add_rule(*learnable_pattern(req), "allow")` for
+`other chat/attach-file:<conv>:<name>`, written only after the owner allowed it. A later attachment of
+that file to that channel is settled by that rule, with no ask. A saved action
+(`permission_grants.settle`) also settles it. Any other allow, such as the preset's or a group's, still
+asks, because 5.16 lets only a saved Allow post unasked.
+
+**D-87. The outbox row's key goes on uploads and on the Library create.** `deliver_chat` puts each row's
+`client_id` in the body as `idempotency_key`. `ChatApi.upload_file` sends it in the upload's query, and
+`share_decision` sends it in `POST /analysis-docs`. The server answers a repeat with the first file or
+document (pawdelta-web `team-chat/l1-upload-idempotency`), and the driver resends one upload to see
+this.
+
+**D-88. Ask a teammate is a work request about the plan.** UC-48 asks for "the message only". The
+board's footer sends it through `POST /v1/chat/conversations/{conv}/ask-teammate`, which writes a
+`request` row to the outbox: server.md's `CreateRequest` with `about.plan`, to one member, in a channel
+or direct conversation the person picks. The answer, Accept or Reject with a reason, comes back on a3's
+request card. The offer appears only on an approved, shared plan (`asksTeammate` in libraryStages.ts).
+
+**D-89. Files outside l2's list.**
+- `permission_grants.py` gains the `chat/attach-file` grouping. Without it, `team_policy` refuses an
+  org control over it, and the whole policy becomes unreadable.
+- `chat_cache.py` gains `keep_file`, `cached_file` and `file_message`, because that module alone writes
+  `chat_files`.
+- `native/tools.py` and `org_permissions.py` needed no change: the tool's schema comes from
+  `chat_verbs`, and org controls validate through `ORG_GROUPINGS`.
+
+**D-90. The driver gives the local server a files folder.** `brindle_local_backend.py` sets neither
+`BRINDLE_CHAT_FILES_BUCKET` nor `BRINDLE_CHAT_FILES_DIR`, so every chat file route answered 503. The
+outbox held the upload, and the message behind it, as waiting. `blob_store.chat_files_from_env` reads
+`BRINDLE_CHAT_FILES_DIR` for local runs, so `team_chat_e2e.Server` sets it to a folder of the run.
+
+**Reported to the supervisor (server differs from the spec):**
+- the Library-links shape (D-84);
+- members cannot propose to the Library (D-85);
+- uploads and the Library create had no idempotency key (since fixed, D-87);
+- the local backend has no files folder (D-90).
