@@ -1029,6 +1029,16 @@ def _unavailable(name: str, cfg: RepoConfig, repo_root: str, gate=None,
     return None
 
 
+def sol_build_preference(cfg: RepoConfig, weight: str, design_heavy: bool) -> str | None:
+    from brindle.worker_models import SOL_BUILD_PROFILE
+
+    if (cfg.sol_builds and weight == "heavy" and not design_heavy
+            and not cfg.routing_locked.get(weight) and cfg.routing_sources.get(weight) == "DEFAULT_ROUTING"
+            and SOL_BUILD_PROFILE in cfg.routing.get(weight, ())):
+        return SOL_BUILD_PROFILE
+    return None
+
+
 def tier_order(cfg: RepoConfig, weight: str) -> list[str]:
     """``weight``'s candidates in the order routing tries them: the built-in
     tier ranking for the default lists, the configured order otherwise."""
@@ -1057,6 +1067,9 @@ def eligible(cfg: RepoConfig, repo_root: str, weight: str, gate=None, *, ceiling
     weight_order = {"light": 0, "medium": 1, "heavy": 2, "advanced": 3, "reasoning": 3, "complex": 3}
     effective_ceiling = ceiling or (cfg.max_weight if (cfg.max_weight and cfg.max_weight in weight_order) else None)
     order = existing_profiles(tier_order(cfg, weight), repo_root)
+    if (sol := sol_build_preference(cfg, weight, design_heavy)) in order:
+        order.remove(sol)
+        order.insert(0, sol)
     if effective_ceiling:
         order = [n for n in order if weight_order[profile_weight(n, cfg, repo_root)] <= weight_order[effective_ceiling]]
     for name in order:
@@ -1155,8 +1168,8 @@ def _route_by_weight(db: DB, cfg: RepoConfig, repo_root: str, weight: str, task:
         return None, False, f"every {weight} candidate was out ({'; '.join(skipped) or 'none configured'})"
     if not in_tier:
         skipped.insert(0, f"every {weight} candidate was out, so the cascade went on")
-    if locked:
-        pick, reason = None, None   # the owner pinned this tier (or the agent's own order): learning never overrides it
+    if locked or remaining[0] == sol_build_preference(cfg, weight, design_heavy):
+        pick, reason = None, None   # learning respects fixed orders and the opted-in Sol preference
     else:
         # The cascade's order (the measured table, on the goal's weights) is
         # the pick without hosted learning, and the default the learner must

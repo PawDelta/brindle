@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from conftest import sh
-from brindle import agents, pipeline, tasks, workspaces
+from brindle import agents, autopilot, gates, pipeline, tasks, workspaces
 from brindle.db import Task
 from test_merge_order import add
 from test_pipeline_idempotent import drain
@@ -76,6 +76,95 @@ def heavy(db, piped, repo, monkeypatch):
 def reject(db, ws, summary="the design is wrong"):
     agents.report_result(db, "w1", "did it")
     return pipeline.on_review(db, db.get_agent("rev0"), ws, False, summary)
+
+
+def test_sol_builds_routes_heavy_assignments_to_sol(db, repo, monkeypatch):
+    settings = repo / ".brindle"
+    settings.mkdir()
+    unavailable = set()
+    monkeypatch.setattr(autopilot, "_unavailable",
+                        lambda name, *a, **kw: "unavailable" if name in unavailable else None)
+
+    def choose(weight, **kwargs):
+        return autopilot.choose_profile(db, "", str(repo), weight=weight, **kwargs)[0]
+
+    heavy = choose("heavy")
+    design = choose("heavy", design_heavy=True)
+    advanced = choose("advanced")
+    (settings / "config.json").write_text(json.dumps({"sol_builds": True}))
+
+    assert choose("heavy") == "dev.gpt-sol"
+    assert choose("heavy", design_heavy=True) == design
+    assert choose("advanced") == advanced
+    unavailable.add("dev.gpt-sol")
+    assert choose("heavy") == heavy
+
+
+def _sol_fix_round(db, heavy, monkeypatch):
+    ws, started, configure = heavy
+    configure(sol_builds=True, fable_escalation=False)
+    db.update_agent("w1", profile="dev.gpt-sol")
+    monkeypatch.setattr(agents, "reopen_worker", lambda *a: True)
+    agents.report_result(db, "w1", "first attempt")
+    return ws, started
+
+
+def _report_sol_fix(db, ws):
+    path = Path(ws.path)
+    (path / "new.py").write_text("x = 2\n")
+    sh("git commit -qam fix", path)
+    agents.report_result(db, "w1", "fixed the first findings")
+
+
+def test_sol_builds_second_rejection_hands_branch_to_opus_once(db, heavy, monkeypatch):
+    ws, started = _sol_fix_round(db, heavy, monkeypatch)
+
+    def reject_round(reviewer_id):
+        sha = gates.head(ws)
+        db.update_agent(reviewer_id, review_sha=sha)
+        db.add_review(ws.id, sha, reviewer_id, False, "the design is wrong")
+        assert pipeline.on_review(db, db.get_agent(reviewer_id), ws, False, "the design is wrong")
+
+    reject_round("rev0")
+    assert db.get_agent("w1").pipeline == "fixing"
+    assert pipeline.on_review(db, db.get_agent("rev0"), ws, False, "the design is wrong")
+    assert not started
+    _report_sol_fix(db, ws)
+    reject_round("rev1")
+    replacement = pipeline.piped_worker(db, ws)
+    assert (replacement.profile, replacement.workspace_id, replacement.pipeline) == (
+        "dev.claude-opus", ws.id, "fixing")
+    assert db.get_agent("w1").pipeline is None
+    assert pipeline.on_review(db, db.get_agent("rev1"), ws, False, "the design is wrong")
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("stage", ["review", "merge"])
+def test_sol_builds_checks_fail_again_after_a_repair(db, heavy, monkeypatch, stage):
+    ws, started, configure = heavy
+    _sol_fix_round(db, heavy, monkeypatch)
+    if stage == "merge":
+        configure(sol_builds=True, fable_escalation=False, checks=["suite"], pre_commit=False)
+        monkeypatch.setattr(autopilot, "run_check", lambda *a, **kw: (False, "assertion failed"))
+
+    def fail_checks(reviewer_id):
+        sha = gates.head(ws)
+        if stage == "review":
+            pipeline.on_checks_failed(db, ws, sha, pipeline.review_claim(db, ws), "FAIL `suite`")
+        else:
+            if db.get_agent(reviewer_id) is None:
+                add(db, ws, reviewer_id, "review", "reviewer", parent="boss", review_sha=sha)
+            db.add_review(ws.id, sha, reviewer_id, True, "approved")
+            assert pipeline.on_review(db, db.get_agent(reviewer_id), ws, True, "approved")
+
+    fail_checks("rev0")
+    assert db.get_agent("w1").pipeline == "fixing"
+    assert not started
+    _report_sol_fix(db, ws)
+    fail_checks("rev1")
+    replacement = pipeline.piped_worker(db, ws)
+    assert (replacement.profile, replacement.workspace_id) == ("dev.claude-opus", ws.id)
+    assert len(started) == 1
 
 
 def test_no_retry_when_the_original_worker_cannot_be_stopped(db, heavy, monkeypatch):
