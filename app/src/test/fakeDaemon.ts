@@ -3459,8 +3459,8 @@ export class FakeDaemon {
       chat.messages[conv] = [];
       // Its members: the person and the people or teams named (the server's own members list).
       const named = ((body.members as { kind: string; id: string }[]) ?? []).filter((w) => w.id !== chat.state.me?.sub);
-      chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person", sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
-        ...named.map((w) => ({ kind: "person", sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
+      chat.members[conv] = [...(chat.state.me?.sub ? [{ kind: "person" as const, sub: chat.state.me.sub, handle: chat.state.me.handle, member: true }] : []),
+        ...named.map((w) => ({ kind: "person" as const, sub: w.id, member: true, ...chat.people.find((p) => p.sub === w.id) }))];
       return asConv(row);
     }
     // c2: the person's profile (waits on the server, so a taken handle is refused before it shows).
