@@ -1,11 +1,11 @@
 # Team chat: the final run (card z1)
 
-Every use case of `spec.md` section 1, the steps that cover it, and their results from one run. Written by `scripts/team_chat_e2e.py --all` (z1's one test, `scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): the journey runs two brindle daemons from this checkout against the server repository's code, run locally with its in-memory store, one server per section; the tests outside the journey run beside it, the browser journey (`app/e2e/chat.e2e.ts`) in WebKit and Chromium over the fake daemon.
+Every use case of `spec.md` section 1, the steps that cover it, and their results from one run. Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs (`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): the journey runs two brindle daemons from this checkout against the server repository's code, run locally with its in-memory store, one server per section; the tests outside the journey run beside it, the browser journey (`app/e2e/chat.e2e.ts`) in WebKit and Chromium over the fake daemon.
 
-- Run on 2026-12-11; brindle at `58f77a47` (with this branch's changes), the server at `3d55d27`.
+- Run on 2026-12-11; brindle at `23fcd98b` (with this branch's changes), the server at `3d55d27`.
 - 78 of 78 steps passed: 33 journey steps and 45 tests outside it.
 - 62 of 77 use cases are covered by at least one step; 15 are not (listed at the end).
-- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all`.
+- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all --write-report`.
 
 ## What the run found
 
@@ -102,7 +102,7 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 |---|---|---|
 | PASS | f3: the chat links follow the channel | both daemons' own links connected, subscribed to the channel and caught up |
 | PASS | f3: a sent message reaches the second device once (UC-01) | seq 1 cached once on the member's device after 1 thin event and 1 fetch |
-| PASS | f3: the message carries the sender and their device id (UC-05) | by owner from device 405fe3fc… |
+| PASS | f3: the message carries the sender and their device id (UC-05) | by owner from device 63e6cae4… |
 | PASS | f3: a repeated send is applied once (UC-03) | the repeated key was one row and one message; the server answered it as a duplicate |
 | PASS | f3: the daemons' worker threads return (real transport) | no daemon thread is left inside a chat server call once the links settle |
 | PASS | c2: a mention reaches the person's Inbox with its message's place (UC-26, UC-29) | chat_mention for seq 1 in the member's Inbox, with org and conv, from the owner |
@@ -113,22 +113,22 @@ Every use case of `spec.md` section 1, the steps that cover it, and their result
 | PASS | c2: the person's level and pause are kept on the server (UC-33, UC-62) | level 'mentions' and a pause kept on the server, then ended |
 | PASS | s3: Active work lists a teammate's session by repository, with tag, goal and state (UC-16, UC-86) | owner.cache working on feat/cache in github.com/acme/search, not the member's own |
 | PASS | s3: Tell from a row is a message the server keeps as a tell to that session (UC-19) | seq 3 kept as a tell to owner.cache |
-| PASS | s3: Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32) | milestone 'cache warmed'; the log read through #89e331… gives the last turn, read_only |
+| PASS | s3: Check status answers from records: state, milestone and the last turn, read-only (UC-18, UC-25, UC-32) | milestone 'cache warmed'; the log read through #9c29e9… gives the last turn, read_only |
 | PASS | s3: the picker finds a teammate's session by its goal (UC-21) | the picker finds owner.cache by 'search' |
 | PASS | s3: a tag rename leaves earlier messages unchanged (UC-30) | renamed to index; the earlier tell still reads @owner.cache |
-| PASS | l2: a decision recorded on one machine is found in the Library from another (UC-45) | 'Decision: l2 cache store 66de7e85' (ad_8290cd6a5a621427cf011418) listed in the member's Library |
-| PASS | l2: a text attachment is masked before it is uploaded, and downloads as sent (UC-37) | fe03354202ef83e81edf4a5b83913dfa downloaded on the owner's machine as 'deploy with [redacted]' |
-| PASS | l2: an upload resent with its idempotency key is one file on the server (UC-37) | both sends answered with e139cf6871f621dde497c028f237946d |
-| PASS | l2: a message's Library card shows title, kind and whether the reader may open it (UC-36) | 'Decision: l2 cache store 66de7e85' (other), access True |
+| PASS | l2: a decision recorded on one machine is found in the Library from another (UC-45) | 'Decision: l2 cache store 97a5ae9b' (ad_fcd307ecc737bd1ed4dd7255) listed in the member's Library |
+| PASS | l2: a text attachment is masked before it is uploaded, and downloads as sent (UC-37) | bebb6c353d217858ddfa706ceca0604a downloaded on the owner's machine as 'deploy with [redacted]' |
+| PASS | l2: an upload resent with its idempotency key is one file on the server (UC-37) | both sends answered with c02b378b4e2f86e470e73438708ccff2 |
+| PASS | l2: a message's Library card shows title, kind and whether the reader may open it (UC-36) | 'Decision: l2 cache store 97a5ae9b' (other), access True |
 | PASS | r2: a board order saved on one machine is read on another, and a stale save is refused (UC-46) | order v1 read by the member, changed by owner; a stale save got 409 |
-| PASS | r2: a team rule written on one machine reaches another through the org library (UC-55) | team rule r2-rule-8bf3b4 listed on the member's machine |
-| PASS | a3: an admin registers an outside agent with its grants (UC-68, UC-81) | agent ag_48c037d0a08204ded4b9aa3df46f8488 registered through the owner's daemon; its token shown once |
+| PASS | r2: a team rule written on one machine reaches another through the org library (UC-55) | team rule r2-rule-8ceb2a listed on the member's machine |
+| PASS | a3: an admin registers an outside agent with its grants (UC-68, UC-81) | agent ag_2408e892c437d446ac57039a84bc661d registered through the owner's daemon; its token shown once |
 | PASS | a3: with the work-requests setting off, an agent's request is refused (UC-91) | refused with HTTP 403 (agent_work_requests_off); then switched on |
-| PASS | a3: an outside agent's work request reaches the member with Accept and Reject (UC-31, UC-91) | request wr_d3efa2fd4f2ed2207119fe4c29a49aac listed for the member with accept and reject; Inbox row chat-req:wr_d3efa2fd4f2ed2207119fe4c29a49aac |
+| PASS | a3: an outside agent's work request reaches the member with Accept and Reject (UC-31, UC-91) | request wr_fb07d0edc831538ceeef7f0343bc5012 listed for the member with accept and reject; Inbox row chat-req:wr_fb07d0edc831538ceeef7f0343bc5012 |
 | PASS | a3: rejecting a work request sends the reason (UC-42) | rejected through the member's daemon; the server holds the state and the reason |
 | PASS | a3: revoking an outside agent stops its token (UC-68) | revoked; the agent's token answers HTTP 401 |
 | PASS | b2: the Slack card connects the workspace (UC-64) | connected to the fake workspace T0LOCAL (local-slack) |
-| PASS | b2: a linked channel is marked on every device (UC-63, UC-64) | 38ded3b4d0b68614c38d44d61ff3b268 linked to Slack C0E2ESLACK; both devices show the mark |
+| PASS | b2: a linked channel is marked on every device (UC-63, UC-64) | 3f627197ed71bbc2d948d48631cdef01 linked to Slack C0E2ESLACK; both devices show the mark |
 | PASS | b2: a member links their own Slack user | the member's Slack user U0LOCAL is linked |
 | PASS | b2: a message from Slack shows under the person's name, via Slack (UC-63) | seq 2 on the member's device, by member, via Slack |
 | PASS | b2: unlinking a channel clears its mark (UC-63) | unlinked; the mark is gone on both devices |

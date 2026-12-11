@@ -8,7 +8,8 @@ BRINDLE_HOME, all in a fresh folder with ports of their own, so separate runs ne
 a server or a port. Nothing reaches AWS, and ~/.brindle and the desktop app are never touched.
 
     uv run python scripts/team_chat_e2e.py --card f3     # one card's section
-    uv run python scripts/team_chat_e2e.py --all         # z1: every section, the tests outside it, the report
+    uv run python scripts/team_chat_e2e.py --all         # z1: every section and the tests outside it
+    uv run python scripts/team_chat_e2e.py --all --write-report   # the same, writing e2e-report.md
 
 The server repository comes from BRINDLE_SERVER_REPO, by default the path in SERVER_REPO below;
 its Python from BRINDLE_SERVER_PYTHON, by default the nearest ``.venv`` at or above it.
@@ -24,7 +25,8 @@ manager and adds two routes for this driver (``/v1/team-chat-slice/...``), in th
 z1's one test is ``test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`` below:
 ``python -m pytest scripts/team_chat_e2e.py::test_z1_...`` runs it by its node id. Each section runs
 against a server of its own; then the tests of ELSEWHERE (the use cases no journey step reaches, the
-browser journey among them) run once, and docs/design/team-chat/e2e-report.md is written from it all.
+browser journey among them) run once. It only reads: docs/design/team-chat/e2e-report.md is written from
+such a run only by ``--all --write-report``.
 It fails, never skips, when the server repository is missing or any step fails.
 """
 
@@ -1448,8 +1450,8 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         "# Team chat: the final run (card z1)",
         "",
         "Every use case of `spec.md` section 1, the steps that cover it, and their results from one run. "
-        "Written by `scripts/team_chat_e2e.py --all` (z1's one test, "
-        "`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
+        "Written by `scripts/team_chat_e2e.py --all --write-report`, which runs what z1's one test runs "
+        "(`scripts/team_chat_e2e.py::test_z1_every_use_case_runs_against_the_real_server_code_with_no_skip`): "
         "the journey runs two brindle daemons from this checkout against the server repository's code, run "
         "locally with its in-memory store, one server per section; the tests outside the journey run beside it, "
         f"the browser journey (`{BROWSER}`) in WebKit and Chromium over the fake daemon.",
@@ -1459,7 +1461,8 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
         f"- {passed} of {total} steps passed: {len(results)} journey steps and {len(elsewhere)} tests outside it.",
         f"- {len(rows) - len(gaps)} of {len(rows)} use cases are covered by at least one step; {len(gaps)} are not "
         "(listed at the end).",
-        "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all`.",
+        "- Reproduce: `BRINDLE_SERVER_REPO=<the server repository> uv run python scripts/team_chat_e2e.py --all "
+        "--write-report`.",
         "",
         "## What the run found",
         "",
@@ -1486,11 +1489,13 @@ def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple
     return gaps
 
 
-def run_all(keep: bool = False) -> list[tuple[str, str, str]]:
-    """Every section, then the tests outside the journey; writes the report. Returns every step's result."""
+def run_all(keep: bool = False, write: bool = False) -> list[tuple[str, str, str]]:
+    """Every section, then the tests outside the journey; with ``write``, the report too (only on request:
+    a check such as z1's test changes no tracked file). Returns every step's result."""
     results = run_sections(list(SECTIONS), keep)
     elsewhere = run_elsewhere([e for entries in ELSEWHERE.values() for e in entries])
-    write_report(results, elsewhere)
+    if write:
+        write_report(results, elsewhere)
     return results + [(o, f"outside the journey: {e}", d) for e, (o, d) in sorted(elsewhere.items())]
 
 
@@ -1519,11 +1524,15 @@ def main(argv: list[str] | None = None) -> int:
     which.add_argument("--all", action="store_true", help="every section: z1's one test")
     which.add_argument("--sign-in", nargs=2, metavar=("SEED", "USER"), help=argparse.SUPPRESS)
     parser.add_argument("--keep", action="store_true", help="keep the run's folder and logs")
+    parser.add_argument("--write-report", action="store_true",
+                        help="with --all: write docs/design/team-chat/e2e-report.md from the run")
     args = parser.parse_args(argv)
+    if args.write_report and not args.all:
+        parser.error("--write-report goes with --all")
     if args.sign_in:
         sign_in_main(*args.sign_in)
         return 0
-    return report(run_all(args.keep) if args.all else run_sections(args.card, args.keep))
+    return report(run_all(args.keep, args.write_report) if args.all else run_sections(args.card, args.keep))
 
 
 if __name__ == "__main__":
