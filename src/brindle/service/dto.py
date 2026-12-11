@@ -2008,6 +2008,127 @@ class ChatSetMeDTO(_DTO):
     told_notify: Literal["always", "asked"] | None = None
 
 
+# -- a3
+
+
+class ChatPartyDTO(_DTO):
+    """A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with
+    its ``agent`` id; the server sends no name for one), or ``{"sub"}`` for the assignee."""
+    kind: str = "person"
+    sub: str | None = None
+    agent: str | None = None
+    session: str | None = None
+    handle: str | None = None
+    name: str | None = None
+
+
+class ChatExchangeDTO(_DTO):
+    at: float | None = None
+    by: ChatPartyDTO | None = None
+    type: str = ""
+    text: str = ""
+
+
+class ChatRequestDTO(_DTO):
+    """server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its
+    ``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``
+    (the session this machine started for it, when there is one)."""
+    request: str
+    kind: str = "work"
+    state: str = "submitted"
+    from_: ChatPartyDTO = Field(default_factory=ChatPartyDTO, alias="from", serialization_alias="from")
+    to: ChatPartyDTO = Field(default_factory=ChatPartyDTO)
+    conv: str = ""
+    seq: int = 0
+    title: str = ""
+    text: str = ""
+    about: dict[str, Any] = {}
+    allow: dict[str, Any] = {}
+    created_at: float | None = None
+    waited: float = 0
+    open_question: bool = False
+    exchange: list[ChatExchangeDTO] = []
+    version: int | None = None
+    preset: str | None = None
+    mine: Literal["assignee", "sender"] | None = None
+    actions: list[Literal["accept", "reject"]] = []
+    session: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", by_alias=True)
+
+
+class ChatRequestsDTO(_DTO):
+    """``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them."""
+    requests: list[ChatRequestDTO] = []
+    more: bool = False
+    cursor: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", by_alias=True)
+
+
+class ChatActDTO(_DTO):
+    """``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
+    or reject (``reason``), if the request is still in the state ``expect`` the person saw."""
+    action: Literal["accept", "reject"]
+    expect: Literal["submitted"] = "submitted"
+    reason: str = Field("", max_length=2000)
+    repo: str | None = None
+
+
+class ChatActedDTO(_DTO):
+    """What accept or reject answers: the request as the server now has it and, after an accept, the
+    session started for it. ``pending``: the server could not be reached; the act is in the outbox and
+    nothing has started."""
+    request: ChatRequestDTO
+    session: str | None = None
+    provider: str | None = None
+    pending: bool = False
+
+    def to_json(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", by_alias=True)
+
+
+class ChatGrantsDTO(_DTO):
+    channels: list[str] = []
+    chat: bool = False
+    work_requests: bool = False
+    library: Literal["none", "read", "propose"] = "none"
+    rules: Literal["none", "read", "propose"] = "none"
+    learnings: Literal["none", "read", "propose"] = "none"
+
+
+class ChatAgentDTO(_DTO):
+    """server.md's ``Agent``: an outside agent the organization registered (never its token, except
+    ``token`` once, in the answer that made it)."""
+    agent: str
+    name: str = ""
+    grants: ChatGrantsDTO = Field(default_factory=ChatGrantsDTO)
+    callback_url: str | None = None
+    created_by: str | None = None
+    created_at: float | None = None
+    last_used_at: float | None = None
+    version: int | None = None
+    token: str | None = None
+
+
+class ChatAgentsDTO(_DTO):
+    agents: list[ChatAgentDTO] = []
+
+
+class ChatCreateAgentDTO(_DTO):
+    name: str = Field(min_length=1, max_length=100)
+    grants: ChatGrantsDTO = Field(default_factory=ChatGrantsDTO)
+    callback_url: str | None = Field(None, max_length=2048)
+
+
+class ChatPatchAgentDTO(_DTO):
+    grants: ChatGrantsDTO | None = None
+    callback_url: str | None = Field(None, max_length=2048)
+    if_version: int = Field(ge=1)
+
+
 # -- s2
 
 

@@ -499,7 +499,6 @@ the browser, so the card offers "Check again" instead of polling. A channel is l
 channel's id (`C0123ABCD`), which is what the server takes. Rejected: a name typed as in the mock-up
 (`#eng-billing`), which the server can't resolve without a Slack call on the request thread.
 
-
 ## Card s2 (supervisors in chat, daemon; 2026-12-10)
 
 **D-69. brindle proposes the tag, and the branch is never empty.** The server's status requires a tag
@@ -549,3 +548,49 @@ No new column. The browser panel's send (`web/chat.py`) already sends as the per
 which the server already accepts as its own spend line. Telling which turn a teammate's message caused,
 and pricing that turn, needs `events.py` and the native runner's turn accounting, outside s2's files; it
 is left for a later card.
+
+## Card a3 (outside agents, work requests, the restricted preset; 2026-12-10)
+
+**D-78. The first message of a session started from a work request is brindle's: `sender_id is None`.**
+spec.md 5.12 and a3's test said the same thing in two ways ("its first message is brindle's" and
+"`sender_id is None`"). The code follows what the server does for brindle's own acts (the server marks
+them `by.kind` "brindle"), and the local session shows a message with no sender as brindle
+(`supervisor._sender`): the kickoff is queued with `sender_id=None`, never `PERSON_SENDER`, and the
+test asserts `sender_id is None`. 5.12 now says both, in one sentence. Rejected: a literal sender
+`brindle`, which no reader of the queue knows and which would read as a remote sender.
+
+**D-79. The restricted preset never deploys a known deploy command; an unknown command asks once
+(Decision 82, the person's, in pawdelta-web's decisions.md).** A command on 5.12's deploy list is
+refused whatever is answered: even a saved allow of that exact call does not reach it. A command the
+list does not recognise is unmatched, so it asks the owner once, with no saved Allow. spec.md 5.12 and
+section 7's a3 row say exactly that, and `test_a3_the_restricted_preset_decides_as_its_table_says`
+has one row for each (`kubectl apply` denied, `ansible-playbook` asks).
+
+**D-80. The never list is a check in code, run first.** `permissions.restricted_never` refuses push,
+merge, the network Git verbs, the deploy list, installs, network programs, fetches, other MCP tools and
+paths outside the worktree before any rule, group or caller rule is read. 5.12 called these "preset deny
+rules"; a matcher per item would miss forms (`python -m pip install`, `rsync host:`) that a check reads
+directly. The preset's rules still deny env and secret files, and its groups still deny what the check
+does not name.
+
+**D-81. A restricted session is enforced even with the permission policy off.** The PreToolUse hook,
+its matcher and `permission_request_decision` ran only where the repository's `permission_policy` is
+on, so a repository with it off would have run the session with no preset at all. They now run for a
+session with a preset entry (`agents.under_session_preset`), and a lookup that fails counts as
+restricted. This touched `agents.py` and `providers.py`, outside a3's list.
+
+**D-82. The preset entry is written from `agents.spawn`'s `on_row`.** `sessions.start` gains `preset`
+and `write_files`; `spawn` calls `on_row` once the root's row exists and before goals are read or
+anything launches, and marks the row failed if it raises. A session started with a preset reads no
+`goals.md` kickoff (`claim_goals=False`), so nothing in the worktree becomes its first prompt.
+
+**D-83. The request a session took is an agent mark.** spec.md 5.12 keeps the request in s2's
+`chat_sessions` row. a3 was built before s2 merged, so it records the request as a `chat-request` mark
+on the root (request, conversation, org, preset); `session_for_request` and `stop_without_preset` read
+it. s2's status pass is what is to call `stop_without_preset` and send `request` and `preset` in the
+status body; joining the two is left for a follow-up.
+
+**Reported to the supervisor (server differs from the spec):** the server's `Request.from` names an
+agent by its id alone, and listing agents needs an org admin, so the session's remote sender is
+`remote:agent:<agent id>`, not the agent's name; and a request failed for a missing preset is settled
+`failed` on the server, so "accept it again" (5.12) is impossible: the sender has to send a new one.

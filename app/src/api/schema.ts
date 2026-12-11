@@ -20,15 +20,22 @@ export interface ApiSchema {
   AskScopeDTO: AskScopeDTO;
   AwsProfileDTO: AwsProfileDTO;
   AzureOptionsDTO: AzureOptionsDTO;
+  ChatActDTO: ChatActDTO;
+  ChatActedDTO: ChatActedDTO;
   ChatAddMembersDTO: ChatAddMembersDTO;
+  ChatAgentDTO: ChatAgentDTO;
+  ChatAgentsDTO: ChatAgentsDTO;
   ChatAttachmentDTO: ChatAttachmentDTO;
   ChatByDTO: ChatByDTO;
   ChatConvDTO: ChatConvDTO;
   ChatConvLinkDTO: ChatConvLinkDTO;
+  ChatCreateAgentDTO: ChatCreateAgentDTO;
   ChatCreateConvDTO: ChatCreateConvDTO;
   ChatEditDTO: ChatEditDTO;
+  ChatExchangeDTO: ChatExchangeDTO;
   ChatFileDTO: ChatFileDTO;
   ChatFollowDTO: ChatFollowDTO;
+  ChatGrantsDTO: ChatGrantsDTO;
   ChatHitDTO: ChatHitDTO;
   ChatInboxDTO: ChatInboxDTO;
   ChatLibraryLinkDTO: ChatLibraryLinkDTO;
@@ -39,6 +46,8 @@ export interface ApiSchema {
   ChatMentionDTO: ChatMentionDTO;
   ChatMessageDTO: ChatMessageDTO;
   ChatPageDTO: ChatPageDTO;
+  ChatPartyDTO: ChatPartyDTO;
+  ChatPatchAgentDTO: ChatPatchAgentDTO;
   ChatPatchConvDTO: ChatPatchConvDTO;
   ChatPendingDTO: ChatPendingDTO;
   ChatPostDTO: ChatPostDTO;
@@ -46,6 +55,8 @@ export interface ApiSchema {
   ChatPrincipalDTO: ChatPrincipalDTO;
   ChatPrivateDTO: ChatPrivateDTO;
   ChatReadDTO: ChatReadDTO;
+  ChatRequestDTO: ChatRequestDTO;
+  ChatRequestsDTO: ChatRequestsDTO;
   ChatResultDTO: ChatResultDTO;
   ChatSendDTO: ChatSendDTO;
   ChatSenderDTO: ChatSenderDTO;
@@ -522,6 +533,92 @@ export interface AzureOptionsDTO {
   tenant_id: string;
 }
 /**
+ * ``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)
+ * or reject (``reason``), if the request is still in the state ``expect`` the person saw.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatActDTO".
+ */
+export interface ChatActDTO {
+  action: "accept" | "reject";
+  expect?: "submitted";
+  reason?: string;
+  repo?: string | null;
+}
+/**
+ * What accept or reject answers: the request as the server now has it and, after an accept, the
+ * session started for it. ``pending``: the server could not be reached; the act is in the outbox and
+ * nothing has started.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatActedDTO".
+ */
+export interface ChatActedDTO {
+  pending?: boolean;
+  provider?: string | null;
+  request: ChatRequestDTO;
+  session?: string | null;
+}
+/**
+ * server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its
+ * ``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``
+ * (the session this machine started for it, when there is one).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRequestDTO".
+ */
+export interface ChatRequestDTO {
+  about?: {
+    [k: string]: unknown;
+  };
+  actions?: ("accept" | "reject")[];
+  allow?: {
+    [k: string]: unknown;
+  };
+  conv?: string;
+  created_at?: number | null;
+  exchange?: ChatExchangeDTO[];
+  from?: ChatPartyDTO;
+  kind?: string;
+  mine?: ("assignee" | "sender") | null;
+  open_question?: boolean;
+  preset?: string | null;
+  request: string;
+  seq?: number;
+  session?: string | null;
+  state?: string;
+  text?: string;
+  title?: string;
+  to?: ChatPartyDTO;
+  version?: number | null;
+  waited?: number;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatExchangeDTO".
+ */
+export interface ChatExchangeDTO {
+  at?: number | null;
+  by?: ChatPartyDTO | null;
+  text?: string;
+  type?: string;
+}
+/**
+ * A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with
+ * its ``agent`` id; the server sends no name for one), or ``{"sub"}`` for the assignee.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPartyDTO".
+ */
+export interface ChatPartyDTO {
+  agent?: string | null;
+  handle?: string | null;
+  kind?: string;
+  name?: string | null;
+  session?: string | null;
+  sub?: string | null;
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatAddMembersDTO".
  */
@@ -539,6 +636,43 @@ export interface ChatAddMembersDTO {
 export interface ChatWhoDTO {
   id: string;
   kind: "person" | "team";
+}
+/**
+ * server.md's ``Agent``: an outside agent the organization registered (never its token, except
+ * ``token`` once, in the answer that made it).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatAgentDTO".
+ */
+export interface ChatAgentDTO {
+  agent: string;
+  callback_url?: string | null;
+  created_at?: number | null;
+  created_by?: string | null;
+  grants?: ChatGrantsDTO;
+  last_used_at?: number | null;
+  name?: string;
+  token?: string | null;
+  version?: number | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatGrantsDTO".
+ */
+export interface ChatGrantsDTO {
+  channels?: string[];
+  chat?: boolean;
+  learnings?: "none" | "read" | "propose";
+  library?: "none" | "read" | "propose";
+  rules?: "none" | "read" | "propose";
+  work_requests?: boolean;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatAgentsDTO".
+ */
+export interface ChatAgentsDTO {
+  agents?: ChatAgentDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -611,6 +745,15 @@ export interface ChatConvLinkDTO {
 export interface ChatSlackChannelDTO {
   id: string;
   name?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatCreateAgentDTO".
+ */
+export interface ChatCreateAgentDTO {
+  callback_url?: string | null;
+  grants?: ChatGrantsDTO;
+  name: string;
 }
 /**
  * ``POST /v1/chat/conversations``: a channel (``name``, ``visibility``) or a direct message.
@@ -852,6 +995,15 @@ export interface ChatPendingDTO {
   text?: string;
 }
 /**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPatchAgentDTO".
+ */
+export interface ChatPatchAgentDTO {
+  callback_url?: string | null;
+  grants?: ChatGrantsDTO | null;
+  if_version: number;
+}
+/**
  * ``PATCH /v1/chat/conversations/{conv}``. ``if_version``: the version the app was showing
  * (``ChatConvDTO.version``); without it the daemon reads the current one.
  *
@@ -909,6 +1061,17 @@ export interface ChatPrivateDTO {
 export interface ChatReadDTO {
   root?: number | null;
   seq: number;
+}
+/**
+ * ``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatRequestsDTO".
+ */
+export interface ChatRequestsDTO {
+  cursor?: string | null;
+  more?: boolean;
+  requests?: ChatRequestDTO[];
 }
 /**
  * This interface was referenced by `ApiSchema`'s JSON-Schema

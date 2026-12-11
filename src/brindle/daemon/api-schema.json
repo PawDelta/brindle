@@ -2050,6 +2050,359 @@
       "title": "AzureOptionsDTO",
       "type": "object"
     },
+    "ChatActDTO": {
+      "description": "``POST /v1/chat/requests/{request}/act``: accept (``repo``: the checkout to start the session in)\nor reject (``reason``), if the request is still in the state ``expect`` the person saw.",
+      "properties": {
+        "action": {
+          "enum": [
+            "accept",
+            "reject"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "expect": {
+          "const": "submitted",
+          "default": "submitted",
+          "title": "Expect",
+          "type": "string"
+        },
+        "reason": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Reason",
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "title": "ChatActDTO",
+      "type": "object"
+    },
+    "ChatActedDTO": {
+      "$defs": {
+        "ChatExchangeDTO": {
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatPartyDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "type": {
+              "default": "",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "title": "ChatExchangeDTO",
+          "type": "object"
+        },
+        "ChatPartyDTO": {
+          "description": "A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with\nits ``agent`` id; the server sends no name for one), or ``{\"sub\"}`` for the assignee.",
+          "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent"
+            },
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            }
+          },
+          "title": "ChatPartyDTO",
+          "type": "object"
+        },
+        "ChatRequestDTO": {
+          "description": "server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its\n``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``\n(the session this machine started for it, when there is one).",
+          "properties": {
+            "about": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "About",
+              "type": "object"
+            },
+            "actions": {
+              "default": [],
+              "items": {
+                "enum": [
+                  "accept",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              "title": "Actions",
+              "type": "array"
+            },
+            "allow": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "Allow",
+              "type": "object"
+            },
+            "conv": {
+              "default": "",
+              "title": "Conv",
+              "type": "string"
+            },
+            "created_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Created At"
+            },
+            "exchange": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChatExchangeDTO"
+              },
+              "title": "Exchange",
+              "type": "array"
+            },
+            "from": {
+              "$ref": "#/$defs/ChatPartyDTO"
+            },
+            "kind": {
+              "default": "work",
+              "title": "Kind",
+              "type": "string"
+            },
+            "mine": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assignee",
+                    "sender"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mine"
+            },
+            "open_question": {
+              "default": false,
+              "title": "Open Question",
+              "type": "boolean"
+            },
+            "preset": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Preset"
+            },
+            "request": {
+              "title": "Request",
+              "type": "string"
+            },
+            "seq": {
+              "default": 0,
+              "title": "Seq",
+              "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "state": {
+              "default": "submitted",
+              "title": "State",
+              "type": "string"
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "title": {
+              "default": "",
+              "title": "Title",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ChatPartyDTO"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            },
+            "waited": {
+              "default": 0,
+              "title": "Waited",
+              "type": "number"
+            }
+          },
+          "required": [
+            "request"
+          ],
+          "title": "ChatRequestDTO",
+          "type": "object"
+        }
+      },
+      "description": "What accept or reject answers: the request as the server now has it and, after an accept, the\nsession started for it. ``pending``: the server could not be reached; the act is in the outbox and\nnothing has started.",
+      "properties": {
+        "pending": {
+          "default": false,
+          "title": "Pending",
+          "type": "boolean"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        },
+        "request": {
+          "$ref": "#/$defs/ChatRequestDTO"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "ChatActedDTO",
+      "type": "object"
+    },
     "ChatAddMembersDTO": {
       "$defs": {
         "ChatWhoDTO": {
@@ -2101,6 +2454,320 @@
         "add"
       ],
       "title": "ChatAddMembersDTO",
+      "type": "object"
+    },
+    "ChatAgentDTO": {
+      "$defs": {
+        "ChatGrantsDTO": {
+          "properties": {
+            "channels": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Channels",
+              "type": "array"
+            },
+            "chat": {
+              "default": false,
+              "title": "Chat",
+              "type": "boolean"
+            },
+            "learnings": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Learnings",
+              "type": "string"
+            },
+            "library": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Library",
+              "type": "string"
+            },
+            "rules": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Rules",
+              "type": "string"
+            },
+            "work_requests": {
+              "default": false,
+              "title": "Work Requests",
+              "type": "boolean"
+            }
+          },
+          "title": "ChatGrantsDTO",
+          "type": "object"
+        }
+      },
+      "description": "server.md's ``Agent``: an outside agent the organization registered (never its token, except\n``token`` once, in the answer that made it).",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "callback_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Callback Url"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "created_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created By"
+        },
+        "grants": {
+          "$ref": "#/$defs/ChatGrantsDTO"
+        },
+        "last_used_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Used At"
+        },
+        "name": {
+          "default": "",
+          "title": "Name",
+          "type": "string"
+        },
+        "token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "title": "ChatAgentDTO",
+      "type": "object"
+    },
+    "ChatAgentsDTO": {
+      "$defs": {
+        "ChatAgentDTO": {
+          "description": "server.md's ``Agent``: an outside agent the organization registered (never its token, except\n``token`` once, in the answer that made it).",
+          "properties": {
+            "agent": {
+              "title": "Agent",
+              "type": "string"
+            },
+            "callback_url": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Callback Url"
+            },
+            "created_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Created At"
+            },
+            "created_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Created By"
+            },
+            "grants": {
+              "$ref": "#/$defs/ChatGrantsDTO"
+            },
+            "last_used_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Used At"
+            },
+            "name": {
+              "default": "",
+              "title": "Name",
+              "type": "string"
+            },
+            "token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Token"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            }
+          },
+          "required": [
+            "agent"
+          ],
+          "title": "ChatAgentDTO",
+          "type": "object"
+        },
+        "ChatGrantsDTO": {
+          "properties": {
+            "channels": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Channels",
+              "type": "array"
+            },
+            "chat": {
+              "default": false,
+              "title": "Chat",
+              "type": "boolean"
+            },
+            "learnings": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Learnings",
+              "type": "string"
+            },
+            "library": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Library",
+              "type": "string"
+            },
+            "rules": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Rules",
+              "type": "string"
+            },
+            "work_requests": {
+              "default": false,
+              "title": "Work Requests",
+              "type": "boolean"
+            }
+          },
+          "title": "ChatGrantsDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "agents": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatAgentDTO"
+          },
+          "title": "Agents",
+          "type": "array"
+        }
+      },
+      "title": "ChatAgentsDTO",
       "type": "object"
     },
     "ChatAttachmentDTO": {
@@ -2442,6 +3109,93 @@
       "title": "ChatConvLinkDTO",
       "type": "object"
     },
+    "ChatCreateAgentDTO": {
+      "$defs": {
+        "ChatGrantsDTO": {
+          "properties": {
+            "channels": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Channels",
+              "type": "array"
+            },
+            "chat": {
+              "default": false,
+              "title": "Chat",
+              "type": "boolean"
+            },
+            "learnings": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Learnings",
+              "type": "string"
+            },
+            "library": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Library",
+              "type": "string"
+            },
+            "rules": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Rules",
+              "type": "string"
+            },
+            "work_requests": {
+              "default": false,
+              "title": "Work Requests",
+              "type": "boolean"
+            }
+          },
+          "title": "ChatGrantsDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "callback_url": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Callback Url"
+        },
+        "grants": {
+          "$ref": "#/$defs/ChatGrantsDTO"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ChatCreateAgentDTO",
+      "type": "object"
+    },
     "ChatCreateConvDTO": {
       "$defs": {
         "ChatWhoDTO": {
@@ -2549,6 +3303,119 @@
       "title": "ChatEditDTO",
       "type": "object"
     },
+    "ChatExchangeDTO": {
+      "$defs": {
+        "ChatPartyDTO": {
+          "description": "A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with\nits ``agent`` id; the server sends no name for one), or ``{\"sub\"}`` for the assignee.",
+          "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent"
+            },
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            }
+          },
+          "title": "ChatPartyDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatPartyDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "default": "",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "ChatExchangeDTO",
+      "type": "object"
+    },
     "ChatFileDTO": {
       "properties": {
         "file": {
@@ -2637,6 +3504,60 @@
         "on"
       ],
       "title": "ChatFollowDTO",
+      "type": "object"
+    },
+    "ChatGrantsDTO": {
+      "properties": {
+        "channels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Channels",
+          "type": "array"
+        },
+        "chat": {
+          "default": false,
+          "title": "Chat",
+          "type": "boolean"
+        },
+        "learnings": {
+          "default": "none",
+          "enum": [
+            "none",
+            "read",
+            "propose"
+          ],
+          "title": "Learnings",
+          "type": "string"
+        },
+        "library": {
+          "default": "none",
+          "enum": [
+            "none",
+            "read",
+            "propose"
+          ],
+          "title": "Library",
+          "type": "string"
+        },
+        "rules": {
+          "default": "none",
+          "enum": [
+            "none",
+            "read",
+            "propose"
+          ],
+          "title": "Rules",
+          "type": "string"
+        },
+        "work_requests": {
+          "default": false,
+          "title": "Work Requests",
+          "type": "boolean"
+        }
+      },
+      "title": "ChatGrantsDTO",
       "type": "object"
     },
     "ChatHitDTO": {
@@ -3907,6 +4828,172 @@
       "title": "ChatPageDTO",
       "type": "object"
     },
+    "ChatPartyDTO": {
+      "description": "A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with\nits ``agent`` id; the server sends no name for one), or ``{\"sub\"}`` for the assignee.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agent"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handle"
+        },
+        "kind": {
+          "default": "person",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sub"
+        }
+      },
+      "title": "ChatPartyDTO",
+      "type": "object"
+    },
+    "ChatPatchAgentDTO": {
+      "$defs": {
+        "ChatGrantsDTO": {
+          "properties": {
+            "channels": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "title": "Channels",
+              "type": "array"
+            },
+            "chat": {
+              "default": false,
+              "title": "Chat",
+              "type": "boolean"
+            },
+            "learnings": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Learnings",
+              "type": "string"
+            },
+            "library": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Library",
+              "type": "string"
+            },
+            "rules": {
+              "default": "none",
+              "enum": [
+                "none",
+                "read",
+                "propose"
+              ],
+              "title": "Rules",
+              "type": "string"
+            },
+            "work_requests": {
+              "default": false,
+              "title": "Work Requests",
+              "type": "boolean"
+            }
+          },
+          "title": "ChatGrantsDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "callback_url": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Callback Url"
+        },
+        "grants": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChatGrantsDTO"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "if_version": {
+          "minimum": 1,
+          "title": "If Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "if_version"
+      ],
+      "title": "ChatPatchAgentDTO",
+      "type": "object"
+    },
     "ChatPatchConvDTO": {
       "description": "``PATCH /v1/chat/conversations/{conv}``. ``if_version``: the version the app was showing\n(``ChatConvDTO.version``); without it the daemon reads the current one.",
       "properties": {
@@ -4683,6 +5770,576 @@
         "seq"
       ],
       "title": "ChatReadDTO",
+      "type": "object"
+    },
+    "ChatRequestDTO": {
+      "$defs": {
+        "ChatExchangeDTO": {
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatPartyDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "type": {
+              "default": "",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "title": "ChatExchangeDTO",
+          "type": "object"
+        },
+        "ChatPartyDTO": {
+          "description": "A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with\nits ``agent`` id; the server sends no name for one), or ``{\"sub\"}`` for the assignee.",
+          "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent"
+            },
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            }
+          },
+          "title": "ChatPartyDTO",
+          "type": "object"
+        }
+      },
+      "description": "server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its\n``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``\n(the session this machine started for it, when there is one).",
+      "properties": {
+        "about": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "About",
+          "type": "object"
+        },
+        "actions": {
+          "default": [],
+          "items": {
+            "enum": [
+              "accept",
+              "reject"
+            ],
+            "type": "string"
+          },
+          "title": "Actions",
+          "type": "array"
+        },
+        "allow": {
+          "additionalProperties": true,
+          "default": {},
+          "title": "Allow",
+          "type": "object"
+        },
+        "conv": {
+          "default": "",
+          "title": "Conv",
+          "type": "string"
+        },
+        "created_at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Created At"
+        },
+        "exchange": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatExchangeDTO"
+          },
+          "title": "Exchange",
+          "type": "array"
+        },
+        "from": {
+          "$ref": "#/$defs/ChatPartyDTO"
+        },
+        "kind": {
+          "default": "work",
+          "title": "Kind",
+          "type": "string"
+        },
+        "mine": {
+          "anyOf": [
+            {
+              "enum": [
+                "assignee",
+                "sender"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mine"
+        },
+        "open_question": {
+          "default": false,
+          "title": "Open Question",
+          "type": "boolean"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preset"
+        },
+        "request": {
+          "title": "Request",
+          "type": "string"
+        },
+        "seq": {
+          "default": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session"
+        },
+        "state": {
+          "default": "submitted",
+          "title": "State",
+          "type": "string"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/ChatPartyDTO"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "waited": {
+          "default": 0,
+          "title": "Waited",
+          "type": "number"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "ChatRequestDTO",
+      "type": "object"
+    },
+    "ChatRequestsDTO": {
+      "$defs": {
+        "ChatExchangeDTO": {
+          "properties": {
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChatPartyDTO"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "type": {
+              "default": "",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          "title": "ChatExchangeDTO",
+          "type": "object"
+        },
+        "ChatPartyDTO": {
+          "description": "A request's ``from`` or ``to``: server.md's ``By`` (an outside agent is ``kind`` ``agent`` with\nits ``agent`` id; the server sends no name for one), or ``{\"sub\"}`` for the assignee.",
+          "properties": {
+            "agent": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Agent"
+            },
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "kind": {
+              "default": "person",
+              "title": "Kind",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            }
+          },
+          "title": "ChatPartyDTO",
+          "type": "object"
+        },
+        "ChatRequestDTO": {
+          "description": "server.md's ``Request`` (a work request), with brindle's ``mine`` (the signed-in person is its\n``assignee`` or its ``sender``), ``actions`` (what the person may do with it now) and ``session``\n(the session this machine started for it, when there is one).",
+          "properties": {
+            "about": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "About",
+              "type": "object"
+            },
+            "actions": {
+              "default": [],
+              "items": {
+                "enum": [
+                  "accept",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              "title": "Actions",
+              "type": "array"
+            },
+            "allow": {
+              "additionalProperties": true,
+              "default": {},
+              "title": "Allow",
+              "type": "object"
+            },
+            "conv": {
+              "default": "",
+              "title": "Conv",
+              "type": "string"
+            },
+            "created_at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Created At"
+            },
+            "exchange": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChatExchangeDTO"
+              },
+              "title": "Exchange",
+              "type": "array"
+            },
+            "from": {
+              "$ref": "#/$defs/ChatPartyDTO"
+            },
+            "kind": {
+              "default": "work",
+              "title": "Kind",
+              "type": "string"
+            },
+            "mine": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "assignee",
+                    "sender"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mine"
+            },
+            "open_question": {
+              "default": false,
+              "title": "Open Question",
+              "type": "boolean"
+            },
+            "preset": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Preset"
+            },
+            "request": {
+              "title": "Request",
+              "type": "string"
+            },
+            "seq": {
+              "default": 0,
+              "title": "Seq",
+              "type": "integer"
+            },
+            "session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session"
+            },
+            "state": {
+              "default": "submitted",
+              "title": "State",
+              "type": "string"
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "title": {
+              "default": "",
+              "title": "Title",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/ChatPartyDTO"
+            },
+            "version": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Version"
+            },
+            "waited": {
+              "default": 0,
+              "title": "Waited",
+              "type": "number"
+            }
+          },
+          "required": [
+            "request"
+          ],
+          "title": "ChatRequestDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/requests``: the work requests sent to the person (``role`` assignee) or by them.",
+      "properties": {
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cursor"
+        },
+        "more": {
+          "default": false,
+          "title": "More",
+          "type": "boolean"
+        },
+        "requests": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatRequestDTO"
+          },
+          "title": "Requests",
+          "type": "array"
+        }
+      },
+      "title": "ChatRequestsDTO",
       "type": "object"
     },
     "ChatResultDTO": {

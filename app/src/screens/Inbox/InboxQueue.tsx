@@ -39,6 +39,7 @@ import { chatPrefs } from "../../store/appUpdates";
 import { chatHintDismissed, dismissChatHint, inboxFilter, saveInboxFilter, type InboxFilter } from "../../store/storage";
 import { useAppState } from "../../store/useStore";
 import { ChatRows } from "./ChatRows";
+import { WorkRequestRow } from "./WorkRequestRow";
 
 /* Who an item is from, for the filter row (Team chat card c2, UC-26): a person; one of the person's own
    supervisors or agents; or another agent, an outside one or brindle. */
@@ -463,7 +464,9 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
       else out.splice(at, 0, { line: l });
     }
     return out.map((x) => ("row" in x
-      ? x.row.items[0].chat
+      ? x.row.kind === "chat_work_request" && x.row.items[0].chat?.request
+        ? <WorkRequestRow key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
+        : x.row.items[0].chat
         ? <ChatRows key={x.row.key} row={x.row} client={client} navigate={(route) => ctx.onNavigate?.(route)} onRead={() => void markRead(x.row)} />
         : <QueueRow key={x.row.key} row={x.row} stacked={stacked} open={openKey === x.row.key} menu={menu === x.row.key} isNew={isNew(x.row)}
           ctx={ctx} actions={actions} client={client} refresh={refresh} onToggle={() => toggle(x.row)} onDone={canDone(x.row) ? () => done(x.row) : undefined} doing={doing.has(x.row.key)}

@@ -16,6 +16,7 @@ import { ageOf } from "../Inbox/queue";
 import { Prose } from "../Session/Native/Prose";
 import { ReportCard } from "../Session/Native/ReportCard";
 import { SupervisorChip } from "./SupervisorChip";
+import { WorkRequestCard } from "./WorkRequest";
 
 export interface MessageRowProps {
   message: ChatPostDTO;
@@ -82,7 +83,7 @@ function NoticeLine({ notice: n, onAdd }: { notice: ChatNotice; onAdd(): unknown
   );
 }
 
-export function MessageRow({ message, me, compact = false, onReply, onEdit, onDelete, onNotice, footer }: MessageRowProps): ReactElement {
+export function MessageRow({ message, me, compact = false, onReply, onEdit, onDelete, onNotice, footer, client, navigate }: MessageRowProps): ReactElement {
   const kind = message.kind ?? "message";
   const name = byName(message);
   const mine = message.mine || (!!me && message.by?.sub === me);
@@ -129,6 +130,9 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
         </div>
       </form>
     );
+  } else if (kind === "work_request" && message.request) {
+    // a3: a work request's card, its Accept and Reject in place.
+    body = <WorkRequestCard client={client} request={message.request} title={message.text ?? ""} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
     body = <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink" data-kind="unknown">{message.text ?? ""}</p>;
   } else {

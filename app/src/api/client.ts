@@ -12,13 +12,17 @@ import { fromBase64, toBase64 } from "./base64";
 import { DaemonError } from "./errors";
 import { LIVE_RELOAD } from "./liveProtocol";
 import type {
+  ChatActedDTO,
+  ChatAgentDTO,
   ChatConvDTO,
+  ChatGrantsDTO,
   ChatHitDTO,
   ChatMeDTO,
   ChatMemberDTO,
   ChatPageDTO,
   ChatPendingDTO,
   ChatPrincipalDTO,
+  ChatRequestDTO,
   ChatSendDTO,
   ChatStateDTO,
   Who,
@@ -2351,6 +2355,42 @@ export class DaemonClient {
 
   chatMe(change: { handle?: string; notify?: "all" | "mentions" | "nothing"; pause_until?: number | null; told_notify?: "always" | "asked" }) {
     return this.put<ChatMeDTO>("/chat/me", change);
+  }
+
+  /* a3: work requests and outside agents. Each waits on the server. Accepting starts a session under
+     the restricted preset (`session`); `pending` (202) means the server could not be reached and
+     nothing has started yet. An agent's token comes back once, from create and rotate. */
+  chatRequests(query: { role?: "assignee" | "sender"; open?: boolean; cursor?: string } = {}) {
+    return this.get<{ requests: ChatRequestDTO[]; more: boolean; cursor?: string | null }>("/chat/requests",
+      { role: query.role, open: query.open ? "true" : undefined, cursor: query.cursor });
+  }
+
+  chatRequest(request: string) {
+    return this.get<ChatRequestDTO>(`/chat/requests/${encodeURIComponent(request)}`);
+  }
+
+  chatAct(request: string, act: { action: "accept" | "reject"; expect?: "submitted"; reason?: string; repo?: string }) {
+    return this.post<ChatActedDTO>(`/chat/requests/${encodeURIComponent(request)}/act`, { expect: "submitted", ...act });
+  }
+
+  chatAgents() {
+    return this.get<{ agents: ChatAgentDTO[] }>("/chat/agents");
+  }
+
+  chatCreateAgent(body: { name: string; grants: ChatGrantsDTO; callback_url?: string }) {
+    return this.post<ChatAgentDTO>("/chat/agents", body);
+  }
+
+  chatPatchAgent(agent: string, change: { grants?: ChatGrantsDTO; callback_url?: string | null; if_version: number }) {
+    return this.patch<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}`, change);
+  }
+
+  chatRevokeAgent(agent: string) {
+    return this.delete<{ revoked: boolean; requests_removed: number }>(`/chat/agents/${encodeURIComponent(agent)}`, {});
+  }
+
+  chatRotateAgent(agent: string) {
+    return this.post<ChatAgentDTO>(`/chat/agents/${encodeURIComponent(agent)}/rotate`, {});
   }
 
   /* s3: supervisors in chat. Active work and a teammate's session log wait on the server and are not cached;

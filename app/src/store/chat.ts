@@ -257,13 +257,36 @@ export interface ChatRequestDTO {
   session?: string | null;
 }
 
+export type ChatGrantLevel = "none" | "read" | "propose";
+
+/* server.md's Grants: a scope left out is none. */
+export interface ChatGrantsDTO {
+  channels?: string[];
+  chat?: boolean;
+  work_requests?: boolean;
+  library?: ChatGrantLevel;
+  rules?: ChatGrantLevel;
+  learnings?: ChatGrantLevel;
+}
+
 export interface ChatAgentDTO {
   agent: string;
   name?: string;
-  grants?: Record<string, unknown>;
+  grants?: ChatGrantsDTO;
   callback_url?: string | null;
-  version?: number;
-  token?: string;
+  created_by?: string | null;
+  created_at?: number | null;
+  last_used_at?: number | null;
+  version?: number | null;
+  token?: string | null;      // only in the answer that made it, once
+}
+
+/* What accept or reject answers (a3): `pending` when the server could not be reached. */
+export interface ChatActedDTO {
+  request: ChatRequestDTO;
+  session?: string | null;
+  provider?: string | null;
+  pending?: boolean;
 }
 
 // -- the slice (section 5.7) -----------------------------------------------------------------------
