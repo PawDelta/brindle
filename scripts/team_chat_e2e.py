@@ -1983,20 +1983,47 @@ def _commit(repo: Path) -> str:
     return got.stdout.strip() or "unknown"
 
 
-def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
-    """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
-    results from this run, then every journey step. Returns the use cases no step covers."""
-    import datetime
+def covering(journey: list[tuple[str, str]], elsewhere: dict[str, tuple[str, str]]) -> dict[str, list[tuple[str, str]]]:
+    """Each use case and the steps that cover it, ``(step, result)``: the journey steps (``(outcome, name)``)
+    whose name gives its id, then its tests in ELSEWHERE with their result in ``elsewhere``. The report's
+    table is built from this, and so is the final gate's coverage check (``uncovered``)."""
     import re
 
     steps: dict[str, list[tuple[str, str]]] = {}
-    for outcome, name, _ in results:
+    for outcome, name in journey:
         for uc in re.findall(r"UC-\d+", name):
             steps.setdefault(uc, []).append((f"journey: {name.split(' (UC-')[0]}", outcome))
     for uc, entries in ELSEWHERE.items():
         for entry in entries:
             steps.setdefault(uc, []).append((f"{'browser' if _kind(entry) == 'playwright' else 'test'}: `{entry}`",
                                              elsewhere.get(entry, ("FAIL", ""))[0]))
+    return steps
+
+
+def journey_steps() -> list[str]:
+    """Every journey step's name, read from this file's ``run.check`` calls without running them. A name
+    that is not a literal is left out, so its use cases count as uncovered rather than covered."""
+    import ast
+
+    return [call.args[1].value for call in ast.walk(ast.parse(Path(__file__).read_text()))
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "check"
+            and isinstance(call.func.value, ast.Name) and call.func.value.id == "run" and len(call.args) > 1
+            and isinstance(call.args[1], ast.Constant) and isinstance(call.args[1].value, str)]
+
+
+def uncovered() -> list[str]:
+    """The use cases of section 1 with no journey step and no test: the report's "Not covered by any step",
+    known without a run. ``scripts/team_chat_check.py --final`` fails on each."""
+    steps = covering([("", name) for name in journey_steps()], {})
+    return [uc for uc, _ in use_cases() if uc not in steps]
+
+
+def write_report(results: list[tuple[str, str, str]], elsewhere: dict[str, tuple[str, str]]) -> list[str]:
+    """docs/design/team-chat/e2e-report.md: each use case of section 1, the steps that cover it and their
+    results from this run, then every journey step. Returns the use cases no step covers."""
+    import datetime
+
+    steps = covering([(outcome, name) for outcome, name, _ in results], elsewhere)
     rows, gaps = [], []
     for uc, title in use_cases():
         covered = steps.get(uc, [])

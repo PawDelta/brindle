@@ -155,7 +155,24 @@ def test_final_fails_while_a_stub_module_or_a_marker_is_left(tmp_path, monkeypat
     assert sorted(lines) == sorted(["z1, NotBuilt left, src/a.py:2", "z1, stub module imported, src/a.py:1",
                                     "z1, test marker left, tests/test_z1.py:3",
                                     "z1, file not deleted, src/brindle/chat_stub.py",
-                                    "z1, test marked, tests/test_z1.py::test_z1"])
+                                    "z1, test marked, tests/test_z1.py::test_z1",
+                                    "z1, use cases unchecked, scripts/team_chat_e2e.py"])
+
+
+def test_final_fails_naming_each_use_case_no_journey_step_or_test_covers(tmp_path, monkeypatch, capsys):
+    """The report's own mapping (the real team_chat_e2e.py): UC-01 has a journey step, UC-99 nothing."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "docs/design/team-chat").mkdir(parents=True)
+    (tmp_path / "scripts/team_chat_e2e.py").write_text((ROOT / "scripts/team_chat_e2e.py").read_text())
+    (tmp_path / "docs/design/team-chat/spec.md").write_text(
+        "| UC | Use case | Notes |\n|---|---|---|\n| UC-01 | A message reaches the other device | x |\n"
+        "| UC-99 | Something nothing covers | x |\n")
+    (tmp_path / "tests/test_z1.py").write_text("def test_z1():\n    pass\n")
+    monkeypatch.setattr(check, "CARDS", {"z1": {"phase": "final", "files": [], "test": "tests/test_z1.py::test_z1",
+                                                "also": []}})
+    code = check.main(["--final"], root=tmp_path, runner=_fake_runner("PASSED tests/test_z1.py::test_z1"))
+    assert (code, capsys.readouterr().out.splitlines()[:-1]) == (1, ["z1, use case not covered, UC-99"])
 
 
 @pytest.mark.variant("the scaffold listing a file z1 deletes: the filter is one comprehension line, which "
@@ -176,6 +193,7 @@ def test_a_file_a_later_card_deletes_is_not_missing_from_the_scaffolds_list(tmp_
 @pytest.mark.variant("this repository's own tree: the checker's code is covered above, on a made-up tree")
 def test_z1_no_stub_and_no_marker_remain():
     assert check.leftovers(ROOT) == []
+    assert check.uncovered(ROOT) == []
     assert [f for f in check.CARDS["z1"]["deleted"] if (ROOT / f).exists()] == []
     assert "team_chat(" not in (ROOT / "pyproject.toml").read_text()          # the marker's registration
     assert 'marker("team_chat")' not in (ROOT / "tests/conftest.py").read_text()  # and its deselection
