@@ -499,9 +499,59 @@ the browser, so the card offers "Check again" instead of polling. A channel is l
 channel's id (`C0123ABCD`), which is what the server takes. Rejected: a name typed as in the mock-up
 (`#eng-billing`), which the server can't resolve without a Slack call on the request thread.
 
+## Card s2 (supervisors in chat, daemon; 2026-12-10)
+
+**D-69. brindle proposes the tag, and the branch is never empty.** The server's status requires a tag
+and a branch, and does not choose a tag itself. brindle sends the person's typed tag, else a slug of
+the branch's last part (the repository's name without a branch, `s-<id>` when neither gives one); on
+`409 tag_taken` it resends once with the server's `suggest`, and no more. Without a branch, `branch`
+carries the repository's name. The supervisor's decision; spec.md 5.11 now says so.
+
+**D-70. `offered` reads one row the uploader keeps current.** `session_log.offered` is called from the
+MCP tool list, the native tool list and the permission publisher, each of which must stay cheap. It
+reads `chat_sessions` (a row, not private, an org and a channel, the channel still cached and the
+person known); the uploader's pass (`_context`, every 10 seconds) makes the full check (scratch, an
+address, a linked channel, started while chat was off) and writes or clears the row. Anything it cannot
+tell is "not offered". "Started while chat was off": the session started before the time the person's
+first bootstrap was saved (`on_since`, kept on the person row).
+
+**D-71. A log batch's `first` is set when it is sent.** The outbox row holds the events; `send_row`
+sets `first` from `chat_sessions.uploaded_seq` and stores the server's `head` back. A batch refused or
+discarded therefore leaves no gap the server would refuse every later batch for.
+
+**D-72. The verbs reach the daemon under `/v1/holds/chat/{verb}`.** An agent may call only the holds
+routes over the daemon's socket (`daemon/auth.py`, not in s2's files), and that prefix already checks the
+caller by its process ancestry (`peer.caller_agents`). The route runs `chat_verbs.run`, which answers only
+an offered session's lead. A native lead calls `chat_verbs.run` in its own process, through the same
+function.
+
+**D-73. Only hook holds are published.** A permission request reaches the chat log from `Holder.register`
+(`about`: the tool and the question, never the input), which every hook path uses. A native lead's own
+asks (`native/asks.py`, not in s2's files) are not published yet. The hold stays the only authority;
+publishing is information and its failure changes nothing.
+
+**D-74. Work-request actions wait for a3.** `team_request_status` with an action queues it in the outbox
+(tail `/act/<id>`); `ChatApi.act` and `ChatApi.request` are card a3's, so until a3 the row stays waiting
+and the status read says it cannot be read.
+
+**D-75. Private drops what was waiting.** `PUT …/private` with true drops the session's waiting outbox
+rows (status, log, permission events), queues `finish` only if a status was ever sent, and then deletes
+the uploaded log. The private switch lives in `chat_sessions.private`, not in `sessions.py`, which needs
+no change.
+
+**D-76. A teammate's message is framed in its body.** The remote sender id carries kind, handle and tag;
+the channel and the message id ride on a first line of the body (`[team chat #<channel> chat:<id>]`,
+`wake.remote_body`), which the notice, the CLI frame and the drawn view read back (`wake.remote_parts`).
+No new column. The browser panel's send (`web/chat.py`) already sends as the person and needed no change.
+
+**D-77. Chat spend's kind is on the wire; its emitter is not built.** `team_events.KINDS` gains `chat`,
+which the server already accepts as its own spend line. Telling which turn a teammate's message caused,
+and pricing that turn, needs `events.py` and the native runner's turn accounting, outside s2's files; it
+is left for a later card.
+
 ## Card a3 (outside agents, work requests, the restricted preset; 2026-12-10)
 
-**D-69. The first message of a session started from a work request is brindle's: `sender_id is None`.**
+**D-78. The first message of a session started from a work request is brindle's: `sender_id is None`.**
 spec.md 5.12 and a3's test said the same thing in two ways ("its first message is brindle's" and
 "`sender_id is None`"). The code follows what the server does for brindle's own acts (the server marks
 them `by.kind` "brindle"), and the local session shows a message with no sender as brindle
@@ -509,36 +559,36 @@ them `by.kind` "brindle"), and the local session shows a message with no sender 
 test asserts `sender_id is None`. 5.12 now says both, in one sentence. Rejected: a literal sender
 `brindle`, which no reader of the queue knows and which would read as a remote sender.
 
-**D-70. The restricted preset never deploys a known deploy command; an unknown command asks once
+**D-79. The restricted preset never deploys a known deploy command; an unknown command asks once
 (Decision 82, the person's, in pawdelta-web's decisions.md).** A command on 5.12's deploy list is
 refused whatever is answered: even a saved allow of that exact call does not reach it. A command the
 list does not recognise is unmatched, so it asks the owner once, with no saved Allow. spec.md 5.12 and
 section 7's a3 row say exactly that, and `test_a3_the_restricted_preset_decides_as_its_table_says`
 has one row for each (`kubectl apply` denied, `ansible-playbook` asks).
 
-**D-71. The never list is a check in code, run first.** `permissions.restricted_never` refuses push,
+**D-80. The never list is a check in code, run first.** `permissions.restricted_never` refuses push,
 merge, the network Git verbs, the deploy list, installs, network programs, fetches, other MCP tools and
 paths outside the worktree before any rule, group or caller rule is read. 5.12 called these "preset deny
 rules"; a matcher per item would miss forms (`python -m pip install`, `rsync host:`) that a check reads
 directly. The preset's rules still deny env and secret files, and its groups still deny what the check
 does not name.
 
-**D-72. A restricted session is enforced even with the permission policy off.** The PreToolUse hook,
+**D-81. A restricted session is enforced even with the permission policy off.** The PreToolUse hook,
 its matcher and `permission_request_decision` ran only where the repository's `permission_policy` is
 on, so a repository with it off would have run the session with no preset at all. They now run for a
 session with a preset entry (`agents.under_session_preset`), and a lookup that fails counts as
 restricted. This touched `agents.py` and `providers.py`, outside a3's list.
 
-**D-73. The preset entry is written from `agents.spawn`'s `on_row`.** `sessions.start` gains `preset`
+**D-82. The preset entry is written from `agents.spawn`'s `on_row`.** `sessions.start` gains `preset`
 and `write_files`; `spawn` calls `on_row` once the root's row exists and before goals are read or
 anything launches, and marks the row failed if it raises. A session started with a preset reads no
 `goals.md` kickoff (`claim_goals=False`), so nothing in the worktree becomes its first prompt.
 
-**D-74. The request a session took is an agent mark until s2.** spec.md 5.12 keeps the request in s2's
-`chat_sessions` row, which does not exist yet. a3 records it as a `chat-request` mark on the root
-(request, conversation, org, preset); `session_for_request` and `stop_without_preset` read it. s2's
-status pass is what will call `stop_without_preset`; until then nothing runs it on a timer, and the
-status call with `request` and `preset` is not sent.
+**D-83. The request a session took is an agent mark.** spec.md 5.12 keeps the request in s2's
+`chat_sessions` row. a3 was built before s2 merged, so it records the request as a `chat-request` mark
+on the root (request, conversation, org, preset); `session_for_request` and `stop_without_preset` read
+it. s2's status pass is what is to call `stop_without_preset` and send `request` and `preset` in the
+status body; joining the two is left for a follow-up.
 
 **Reported to the supervisor (server differs from the spec):** the server's `Request.from` names an
 agent by its id alone, and listing agents needs an org admin, so the session's remote sender is

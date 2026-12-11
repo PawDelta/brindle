@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 import urllib.parse
 from collections.abc import Awaitable, Callable
@@ -137,6 +138,13 @@ class ChatApi:
         # a3: an act on a work request in the conversation ({"action", "expect", ...}).
         if tail.startswith("/requests/") and tail.endswith("/act"):
             return self.act(tail[len("/requests/"):-len("/act")], body)
+        # s2: a supervisor's work request (team_send_work_request), and its act on one (team_request_status,
+        # through card a3's ``act``), both sent as the session. The act route takes no key (it refuses fields
+        # it does not know) and its ``expect`` makes a repeat change nothing more.
+        if tail == "/requests":
+            return self.send_request(conv, body)
+        if tail.startswith("/act/") and tail[len("/act/"):]:
+            return self.act(tail[len("/act/"):], {k: v for k, v in body.items() if k != "idempotency_key"})
         raise ValueError(f"the chat outbox has no route for {tail!r}")
 
     # c1
@@ -211,25 +219,33 @@ class ChatApi:
 
     # s2
     def session_status(self, session: str, body: dict) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.session_status")
+        """A session's status (``event`` start, state, milestone, renew or finish): ``{"tag", "expires_at",
+        "session_conv"}``; 409 ``tag_taken`` with ``suggest`` when another live session holds the tag."""
+        return self._call("PUT", f"/sessions/{urllib.parse.quote(session, safe='')}", body)
 
     def rename_tag(self, session: str, tag: str) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.rename_tag")
+        return self._call("PATCH", f"/sessions/{urllib.parse.quote(session, safe='')}/tag", {"tag": tag})
 
     def work(self, conv: str) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.work")
+        """A channel's Active work: ``{"people": [{"sub", "handle", "name", "sessions"}], "finished"}``."""
+        return self._call("GET", f"/conversations/{conv}/work")
 
     def log_append(self, session: str, body: dict) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.log_append")
+        """A batch of the session's masked events (``{"first", "events", "idempotency_key"}``): ``{"head"}``."""
+        return self._call("POST", f"/sessions/{urllib.parse.quote(session, safe='')}/log", body)
 
     def log_read(self, owner: str, device: str, session: str, via: str, after: int = 0) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.log_read")
+        """Another member's session log, read through channel ``via``: ``{"events", "head", "more"}``."""
+        path = "/".join(urllib.parse.quote(part, safe="") for part in (owner, device, session))
+        query = urllib.parse.urlencode({"via": via, "after": int(after), "limit": PAGE})
+        return self._call("GET", f"/sessions/{path}/log?{query}")
 
     def log_delete(self, session: str) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.log_delete")
+        return self._call("DELETE", f"/sessions/{urllib.parse.quote(session, safe='')}/log")
 
     def send_request(self, conv: str, body: dict) -> dict:
-        raise NotBuilt("s2", "chat_link.ChatApi.send_request")
+        """A work request posted in a conversation (``{"to", "title", "text", "about"?, "as"?, ...}``)."""
+        return self._call("POST", f"/conversations/{conv}/requests", body)
 
     # l2
     def upload_file(self, conv: str, name: str, data: bytes, type: str) -> dict:
@@ -371,6 +387,7 @@ REFUSED_CLOSE = (4429,)     # the delivery socket's close code for too many conn
 RECHECK = 300.0             # seconds before a refused, switched-off or signed-out link checks again
 AT_ONCE = 4                 # conversations catching up at once (section 5.3)
 DAY = 86400.0               # the retention sweep runs at start and once a day
+UPLOAD_EVERY = 10.0         # seconds between the session uploader's passes (s2; renewals are every 60)
 _REMOVED = object()         # a fetched page says the person left the conversation
 
 
@@ -385,8 +402,9 @@ class ChatLink:
 
     def __init__(self, api: ChatApi, transport: Any, *, db_factory: Callable[[], DB] = DB,
                  clock: Callable[[], float] = time.time,
-                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
+                 wait: Callable[[float], Awaitable[None]] = live_docs._elapse, upload: bool = False) -> None:
         self.api, self.transport = api, transport
+        self._upload = upload           # s2: run the session uploader (the daemon's link; a test's needn't)
         self.org = api.org
         self._db_factory, self._clock, self._wait = db_factory, clock, wait
         self._cache: DB | None = None
@@ -415,6 +433,9 @@ class ChatLink:
         self._connected = False                     # connected since the last backoff
         self.calls = 0                              # server calls in flight
         self.stats = {"thin": 0, "fetches": 0, "applied": 0, "person": 0}
+        from brindle.pro import session_log
+
+        self.uploader = session_log.Uploader(db_factory)    # s2: the local sessions' status and log
 
     async def _db(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         """``fn(db, *args, **kwargs)`` on the link's database thread."""
@@ -520,6 +541,8 @@ class ChatLink:
                     self._kick(row["conv"])
             await self.read_person_log()
             await self.drain_outbox()
+            if self._upload:
+                self._spawn(self.upload_sessions())
             while (text := await conn.recv()) is not None:
                 await self.handle(text)
             return getattr(conn, "closed_code", None)
@@ -556,6 +579,9 @@ class ChatLink:
 
     def _save(self, db: DB, boot: dict) -> list[str]:
         gone = chat_cache.save_bootstrap(db, self.org, boot)
+        if chat_cache.person(db, self.org, "on_since") is None:
+            # s2: when chat came on here; a session started before it is private without a switch (5.11).
+            chat_cache.set_person(db, self.org, "on_since", self._clock())
         if chat_cache.person(db, self.org, "cursor") is None:
             # A first start reads the person log from now: the bootstrap already says where it stands.
             chat_cache.set_person(db, self.org, "cursor", int(self.me.get("head") or 0))
@@ -571,7 +597,10 @@ class ChatLink:
         self._gen += 1
 
         def forget(db: DB) -> None:
+            from brindle.pro import session_log
+
             chat_cache.forget_org(db, self.org)
+            session_log.forget_org(db, self.org)
             self._publish(db, "state")
 
         await self._db(forget)
@@ -799,12 +828,43 @@ class ChatLink:
         mine = [e for e in events if e.get("t") == "member" and e.get("sub") == self.me.get("sub")]
         if mine and max(mine, key=lambda e: e["seq"]).get("change") != "added":
             return _REMOVED
+        have = int((chat_cache.conv_row(db, self.org, conv) or {}).get("have") or 0)
         got = chat_cache.apply_events(db, self.org, conv, events, head=int(page.get("head") or 0),
                                       floor=int(page.get("floor") or 0))
         if got:
             row = chat_cache.conv_row(db, self.org, conv) or {}
             self._publish(db, "message", conv=conv, seq=row.get("have"))
+            self._mail(db, conv, [e for e in events if have < e["seq"] <= int(row.get("have") or 0)])
         return got
+
+    def _mail(self, db: DB, conv: str, events: list[dict]) -> None:
+        """s2: newly applied messages that mention one of this person's sessions go to its lead (5.11), on a
+        thread of their own: delivering to an agent can wait on its pane, and the cache's thread never waits."""
+        from brindle.pro import session_log
+
+        me = self.me.get("sub")
+
+        def for_me(e: dict) -> bool:
+            if e.get("t") == "thread" and isinstance(e.get("root"), int):    # a reply: to a session's question?
+                by = (session_log._cached_message(db, self.org, conv, e["root"]) or {}).get("by") or {}
+                return isinstance(by, dict) and by.get("sub") == me and bool(by.get("session"))
+            return e.get("t") == "message" and any(isinstance(m, dict) and m.get("sub") == me and m.get("session")
+                                                   for m in e.get("mentions") or [])
+
+        if not me or not any(for_me(e) for e in events):
+            return
+
+        def deliver() -> None:
+            mail_db = self._db_factory()
+            try:
+                session_log.deliver_mail(mail_db, self.org, conv, events, str(me))
+            except Exception:  # noqa: BLE001 - a delivery that fails is never retried as the person's word
+                log.debug("brindle: couldn't deliver a teammate's message", exc_info=True)
+            finally:
+                if self._db_factory is DB:
+                    mail_db.conn.close()
+
+        threading.Thread(target=deliver, name="brindle-chat-mail", daemon=True).start()
 
     async def drop(self, conv: str) -> None:
         """The person left or was removed: nothing more is fetched for the conversation, and its cache
@@ -915,6 +975,70 @@ class ChatLink:
                 return result["rows"]
             await self._wait(result["busy"])
 
+    # s2: the local sessions (section 5.11)
+    async def upload_sessions(self) -> None:
+        """While the link is live: every ``UPLOAD_EVERY`` seconds one uploader pass (status, renewal, log,
+        settled permission requests), then every session's waiting rows and any chat row still waiting."""
+        from brindle.pro import session_log
+
+        session_log.on_queued = self.wake_session
+        self.uploader.org = self.org
+        while self.live and not self._stopping:
+            try:
+                await asyncio.to_thread(self.uploader.tick, self._clock())
+                await self.deliver_sessions()
+                await self.drain_outbox()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the next pass tries again
+                log.debug("brindle: a session upload pass failed", exc_info=True)
+            await self._wait(UPLOAD_EVERY)
+
+    def wake_session(self, root_id: str) -> None:
+        """From any thread: send a session's waiting rows now, on the link's loop (``session_log.on_queued``)."""
+        loop = self._loop
+        if loop is None or self._stopping or loop.is_closed() or not self.live:
+            return
+        try:
+            loop.call_soon_threadsafe(lambda: self._spawn(self.deliver_session(root_id)))
+        except RuntimeError:      # the loop closed meanwhile
+            pass
+
+    async def deliver_sessions(self) -> None:
+        from brindle import plan_outbox
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        for doc in await self._db(plan_outbox.chat_docs_waiting, owner, f"{self.org}/s/"):
+            await self.deliver_session(doc.split("/s/", 1)[1])
+
+    async def deliver_session(self, root_id: str) -> None:
+        """A session's waiting rows (``<org>/s/<root>``), in order, through ``session_log.send_row``."""
+        from brindle import plan_outbox
+        from brindle.pro import session_log
+
+        owner = self.me.get("sub")
+        if not owner:
+            return
+        doc = session_log.doc(self.org, root_id)
+
+        def send() -> dict:
+            db = self._db_factory()
+            try:
+                return plan_outbox.deliver_chat(
+                    db, owner, doc, lambda tail, body: session_log.send_row(db, self.api, root_id, tail, body),
+                    kind="session")
+            finally:
+                if self._db_factory is DB:
+                    db.conn.close()
+
+        while not self._stopping:
+            result = await self._server(send)
+            if result["busy"] is None:
+                return
+            await self._wait(result["busy"])
+
     async def stop(self) -> None:
         self._stopping = True
         conn, self._conn = self._conn, None
@@ -968,7 +1092,7 @@ class AccountLink:
                  make: Callable[[str], ChatLink] | None = None,
                  wait: Callable[[float], Awaitable[None]] = live_docs._elapse) -> None:
         self._account = account
-        self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport()))
+        self._make = make or (lambda org: ChatLink(ChatApi(org), ChatTransport(), upload=True))
         self._wait = wait
         self.link: ChatLink | None = None
         self._task: asyncio.Task | None = None

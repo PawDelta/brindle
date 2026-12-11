@@ -2127,3 +2127,79 @@ class ChatPatchAgentDTO(_DTO):
     grants: ChatGrantsDTO | None = None
     callback_url: str | None = Field(None, max_length=2048)
     if_version: int = Field(ge=1)
+
+
+# -- s2
+
+
+class ChatSessionDTO(_DTO):
+    """A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session
+    that was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the
+    server's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's."""
+    root_id: str
+    tag: str | None = None
+    private: bool = False
+    conv: str | None = None
+    state: str | None = None
+    request: str | None = None
+    preset: str | None = None
+
+
+class ChatWorkRowDTO(_DTO):
+    """server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the
+    local session (the server's session id is the root agent's id)."""
+    session: str
+    sub: str | None = None
+    device: str | None = None
+    tag: str | None = None
+    goal: str | None = None
+    repo: str | None = None
+    branch: str | None = None
+    state: str | None = None
+    milestone: str | None = None
+    blocked_on: str | None = None
+    plan: str | None = None
+    since: float | None = None
+    mine: bool = False
+    root_id: str | None = None
+
+
+class ChatWorkPersonDTO(_DTO):
+    sub: str
+    handle: str | None = None
+    name: str | None = None
+    sessions: list[ChatWorkRowDTO] = []
+
+
+class ChatWorkDTO(_DTO):
+    """``GET /v1/chat/conversations/{conv}/work``: Active work, not cached."""
+    people: list[ChatWorkPersonDTO] = []
+    finished: list[ChatWorkRowDTO] = []
+
+
+class ChatLogDTO(_DTO):
+    """A teammate's session log, the server's page unchanged. ``read_only`` is always true: nothing in it
+    offers an answer to a permission request (spec.md 5.13, item 6)."""
+    events: list[dict[str, Any]] = []
+    head: int = 0
+    more: bool = False
+    read_only: Literal[True] = True
+
+
+class ChatPrivateDTO(_DTO):
+    """``PUT /v1/chat/sessions/{root}/private``."""
+    private: StrictBool
+
+
+class ChatTagDTO(_DTO):
+    """``PATCH /v1/chat/sessions/{root}/tag``: the server's pattern."""
+    tag: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,15}$")]
+
+
+class ChatTellDTO(_DTO):
+    """``POST /v1/chat/sessions/{root}/tell``: a message of ``conv`` passed to the person's own supervisor,
+    as information (a teammate's) or as an instruction (the person's own word)."""
+    conv: str
+    seq: int = Field(ge=1)
+    root: int | None = Field(None, ge=1)
+    as_: Literal["information", "instruction"] = Field("information", alias="as")

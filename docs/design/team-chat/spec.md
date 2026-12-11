@@ -1226,8 +1226,11 @@ started while chat is off are private without a switch. The check is made in one
 permission publisher all call; when it cannot tell (no row yet, the address lookup failed),
 the answer is "not offered".
 
-**Tag.** A session gets a tag on its first status call: the server's choice, or the one the
-person typed. Renaming (`PATCH …/tag`) changes later messages only; a message already sent
+**Tag.** brindle proposes the tag on the session's first status call: the one the person typed
+if any, else a slug of the branch's last part (the repository's name when there is no branch;
+`s-<id>` when neither gives one). On `409 tag_taken` it resends once with the server's
+`suggest`, and no more. The status's `branch` field carries the repository's name when the
+session has no branch, because the server requires one. Renaming (`PATCH …/tag`) changes later messages only; a message already sent
 keeps the tag in its own `by`, so the app renders the tag from the message, never from the
 session's current row.
 

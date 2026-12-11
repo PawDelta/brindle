@@ -48,6 +48,14 @@ from brindle.service.dto import (
     ChatSetMeDTO,
     ChatStateDTO,
 )
+from brindle.service.dto import (  # s2
+    ChatLogDTO,
+    ChatPrivateDTO,
+    ChatSessionDTO,
+    ChatTagDTO,
+    ChatTellDTO,
+    ChatWorkDTO,
+)
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.errors import ServiceError
 
@@ -531,28 +539,125 @@ def chat_me(db: DB, params: Params, body: Body) -> dict:
 # -- s2: supervisors' sessions -------------------------------------------------------------------------
 
 
+def _session_root(db: DB, params: Params) -> str:
+    """The person's own local session the path names: a session's root agent on this machine."""
+    root_id = params.get("root", "")
+    agent = db.get_agent(root_id) if root_id else None
+    if agent is None or agent.parent_id is not None or agent.mode != "interactive":
+        raise ServiceError("not_found", "no session of yours on this machine has that id", 404)
+    return root_id
+
+
+def _session_dto(db: DB, root_id: str) -> dict:
+    from brindle.pro import session_log
+
+    row = session_log.row(db, root_id) or {}
+    offered = session_log.offered(db, root_id)
+    return ChatSessionDTO(root_id=root_id, tag=row.get("tag") or None, private=not offered,
+                          conv=row.get("conv") or None, state=session_log.state_of(db, root_id),
+                          request=row.get("request")).to_json()
+
+
 def chat_work(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_work")
+    org, sub, link = _account(db)
+    conv = _conv(db, org, params)["conv"]
+    got = _server(link.api.work, conv)
+    device = _server(link.api.device_id) if hasattr(link.api, "device_id") else None
+
+    def row(work: Any) -> dict | None:
+        if not isinstance(work, dict) or not isinstance(work.get("session"), str):
+            return None
+        mine = work.get("sub") == sub and (device is None or work.get("device") in (None, device))
+        local = mine and db.get_agent(work["session"]) is not None
+        return {**work, "mine": mine, "root_id": work["session"] if local else None}
+
+    people = [{**p, "sessions": [r for r in map(row, p.get("sessions") or []) if r]}
+              for p in got.get("people") or [] if isinstance(p, dict) and isinstance(p.get("sub"), str)]
+    finished = [r for r in map(row, got.get("finished") or []) if r]
+    return ChatWorkDTO.model_validate({"people": people, "finished": finished}).to_json()
 
 
 def chat_session_private(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_session_private")
+    """The person's switch: private stops status and log at once, queues ``finish``, and deletes the
+    uploaded log (waits on the server for that); the verbs go with it. Not private: offered again at the
+    uploader's next pass."""
+    from brindle.pro import session_log
+
+    root_id = _session_root(db, params)
+    private = ChatPrivateDTO.model_validate(body).private
+    done = session_log.set_private(db, root_id, private)
+    link = _link()
+    if done["delete_log"] and link is not None and not link.off:
+        link.wake_session(root_id)
+        _server(link.api.log_delete, root_id)
+    if done.get("org"):
+        _publish(db, done["org"], "session", root_id=root_id)
+    return _session_dto(db, root_id)
 
 
 def chat_session_tag(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_session_tag")
+    """A new tag: on the server at once when the session has a status there (409 ``tag_taken`` with the
+    server's ``suggest``), else kept for its first status. Messages already sent keep theirs."""
+    from brindle.pro import session_log
+
+    root_id = _session_root(db, params)
+    tag = ChatTagDTO.model_validate(body).tag
+    row = session_log.row(db, root_id) or {}
+    if row.get("status_at") and session_log.offered(db, root_id):
+        org, _sub, link = _account(db)
+        tag = str(_server(link.api.rename_tag, root_id, tag).get("tag") or tag)
+        _publish(db, org, "session", root_id=root_id)
+    session_log.set_tag(db, root_id, tag)
+    return _session_dto(db, root_id)
 
 
 def chat_session_tell(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_session_tell")
+    """The person passes a message to their own supervisor: as a teammate's information (the default), or
+    as an instruction, their own word."""
+    from brindle import agents, gates
+    from brindle.native import supervisor
+    from brindle.pro import session_log
+
+    root_id = _session_root(db, params)
+    tell = ChatTellDTO.model_validate(body)
+    org, _sub, _l = _account(db)
+    cached = _conv(db, org, {"conv": tell.conv})
+    found, _ = chat_cache.window(db, org, cached["conv"], thread=tell.root or 0, after=tell.seq - 1, limit=1)
+    message = (found[0].get("message") or {}) if found and found[0]["seq"] == tell.seq else {}
+    text = str(message.get("text") or "")
+    if not text:
+        raise ServiceError("not_found", "that message isn't on this machine", 404)
+    if tell.as_ == "instruction":
+        agent = db.get_agent(root_id)
+        if supervisor.is_native_supervisor(agent):
+            supervisor.queue_person_message(db, root_id, text)
+        else:
+            agents.send_message(db, root_id, text, person=True)
+        return {"queued": True}
+    by = message.get("by") if isinstance(message.get("by"), dict) else {}
+    kind, handle, tag = session_log._who(by)
+    name = json.loads(cached.get("row") or "{}").get("name") or None
+    ident = f"chat:{cached['conv']}:{tell.root}:{tell.seq}" if tell.root else f"chat:{cached['conv']}:{tell.seq}"
+    gates.tell_remote(db, root_id, text, kind=kind, handle=handle, tag=tag, channel=name, ref=ident)
+    return {"queued": True}
 
 
 def chat_session_log(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_session_log")
+    """A teammate's session log, read through the channel ``via``: the server's page, unchanged, read-only."""
+    _org, _sub, link = _account(db)
+    via = params.get("via", "")
+    if not via:
+        raise ServiceError("invalid", "via names the channel the session shows in")
+    page = _server(link.api.log_read, params.get("owner", ""), params.get("device", ""), params.get("session", ""),
+                   via, _int(params, "after", 0) or 0)
+    return ChatLogDTO.model_validate({k: page.get(k) for k in ("events", "head", "more") if k in page}).to_json()
 
 
 def chat_session_log_delete(db: DB, params: Params, body: Body) -> dict:
-    raise NotBuilt("s2", "routes_chat.chat_session_log_delete")
+    _org, _sub, link = _account(db)
+    root_id = _session_root(db, params)
+    _server(link.api.log_delete, root_id)
+    return {"deleted": True}
 
 
 # -- l2: files and the Library -------------------------------------------------------------------------

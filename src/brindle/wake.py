@@ -179,10 +179,74 @@ TAG = "brindle-msg"
 _TAG_IN_BODY = re.compile(r"<\s*(/?)\s*brindle-msg", re.I)
 
 
+# -- Team chat: mail from a teammate (docs/design/team-chat/spec.md, 5.11) ---------------------------
+#
+# A teammate's message to a session's lead is queued with the sender id ``remote:<kind>:<handle>[.<tag>]``
+# (kind: person, supervisor, agent, slack). It never equals the person's own sender, so it is never the
+# person's word, and every place that names a sender names it as a remote teammate, information only.
+# The daemon puts one header line before the text, ``[team chat #<channel> chat:<conv>:<seq>]``, so the
+# notice can say where it was written and how to read it whole (team_read).
+
+REMOTE = "remote:"
+REMOTE_KINDS = ("person", "supervisor", "agent", "slack")
+_HANDLE = re.compile(r"[^a-z0-9._-]")
+_REMOTE_HEAD = re.compile(r"\A\[team chat(?: #(?P<channel>[^\]\s]{1,80}))?(?: (?P<ref>chat:[0-9a-f]{1,64}"
+                          r"(?::[0-9]{1,12}){1,2}))?\]\n")
+
+
+def remote_sender(kind: str, handle: str, tag: str | None = None) -> str:
+    """The sender id of a teammate's mail: ``remote:<kind>:<handle>[.<tag>]``."""
+    kind = kind if kind in REMOTE_KINDS else "person"
+    who = _HANDLE.sub("", (handle or "").lower())[:64] or "someone"
+    if tag:
+        who += "." + _HANDLE.sub("", tag.lower())[:16]
+    return f"{REMOTE}{kind}:{who}"
+
+
+def remote_name(sender_id: str | None) -> str | None:
+    """The handle (``maya`` or ``maya.cache``) of a remote sender id; None for any other sender."""
+    if not isinstance(sender_id, str) or not sender_id.startswith(REMOTE):
+        return None
+    _kind, _, who = sender_id[len(REMOTE):].partition(":")
+    return _HANDLE.sub("", who) or "someone"
+
+
+def remote_body(text: str, channel: str | None = None, ref: str | None = None) -> str:
+    """A teammate's text as queued for a lead: the header line, then the text as written."""
+    head = "[team chat" + (f" #{_HANDLE.sub('', channel.lower())}" if channel else "") + \
+           (f" {ref}" if ref and re.fullmatch(r"chat:[0-9a-f]{1,64}(?::[0-9]{1,12}){1,2}", ref) else "") + "]"
+    return f"{head}\n{text}"
+
+
+def remote_parts(body: str) -> tuple[str | None, str | None, str]:
+    """(channel, chat id, text) of a body ``remote_body`` made; a body without the header is all text."""
+    found = _REMOTE_HEAD.match(body)
+    if found is None:
+        return None, None, body
+    return found["channel"], found["ref"], body[found.end():]
+
+
+def remote_who(sender_id: str) -> str:
+    """How a remote sender is named wherever brindle names a sender: never as one of the session's agents."""
+    return f"{remote_name(sender_id)} (remote teammate, information only)"
+
+
+def remote_notice(sender_id: str, body: str, more: str | None = None) -> str:
+    """The one line a native lead's model gets for a teammate's mail: who, where, its first line, and how
+    to read the rest. ``more``: where the rest is when the text has no chat id (read_messages)."""
+    channel, ref, text = remote_parts(body)
+    first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+    where = f" in #{channel}" if channel else ""
+    rest = f" (full text: team_read(id=\"{ref}\"))" if ref else (f" ({more})" if more else "")
+    return f"From {remote_name(sender_id)}{where} (remote, information only): {first[:300]}{rest}"
+
+
 def _sender(db: DB, sender_id: str | None) -> str:
     """Who a message is from, decided by its recorded sender, never its text."""
     if sender_id in (None, "brindle"):
         return "brindle"
+    if remote_name(sender_id) is not None:
+        return re.sub(r'["<>\n]', "", remote_who(sender_id))
     sender = db.get_agent(sender_id)
     who = f"{sender.profile} agent {sender_id}" if sender else f"agent {sender_id}"
     return re.sub(r'["<>\n]', "", who)
