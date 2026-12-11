@@ -700,9 +700,12 @@ _SESSION_CALLERS = (
     "WITH RECURSIVE callers(id) AS ("
     " SELECT ? UNION SELECT a.id FROM agents a JOIN callers c ON a.parent_id=c.id) "
 )
+# The SQL copy of tasks.plan_work: a task run alongside any plan (assign's outside_plan) is no
+# plan's own work, whatever goal row it gained since.
 _PLAN_WORK = (
     "(EXISTS (SELECT 1 FROM plan_tasks WHERE plan_id=? AND task_id=t.id)"
-    " OR EXISTS (SELECT 1 FROM task_milestones WHERE task_id=t.id))"
+    " OR (EXISTS (SELECT 1 FROM task_milestones WHERE task_id=t.id)"
+    " AND NOT EXISTS (SELECT 1 FROM plan_alongside WHERE task_id=t.id)))"
 )
 _CANCELLED_HOLD = "EXISTS (SELECT 1 FROM plan_cancel_holds WHERE task_id=t.id)"
 
