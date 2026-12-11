@@ -2621,7 +2621,8 @@ class Psmux(Dialect):
         keeps its process, pid and start time, and gives it the session's files:
         so the files are read again once the process is suspended and can't be
         claimed (pidctl.windows_end's ``still``), and it is ended only if its
-        ``.pid`` file is still the spare's and no other names it. The default
+        ``.pid`` file is still the spare's, no other names it, and no client has
+        connected to its port (which a claim does before it renames a file). The default
         server is the person's own psmux's too: its spare is ended only if its
         program is in the engine folder this brindle runs from (``_engine``).
         Returns how many processes ended."""
@@ -2650,8 +2651,10 @@ class Psmux(Dialect):
                 return 0
 
         def unclaimed() -> bool:
-            """Whether the suspended spare is still unclaimed: its file is the spare's, and no
-            session's names it. What can't be read is no proof."""
+            """Whether the suspended spare is still unclaimed: its file is the spare's, no
+            session's names it, and no client is connected to its port (``.port``): a
+            ``new-session`` claims it over that connection before it renames any file. What
+            can't be read is no proof."""
             here = f"{pid}:{began}"
             try:
                 if spare.read_text().strip() != here:
@@ -2662,7 +2665,10 @@ class Psmux(Dialect):
                             return False
                     except FileNotFoundError:
                         continue        # its session ended just now
-            except OSError:
+                port = int(spare.with_suffix(".port").read_text().strip())
+                if any(local == port and state != pidctl.TCP_LISTEN for local, _, state in pidctl.windows_tcp(pid)):
+                    return False
+            except (OSError, ValueError):
                 return False
             return True
 

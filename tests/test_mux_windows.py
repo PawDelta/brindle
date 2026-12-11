@@ -33,6 +33,8 @@ NOT_IMPLEMENTED: set[str] = set()
 # How a test on the list may fail: its stub, what it asserts, or the view's refusal on Windows.
 UNWRITTEN = (NotImplementedError, AssertionError, pty_view.ViewError)
 
+LISTEN, ESTABLISHED = 2, 5      # MIB_TCP_STATE: what Windows' TCP table says of a connection
+
 
 def workaround(test):
     if test.__name__ not in NOT_IMPLEMENTED:
@@ -132,6 +134,8 @@ def psmux(monkeypatch, brindle_home):
     monkeypatch.setattr(tmux, "_PANE_CACHES", {})
     monkeypatch.setenv("PSMUX_DATA_DIR", str(brindle_home / "psmux"))   # a view writes there: not the person's
     monkeypatch.setenv("PSMUX_NO_WARM", "1")    # as Psmux.run leaves it: restored after the test
+    # Windows' TCP table: a spare listens on its port (the tests' ``.port`` files say 1), no client connected.
+    monkeypatch.setattr(pidctl, "windows_tcp", lambda pid: [(1, 0, LISTEN)], raising=False)
     return fake
 
 
@@ -635,6 +639,53 @@ def test_spare_claim_race_leaves_the_claimed_spare_running(psmux, monkeypatch, t
     assert tmux.end_spares() == 0
     assert ended == []
     assert (files / claimer).exists()
+
+
+
+
+@pytest.mark.parametrize("seen", [
+    "a client's connection accepted on its port",
+    "no TCP table",
+    pytest.param("no port file", marks=pytest.mark.variant("no port to look at is no proof either")),
+])
+def test_a_spare_a_client_connected_to_is_left_running(psmux, monkeypatch, tmp_path, seen):
+    """``psmux new-session`` claims the spare over a connection to its port before it
+    renames any file: suspended meanwhile, every file is still the spare's, and only
+    the connection it accepted shows the claim. A TCP table or port file that can't be
+    read is no proof it is unclaimed: it runs on, and its files stay."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    files = tmp_path / ".psmux"
+    files.mkdir()
+    prefix = f"{tmux.current_server()}__"
+    (files / f"{prefix}__warm__.pid").write_text("5140:134411769521092679")
+    (files / f"{prefix}__warm__.key").write_text("1")
+    if seen != "no port file":
+        (files / f"{prefix}__warm__.port").write_text("50211")
+    (files / f"{prefix}brindle_a.pid").write_text("5036:134411769507391822")
+    before = {p.name: p.read_text() for p in files.iterdir()}
+
+    def table(pid):
+        if seen == "no TCP table":
+            raise OSError("GetExtendedTcpTable failed")
+        rows = [(50211, 0, LISTEN)]
+        if seen.startswith("a client"):
+            rows.append((50211, 50377, ESTABLISHED))
+        return rows
+
+    monkeypatch.setattr(pidctl, "windows_tcp", table, raising=False)
+    ended = []
+
+    def end(owned, listed=None, without=frozenset(), still=None):
+        if still is not None and not still():
+            return 0
+        ended.append(owned)
+        return 1
+
+    monkeypatch.setattr(pidctl, "windows_end", end)
+    assert tmux.end_spares() == 0
+    assert ended == []
+    assert {p.name: p.read_text() for p in files.iterdir()} == before
 
 
 # ---- views ----
