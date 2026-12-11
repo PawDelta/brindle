@@ -191,7 +191,7 @@ def test_a_user_prompt_clears_the_question_card_but_a_brindle_message_does_not(d
 
 
 def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
-    from brindle import agents, visual_offers, visuals
+    from brindle import agents, autopilot, visual_offers, visuals
 
     monkeypatch.setenv("BRINDLE_VISUALS", "1")
     monkeypatch.setattr(visual_offers, "consume", lambda c, root, kind: None)
@@ -202,19 +202,21 @@ def test_choice_visual_is_the_sessions_only_prompt(db, repo, monkeypatch):
     db.add_agent(root)
     db.add_agent(Agent("r2", ws.id, "supervisor", "codex", None, "interactive", "waiting", "@2", None, now))
     db.add_autopilot(root.id)
-    db.update_autopilot(root.id, state="blocked", question="Which release flow?")
+    ref = autopilot.need_user(db, root.id, "Which release flow?", ask=True)
     _login(db, root.id, None, monkeypatch)
 
     def cards():
         return inbox.items(db, str(repo), panes={"@1": True, "@2": True})
 
     visual = visuals.publish(db, root, "Release flow", "<p>Release flow</p>", "Which release flow?",
-                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}])
+                             [{"id": "tag", "label": "Tag first"}, {"id": "gate", "label": "Gate on CI"}],
+                             question_ref=ref)
     db.update_agent(root.id, status="waiting")
     visuals.mark_read(db, visual["id"], visual["rev"])
 
     pending = cards()
-    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual"]
+    # The visual replaces the bound question. The pane started waiting separately.
+    assert sorted(i.kind for i in pending if i.root_id == root.id) == ["login", "visual", "waiting"]
     assert any(i.kind == "waiting" and i.root_id == "r2" for i in pending)
 
     visuals.dismiss(db, visual["id"], visual["rev"])
@@ -625,10 +627,11 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     monkeypatch.setattr(inbox.view, "snapshot", lambda *args, **kwargs: [
         {"id": ws.id, "branch": ws.branch, "agents": [{"id": "r1", "status": "idle"}]}])
     pr = {"number": 408, "title": "Fix things", "url": "https://github.com/o/r/pull/408"}
+    prs = [pr]
     asked = []
     session_review._head_cache.clear()
     monkeypatch.setattr(session_review._pr_pool, "submit", lambda fn, *a: asked.append(a) or fn(*a) or _Done())
-    monkeypatch.setattr(workspaces, "open_pull_request_for_commit", lambda sha, cwd: pr)
+    monkeypatch.setattr(workspaces, "open_pull_requests_at_head", lambda sha, cwd: prs)
     monkeypatch.setattr(session_review, "session_pr_state", lambda *args: None)
 
     def cards():
@@ -653,15 +656,26 @@ def test_pr_opened_by_supervisor_replaces_the_ready_card(db, tmp_path, monkeypat
     cards()   # the first read for a new HEAD only starts the background look
     assert cards() == []
     monkeypatch.setattr(git, "out", lambda args, path: "head1")
-    pr = None
+    prs = None
     session_review._head_cache.clear()
     assert [i.kind for i in cards()] == ["pr_ready"]
     # A PR brindle recorded stands while GitHub's answer is missing: Open PR never makes the card vanish.
     db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('r1', ?, ?, 1)",
                     (ws.branch, "https://github.com/o/r/pull/7"))
     assert [(i.kind, i.detail) for i in cards()] == [("pr_opened", "#7")]
+
+    recorded = {"number": 7, "url": "https://github.com/o/r/pull/7"}
+    foreign = {"number": 8, "url": "https://github.com/o/r/pull/8"}
+    unclaimed = {"number": 9, "url": "https://github.com/o/r/pull/9"}
+    db.conn.execute("INSERT INTO session_prs (root_id, branch, url, opened_at) VALUES ('r2', 'other', ?, 1)",
+                    (foreign["url"],))
+    prs = [foreign, unclaimed, recorded]
+    session_review._head_cache.clear()
+    cards()  # Starts discovery for the current HEAD.
+    assert [(i.kind, i.url) for i in cards()] == [("pr_opened", recorded["url"])]
+
     # GitHub answering "none open" (closed unmerged) is not "no answer": the recorded PR stops standing.
-    pr = {}
+    prs = []
     session_review._head_cache.clear()
     assert [i.kind for i in cards()] == ["pr_ready"]     # the passed preparation can be opened again
 

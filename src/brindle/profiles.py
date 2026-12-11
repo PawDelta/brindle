@@ -211,8 +211,12 @@ class Profile:
     headless: bool = False                   # run with `claude -p`, turn by turn
     tool_search: bool | None = None          # Claude Code's deferred tool loading (None: off for workers)
     # The native provider (brindle's own loop; see brindle.native): where the model is.
-    api: str | None = None                   # openai (chat completions) | anthropic (messages)
-    base_url: str | None = None              # e.g. http://localhost:11434/v1
+    # openai (chat completions) | anthropic (messages) | bedrock (Converse, with the
+    # machine's AWS sign-in) | vertex (Anthropic on Vertex AI, with Google ADC)
+    api: str | None = None
+    base_url: str | None = None              # e.g. http://localhost:11434/v1; the cloud's own for bedrock/vertex
+    region: str | None = None                # bedrock / vertex: e.g. us-east-1, us-east5, global
+    project: str | None = None               # vertex: the Google Cloud project id
     api_key_env: str | None = None           # name of the variable holding the key, if one is needed
     context_tokens: int | None = None        # the model's window, less room for its reply
     # The model runs on this machine or the private network: air-gap mode (brindle.airgap)
@@ -465,6 +469,8 @@ def _build(meta: dict[str, str], body: str, fallback_name: str) -> Profile:
         headless=_flag(meta.get("headless")),
         api=meta.get("api") or None,
         base_url=meta.get("base_url") or None,
+        region=meta.get("region") or None,
+        project=meta.get("project") or None,
         api_key_env=meta.get("api_key_env") or None,
         context_tokens=_int(meta.get("context_tokens")),
         local=_flag(meta.get("local")),
@@ -774,7 +780,7 @@ def _resolve(name: str, repo_root: str | None, chain: tuple[str, ...] = ()) -> t
 
 
 _ROLE_ROOTS = {"developer", "reviewer", "supervisor"}
-_MODEL_FIELDS = {"provider", "model", "effort", "api", "base_url", "api_key_env",
+_MODEL_FIELDS = {"provider", "model", "effort", "api", "base_url", "region", "project", "api_key_env",
                  "context_tokens", "local", "fallback", "auth", "headless", "strict_mcp",
                  "setting_sources", "tool_search"}
 _PROVIDER_BASES = {"codex": "gpt", "antigravity": "gemini", "opencode": "opencode",
@@ -916,21 +922,30 @@ def _with_catalog_model(profile: Profile) -> Profile:
     Fields the profile sets itself win. A profile with a ``base_url`` is only
     resolved when that is the catalog provider's own API URL; otherwise the
     slash is part of the model id (OpenRouter's ``deepseek/deepseek-chat``) and
-    the profile is left as written. It never waits on a cold-cache fetch."""
+    the profile is left as written. A recognized Azure URL can resolve on a
+    cold cache when the profile needs the catalog to fill in its API or key."""
     if profile.provider != "native" or "/" not in (profile.model or ""):
         return profile
+    if (profile.api or "").lower() in ("bedrock", "vertex"):
+        return profile     # a Bedrock ARN or Vertex id: the slash is the model id's own
     from brindle.native import catalog
 
     catalog.refresh_async()      # background, for a stale cache only
     table = None
+    needs_azure_catalog = False
     if profile.base_url:
+        needs_azure_catalog = (
+            not (profile.api and profile.api_key_env)
+            and catalog.is_azure_url(profile.model, profile.base_url)
+        )
         table = catalog._read_cache()
-        if table is None or not catalog.is_own_url(profile.model, profile.base_url, table):
+        if not needs_azure_catalog and (table is None or not catalog.is_own_url(
+                profile.model, profile.base_url, table)):
             return profile
     try:
         found = catalog.resolve(profile.model, table, base_url=profile.base_url)
     except catalog.CatalogError as e:
-        if profile.base_url:
+        if profile.base_url and not needs_azure_catalog:
             return profile
         raise ProfileError(f"profile {profile.name!r}: {e}") from e
     resolved = replace(

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from brindle import agents, attachments, chat, identity_lock, tmux, view
+from brindle import agents, attachments, chat, identity_lock, tmux, view, wake
 from brindle.daemon import routes_actions
 from brindle.db import Agent, Workspace
 from brindle.service.dto import ChatAttachmentDTO, ChatMessageDTO
@@ -19,6 +19,7 @@ from brindle.service.errors import ServiceError
 from brindle.view_reads import ViewReads
 
 real_paste = tmux.paste
+REAL_SILENT = wake.silent       # conftest's typed_supervisors replaces it per test
 
 
 @dataclass
@@ -257,6 +258,86 @@ def test_queue_turn_end_releases_one_fifo_message_and_deduplicates_turn(db, live
     assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Second"]
     chat.on_turn_end(db, "a", "turn-2")
     assert live.turns == ["First", "Second"]
+
+
+def test_queue_resumed_chat_releases_its_head_once_its_prompt_is_up(db, live, monkeypatch):
+    """A pause cut the chat's turn short: no Stop hook ran, so the message queued
+    during it waited for good. The resume's follow-up releases it once the prompt
+    is up; a turn end at the same moment and a repeat of the follow-up type
+    nothing more."""
+    from brindle.daemon import lifecycle
+
+    for text in ("Keep going", "Then this"):
+        routes_actions.chat_enqueue(db, {"id": "a"}, {"text": text})
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    concurrent = []
+
+    def paste(target, text, **kwargs):
+        # A turn end landing while the resume's release types: it respects the delivery in flight.
+        chat.on_turn_end(db, "a", "turn-1")
+        concurrent.append(list(live.turns))
+        live.paste(target, text, **kwargs)
+
+    monkeypatch.setattr(tmux, "paste", paste)
+    recovery = lifecycle.Recovery()
+    lifecycle._after_prompt("a", recovery).join(5)
+    lifecycle._after_prompt("a", recovery).join(5)     # the same start's follow-up again
+    assert concurrent == [[]]
+    assert live.turns == ["Keep going"]
+    assert [item.text for item in chat.queue_snapshot(db, "a")] == ["Then this"]
+
+
+@pytest.mark.variant("mail still pending when the follow-up looks: the waiter-took-it-at-once test "
+                     "runs the same lines with the mail already claimed")
+def test_queue_resumed_chat_with_mail_waits_for_the_turn_its_poke_starts(db, live, monkeypatch):
+    """Mail was queued for the person's chat too: the follow-up's flush only
+    pokes it (a person's chat is never typed into), and the waiter that poke
+    starts wakes it with the mail. The queued message waits for that turn's
+    end instead of being typed in while it starts."""
+    from brindle.daemon import lifecycle
+
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    routes_actions.chat_enqueue(db, {"id": "a"}, {"text": "Keep going"})
+    db.enqueue("a", "a worker's report", None)
+    wake.arm_poke("a")
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    lifecycle._after_prompt("a", lifecycle.Recovery()).join(5)
+    assert wake.poke_path("a").read_text()      # poked: its waiter takes the mail
+    assert live.turns == []
+    chat.on_turn_end(db, "a", "turn-1")         # the woken turn's end
+    assert live.turns == ["Keep going"]
+
+
+def test_queue_queued_chat_never_enters_mail_turn_its_waiter_took_at_once(db, live, monkeypatch):
+    """The waiter the follow-up's poke starts takes the mail at once, before the
+    follow-up looks again: nothing is queued any more, yet the chat is still idle
+    until that waiter marks it busy. The mail's turn is starting all the same, so
+    the queued message waits for its end."""
+    from brindle.daemon import lifecycle
+    from brindle.db import DB
+
+    monkeypatch.setattr(wake, "silent", REAL_SILENT)
+    routes_actions.chat_enqueue(db, {"id": "a"}, {"text": "queued chat"})
+    db.enqueue("a", "a worker's report", None)
+    wake.arm_poke("a")
+    real_poke = wake.poke
+
+    def poke_and_take(agent):
+        real_poke(agent)
+        waiter = DB()       # the waiter's own process claims the mail (delivered_at), still idle
+        try:
+            assert wake.take(waiter, agent) is not None
+        finally:
+            waiter.conn.close()
+        return True
+
+    monkeypatch.setattr(wake, "poke", poke_and_take)
+    monkeypatch.setattr(tmux, "capture", lambda *a, **kw: "❯ \n? for shortcuts")
+    lifecycle._after_prompt("a", lifecycle.Recovery()).join(5)
+    assert db.pending_count("a") == 0 and db.get_agent("a").status == "idle"
+    assert live.turns == []
+    chat.on_turn_end(db, "a", "turn-1")         # the woken turn's end
+    assert live.turns == ["queued chat"]
 
 
 @pytest.mark.variant("A permission prompt must not release a queued message into the prompt")

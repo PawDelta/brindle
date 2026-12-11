@@ -639,7 +639,7 @@ def test_contended_prompt_reaches_the_daemon_sender_once(ping, db, cli_superviso
     assert [body["surface"] for body in _bodies(ping)] == ["cli"]
 
 
-@pytest.mark.variant("a long CLI-only session must still retry forgets and send usage")
+@pytest.mark.variant("a long CLI-only session must still resend pending forgets and send usage")
 def test_detached_prompt_drains_pending_forgets_and_usage(ping, cli_supervisor_prompt):
     old, current = "b" * 32, "a" * 32
     usage_events.count("session_started")
@@ -3729,7 +3729,7 @@ def test_a_waiting_forget_goes_to_the_backend_its_id_was_sent_to(ping, monkeypat
         run_helper()
         assert len(_bodies(ping)) == 2
         [batch] = _bodies(ping, "/usage")
-        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day}]
+        assert batch["events"] == [{"event": "worker_started", "count": 1, "day": counted_day, "surface": "cli"}]
     finally:
         for owned, _ in started:
             _let_go(owned)
@@ -4008,8 +4008,17 @@ def test_once_per_person_a_wsl_caller_the_daemon_can_check_is_shown_the_notice_i
 
 
 @pytest.mark.variant("the CLI help must describe the TCP telemetry check instead of claiming a token is enough")
-def test_daemon_tcp_help_describes_the_telemetry_caller_check():
-    result = CliRunner().invoke(cli.app, ["daemon", "--help"], env={"COLUMNS": "120", "NO_COLOR": "1"})
+def test_daemon_tcp_help_describes_the_telemetry_caller_check(monkeypatch):
+    # typer decides once, as typer.rich_utils is first imported, to style help for a
+    # terminal whenever GITHUB_ACTIONS, FORCE_COLOR or PY_COLORS is set then: on a CI
+    # runner that is whichever test of the process imports it first, with or without
+    # those (this file's active-ping fixture removes GITHUB_ACTIONS). Plain help here
+    # whatever the process imported before, and whatever the environment forces.
+    import typer.rich_utils
+
+    monkeypatch.setattr(typer.rich_utils, "FORCE_TERMINAL", False)
+    result = CliRunner().invoke(cli.app, ["daemon", "--help"],
+                                env={"COLUMNS": "120", "NO_COLOR": "1", "FORCE_COLOR": "1"})
     assert result.exit_code == 0
     help_text = " ".join(result.output.lower().replace("│", " ").split())
     assert "telemetry turn-ons require a verified desktop app caller over tcp" in help_text
@@ -4125,21 +4134,31 @@ def test_the_ping_goes_through_the_proxy_the_environment_names(ping, monkeypatch
 def _serve_once(phase, stop):
     """A loopback server for one connection, stuck in ``phase``: a proxy
     whose CONNECT answer dribbles in ("connect"), or a backend whose answer
-    dribbles in a byte at a time ("answer")."""
+    dribbles in a byte at a time ("answer"); or a backend that answers at
+    once ("answered"). Also what it saw: the monotonic time it took the
+    connection ("at"), once it did."""
     import socket
 
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
+    listener.settimeout(WAIT)
+    seen = {}
 
     def serve():
-        conn, _ = listener.accept()
+        try:
+            conn, _ = listener.accept()
+        except OSError:     # no request came (the test fails on that)
+            return
+        seen["at"] = time.monotonic()
         with conn:
             conn.recv(65536)
             if phase == "connect":
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\nX-Slow: ")
             elif phase == "answer":
                 conn.sendall(b"HTTP/1.1 204 No Content\r\nX-Slow: ")
+            elif phase == "answered":
+                conn.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
             # Bounded: a request that isn't cut ends anyway, and fails the test.
             ends = time.monotonic() + WAIT
             while not stop.wait(0.02) and time.monotonic() < ends:
@@ -4151,26 +4170,39 @@ def _serve_once(phase, stop):
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    return listener, thread
+    return listener, thread, seen
 
 
 DEADLINE = 0.5
 
 
-@pytest.mark.parametrize("phase", [
-    "answer",
-    pytest.param("connect", marks=pytest.mark.variant("a proxy's CONNECT answer that dribbles in")),
+@pytest.mark.parametrize("phase, slow_setup", [
+    ("answer", False),
+    pytest.param("connect", False, marks=pytest.mark.variant("a proxy's CONNECT answer that dribbles in")),
+    pytest.param("connect", True, marks=pytest.mark.variant(
+        "building the TLS context (Windows reads its certificate stores) spent the deadline: never sent")),
 ])
-def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
+def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase, slow_setup):
     """Each request has one deadline, from the name lookup to the last byte
     of its answer, on a real socket: a proxy's CONNECT answer or the
     backend's that keeps coming a byte at a time (which a timeout per socket
     call never stops) ends by it, so nothing hangs a disable waiting for
-    that request."""
+    that request. Setting the connection up locally (a TLS context that
+    takes a while to build) doesn't spend it: the request is still made."""
+    import ssl
+
     monkeypatch.setattr(active_ping, "NETWORK_DEADLINE", DEADLINE)
     monkeypatch.setattr(active_ping.http.client, "HTTPSConnection", REAL_HTTPS)
+    if slow_setup:
+        build = ssl._create_default_https_context
+
+        def slow_build(*args, **kwargs):
+            threading.Event().wait(DEADLINE + 0.2)
+            return build(*args, **kwargs)
+
+        monkeypatch.setattr(ssl, "_create_default_https_context", slow_build)
     stop = threading.Event()
-    listener, server = _serve_once(phase, stop)
+    listener, server, seen = _serve_once(phase, stop)
     port = listener.getsockname()[1]
     if phase == "connect":
         monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
@@ -4178,15 +4210,43 @@ def test_one_deadline_bounds_every_phase_of_a_request(ping, monkeypatch, phase):
     else:
         monkeypatch.setenv("BRINDLE_PRO_DEV", "1")
         base = f"http://127.0.0.1:{port}/api/brindle/v1"
-    started = time.monotonic()
     try:
         assert active_ping.post("/usage", {"install": "a" * 32}, base=base) is None
-        took = time.monotonic() - started
+        ended = time.monotonic()
     finally:
         stop.set()
         server.join(WAIT)
         listener.close()
-    assert took < DEADLINE + 1.0
+    assert "at" in seen, "the request never reached the server"
+    assert ended - seen["at"] < DEADLINE + 1.0
+
+
+def test_a_request_on_a_real_socket_gets_its_answer(ping, monkeypatch):
+    """A request on a real socket gets its answer, where os.dup refuses a
+    socket (as Windows' does: a socket's handle is no file descriptor
+    there). Its cutoff's copy of the socket came from os.dup, which failed
+    every request on Windows before it was written."""
+    import errno
+
+    real_dup = os.dup
+
+    def windows_dup(fd):
+        if stat.S_ISSOCK(os.fstat(fd).st_mode):
+            raise OSError(errno.EBADF, "Bad file descriptor")
+        return real_dup(fd)
+
+    monkeypatch.setattr(os, "dup", windows_dup)
+    monkeypatch.setenv("BRINDLE_PRO_DEV", "1")
+    stop = threading.Event()
+    listener, server, _ = _serve_once("answered", stop)
+    try:
+        status = active_ping.post("/usage", {"install": "a" * 32},
+                                  base=f"http://127.0.0.1:{listener.getsockname()[1]}/api/brindle/v1")
+    finally:
+        stop.set()
+        server.join(WAIT)
+        listener.close()
+    assert status == 204
 
 
 def test_a_ping_held_in_connect_while_a_forget_goes_waits_and_goes_a_while_after(ping, monkeypatch):

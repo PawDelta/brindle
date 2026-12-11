@@ -223,7 +223,7 @@ def offer_visual(question: str, kind: Literal["options", "comparison", "flow", "
 def publish_visual(title: str, html: str | None = None, question: str | None = None,
                    options: list[VisualOption] | None = None, visual_id: str | None = None,
                    asked: str | None = None, html_path: str | None = None,
-                   choices: list[VisualChoice] | None = None) -> str:
+                   choices: list[VisualChoice] | None = None, question_ref: str | None = None) -> str:
     """Show the person a page in the app: a self-contained HTML document
     only after the person explicitly requested one or accepted an offer.
     Each request permits one new visual, regardless of the Visuals setting.
@@ -236,6 +236,9 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
     Or declare groups in HTML with data-question on each fieldset. Inline choice
     documents are inert: the app handles clicks, scripts do not run. Every group
     and the optional note arrive in one message after Send.
+    When a choice visual presents the same decision as an open need_user
+    question, pass the question_ref returned by need_user to link them.
+    Leave question_ref out for an independent visual.
     visual_id: publish a new revision of one of this session's visuals (it
     asks again: an earlier answer is cleared). A supervisor that published a
     visual with the person's consent (asked, a request or an accepted offer)
@@ -286,7 +289,7 @@ def publish_visual(title: str, html: str | None = None, question: str | None = N
     try:
         v = visuals.publish(db, caller, title, html, question,
                             [o.model_dump() if isinstance(o, BaseModel) else o for o in options or []],
-                            visual_id, asked=asked,
+                            visual_id, asked=asked, question_ref=question_ref,
                             choices=[g.model_dump() if isinstance(g, BaseModel) else g for g in choices] if choices is not None else None)
     except ServiceError as e:
         raise ToolError(e.message) from e
@@ -380,7 +383,7 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
     if plan_id is None:
         from brindle import usage_events
 
-        usage_events.count("plan_proposed", ws.repo_root)
+        usage_events.count("plan_proposed", ws.repo_root, db=db, agent_id=caller.id if caller else None)
     if "draft_write" in p:
         w = p["draft_write"]
         left = f" Not applied (a draft holds only text): {', '.join(w['not_applied'])}." if w["not_applied"] else ""
@@ -2488,7 +2491,7 @@ async def check_milestone(milestone: int | None = None) -> str:
             return "no milestones yet: record the goal with set_goal first"
         from brindle import usage_events
 
-        usage_events.count("milestone_checked", ws.repo_root)
+        usage_events.count("milestone_checked", ws.repo_root, db=db, agent_id=root_id)
         return autopilot.check_in_background(db, root_id, ws, milestone)
 
     return await asyncio.to_thread(run)
@@ -2587,9 +2590,10 @@ def need_user(question: str = "", answered: bool = False) -> str:
         return "Noted: the question is answered and autopilot drives again."
     if not question.strip():
         return "Give the question you need the user to answer, or answered=true once they have."
-    autopilot.need_user(db, found[0], question, ask=True)
+    ref = autopilot.need_user(db, found[0], question, ask=True, asked_by=os.environ.get("BRINDLE_AGENT_ID"))
+    recorded = f" To present this same decision in a choice visual, pass question_ref={ref!r}." if ref else ""
     return ("Noted. Ask the user now, then keep working on what doesn't depend on it; "
-            "call need_user(answered=true) once they answer.")
+            "call need_user(answered=true) once they answer." + recorded)
 
 
 @mcp.tool()
@@ -2849,10 +2853,11 @@ def _report_server_exit(error: Exception | None = None) -> None:
         try:
             agent_id = os.environ.get("BRINDLE_AGENT_ID")
             agent = db.get_agent(agent_id) if agent_id else None
-            if agent is not None:
-                # send_message normally holds the body for read_messages. Push
-                # this body through the hook/runner path: MCP cannot read it now.
-                agents._send_message(db, agent, notice, None)
+            if agent is None or agent.provider == "native" or not agents.is_alive(agent):
+                return
+            # send_message normally holds the body for read_messages. Push
+            # this body through the hook/runner path: MCP cannot read it now.
+            agents._send_message(db, agent, notice, None)
         finally:
             db.conn.close()
     except Exception:

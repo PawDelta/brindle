@@ -406,7 +406,7 @@ def _reuse_registered(db: DB, repo_root: str, branch: str, base: str) -> Created
             except git.GitError:
                 pass
             # Repairing in place failed: replacing the folder would strand anything in it.
-            if disk.live_in(db, ws.path, own=ws):
+            if disk.live_in(db, ws.path, own=ws, stops_work=True):   # the last check: its session goes next
                 raise WorkspaceError(
                     f"workspace {ws.id} at {ws.path} is damaged and can't be repaired in place, and it "
                     "is in use: a process or a pane is in it, someone is attached to its session (or "
@@ -896,7 +896,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             return
         why: list = []
         if disk.live_in(db, ws.path, own=ws, keep_session=keep_session, stopping=[a.id for a in stop],
-                        why=why):
+                        why=why, stops_work=True):
             cause = ("a process or a pane of another session is in it, someone is attached to its "
                      "session (or that can't be told)")
             if why:   # a process whose folder can't be read: it could be anywhere
@@ -907,14 +907,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 "for a later sweep; pass --force to remove it anyway."
             )
 
-    in_use()   # before teardown, its agents or its session go
-
     def guarded() -> None:
         why_kept = guard() if guard is not None else None
         if why_kept:
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
 
     guarded()   # before anything is stopped or torn down
+    in_use()    # the last check before teardown, its agents or its session go
     stop_them()
 
     cfg = config_for(db, ws)
@@ -925,8 +924,8 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             raise WorkspaceError(f"teardown failed; fix it or pass --force:\n{teardown.log}")
 
     services.down(ws, cfg)
-    in_use()    # and both again after teardown, which can take long, right before the worktree goes
-    guarded()
+    guarded()   # and both again after teardown, which can take long, right before the worktree goes
+    in_use()
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
@@ -1268,16 +1267,33 @@ def open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
     return found
 
 
-def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
+def _search_open_pull_requests(sha: str, cwd: str, *, limit: int | None = None) -> list[object] | None:
     if not shutil.which("gh"):
         return None
+    args = ["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName,headRefOid"]
+    if limit is not None:
+        args += ["--limit", str(limit)]
     try:
-        out = spawn.read(["gh", "pr", "list", "--state", "open", "--search", sha, "--json", "number,title,url,headRefName"],
-                         cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
+        out = spawn.read(args, cwd=cwd, text=True, timeout=PR_CHECKS_SECONDS)
         found = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, spawn.Busy, ValueError):
         return None
-    if not isinstance(found, list):
+    return found if isinstance(found, list) else None
+
+
+def open_pull_requests_at_head(sha: str, cwd: str) -> list[dict] | None:
+    """Read the exact-head candidates from GitHub's commit search."""
+    limit = 30
+    while (found := _search_open_pull_requests(sha, cwd, limit=limit)) is not None:
+        if len(found) < limit:
+            return [pr for pr in found if isinstance(pr, dict) and pr.get("headRefOid") == sha and pr.get("url")]
+        limit *= 2
+    return None
+
+
+def _open_pull_request_for_commit(sha: str, cwd: str) -> dict | None:
+    found = _search_open_pull_requests(sha, cwd)
+    if found is None:
         return None
     if found:
         return found[0] if isinstance(found[0], dict) else {}
@@ -1375,7 +1391,7 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
     head = sha or git.out(["rev-parse", "--verify", f"refs/heads/{ws.branch}"], ws.path)
     if not git.has_pr_changes(ws.path, target, head):
         raise WorkspaceError(f"{ws.branch} has no changes to open a PR against {base}")
-    git.push(ws.path, ws.branch, head)
+    args = []
     if shutil.which("gh"):
         args = ["gh", "pr", "create", "--base", base, "--head", ws.branch]
         if body is None:
@@ -1385,11 +1401,13 @@ def open_pull_request(ws: Workspace, title: str | None = None, draft: bool = Fal
         args += (["--title", title] if title else []) + ["--body", with_footer(body, ws.repo_root, ws, head)]
         if draft:
             args.append("--draft")
-        proc = spawn.action(args, cwd=ws.path)
-        if proc.returncode == 0:
-            return proc.stdout.strip()
-        return existing_pull_request(ws)
-    return None
+    git.push(ws.path, ws.branch, head)
+    if not args:
+        return None
+    proc = spawn.action(args, cwd=ws.path)
+    if proc.returncode == 0:
+        return proc.stdout.strip()
+    return existing_pull_request(ws)
 
 
 def keeps_merged_branches(repo_root: str) -> bool:

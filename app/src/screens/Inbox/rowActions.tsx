@@ -13,10 +13,11 @@
    - an opened or failed PR: Open on GitHub, or Review & open PR. */
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { InboxAction } from "../../api/client";
+import { preflightResult, type InboxAction } from "../../api/client";
 import { useDaemon } from "../../api/context";
 import type { OpenUrl } from "../../api/open";
 import type { InboxItemDTO } from "../../api/schema";
+import { Preflight } from "../../components/Preflight";
 import { PROVIDER_SWITCH_KINDS, ProviderSwitchCard, answerProviderSwitch, answerSwitchWorkers, isNotice, offerOf } from "../../components/ProviderSwitch/ProviderSwitch";
 import type { Route } from "../../routes";
 import { useJob } from "../Branch/useJob";
@@ -88,6 +89,9 @@ export function itemControls({ item, actions, repo, onDone, onGo, onReview, onNa
   if (item.kind === "plan_offer") return <PlanOfferActions item={item} actions={actions} onDone={onDone} onGo={onGo} />;
   if (PROVIDER_SWITCH_KINDS.includes(item.kind)) return <ProviderSwitchActions item={item} actions={actions} onDone={onDone} />;
   if (item.kind === "handover" && item.choices?.length) return <HandoverActions item={item} actions={actions} onDone={onDone} />;
+  if (item.preflight?.kind === "consent") {
+    return <Preflight preflight={preflightResult([item.preflight], item.preflight.provider)} onRefresh={onDone} />;
+  }
   if (fixable(item)) return <SetupFix item={item} actions={actions} onDone={onDone} />;
   if (item.kind === "credentials" || item.kind === "login") return <ItemActions item={item} actions={actions} repo={repo} onDone={onDone} onNavigate={onNavigate} compact hideDismiss />;
   if (item.kind === "pr_ready") {

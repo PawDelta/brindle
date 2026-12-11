@@ -459,6 +459,7 @@ def route(db: DB, agent: Agent, screen: str | None = None, prompt: Prompt | None
     mark = json.loads(raw) if raw else None
     if _ours(mark, agent, prompt):
         return _stage(db, agent, mark)
+    db = db.writer   # Inbox reads claim and route prompts on the reader's writer.
     fresh = {"key": prompt.key, "since": _since(agent), "kind": prompt.kind, "stage": "deciding", "at": time.time(),
              "sentence": sentence(db, agent, prompt)}
     if not db.swap_mark(agent.id, MARK, raw, json.dumps(fresh)):
@@ -595,6 +596,7 @@ def _stage(db: DB, agent: Agent, mark: dict | None) -> str | None:
     if mark is None:
         return None
     if mark["stage"] == "supervisor" and "until" in mark and time.time() >= mark["until"]:
+        db = db.writer
         if db.replace_mark(agent.id, MARK, json.dumps(mark), json.dumps({**mark, "stage": "person"})):
             prompt = current(db, agent)
             if prompt is not None and prompt.key == mark["key"]:

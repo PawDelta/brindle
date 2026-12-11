@@ -1,0 +1,140 @@
+"""A single Claude subscription can fill every configured review slot."""
+
+import time
+
+import pytest
+from typer.testing import CliRunner
+
+from brindle import agents, cli, gates, git, launch_health, pipeline, workspaces
+from brindle.db import Task
+from brindle.profiles import load_profile
+from brindle.service import inbox
+from test_merge_order import add
+from test_pipeline_idempotent import drain
+from test_reviewer_dedupe import fake_spawn
+from test_routing import config
+
+
+@pytest.fixture
+def branch(db, repo, monkeypatch):
+    root = workspaces.adopt_root(db, str(repo))
+    add(db, root, "boss", "interactive", "supervisor", status="processing")
+    ws = workspaces.create(db, str(repo), "feat").workspace
+    add(db, ws, "writer", "assign", "dev.claude-sonnet", parent="boss", result="done", pipeline="reviewing")
+    db.update_agent("writer", reviewing_since=time.time())
+    db.add_task(Task("task", str(repo), "writer", "boss", root.id, "developer", "do it", "assign", 1,
+                     "feat", None, None, None, "started", time.time(), weight="heavy"))
+    available = {"claude"}
+    dead = set()
+    monkeypatch.setattr(agents, "unusable", lambda provider, env=None:
+                        None if provider in available else f"{provider} is unavailable")
+    monkeypatch.setattr(agents, "is_alive", lambda a, panes=None: a.id not in dead and a.status != "done")
+    monkeypatch.setattr(agents, "send_message", lambda db_, to, body, **kw: db_.enqueue(to, body, None))
+    monkeypatch.setattr(agents, "_notify_supervisor", lambda *a: None)
+    return ws, fake_spawn(monkeypatch), available, dead
+
+
+@pytest.mark.variant("small reviews take the sized-profile path, which must also skip the writer's model")
+def test_small_review_prefers_an_available_different_claude_model(db, branch, monkeypatch):
+    ws, _, _, _ = branch
+    monkeypatch.setattr("brindle.review_scope.small_branch", lambda *a: True)
+    reviewer = agents.request_review(db, db.get_agent("boss"), ws)
+    assert load_profile(reviewer.profile, ws.repo_root).model != load_profile("dev.claude-sonnet").model
+
+
+@pytest.mark.parametrize("preferred,checks", [
+    pytest.param("review.gpt", False, marks=pytest.mark.variant(
+        "a second review with no checks queued must take a Claude model when GPT is unavailable")),
+    pytest.param("review.gpt", True, marks=pytest.mark.variant(
+        "a queued primary on the same profile must not hide a dead second reviewer")),
+    pytest.param("review.claude-sonnet.high", False, marks=pytest.mark.variant(
+        "different effort profiles for the same model should give way to a different model")),
+])
+def test_second_review_fills_its_slot_with_an_available_model(db, repo, branch, preferred, checks, monkeypatch):
+    ws, started, available, dead = branch
+    config(repo, second_review={"heavy": preferred}, review_sizing=False,
+           review_profile="reviewer", checks=["checks"] if checks else [],
+           routing_locked={"reviewer": checks})
+    queued = []
+    if checks:
+        monkeypatch.setattr(agents, "_detach", queued.append)
+        monkeypatch.setattr(gates, "check_summary", lambda *a, **kw: "PASS `checks`")
+        monkeypatch.setattr(cli, "_helper_db", lambda: db)
+        available.add("codex")
+    cfg = workspaces.config_for(db, ws)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    for _ in range(2):
+        pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    if checks:
+        available.remove("codex")
+        primary_helper, second_helper = queued
+        # A queued helper from before second requests had slot-based keys.
+        second_key = agents._review_request_key(None, preferred, False, True)
+        slot_claim = agents._review_request_file(ws.id, second_key)
+        legacy_claim = agents._review_request_file(ws.id, preferred)
+        slot_claim.replace(legacy_claim)
+        _, sha, queued_at, report = legacy_claim.read_text().splitlines()
+        second_command = second_helper[second_helper.index("_review-after-checks"):]
+        slot_claim.write_text(f"current-claim\n{sha}\n{queued_at}\n{report}")
+        result = CliRunner().invoke(cli.app, second_command)
+        assert result.exit_code == 0, result.output
+        assert not started
+        # A running check helper follows HEAD for its report, even after its launch grace.
+        slot_claim.write_text(f"current-claim\n{sha}\n{float(queued_at) - agents.LAUNCH_GRACE}\n{report}")
+        with gates.marker("review-request", "current-claim"):
+            git.run(["commit", "--allow-empty", "-m", "Advance HEAD"], ws.path)
+            result = CliRunner().invoke(cli.app, second_command)
+            assert result.exit_code == 0, result.output
+            assert not started
+            assert agents._review_requested(ws.id, second_key, "current-claim")
+        # The file can survive its helper and the report that queued it.
+        slot_claim.write_text(f"orphaned-claim\n{gates.head(ws)}\n{queued_at}\n{float(report) - 1}")
+        result = CliRunner().invoke(cli.app, second_command)
+        assert result.exit_code == 0, result.output
+        assert len(started) == 1
+        [stopped] = started
+        dead.add(stopped.id)
+        monkeypatch.setattr(launch_health, "last_error", lambda a: "Error: connection refused")
+        assert pipeline.on_reviewer_dead(db, stopped, ws)
+        assert len(started) == 2
+        result = CliRunner().invoke(cli.app, primary_helper[primary_helper.index("_review-after-checks"):])
+        assert result.exit_code == 0, result.output
+    assert len(started) == (3 if checks else 2)
+    first, second = sorted((a for a in started if a.id not in dead), key=lambda a: db.review_slot(a.id))
+    assert all(a.provider == "claude" for a in started)
+    assert (load_profile(first.profile).model == load_profile(second.profile).model) is checks
+    if checks:
+        assert first.profile == second.profile
+    sha = gates.head(ws)
+    db.add_review(ws.id, sha, first.id, True, "approved")
+    assert pipeline.second_review_pending(db, cfg, worker, ws)
+    db.add_review(ws.id, sha, second.id, True, "approved")
+    assert not pipeline.second_review_pending(db, cfg, worker, ws)
+
+
+def test_dead_reviewer_can_restart_on_another_claude_model(db, branch, monkeypatch):
+    ws, started, _, dead = branch
+    first = agents.request_review(db, db.get_agent("boss"), ws, "reviewer", second=True, slot="review.gpt")
+    dead.add(first.id)
+    monkeypatch.setattr(launch_health, "last_error", lambda a: "Error: connection refused")
+    assert pipeline.on_reviewer_dead(db, first, ws)
+    assert len(started) == 2
+    _, replacement = started
+    assert replacement.provider == first.provider
+    assert load_profile(replacement.profile).model != load_profile(first.profile).model
+    assert db.review_slot(replacement.id) == "review.gpt"
+    assert db.get_agent("writer").pipeline == "reviewing"
+
+
+def test_unavailable_review_needs_the_supervisor_and_person(db, branch):
+    ws, started, available, _ = branch
+    available.clear()
+    cfg = workspaces.config_for(db, ws)
+    boss, worker = db.get_agent("boss"), db.get_agent("writer")
+    pipeline._start_review(db, cfg, boss, worker, ws, worker.result, worker.reviewing_since)
+    assert started == [] and db.get_agent(worker.id).pipeline is None
+    [message] = drain(db)
+    assert "needs you" in message
+    state = pipeline.review_state(db, ws)
+    assert state and inbox.needs_you({"id": worker.id, "mode": worker.mode, "status": "idle", "reported": True},
+                                    {"autopilot": True, "review_state": state})

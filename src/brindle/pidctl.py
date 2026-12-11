@@ -84,6 +84,7 @@ def kill_tree(pid: int) -> None:
 
 _TERMINATE, _QUERY, _SYNCHRONIZE = 0x0001, 0x1000, 0x100000     # OpenProcess access rights
 _ACCESS_DENIED, _INVALID_PARAMETER = 5, 87    # winerror
+_NO_MORE_FILES = 18                           # winerror: how Process32NextW says the walk is over
 _STILL_ACTIVE = 259                           # GetExitCodeProcess; a process that exits with 259 looks alive
 _SNAP_PROCESSES = 0x2                         # CreateToolhelp32Snapshot
 _END_MS = 1000                                # how long one ended process has to be gone
@@ -113,7 +114,19 @@ def _kernel32():
     k.CreateJobObjectW.restype = wintypes.HANDLE
     k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k.GetSystemTimeAsFileTime.argtypes = [ctypes.POINTER(wintypes.FILETIME)]
     return k
+
+
+def _ntdll():
+    import ctypes
+    from ctypes import wintypes
+
+    nt = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                             ctypes.POINTER(wintypes.ULONG)]
+    nt.NtQueryInformationProcess.restype = ctypes.c_long
+    return nt
 
 
 def _windows_error(pid: int) -> OSError:
@@ -186,6 +199,124 @@ def windows_began(pid: int) -> int:
         k.CloseHandle(handle)
 
 
+_COMMAND_LINE = 60      # NtQueryInformationProcess: ProcessCommandLineInformation (Windows 8.1 and later)
+
+
+def windows_command_line(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and its
+    command line, both read through one handle, so they are one process's:
+    what Windows' process list (``procs.windows_table``) gives for it, without
+    listing every process. Windows only; fails as ``probe`` does."""
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        began = _windows_times(k, handle)
+        if began is None:
+            raise _windows_error(pid)
+        return began, _windows_line(handle, pid)
+    finally:
+        k.CloseHandle(handle)
+
+
+def windows_program(pid: int) -> tuple[int, str]:
+    """When the running process ``pid`` began (as ``windows_began``) and the
+    full path of its program, both read through one handle, so they are one
+    process's. Windows only; fails as ``probe`` does."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    handle = k.OpenProcess(_QUERY, False, pid)
+    if not handle:
+        raise _windows_error(pid)
+    try:
+        _windows_running(k, handle, pid)
+        began = _windows_times(k, handle)
+        if began is None:
+            raise _windows_error(pid)
+        size = wintypes.DWORD(32768)
+        path = ctypes.create_unicode_buffer(size.value)
+        query = k.QueryFullProcessImageNameW
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        if not query(handle, 0, path, ctypes.byref(size)):
+            raise _windows_error(pid)
+        return began, path.value
+    finally:
+        k.CloseHandle(handle)
+
+
+def _windows_times(k, handle) -> int | None:
+    """When the process of ``handle`` began, in Windows' ticks; None when that can't be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    times = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+    if not k.GetProcessTimes(handle, *map(ctypes.byref, times)):
+        return None
+    return times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+
+
+def _windows_line(handle, pid: int) -> str:
+    """The command line of the process of ``handle`` (NtQueryInformationProcess,
+    which needs only the right to query a little: _QUERY). OSError when it can't be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Text(ctypes.Structure):       # UNICODE_STRING, at the start of what the query writes
+        _fields_ = [("length", wintypes.USHORT), ("maximum", wintypes.USHORT), ("buffer", ctypes.c_void_p)]
+
+    nt = _ntdll()
+    size = wintypes.ULONG(0)
+    nt.NtQueryInformationProcess(handle, _COMMAND_LINE, None, 0, ctypes.byref(size))     # asks how much
+    buf = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(Text)))
+    status = nt.NtQueryInformationProcess(handle, _COMMAND_LINE, buf, len(buf), ctypes.byref(size))
+    if status != 0:
+        raise OSError(errno.EIO, f"process {pid}: its command line can't be read (0x{status & 0xFFFFFFFF:08x})")
+    text = Text.from_buffer(buf)
+    return ctypes.wstring_at(text.buffer, text.length // 2) if text.buffer and text.length else ""
+
+
+def windows_processes() -> tuple[int, dict[int, tuple[int, int | None, str]]]:
+    """Every process now, from one Toolhelp32 snapshot (no PowerShell, no WMI,
+    no process started): pid -> (the pid of its parent as the snapshot gives
+    it, which Windows never updates; when it began, in Windows' ticks, None
+    when that can't be read; its command line, "" when that can't be read: a
+    protected or system process, or one gone since the snapshot). Each is
+    read through a handle of its own after the snapshot, so a process may
+    have begun since with the pid of one in it: the first value returned is
+    the moment just before the snapshot began (ticks, as a birth). One born
+    by then ran all through the snapshot, so its pid was its own there; one
+    born later may have the pid, and the parent, of a process the snapshot
+    saw. OSError when there is no snapshot, or only part of one."""
+    import ctypes
+    from ctypes import wintypes
+
+    k = _kernel32()
+    over = wintypes.FILETIME()
+    k.GetSystemTimeAsFileTime(ctypes.byref(over))       # before the snapshot: see above
+    parents = _windows_parents(k)
+    out: dict[int, tuple[int, int | None, str]] = {}
+    for pid, parent in parents.items():
+        if not pid:     # the System Idle Process: no process at all
+            continue
+        began, line = None, ""
+        handle = k.OpenProcess(_QUERY, False, pid)
+        if handle:
+            try:
+                began = _windows_times(k, handle)
+                try:
+                    line = _windows_line(handle, pid)
+                except OSError:
+                    line = ""
+            finally:
+                k.CloseHandle(handle)
+        out[pid] = (parent, began, line)
+    return over.dwHighDateTime << 32 | over.dwLowDateTime, out
+
+
 def _join_tree(tree: dict[int, int], parents: dict[int, int], born: Callable[[int], int | None]) -> list[int]:
     """Add to ``tree`` (pid: when it began) its descendants among ``parents``
     (pid: its parent's pid), and return those added, parents first. Windows
@@ -230,6 +361,9 @@ def _windows_parents(k, without: frozenset[str] = frozenset()) -> dict[int, int]
             if entry.exe.lower() not in without:
                 found[entry.pid] = entry.parent
             more = k.Process32NextW(snapshot, ctypes.byref(entry))
+        code = ctypes.get_last_error()  # type: ignore[attr-defined]
+        if code != _NO_MORE_FILES:      # the walk stopped short: never a partial list
+            raise OSError(errno.EIO, f"the process list stopped part way: Windows error {code}")
         return found
     finally:
         k.CloseHandle(snapshot)
@@ -378,7 +512,7 @@ def _windows_resume(k, pid: int) -> None:
 
 
 def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
-                without: frozenset[str] = frozenset()) -> int:
+                without: frozenset[str] = frozenset(), still: Callable[[], bool] | None = None) -> int:
     """End the processes ``owned`` (pid: when it began, in microseconds, as
     Windows' process list has it) that are still those: each is identified by
     the handle it is then ended by, so a pid that came round again is left
@@ -387,7 +521,12 @@ def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
     ``listed``: every pid in the list ``owned`` was chosen from. What the owned
     ones have started since that list goes too, except the programs
     ``without``; whatever was in the list and wasn't chosen stays, with all it
-    started. Without ``listed``, only ``owned`` go."""
+    started. Without ``listed``, only ``owned`` go.
+
+    ``still``: asked once every owned process is suspended, so that none can
+    change what it answers (a psmux spare can't be claimed meanwhile): unless
+    it answers True, or if any can't be suspended, nothing is ended and each
+    runs on as it was."""
     k = _kernel32()
     with _Held(k) as held:
         born = {pid: held.born(pid) for pid in owned}
@@ -400,4 +539,59 @@ def windows_end(owned: dict[int, int], listed: Collection[int] | None = None,
         def join() -> list[int]:
             return _join_tree(tree, _windows_parents(k, without), since) if listed is not None else []
 
-        return held.end(tree, join)[0] if tree else 0
+        if not tree:
+            return 0
+        if still is None:
+            return held.end(tree, join)[0]
+        # While ``held`` keeps its handles open no pid in ``tree`` is handed on: opened again
+        # by its pid to be suspended, it is still the process found.
+        suspended = _windows_suspend(k, list(tree))
+        try:
+            if suspended is None or not still():
+                return 0
+            return held.end(tree, join)[0]
+        finally:
+            _windows_unsuspend(k, suspended or [])
+
+
+_SUSPEND_RESUME = 0x0800      # OpenProcess right: NtSuspendProcess, NtResumeProcess
+
+
+def _windows_suspend(k, pids: list[int]) -> list[int] | None:
+    """Suspend each of ``pids`` (whose handles the caller holds open); the handles
+    that suspended them, or None, having resumed them all, if any couldn't be."""
+    import ctypes
+    from ctypes import wintypes
+
+    nt = _ntdll()
+    nt.NtSuspendProcess.argtypes = [wintypes.HANDLE]
+    nt.NtSuspendProcess.restype = ctypes.c_long
+    done = []
+    for pid in pids:
+        handle = k.OpenProcess(_SUSPEND_RESUME, False, pid)
+        if not handle:
+            break
+        if nt.NtSuspendProcess(handle) != 0:
+            k.CloseHandle(handle)
+            break
+        done.append(handle)
+    else:
+        return done
+    _windows_unsuspend(k, done)
+    return None
+
+
+def _windows_unsuspend(k, handles: list[int]) -> None:
+    """Resume what _windows_suspend suspended (an ended process too: that changes
+    nothing) and close its handles."""
+    import ctypes
+    from ctypes import wintypes
+
+    nt = _ntdll()
+    nt.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    nt.NtResumeProcess.restype = ctypes.c_long
+    for handle in handles:
+        try:
+            nt.NtResumeProcess(handle)
+        finally:
+            k.CloseHandle(handle)

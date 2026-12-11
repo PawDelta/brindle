@@ -6,7 +6,10 @@ tmux itself goes away (a reboot, `tmux kill-server`), so the row stayed
 server hands out the same pane ids (%1 again), so an old supervisor's pane
 could even look alive."""
 
+import sys
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -32,9 +35,23 @@ def add(db, ws, agent_id, *, mode="interactive", status="idle", window="", paren
     return a
 
 
-def running_window(ws):
+# Runs until the test ends, once it has said it started (touched its argument).
+WAITS = "import pathlib, sys, threading; pathlib.Path(sys.argv[1]).touch(); threading.Event().wait()"
+
+
+def running_window(ws, started: Path):
+    """A window whose program has started and is running. The program is this
+    Python, which every platform has: Windows has no program by the name the
+    test used to run (CI takes Git's usr\\bin off PATH), so its pane died at
+    once, exit 127, and the test passed only when it listed the pane before
+    the pane's launcher had found that out (scripts/windows/reused-pane-not-running.md)."""
     tmux.ensure_session(ws.tmux_session, ws.path, {})
-    return tmux.new_window(ws.tmux_session, "agent", ws.path, ["sleep", "300"], {})
+    pane = tmux.new_window(ws.tmux_session, "agent", ws.path, [sys.executable, "-c", WAITS, str(started)], {})
+    for _ in range(400):
+        if started.exists():
+            return pane
+        threading.Event().wait(0.025)
+    raise AssertionError(f"the window's program never started: {tmux.capture(pane)!r}")
 
 
 def shown(db, repo):
@@ -47,8 +64,8 @@ def test_a_paused_supervisor_with_nothing_running_is_hidden_but_resumable(db, re
     assert agents.latest_paused(db, root).id == "p1"
 
 
-def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root, record_property):
-    pane = running_window(root)
+def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root, record_property, tmp_path):
+    pane = running_window(root, tmp_path / "started")
     add(db, root, "stale", window=pane, age=LONG_AGO)
     add(db, root, "current", window=pane)
     # The listing's raw answer goes in the results (once, on psmux, it listed nothing here).
@@ -57,7 +74,10 @@ def test_a_reused_pane_id_only_counts_for_the_newest_agent(db, repo, root, recor
     except tmux.PanesUnknown as e:
         record_property("pane_listing", e.outcome)
         raise
-    record_property("pane_listing", {**(panes.outcome or {}), "pane": str(pane), "listed": sorted(panes)})
+    # With each pane's verdict and exit: once the pane was listed and still not counted as running.
+    record_property("pane_listing", {**(panes.outcome or {}), "pane": str(pane), "listed": sorted(panes),
+                                     "alive": {k: bool(v) for k, v in sorted(panes.items())},
+                                     "exits": {k: list(v) for k, v in sorted(panes.exits.items())}})
     alive = view.live_agents(db, panes)
     assert "current" in alive and "stale" not in alive
     got = shown(db, repo)

@@ -33,7 +33,8 @@ from brindle import model_names
 from brindle import spawn as processes   # this module's own spawn() starts an agent
 from brindle.assembler import DECISIONS, DOCUMENT_CHUNKS, OTHER_SESSIONS, TASK_AND_RULES, Block, assemble
 from brindle.config import RepoConfig
-from brindle.db import ANSWERED_PERMISSION_PANE, DB, Agent, GoalArchiveError, Review, Workspace, request_subagent
+from brindle.db import (ANSWERED_PERMISSION_PANE, ANSWERED_QUESTION_PANE, NATIVE_RECOVERY, DB, Agent,
+                        GoalArchiveError, Review, Workspace, request_subagent)
 from brindle.model_availability import (
     ModelAvailabilityChecker, PROVISIONING_TIMEOUT, VERSION_DISCOVERY_PROVIDERS, provisioning_context,
 )
@@ -59,6 +60,14 @@ from brindle.sidebar_follow import (
 )
 
 log = logging.getLogger(__name__)
+# The steps of a chat's exit, timed: silent unless `brindle _ended` turns it on (hooks.log).
+EXIT_STEPS = "brindle.exit_steps"
+_exit_steps = logging.getLogger(EXIT_STEPS)
+
+
+def _exit_step(step: str) -> None:
+    _exit_steps.debug("brindle: exit step %s at monotonic %.3f", step, time.monotonic())
+
 
 TEST_GUIDANCE = """Full coverage is not a goal. A new feature needs a test proving its main path
 works; add a failure-path test only when that path matters. A bug fix needs one
@@ -170,6 +179,10 @@ SUPERVISOR = "supervisor"   # the only profile a launch starts
 
 class AgentError(RuntimeError):
     pass
+
+
+class _ReviewerQuotaError(AgentError):
+    """The reviewer is waiting for provider quota or a rate-limit cooldown."""
 
 
 class StillRunning(AgentError):
@@ -445,7 +458,9 @@ def agent_env(ws: Workspace, agent_id: str, agent: Agent | None = None,
         from brindle.pro import managed_models
 
         try:
-            profile_env = _named_launch_profile(agent, ws, agent.profile).env
+            # A composed role's env lines win over its model profile's, as
+            # the launch prompt does (a held worker's consent names its key).
+            profile_env = _base_launch_profile(agent, ws).env
         except KeyError:
             profile_env = {}
         if m is _UNREAD:
@@ -631,17 +646,20 @@ class ReviewLaunch:
     config_home: str | None
 
 
-def _count_usage(agent: Agent, mode: str, repo_root: str) -> None:
+def _count_usage(db: DB, agent: Agent, mode: str, repo_root: str) -> None:
     """The opt-in usage counts (brindle.usage_events): a session started (a
     supervisor of its own), a worker (handoff or assign), a reviewer."""
     from brindle import usage_events
 
     if mode == "interactive" and agent.parent_id is None and agent.profile == SUPERVISOR:
-        usage_events.count("session_started", repo_root)
+        event = "session_started"
     elif mode in ("handoff", "assign"):
-        usage_events.count("worker_started", repo_root)
+        event = "worker_started"
     elif mode == "review":
-        usage_events.count("review_run", repo_root)
+        event = "review_run"
+    else:
+        return
+    usage_events.count(event, repo_root, db=db, agent_id=agent.id)
 
 
 def spawn(
@@ -669,8 +687,14 @@ def spawn(
     launched: Callable[[], None] | None = None,
     agent_name: str | None = None,
     review_launch: ReviewLaunch | None = None,
+    route=None,
+    carried: dict[str, str] | None = None,
 ) -> Agent:
-    """Start an agent in ``ws``. ``defer_launch``: return once the agent's row
+    """Start an agent in ``ws``. ``route``: a native supervisor's effective
+    route, resolved and validated at session start (native.supervisor):
+    recorded on its row before the launch, deferred or not, and run as
+    recorded. ``carried``: that route's key values as checked then, for its
+    pane (in memory only). ``defer_launch``: return once the agent's row
     exists and start its CLI on a thread of its own (a launch that fails marks
     the agent failed and says why, see _launch_deferred, instead of raising: the
     caller has answered by then). ``milestone``: the title of the goal milestone a
@@ -765,13 +789,20 @@ def spawn(
     )
     if review_launch is not None:
         agent._review_launch = review_launch
+    if route is not None:
+        agent._native_route = route
+        agent._carried_keys = dict(carried or {})
     with provider_homes.using(agent.provider, agent.config_home):
-        composed = {"profile": _profile_for(db, agent, ws)} if agent_name else {}
+        composed = {"profile": _profile_for(db, agent, ws)} if agent_name or route is not None else {}
         why = model_problem(profile_name, ws, agent=agent, **composed)
     if why:
         raise AgentError(why)
     db.add_agent(agent)
-    _count_usage(agent, mode, ws.repo_root)
+    if route is not None:
+        from brindle.native import supervisor as native_supervisor
+
+        native_supervisor.record_choice(db, agent_id, route)
+    _count_usage(db, agent, mode, ws.repo_root)
     if agent.parent_id is None and agent.profile == SUPERVISOR:
         from brindle.pro import doc_questions
 
@@ -790,10 +821,16 @@ def spawn(
                                unfinished[0] if unfinished else None)
             if current:
                 db.set_agent_milestone(agent_id, current)
+    prompt_sender = parent_id if provider.name == "native" and mode in REPORTING_MODES else None
     if person_prompt and raw_task and parent_id is None and mode == "interactive":
-        from brindle import visual_offers
+        if provider.name == "native":
+            from brindle.native.supervisor import PERSON_SENDER
 
-        visual_offers.person_spoke(db, agent, raw_task)
+            prompt_sender = PERSON_SENDER
+        else:
+            from brindle import visual_offers
+
+            visual_offers.person_spoke(db, agent, raw_task)
     if agent.weight:
         db.update_agent(agent_id, weight=agent.weight)
     if plan_first and provider.launches_process and mode in ("handoff", "assign"):
@@ -808,12 +845,17 @@ def spawn(
         from brindle import codemap
         codemap.seed_session(ws.path, ws.repo_root)
     if defer_launch and db.path != ":memory:":
-        threading.Thread(target=copy_context().run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
-            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched)).start()
+        # The deferred launch runs after the request has answered and Deadlines
+        # has stopped its spawn deadline, so never bind the launch thread to it.
+        with processes.after_response():
+            ctx = copy_context()
+        threading.Thread(target=ctx.run, name=f"brindle-launch-{agent_id[:4]}", daemon=True, args=(
+            _launch_deferred, db.path, agent, ws, prompt, watch_pane, background_setup, launched),
+            kwargs={"prompt_sender": prompt_sender}).start()
         return agent
     try:
         _launch(db, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                background_setup=background_setup, model_checked=True)
+                background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
     except LaunchPaneUnconfirmed:
         # The pane can still claim its agent row through its launch tag.
         raise
@@ -826,7 +868,8 @@ def spawn(
 
 @processes.after_response()     # the request whose context this thread copied is over, its deadline stopped
 def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None, watch_pane: bool,
-                     background_setup: bool, launched: Callable[[], None] | None = None) -> None:
+                     background_setup: bool, launched: Callable[[], None] | None = None,
+                     *, prompt_sender: str | None = None) -> None:
     """Launch ``agent``'s CLI after its start has answered, on this thread's
     own connection; ``launched`` runs once its window exists. A failure leaves
     the session in view, failed, with ``failed_why`` "launch: <why>" (the session view shows it)."""
@@ -834,7 +877,7 @@ def _launch_deferred(path: str, agent: Agent, ws: Workspace, prompt: str | None,
     try:
         try:
             _launch(own, agent, ws, prompt=prompt, resume=None, watch_pane=watch_pane,
-                    background_setup=background_setup, model_checked=True)
+                    background_setup=background_setup, model_checked=True, prompt_sender=prompt_sender)
             # The status may have been published before the window was registered.
             # Wake snapshot readers once they can see the pane, even if status is unchanged.
             # The pane itself rides along, with its workspace's row: the app shows it from this
@@ -899,15 +942,24 @@ def _pause_when_done(agent_id: str, argv: list[str]) -> list[str]:
     return ["/bin/sh", "-c", script, "brindle-agent", *argv]
 
 
+def _load_agent_profile(agent: Agent, repo_root: str | None):
+    from brindle.profiles import compose
+
+    return compose(agent.agent, agent.profile, repo_root) if agent.agent else load_profile(agent.profile, repo_root)
+
+
 def _guarded_profile(agent: Agent, ws: Workspace | None, load=None):
     """``agent``'s profile with its guardrails as they apply (cleared, with a
     warning, without the Pro feature: see guardrails.effective); None when
-    it can't be loaded. ``load``: what loads it (default load_profile)."""
+    it can't be loaded. ``load`` overrides profile resolution."""
     from brindle import guardrails
     from brindle.profiles import ProfileError
 
     try:
-        return guardrails.effective(load() if load else _named_launch_profile(agent, ws, agent.profile))
+        if load is None:
+            load = (lambda: _base_launch_profile(agent, ws)) if ws is not None else (
+                lambda: _load_agent_profile(agent, None))
+        return guardrails.effective(load())
     except (KeyError, ProfileError):
         return None
 
@@ -998,6 +1050,10 @@ def _with_supervisor_choice(profile, provider: str, repo_root: str):
     choice = supervisor_choice(repo_root)
     if choice is None or choice.provider != provider:
         return profile
+    if provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        return native_supervisor.supervisor_profile(profile, choice)   # its endpoint whole
     return replace(profile, provider=choice.provider, model=choice.model, effort=choice.effort)
 
 
@@ -1060,8 +1116,8 @@ def _named_launch_profile(agent: Agent, ws: Workspace | None, name: str):
     if ws is None or _shared_checks.get() is None:
         with _launch_step("profile_named_s"):
             return load_profile(name, ws.repo_root if ws else None)
-    # Environment policy comes from the recorded profile, including for
-    # agents that compose a separate role onto it for their launch prompt.
+    # The recorded profile alone (no composed role): a role-less launch and
+    # the credential names its api_key_env adds.
     key = ws.repo_root, agent.mode, None, name, agent.provider, agent.config_home
     return _resolve_launch_profile("profile_named", key, lambda: profiles.load_sources(name, ws.repo_root))
 
@@ -1077,6 +1133,11 @@ def _resolve_launch_profile(span: str, key: tuple, prepare):
 
 
 def _launch_credentials(agent: Agent, ws: Workspace, name: str) -> frozenset[str]:
+    if agent.provider == "native":
+        from brindle.native import supervisor as native_supervisor
+
+        # A native supervisor's are its route's (its own key's name), not its base profile's.
+        return native_supervisor.credential_names(agent, ws.repo_root)
     if _shared_checks.get() is None:
         return secrets.agent_credentials(agent.provider, name, ws.repo_root)
     try:
@@ -1121,9 +1182,17 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
                        prompt="Answer only the supplied design question using reply_doc_question. "
                        "This session is read-only and scoped to that document. Do not build, "
                        "edit, delegate, or request broader permissions.")
-    if agent.profile == SUPERVISOR and agent.mode == "interactive":
+    # A native supervisor runs the route its session start resolved and
+    # recorded (or, before its row exists, holds): no live routing step below
+    # applies to it, nor the refusals tied to them; route_refusal judges it.
+    from brindle.native import supervisor as native_supervisor
+
+    recorded = native_supervisor.recorded_route(db, agent, profile) is not None
+    if agent.profile == SUPERVISOR and agent.mode == "interactive" and not recorded:
         with _launch_step("profile_supervisor_choice_s"):
-            profile = _with_supervisor_choice(profile, agent.provider, ws.repo_root)
+            choice = getattr(agent, "_native_choice", None)    # session start's explicit pick
+            profile = (native_supervisor.supervisor_profile(profile, choice) if choice is not None
+                       else _with_supervisor_choice(profile, agent.provider, ws.repo_root))
     with _launch_step("profile_kind_overrides_s"):
         profile = _with_kind_overrides(db, profile, agent, ws.repo_root)
     from brindle import visuals
@@ -1216,6 +1285,11 @@ def _profile_for(db: DB, agent: Agent, ws: Workspace, m=_UNREAD):
 
     if m is _UNREAD:
         m = managed(ws.repo_root)
+    if recorded:
+        profile = native_supervisor.recorded_route(db, agent, profile)
+        if why := native_supervisor.route_refusal(profile, ws.repo_root, m):
+            raise AgentError(why)
+        return profile
     if m is not None:
         why = managed_models.refusal(m, profile)
         if why:
@@ -1409,7 +1483,12 @@ def _window_environment(agent: Agent, ws: Workspace, m=_UNREAD):
         deny = (*deny, *(n for n in extra if n not in deny))
     # Claude Code's managed settings supply the credential: no stored Claude key.
     no_stored = set(deny) | (set(providers._ENV_AUTH["claude"]) if org_managed else set())
-    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **env, **org_env}
+    # A native lead's key as resolved and checked before its session was placed
+    # (service.sessions.start): placing can pause the session whose tmux
+    # environment held it. In memory only, like a stored key; deny still wins.
+    carried = {k: v for k, v in (getattr(agent, "_carried_keys", None) or {}).items()
+               if k in credentials and k not in no_stored}
+    env = {**keystore.pane_keys(credentials - no_stored, {**env, **org_env}), **carried, **env, **org_env}
     # The proxy and certificate settings the daemon read from the person's login
     # shell (it starts without them), only where the pane wouldn't have one anyway.
     # Claude Code's client key is kept past the scrub; `deny` still takes it out.
@@ -1835,7 +1914,11 @@ def launch_blockers(agent: Agent, ws: Workspace, profile=None, m=_UNREAD, *, ide
     if profile is None:
         return []
     if agent.provider == "native":
-        return preflight.check("native", ws.repo_root, profile=profile)
+        # The worker pane can inherit its key from tmux even when the lead's
+        # MCP subprocess has a filtered environment. Respect the pane's scrub.
+        name = profile.api_key_env
+        env = {name: _effective_window_env(agent, ws, m).get(name, "")} if name else None
+        return preflight.check("native", ws.repo_root, profile=profile, env=env)
     env, org_key, _ = identity or launch_identity(agent, ws, profile, m)
     if keys_only:
         # brindle's own list of the CLI's credentials: never names a repo declares.
@@ -2051,8 +2134,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     Each step runs in its own thread with a copy of this context, alongside
     the sessions' key loads. A launch takes the prepared result or waits
     for the read in progress (_SharedChecks). Nothing it can't work out is kept: the
-    launch tries again. Its threads, unjoined."""
-    from brindle import provider_homes
+    launch tries again. Its threads, unjoined: each keeps the brindle home
+    this call was made in (config.pin_home), so one still running once the
+    environment has moved on (a later test's BRINDLE_HOME) never writes there."""
+    from brindle import config, provider_homes
 
     repos: dict[str, list[Workspace]] = {}      # repo -> its supervisor chats' workspaces
     routes: set[tuple[str, str, str | None]] = set()
@@ -2079,7 +2164,10 @@ def warm_launch_profiles(db: DB, root_ids) -> list[threading.Thread]:
     steps += [(repo, lambda r=repo, p=provider, h=home: warm_routing(r, p, h))
               for repo, provider, home in routes]
 
+    home = config.brindle_home()
+
     def warm(repo_root: str, step) -> None:
+        config.pin_home(home)       # in this thread's own copy of the context
         try:
             step()
         except Exception:  # noqa: BLE001 - only a head start: the launch reads it again
@@ -2110,7 +2198,7 @@ def _model_check_key(agent: Agent, ws: Workspace, profile, m) -> tuple:
 
 def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             resume: str | None, watch_pane: bool, background_setup: bool = False,
-            model_checked: bool = False) -> None:
+            model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Serialize reviewer launches with death recovery before running preflight."""
     _gate_check()
     try:
@@ -2129,14 +2217,16 @@ def _launch(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     or (resume is not None and alive_or_starting(current))):
                 raise LaunchTaken(f"Reviewer {agent.id}'s launch has already been handled.")
             return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                                   background_setup=background_setup, model_checked=model_checked)
+                                   background_setup=background_setup, model_checked=model_checked,
+                                   prompt_sender=prompt_sender)
     return _launch_checked(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                           background_setup=background_setup, model_checked=model_checked)
+                           background_setup=background_setup, model_checked=model_checked,
+                           prompt_sender=prompt_sender)
 
 
 def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                     resume: str | None, watch_pane: bool, background_setup: bool = False,
-                    model_checked: bool = False) -> None:
+                    model_checked: bool = False, prompt_sender: str | None = None) -> None:
     """Start (or restart) ``agent``'s CLI in a new tmux window of ``ws``.
     In air-gap mode (``brindle.airgap``) only a local profile is launched,
     whatever the mode: a worker, a reviewer, a subagent or the chat itself.
@@ -2163,12 +2253,14 @@ def _launch_checked(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
             db.update_agent(agent.id, config_home=agent.config_home)
     with update_gate(agent.provider), provider_homes.using(agent.provider, agent.config_home), ExitStack() as hold:
         _launch_resolved(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane,
-                         background_setup=background_setup, model_checked=model_checked, hold=hold)
+                         background_setup=background_setup, model_checked=model_checked, hold=hold,
+                         prompt_sender=prompt_sender)
 
 
 def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
                      resume: str | None, watch_pane: bool, background_setup: bool = False,
-                     model_checked: bool = False, hold: ExitStack | None = None) -> None:
+                     model_checked: bool = False, hold: ExitStack | None = None,
+                     prompt_sender: str | None = None) -> None:
     with _launch_step("profile_s"):
         with _launch_step("profile_managed_s"):
             m = _shared_managed(ws.repo_root)   # read once for this launch (per repo in a recovery)
@@ -2236,7 +2328,8 @@ def _launch_resolved(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
     with _launch_step("gate_commit_s"):
         _gate_commit(hold)     # what follows changes what runs
     if agent.headless:
-        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m)
+        _launch_headless(db, agent, ws, prompt=prompt, resume=resume, watch_pane=watch_pane, m=m,
+                         prompt_sender=prompt_sender)
         return
     if provider.prompt_after_ready:
         # Typed in once it's ready, after a warm-up carrying its instructions
@@ -2405,21 +2498,44 @@ def _prepare_launch_health(db: DB, agent: Agent, ws: Workspace, profile, m=_UNRE
 #   died: wait_for_result reports its last lines, the dashboard shows it
 #   stopped, and send_message refuses.
 
+# The pause can land in the middle of a tool call, or between the calls of one
+# batch. Seen on a real update: of three commands sent together only the later
+# two ran, and the agent, told only to look at its work, took a file viewer's
+# empty last line for the missing one and went on past it.
+INTERRUPTED_CALLS = (
+    " The pause may have cut off tool calls that were under way: any of them may not "
+    "have run, including an earlier one in a batch whose later ones did. Do not assume "
+    "they finished: check the exact result of each (the file's actual last lines, the "
+    "command's effect) and run again any that did not take effect."
+)
+
 HEADLESS_CONTINUE = (
     "You were paused and have just been restarted. Check `git status` and `git log` "
     "in your working directory to see what you already did, then continue your task."
+    + INTERRUPTED_CALLS
+)
+
+# The same, for an agent whose process was kept through the pause: it was not restarted.
+KEPT_CONTINUE = (
+    "brindle paused while you were working and is running again; you were not restarted. "
+    "Check `git status` and `git log` in your working directory to see what you already "
+    "did, then continue your task."
+    + INTERRUPTED_CALLS
 )
 
 
 def _launch_headless(db: DB, agent: Agent, ws: Workspace, *, prompt: str | None,
-                     resume: str | None, watch_pane: bool, m=_UNREAD) -> None:
+                     resume: str | None, watch_pane: bool, m=_UNREAD,
+                     prompt_sender: str | None = None) -> None:
     from brindle.providers import brindle_invocation
 
     if prompt:
-        db.enqueue(agent.id, prompt, None)
-    elif resume and agent.mode in REPORTING_MODES and agent.result is None:
-        # An interactive chat resumes onto its input box; a headless worker
-        # needs a turn to pick its task back up.
+        db.enqueue(agent.id, prompt, prompt_sender)
+    elif (resume and agent.mode in REPORTING_MODES and agent.result is None
+          and (agent.provider != "native"
+               or (not db.pending_count(agent.id) and db.mark(agent.id, NATIVE_RECOVERY) is None))):
+        # A headless worker needs a turn to pick its task back up.
+        # A queued native turn already supplies its input.
         db.enqueue(agent.id, HEADLESS_CONTINUE, None)
     status = "processing" if db.pending_count(agent.id) else "idle"
     db.set_status(agent.id, status)
@@ -2548,6 +2664,7 @@ def ready(db: DB, agent_id: str) -> None:
 RESUME_NOTE = (
     "\n\n[brindle] You were paused and have just been restarted. Before continuing, check "
     "`git status` and `git log` in your working directory to see what you already did."
+    + INTERRUPTED_CALLS
 )
 
 
@@ -2584,7 +2701,7 @@ def session_paused(db: DB, a: Agent) -> bool:
 
 
 def pause(db: DB, root_id: str, *, stop_procs: bool = True,
-          stop_local_models: bool = True) -> list[Agent]:
+          stop_local_models: bool = True, own_exit: bool = False) -> list[Agent]:
     """Stop a supervisor and everything it started, keeping their work.
 
     Worktrees, branches, queued messages and each CLI's own session stay; the
@@ -2599,11 +2716,22 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     another session is about to start and would only start it again.
 
     Records every status first and closes windows last: this can run inside
-    one of the windows it closes (see _pause_when_done)."""
+    one of the windows it closes (see _pause_when_done).
+
+    Where whose process is whose can't be told (procs.Unlisted, Windows), a
+    pause stops nothing, closes nothing and puts back what it recorded (the
+    statuses, the subagents ended, the root's restart claim: _unrecord_pause),
+    so no agent is left recorded paused with its window running, and
+    raises. ``own_exit``: the chat's own exit (ended), which nobody waits on
+    and which a second exit couldn't redo: its windows close all the same
+    (psmux ends each pane's process tree with it), and what outlives them is
+    left to the next cull, which stops paused agents' processes."""
     owners = pane_owners(db)    # first: a tmux server that doesn't answer stops the pause before anything changes
+    _exit_step("pause.owners")
     closing = _record_pause(db, root_id)
     windows = closing.windows(db, owners)
     last, taken = _closed_last(closing, windows)
+    _exit_step(f"pause.recorded (closed last: {last})")
     # Before the windows close: closing one ends the CLI in it, and what that
     # CLI started in a session of its own (a Bash tool's shell, a background
     # job) is left with launchd as its parent, out of reach of the agent's
@@ -2612,9 +2740,19 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_procs:
         from brindle import procs
 
-        procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        try:
+            procs.stop([a.id for a in tree(db, root_id)], grace=2.0)
+        except procs.Unlisted:
+            if not own_exit:
+                _unrecord_pause(db, closing)
+                raise
+            log.warning("brindle: session %s's chat exited and its processes can't be listed: "
+                        "closing its windows anyway, leaving what outlives them to the next cull",
+                        root_id, exc_info=True)
+            _exit_step("pause.processes_unlisted")
     else:   # left to a cull: it ends what the close orphans from this note
         _hand_off_panes(windows)
+    _exit_step("pause.processes")
     # The sidebar follows the person around, so it may not be sitting in any
     # of the windows about to close: find it wherever it is and stop it too,
     # rather than leaving it running with nothing left to show it. Status was
@@ -2636,6 +2774,7 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
             assert sidebar is not None
             tmux.kill_pane(sidebar)
             db.clear_sidebar_pane(root_id)
+    _exit_step("pause.windows")
     others = _sessions_in_use(closing)
     for session in closing.sessions - others - {last}:
         if closing.closes(session, tmux.windows(session)):
@@ -2643,8 +2782,10 @@ def pause(db: DB, root_id: str, *, stop_procs: bool = True,
     if stop_local_models:
         _stop_local_models(db)
     _paused(db, closing)
+    _exit_step("pause.noted")
     if last:
-        tmux.kill_session(last)
+        tmux.kill_session(last)     # where it kills this process (psmux), the step below never shows
+        _exit_step("pause.last_session")
     return closing.paused
 
 
@@ -2677,6 +2818,9 @@ class Closing:
     sessions: set[str]          # their workspaces' tmux sessions
     root_session: str | None    # the chat's own
     repo_root: str | None
+    recorded: dict[str, tuple[str, str]] = field(default_factory=dict)  # agent id: (status before, recorded)
+    subagents_ended: dict[str, float] = field(default_factory=dict)  # agent id: when its subagents were ended
+    restart_claim: str | None = None    # the root's restart claim the pause dropped (supervisor_state.cancel)
 
     def windows(self, db: DB, owners: dict[str, str]) -> list[str]:
         """The agents' panes to close, each with its window: only those on
@@ -2714,23 +2858,40 @@ def _record_pause(db: DB, root_id: str) -> Closing:
 
     # A supervisor restart under way gives way to the pause: a launch it has
     # begun commits first (so its window is among those closed), and none follows.
-    supervisor_state.cancel(db, root_id)
+    claim = supervisor_state.cancel(db, root_id)
     agents, paused, sessions = tree(db, root_id), [], set()
+    recorded: dict[str, tuple[str, str]] = {}
+    subagents_ended: dict[str, float] = {}
     for a in agents:
         ws = db.get_workspace(a.workspace_id)
         if ws:
             sessions.add(ws.tmux_session)
         # Its own SubagentStop hooks will never fire once its process stops.
-        db.end_native_subagents(a.id)
-        if finished_reporting(a):
-            db.set_status(a.id, "done")
-        else:
-            db.set_status(a.id, "paused")
+        subagents_ended[a.id] = db.end_native_subagents(a.id)
+        status = "done" if finished_reporting(a) else "paused"
+        db.set_status(a.id, status)
+        if a.status != status:
+            recorded[a.id] = (a.status, status)
+        if status == "paused":
             paused.append(a)
     root = db.get_agent(root_id)
     root_ws = db.get_workspace(root.workspace_id) if root else None
     return Closing(root_id, agents, paused, sessions, root_ws.tmux_session if root_ws else None,
-                   root_ws.repo_root if root_ws else None)
+                   root_ws.repo_root if root_ws else None, recorded, subagents_ended, claim)
+
+
+def _unrecord_pause(db: DB, closing: Closing) -> None:
+    """Undo _record_pause for a pause that closed nothing: each agent's
+    status goes back to what it was, unless something has moved it on since,
+    its subagents run again and the root's restart claim stands again."""
+    from brindle import supervisor_state
+
+    for agent_id, (before, status) in closing.recorded.items():
+        db.set_status(agent_id, before, only_if=status)
+    for agent_id, ended_at in closing.subagents_ended.items():
+        db.reopen_native_subagents(agent_id, ended_at)
+    if closing.restart_claim is not None:
+        supervisor_state.restore(db, closing.root_id, closing.restart_claim)
 
 
 def _paused(db: DB, closing: Closing, key: str | None = None) -> None:
@@ -2948,6 +3109,8 @@ def settle_panes(db: DB, agents: list[Agent], *, keep: bool = True) -> set[str]:
             status = a.status if a.status not in ("paused", "done") else "unknown"
         else:
             status = a.status if a.status in ("paused", "done", "failed") else "paused"
+        # Before its 'unknown' shows: its Stop may move it on at once (kept_unseen).
+        db.set_mark(a.id, KEPT_UNSEEN, kept[a.id] if status == "unknown" and a.id in kept else None)
         if status != a.status:
             db.set_status(a.id, status)
             a.status = status
@@ -3043,12 +3206,15 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
     # provider/profile boundary as agent_env, including repo-local profiles.
     # Include the whole tree: workers may come back during the root's launch.
     # `only` limits launches; the session's shared credentials stay coherent.
+    from brindle.native import supervisor as native_supervisor
+
     needed_keys, named_keys = set(), set()
-    identities = {(a.provider, a.profile, a.workspace_id) for a in tree(db, root_id)}
-    for provider, profile, workspace_id in identities:
-        ws = db.get_workspace(workspace_id)
-        key_env = secrets.profile_key_env(profile, ws.repo_root if ws else None)
-        needed_keys.update(secrets.provider_credentials(provider, key_env))
+    for a in tree(db, root_id):
+        ws = db.get_workspace(a.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        needed_keys.update(native_supervisor.credential_names(a, repo_root, db=db))
+        fields = native_supervisor._recorded(db, a) if a.provider == "native" else None
+        key_env = fields.get("api_key_env") if fields is not None else secrets.profile_key_env(a.profile, repo_root)
         if key_env:
             named_keys.add(key_env)
     # Keep known_names' exclusions and ordering, without touching any store
@@ -3166,8 +3332,9 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
             if ref and not _can_resume(provider, a, ref):
                 ref = None  # nothing was ever said in it: start that agent fresh
             note = _fix_round_note(db, a)
-            prompt = None if ref else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
-            if ref and _needs_a_turn(db, a):
+            recovering_native = provider.name == "native" and db.mark(a.id, NATIVE_RECOVERY) is not None
+            prompt = None if ref or recovering_native else _fresh_start_prompt(db, a, ws, provider, RESUME_NOTE + note)
+            if ref and not recovering_native and _needs_a_turn(db, a):
                 prompt = HEADLESS_CONTINUE + note   # the same words, for any worker resumed at its input box
             if prompts and a.id in prompts:
                 ref, prompt = None, prompts[a.id]   # a fresh session, seeded by the caller
@@ -3436,6 +3603,7 @@ def ended(db: DB, agent_id: str) -> None:
     """An interactive agent's CLI exited (the person closed the chat): pause
     its whole session. The chat's window, dashboard and workers stop; their
     work is kept for `brindle --continue`."""
+    _exit_step("ended")
     agent = db.get_agent(agent_id)
     for _ in range(20):  # a CLI that exits instantly can beat the window id to the DB
         if agent is None or agent.tmux_window:
@@ -3443,8 +3611,10 @@ def ended(db: DB, agent_id: str) -> None:
         time.sleep(0.1)
         agent = db.get_agent(agent_id)
     if agent is None or agent.status in ("paused", "done") or ended_at_launch(db, agent):
+        _exit_step(f"ended.left ({'no agent' if agent is None else agent.status})")
         return
-    pause(db, agent_id)
+    pause(db, agent_id, own_exit=True)
+    _exit_step("ended.paused")
 
 
 def ended_at_launch(db: DB, agent: Agent) -> bool:
@@ -3723,19 +3893,30 @@ def render_unread(db: DB, messages: list) -> str:
                      else m.body if m.sender_id else f"[brindle] {m.body}" for m in messages)
 
 
+def _note_person_message(db: DB, agent: Agent, body: str, *, fold_visuals: bool) -> None:
+    from brindle.native import supervisor as native_supervisor
+
+    if not native_supervisor.is_native_supervisor(agent):
+        # A native supervisor's runner does this when it claims the message.
+        from brindle import visual_offers
+
+        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+
+
 def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
-                 person: bool = False, fold_visuals: bool = True) -> str:
+                 person: bool = False, fold_visuals: bool = True,
+                 reported_at: float | None = None) -> str:
     """Deliver now if the agent is idle; otherwise queue until it is.
     Returns ``"delivered"`` or ``"queued"``. ``person`` marks a message from
-    the person running brindle, which is always pushed."""
+    the person running brindle, which is always pushed. ``reported_at``: the
+    message is worker ``sender_id``'s report, or carries it, made then; a
+    drawn lead credits its answer to that worker (db.enqueue)."""
     from brindle import identity_lock
 
     agent = get(db, to_id)
     identity_lock.ensure(agent)
     if person:
-        from brindle import visual_offers
-
-        visual_offers.person_spoke(db, agent, body, fold_visuals=fold_visuals)
+        _note_person_message(db, agent, body, fold_visuals=fold_visuals)
     if not person and runs_process(agent) and is_alive(agent) and pulls_messages(db, agent):
         # Keep the message unread and deliver only a notice, once for everything unread.
         db.enqueue_held(agent.id, body, sender_id)
@@ -3752,11 +3933,57 @@ def send_message(db: DB, to_id: str, body: str, sender_id: str | None = None,
     # person's own input is always delivered whole.
     return _send_message(db, agent, body, sender_id,
                          condensed=agent.mode == "interactive" and not person
-                         and agent.provider != "shell")
+                         and agent.provider != "shell", person=person, fold_visuals=fold_visuals,
+                         reported_at=reported_at)
 
 
-def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
-                  condensed: bool = False, notice: bool = False) -> str:
+def send_answer(db: DB, root_id: str, text: str, *workers: str | None, fold_visuals: bool = True) -> str:
+    """Queue the session's and its asking workers' copies together before dispatch."""
+    from brindle import antigravity, identity_lock
+    from brindle.native.supervisor import PERSON_SENDER
+    from brindle.service.errors import ServiceError
+
+    recipients = []
+    for worker_id in dict.fromkeys(workers):
+        if not worker_id or worker_id == root_id:
+            continue
+        worker = db.get_agent(worker_id)
+        if worker and not _closed(worker) and root_of(db, worker_id) == root_id and runs_process(worker):
+            identity_lock.ensure(worker)
+            recipients.append(worker)
+    if not recipients:
+        return send_message(db, root_id, text, person=True, fold_visuals=fold_visuals)
+
+    root = get(db, root_id)
+    identity_lock.ensure(root)
+    _ensure_message_recipient(root)
+    _note_person_message(db, root, text, fold_visuals=fold_visuals)
+    queued = []
+    with db.tx():
+        for recipient in [root, *recipients]:
+            body = antigravity.format_delivered_message(text) if recipient.provider == "antigravity" else text
+            sender = PERSON_SENDER if recipient.headless and recipient.provider == "native" else None
+            message_id = db.enqueue(recipient.id, body, sender,
+                                    fold_visuals=recipient.id == root_id and fold_visuals)
+            queued.append((recipient, message_id, body, sender))
+    status = "queued"
+    for recipient, message_id, body, sender in queued:
+        if recipient.headless:
+            outcome = "delivered" if recipient.status == "idle" else "queued"
+        else:
+            try:
+                outcome = _hand_over(db, recipient, message_id, body, sender)
+            except (AgentError, ServiceError, tmux.TmuxError):
+                outcome = "queued"
+            except Exception:  # noqa: BLE001 - the answer is already durably queued
+                log.exception("brindle: could not dispatch queued answer to %s", recipient.id)
+                outcome = "queued"
+        if recipient.id == root_id:
+            status = outcome
+    return status
+
+
+def _ensure_message_recipient(agent: Agent) -> None:
     if not runs_process(agent):
         raise AgentError(
             f"agent {agent.id} is a subagent run by its supervisor's own Agent tool, so brindle "
@@ -3768,6 +3995,12 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
             raise AgentError(f"agent {agent.id} is paused, so it can't take messages. The person "
                              "can resume its session with `brindle continue`; the message isn't kept.")
         raise AgentError(f"agent {agent.id} is not running")
+
+
+def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
+                  condensed: bool = False, notice: bool = False, person: bool = False,
+                  fold_visuals: bool = True, reported_at: float | None = None) -> str:
+    _ensure_message_recipient(agent)
     provider = get_provider(agent.provider)
     if condensed:
         # The full text is kept, already read, for read_messages(message_id=...).
@@ -3781,8 +4014,16 @@ def _send_message(db: DB, agent: Agent, body: str, sender_id: str | None,
         text = format_delivered_message(text)
     if agent.headless:
         # Its runner starts the next turn with this, or the Stop hook hands it
-        # over if a turn is still running.
-        db.enqueue(agent.id, text, sender_id)
+        # over if a turn is still running. A native runner tells the person's
+        # words from brindle's by the sender (native.supervisor.PERSON_SENDER);
+        # the text, all its model reads, is the same either way. A native
+        # supervisor reads ``fold_visuals`` back when it claims the message.
+        if person and agent.provider == "native":
+            from brindle.native.supervisor import PERSON_SENDER
+
+            sender_id = PERSON_SENDER
+        db.enqueue(agent.id, text, sender_id, reported_at=reported_at,
+                   fold_visuals=fold_visuals or not person)
         return "delivered" if agent.status == "idle" else "queued"
     if not provider.uses_hooks:
         _paste_message(db, agent, text, message_lead(db, agent, sender_id))
@@ -3858,30 +4099,46 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
     none reported within HOOKS_GRACE of its input box appearing) has only the
     screen to go by: it may leave 'starting', a single read may move it from
     'idle' to busy, and a ``samples`` >= 2 idle read delivers what's queued
-    even when the status was already idle, since no Stop hook ever will."""
+    even when the status was already idle, since no Stop hook ever will.
+
+    'unknown' is read too: a hooks CLI has it only where a daemon's recovery
+    kept a live pane of an agent marked paused (settle_panes: a pause cut
+    short, its CLI never stopped), and only its screen says where it is. Only
+    with ``samples`` >= 2, as an idle read: one that moves it to idle does
+    the work of the turn end no hook reported (_kept_turn_ended), which a
+    single cheap read (the sidebar's render) must never do, nor leave undone
+    by moving it on first."""
     from brindle import prompt_answer
 
     provider = get_provider(agent.provider)
     if (agent.headless or not provider.uses_hooks
-            or agent.status not in ("starting", "idle", "processing", "waiting")):
+            or agent.status not in ("starting", "idle", "processing", "waiting", "unknown")):
         return None  # a headless pane shows output, not a TUI to read
     if agent.status == "waiting" and (db.hook_permission_request(agent.id) is not None
                                       or agent_state(db, agent) == "waiting"):
         return None  # its hook holds a request or an active background/declared wait: the pane doesn't override it
     _sync_hooks_off(db, agent, provider.hooks_disabled(*_settings_scope(db, agent)))
-    if agent.status == "idle" and samples < 2 and not agent.hooks_off:
+    if (agent.status == "idle" and samples < 2 and not agent.hooks_off) or (agent.status == "unknown" and samples < 2):
         return None
-    # An answered hook can return before the CLI redraws the pane. In the
-    # processing spell it started, ignore that frame until the pane changes.
+    kept = kept_turn(agent) if agent.status == "unknown" else None
+    # An answered hook or menu can return before the CLI redraws the pane.
+    # In the processing spell it started, ignore that prompt until the pane changes.
+    answered_question = db.mark(agent.id, ANSWERED_QUESTION_PANE) if agent.status == "processing" else None
     answered_pane = db.mark(agent.id, ANSWERED_PERMISSION_PANE) if agent.status == "processing" else None
     seen, ready = set(), True
     for i in range(samples):
         if i:
             time.sleep(gap)
         try:
-            screen = tmux.capture(agent.tmux_window, lines=40, server=server_of(agent))
+            screen = tmux.capture(agent.tmux_window, lines=60 if answered_question else 40, server=server_of(agent))
         except tmux.TmuxError:
             return None
+        if answered_question:
+            menu = prompt_answer.question_menu(screen)
+            if menu and answered_question == json.dumps([agent.status_since, menu.token(None)]):
+                return None
+            db.replace_mark(agent.id, ANSWERED_QUESTION_PANE, answered_question, "")
+            answered_question = None
         if answered_pane:
             current_frame = json.dumps([agent.status_since, permission_pane_digest(screen)])
             if answered_pane == current_frame:
@@ -3919,7 +4176,89 @@ def screen_status(db: DB, agent: Agent, samples: int = 2, gap: float = 0.7) -> s
             flush(db, agent.id)
         except tmux.TmuxError:
             pass  # stays queued; its Stop hook hands it over
+    if kept is not None and new == "idle":
+        _kept_turn_ended(db, agent.id, kept)
     return new
+
+
+KEPT_CARRY_ON = "kept-carry-on"   # mark: the stop at which a kept agent was told to carry on (read_kept)
+
+
+def kept_unread(agent: Agent) -> bool:
+    """Whether ``agent`` is one a daemon's recovery kept running whose screen
+    hasn't given it its true status yet: settle_panes's 'unknown', in a hooks
+    CLI's pane of its own, not closed. A CLI with no hooks is 'unknown' for
+    good (Codex runs brindle's hooks: kept, it is read like Claude Code)."""
+    return (agent.status == "unknown" and not agent.headless and bool(agent.tmux_window)
+            and agent.dismissed_at is None and get_provider(agent.provider).uses_hooks)
+
+
+KEPT_UNSEEN = "kept-unseen"   # mark: the pane settle_panes kept running with its turn unseen ('unknown')
+
+
+def kept_unseen(db: DB, agent: Agent) -> bool:
+    """Whether ``agent`` runs in the pane the last reconcile kept running
+    while it was 'unknown' (settle_panes), whether or not its Stop or its
+    screen has given it a status since: its CLI never stopped, so the turn
+    it was in ends seen, by that Stop or that read, which release its chat's
+    queue under kept_turn. Unlike kept_unread, a Stop landing first doesn't
+    change the answer."""
+    return bool(agent.tmux_window) and db.mark(agent.id, KEPT_UNSEEN) == agent.tmux_window
+
+
+def kept_turn(agent: Agent) -> str:
+    """The turn id a kept agent's unseen turn end releases its chat queue
+    under (chat.on_turn_end): its 'unknown' spell's own, the same for every
+    reader of that spell, so they release one item between them."""
+    return f"kept:{agent.status_since}"
+
+
+def read_kept(db: DB, agent: Agent) -> str | None:
+    """Give ``agent``, kept running by a daemon's recovery (kept_unread: the
+    last daemon's pause was cut short, its CLI never stopped), its true status
+    from its screen: the read the resume's follow-up and the cull's sweep
+    (cull.read_kept_screens) make, two samples, so that a read idle does the
+    unseen turn end's work (screen_status, _kept_turn_ended). None while the
+    screen can't be read or classified: it stays 'unknown', is never taken
+    for dead nor restarted, and is read again."""
+    if not kept_unread(agent):
+        return None
+    return screen_status(db, agent, samples=2)
+
+
+def _kept_turn_ended(db: DB, agent_id: str, turn: str) -> None:
+    """A kept agent (kept_unread) read idle by two agreeing samples: the turn
+    it was in ended unseen, and no Stop hook follows, so what that hook would
+    do is done here, by whichever reader moved it on. The chat's queue lets
+    its next item go (under ``turn``, the 'unknown' spell's kept_turn), and a
+    worker or reviewer that still owes its report is told to carry on, as a
+    resume tells one (_carry_on_kept)."""
+    from brindle import chat
+
+    chat.on_turn_end(db, agent_id, turn)
+    _carry_on_kept(db, agent_id)
+
+
+def _carry_on_kept(db: DB, agent_id: str) -> bool:
+    """_kept_turn_ended's carry-on for a kept worker or reviewer that still
+    owes its report (_needs_a_turn, a fix round's included): the words a
+    resume launches one with, queued and delivered. Claimed on the stop it is
+    idle at, so a second reader (the follow-up and the sweep side by side)
+    sends nothing more, and a turn begun meanwhile (a message, its
+    supervisor) makes the claim fail."""
+    a = db.get_agent(agent_id)
+    if a is None or a.status != "idle" or a.dismissed_at is not None or not _needs_a_turn(db, a):
+        return False
+    won, _ = db.claim_stop_mark(a.id, KEPT_CARRY_ON, a.status_since or a.created_at, a.reopened_at,
+                                any_result=a.pipeline in BACK_AT_WORK)
+    if not won:
+        return False
+    db.enqueue(a.id, KEPT_CONTINUE + _fix_round_note(db, a), None)
+    try:
+        flush(db, a.id)
+    except (AgentError, tmux.TmuxError):
+        log.debug("brindle: carry-on for kept agent %s stays queued", a.id, exc_info=True)  # the sweep's flush delivers it
+    return True
 
 
 # How long a hooks CLI may show its input box while still 'starting' before
@@ -4803,7 +5142,7 @@ def _handle_report(db: DB, agent: Agent, ws: Workspace | None, result: str, firs
             head = f"Assigned task finished{where}: {first_line(result)}"
         body = condense(head, forwarded)
         if outbox_id is None:
-            send_message(db, agent.parent_id, body, sender_id=agent.id)
+            send_message(db, agent.parent_id, body, sender_id=agent.id, reported_at=time.time())
         elif db.outbox_deliver(outbox_id, message=_report_message(db, parent, body, agent.id)):
             _notify_supervisor(db, parent)   # outside the transaction, from the stored row
         return "result recorded and sent to your supervisor"
@@ -5626,19 +5965,23 @@ def _sized_review_profile(pick: str, worker: Agent | None, repo_root: str) -> st
 
 def _review_choice(db: DB, ws: Workspace, profile: str | None,
                    cfg: RepoConfig, *, parent_id: str | None = None,
-                   launches: dict[str, ReviewLaunch] | None = None) -> tuple[str, str | None]:
+                   launches: dict[str, ReviewLaunch] | None = None,
+                   different_from: str | None = None,
+                   preferred_profile: str | None = None) -> tuple[str, str | None]:
     """The reviewer profile to use, checked to be one that can run, rather than
     spawning a reviewer doomed to fail in a dead pane, and why any earlier
     candidate was passed over (None when the first could run). ``profile`` asked for by
     name is the only candidate; otherwise the owner's pick, then each of
     ``cfg.reviewer_fallbacks`` in order, with ``reviewer`` as a final fallback
     for the automatic Sonnet-high default: the first that exists, can run on
-    its provider here and that policy allows. Raises ``AgentError`` for the first
-    candidate's problem when none can. Sends nothing: a check before dispatch
+    its provider here and that policy allows. When none can run, the error
+    includes the first candidate's problem and any fallback quota blocks.
+    Sends nothing: a check before dispatch
     uses it so the supervisor hears the reason once. Past those, the cascade
     (brindle.cascade) goes on to the other built-in reviewers (unless the
     owner pinned the reviewer), ordered by the measured table; the first
-    candidate keeps its place while it can run."""
+    candidate keeps its place while it can run. A slot's preferred profile is
+    part of its pool and can be demoted if it uses the first reviewer's model."""
     from brindle import cascade, review_scope
     from brindle.profiles import existing_profiles
 
@@ -5655,8 +5998,6 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
         candidates = [profile]
     elif size_pool is not None:
         candidates = existing_profiles(dict.fromkeys(size_pool), ws.repo_root)
-        if not candidates:
-            raise AgentError("No reviewer models configured for this task size")
     else:
         pick = default_review_profile(cfg, worker, db, ws.repo_root, worker.task if worker else None)
         candidates = existing_profiles(dict.fromkeys([pick, *cfg.reviewer_fallbacks]), ws.repo_root)
@@ -5672,15 +6013,21 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
                 if cheap:
                     candidates.insert(0, cheap)
     pool = candidates if pinned or size_pool is not None else [*candidates, *cascade.REVIEWERS]
+    if different_from and not pinned:
+        pool = [*pool, different_from]
     if profile is None:
-        pool = existing_profiles(pool, ws.repo_root)
+        pool = existing_profiles(dict.fromkeys([preferred_profile, *pool]), ws.repo_root)
     if not pool:
         raise AgentError("No reviewer models configured for this task size")
     same_model = set()
     launches = launches if launches is not None else {}
-    # Keep the legacy selection and cascade order for inherited reviewer settings.
-    if size_pool is not None:
-        pool, same_model = review_scope.writer_model_last(pool, worker, ws.repo_root, db=db, workspace=ws,
+    reference = worker
+    if different_from and existing_profiles([different_from], ws.repo_root):
+        primary = load_profile(different_from, ws.repo_root)
+        reference = Agent("", ws.id, different_from, primary.provider, None, "review", "done", "", None, 0,
+                          agent="reviewer")
+    if size_pool is not None or different_from or (not pinned and not review_pin):
+        pool, same_model = review_scope.writer_model_last(pool, reference, ws.repo_root, db=db, workspace=ws,
                                                           parent_id=parent_id, launches=launches)
     preferred = pool[0]
     errors: dict[str, AgentError] = {}
@@ -5697,18 +6044,26 @@ def _review_choice(db: DB, ws: Workspace, profile: str | None,
 
     def same_model_note(name: str) -> str | None:
         if name in same_model:
-            return (f"Review of {ws.branch}: using {name}, the writer's model, "
+            reference_name = "the first reviewer's model" if different_from else "the writer's model"
+            return (f"Review of {ws.branch}: using {name}, {reference_name}, "
                     "because no different model in the reviewer pool can run.")
         return None
 
     if why_not(preferred) is None:
         return preferred, same_model_note(preferred)
-    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred, pinned=pinned,
-                        beyond=None if size_pool is not None else len(candidates))
-    found.order = [n for n in found.order if n not in same_model] + [n for n in found.order if n in same_model]
+    found = cascade.run("reviewer", pool, why_not, repo_root=ws.repo_root, lead=preferred_profile or preferred,
+                        pinned=pinned,
+                        beyond=None if size_pool is not None or same_model or different_from else len(candidates))
+    found.order.sort(key=lambda n: (n in same_model, n != preferred_profile))
     first = next((errors[n] for n in found.pool if n in errors), None)
     if found.first is None:
-        raise first or AgentError("No reviewer model can run")
+        if first is None:
+            raise AgentError("No reviewer model can run")
+        quota_waits = [str(error) for error in errors.values()
+                       if error is not first and isinstance(error, _ReviewerQuotaError)]
+        if quota_waits:
+            raise AgentError(". ".join([str(first), *quota_waits]))
+        raise first
     name = found.first
     return name, same_model_note(name) or (f"Review of {ws.branch}: {first}; reviewing with {name} instead."
                   if first is not None and found.pool.index(name) > 0 else None)
@@ -5744,7 +6099,12 @@ def _reviewer_can_run(name: str, ws: Workspace, cfg: RepoConfig, *, launch: Revi
                                    profile=name,
                                    repo_root=ws.repo_root, env=chosen.env, installed=False)
     if not health.ok:
-        raise AgentError(f"reviewer profile {name!r} can't run now: {health.reason}")
+        from brindle import limit_report
+
+        message = f"reviewer profile {name!r} can't run now: {limit_report.wait_reason(health)}"
+        if health.state in (provider_health.CLOSING, provider_health.LIMITED, provider_health.RATE_LIMITED):
+            raise _ReviewerQuotaError(message)
+        raise AgentError(message)
     try:
         from brindle import policy as pol
         if launch or (chosen.provider == "codex" and not chosen.model):
@@ -5805,6 +6165,27 @@ def _automatic_review_pool(cfg: RepoConfig, profile: str | None) -> bool:
     return profile is None and "reviewer" in cfg.agent_models and not cfg.reviewer_models_inherited
 
 
+def _review_request_key(profile: str | None, slot: str, automatic: bool, second: bool) -> str:
+    """Each required second review owns a check request even on the primary's profile."""
+    if second:
+        return f"second:{slot}"
+    return slot if automatic else profile or ""
+
+
+def _review_slot_profile(db: DB, ws: Workspace, cfg: RepoConfig, preferred: str | None, *,
+                         parent_id: str | None, different_from: str | None = None) -> str:
+    """Resolve a pipeline slot's preferred profile, falling back within policy."""
+    if different_from:
+        return _review_choice(db, ws, None, cfg, parent_id=parent_id, different_from=different_from,
+                              preferred_profile=preferred)[0]
+    if preferred is not None:
+        try:
+            return _review_choice(db, ws, preferred, cfg, parent_id=parent_id)[0]
+        except AgentError:
+            pass
+    return _review_choice(db, ws, None, cfg, parent_id=parent_id)[0]
+
+
 def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | None = None,
                  focus: str | None = None, cfg: RepoConfig | None = None,
                  second: bool = False, *, slot: str | None = None,
@@ -5824,7 +6205,7 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     which has its own reviewer beside the commit's review. ``slot`` overrides
     the claim identity: the pipeline uses "" for its primary review even
     when it selected a concrete profile."""
-    from brindle import gates, pipeline
+    from brindle import active_ping, gates, pipeline
     from brindle.config import load_repo_config
     from brindle.providers import brindle_invocation
 
@@ -5840,14 +6221,15 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
     parent_id = caller.id if caller else None
     if not automatic:
         profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
-    request_key = slot if automatic else profile
+    request_key = _review_request_key(profile, slot, automatic, second)
     # Nobody's child: the worker reporting here may be closed while the checks
     # still run, and stopping it would stop this run too, so no reviewer (#190).
     with review_dispatch_lock(ws.id):
         if not _report_current(db, ws, report):
             return None   # the checks of an earlier start for this report failed already
         sha = gates.head(ws)
-        existing = _live_reviewer(db, ws, sha, slot=slot) if automatic else _live_reviewer(db, ws, sha, profile)
+        existing = (_live_reviewer(db, ws, sha, slot=slot) if automatic or second or slot == ""
+                    else _live_reviewer(db, ws, sha, profile))
         if existing:
             return existing
         # The helper is bound to the report that queued it, so a late one
@@ -5859,6 +6241,8 @@ def start_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | Non
         if automatic:
             profile = _review_profile(db, ws, profile, cfg, parent_id=parent_id)
         argv = [*brindle_invocation(), "_review-after-checks", ws.id, "--review-slot", slot]
+        if active_ping.launch_surface() == "app":
+            argv += ["--app-launch"]
         if parent_id:
             argv += ["--caller", parent_id]
         if profile:
@@ -5917,11 +6301,11 @@ def _review_requested(workspace_id: str, request_key: str, request_id: str | Non
         return False
 
 
-def _review_pending(workspace_id: str, request_key: str, sha: str, report: float | None = None) -> bool:
-    """Reuse this commit's queued or running helper for the report ``report``
-    (see ``_report_current``), but allow a dead one to be replaced. A helper
-    queued for an earlier report is not reused: it retires itself, so the new
-    report needs a helper of its own."""
+def _review_pending(workspace_id: str, request_key: str, sha: str | None, report: float | None = None) -> bool:
+    """Find a queued or running helper for this report.
+
+    A SHA restricts the match to that commit. Pass None when the helper can
+    follow HEAD within the same report."""
     from brindle import gates
 
     try:
@@ -5930,7 +6314,7 @@ def _review_pending(workspace_id: str, request_key: str, sha: str, report: float
         queued_for = float(bound[0]) if bound and bound[0] else None
     except (FileNotFoundError, ValueError):
         return False   # no request, or an older helper without commit metadata
-    return (commit == sha and queued_for == report
+    return ((sha is None or commit == sha) and queued_for == report
             and (starting or gates.marked("review-request", request_id)))
 
 
@@ -5989,9 +6373,16 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
 
     cfg = cfg or workspaces.config_for(db, ws)
     slot = pipeline._slot(_review_claim_slot(profile, slot), ws.repo_root)
-    if not auto_profile or profile is None:
+    if profile is None or (not auto_profile and report is None):
         profile = _review_profile(db, ws, profile, cfg, parent_id=caller_id)
-    request_key = slot if auto_profile else profile
+    request_key = _review_request_key(profile, slot, auto_profile, second)
+    if second and profile and request_id:
+        with review_dispatch_lock(ws.id):
+            if (_review_requested(ws.id, profile, request_id) and _report_current(db, ws, report)
+                    and not _review_pending(ws.id, request_key, sha=None, report=report)):
+                # The helper's arguments and request ID identify an older
+                # profile-keyed claim as a second-slot request.
+                _review_request_file(ws.id, profile).replace(_review_request_file(ws.id, request_key))
     with _review_request_run(ws.id, request_key, request_id), pipeline.review_run(ws.id):
         # ``report``: the report whose review queued this helper (start_review);
         # it acts for that report alone and retires once the branch leaves it.
@@ -6000,7 +6391,8 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
             if not _review_requested(ws.id, request_key, request_id) or not _report_current(db, ws, report):
                 return None
             sha = gates.head(ws)
-            existing = _live_reviewer(db, ws, sha, slot=slot) if auto_profile else _live_reviewer(db, ws, sha, profile)
+            existing = (_live_reviewer(db, ws, sha, slot=slot) if auto_profile or second or slot == ""
+                        else _live_reviewer(db, ws, sha, profile))
             if existing:
                 return None
             try:
@@ -6044,8 +6436,17 @@ def review_after_checks(db: DB, caller_id: str | None, ws: Workspace, profile: s
                 piped = caller or pipeline.piped_worker(db, ws)
                 if since is not None and piped is not None and session_paused(db, piped):
                     return None   # its result is cached by commit: the sweep starts this review again after the resume
+                selected = None if auto_profile else profile
+                if report is not None and selected is not None and (second or slot == ""):
+                    primary = None
+                    if second:
+                        first = max((a for a in db.list_agents(ws.id) if a.mode == "review"
+                                     and a.review_sha == sha and a.review_slot == ""),
+                                    key=lambda a: a.created_at, default=None)
+                        primary = first.profile if first else cfg.review_profile or cfg.reviewer
+                    selected = _review_slot_profile(db, ws, cfg, selected, parent_id=caller_id, different_from=primary)
                 try:
-                    return request_review(db, caller, ws, None if auto_profile else profile, focus, cfg, check_summary=text,
+                    return request_review(db, caller, ws, selected, focus, cfg, check_summary=text,
                                           second=second, slot=slot, expected_sha=sha)
                 except ReviewHeadMoved:
                     continue
@@ -6206,7 +6607,11 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     for old in db.list_agents(ws.id):
         if old.mode != "review" or old.result is not None:
             continue
-        matching = db.review_slot(old.id) == slot if automatic else _same_profile(old.profile, profile, ws.repo_root)
+        old_slot = db.review_slot(old.id)
+        if automatic or second or (slot == "" and old_slot is not None):
+            matching = pipeline._slot(old_slot, ws.repo_root) == slot
+        else:
+            matching = _same_profile(old.profile, profile, ws.repo_root)
         if old.review_sha == sha and matching:
             if not _review_startup_ready(db, old):
                 continue
@@ -6386,7 +6791,11 @@ def _request_review(db: DB, caller: Agent | None, ws: Workspace, profile: str | 
     # its own dispatch claim. Changing profile after a rejection must still
     # replace that verdict in the same role (gates.standing_reviews).
     if reviewer is not None:
-        db.update_agent(reviewer.id, review_slot=profile if second else "")
+        db.update_agent(reviewer.id, review_slot=slot if second else "")
+        if worker:
+            escalation = db.mark(worker.id, "pipeline-escalated") or ""
+            if escalation.startswith("review-start:"):
+                db.clear_mark_if(worker.id, "pipeline-escalated", escalation)
         for old in db.list_agents(ws.id):
             if old.id != reviewer.id and old.review_sha == sha and (old.failed_why or "").startswith("review: "):
                 db.update_agent(old.id, status="done", failed_why=None)
@@ -7613,13 +8022,48 @@ def _note_health(record, provider: str | None, *args, **kwargs) -> None:
         log.exception("brindle: couldn't record provider health")
 
 
-def turn_succeeded(agent: Agent) -> None:
+# In a "stop" payload brindle builds itself (antigravity.end_turn): the person
+# cancelled the turn, so its end is no evidence of a provider call.
+TURN_ABORTED = "brindle_turn_aborted"
+
+
+def turn_succeeded(db: DB, agent: Agent) -> None:
     """``agent``'s turn ended without a provider error: a run of provider
-    errors (provider_health's erroring) is broken. Every provider's turn-end
-    path calls this, including ones that skip the Stop hook."""
-    from brindle import provider_health
+    errors (provider_health's erroring) is broken, and a limit recorded on
+    its route before the turn began is lifted (``quota.note_success``).
+    ``agent`` is its row as the turn ended, before the turn end changes it.
+    Every provider's turn-end path calls this, including ones that skip the
+    Stop hook."""
+    from brindle import provider_health, quota
 
     _note_health(provider_health.record_success, agent.provider)
+    if not agent.provider or agent.status != "processing" or not agent.status_since:
+        # When the turn began isn't known: it proves nothing about a limit.
+        return
+    try:
+        if not quota.recorded_limit(agent.provider):
+            return
+        from brindle import connections, limit_report
+        from brindle.profiles import load_profile
+
+        ws = db.get_workspace(agent.workspace_id)
+        repo_root = ws.repo_root if ws else None
+        try:
+            # model_of and the route env read the profile and swallow a
+            # failure, which would read as the subscription route on the CLI's
+            # default model: an unreadable profile proves nothing.
+            connections.apply(load_profile(agent.profile, repo_root), repo_root)
+        except Exception:  # noqa: BLE001
+            log.debug("brindle: %s's profile is unreadable; its turn lifts no limit", agent.id, exc_info=True)
+            return
+        # status_since: when it last went into "processing", no earlier than
+        # the turn began (a permission prompt in between moves it later, past
+        # the model calls that resumed the turn).
+        quota.note_success(agent.provider, began_at=agent.status_since,
+                           model=limit_report.model_of(agent, ws) or None,
+                           repo_root=repo_root, env=limit_report._agent_route_env(agent, ws))
+    except Exception:  # noqa: BLE001 - a hook never fails over lifting a limit
+        log.exception("brindle: couldn't check %s's turn against a recorded limit", agent.id)
 
 
 def handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | None:
@@ -7640,7 +8084,8 @@ def _chat_turn_ended(db: DB, before: Agent, payload: dict) -> None:
     or one that left the agent busy (brindle's own mail woke it), releases none."""
     from brindle import chat
 
-    if before.status not in ("processing", "waiting"):
+    # 'unknown': a turn running in a pane a daemon's recovery kept (settle_panes) before its screen was read.
+    if before.status not in ("processing", "waiting", "unknown"):
         return   # no turn brindle saw running: a repeated Stop of one already ended
     try:
         agent = db.get_agent(before.id)
@@ -7797,10 +8242,6 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         text = str(payload.get("message", "")).lower()
         if "permission" in text or "approval" in text:
             db.set_status(agent_id, "waiting")
-        from brindle import provider_health
-
-        if provider_health.is_notice(text):
-            _note_health(provider_health.record_notice, agent.provider)
     elif event == "pre-tool":
         if not _subagent_of(payload) and db.mark(agent_id, ANSWERED_PERMISSION_PANE):
             db.set_mark(agent_id, ANSWERED_PERMISSION_PANE, None)
@@ -7831,7 +8272,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
     elif event == "stop":
         from brindle import inbox, tasks
 
-        turn_succeeded(agent)
+        if payload.get(TURN_ABORTED) is not True:
+            turn_succeeded(db, agent)
         # A request left to the person with no PostToolUse by the end of the
         # turn wasn't approved (or we can't tell): drop it, learn nothing.
         # Terminal approval commands must remain usable after this reply.
@@ -7899,7 +8341,7 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
         except OSError:
             pass
         if payload.get("type") == "agent-turn-complete":
-            turn_succeeded(agent)
+            turn_succeeded(db, agent)
             inputs = payload.get("input-messages")
             if isinstance(inputs, list):
                 _acknowledge_submitted(db, agent_id, "\n".join(str(m) for m in inputs))
@@ -7982,7 +8424,8 @@ def _handle_hook(db: DB, agent_id: str, event: str, payload: dict) -> dict | Non
             route_env = limit_report._agent_route_env(agent, ws)
             _note_health(quota.record_limit, agent.provider, cfg,
                          until=quota.parse_limit_reset(raw_err),
-                         repo_root=ws.repo_root if ws else None, env=route_env)
+                         repo_root=ws.repo_root if ws else None, env=route_env,
+                         model=limit_report.model_of(agent, ws) or None)
             try:
                 provider_switch.sweep(db, time.time())
             except Exception:  # noqa: BLE001 - a hook never fails over a switch sweep

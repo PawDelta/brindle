@@ -52,7 +52,7 @@ def _windows_read(pid: int, *, command: bool) -> tuple[int, bytes, bytes] | None
         with api.open(pid) as p:
             if not p.running() or p.user() != api.me():
                 return None
-            return _windows_parent(api, p), p.command_line().encode() if command else b"", b""
+            return _windows_parent(api, p), p.command_line().encode(errors="surrogatepass") if command else b"", b""
     except winproc.Gone:
         return None
     except PermissionError:     # not even this user's to ask about
@@ -225,8 +225,12 @@ def process(pid: int, *, environment: bool = False, command: bool = False) -> Pr
     if found is None:
         return None
     ppid, args, env = found
-    parts = ([args] if command else []) + ([env] if environment else [])
-    return Proc(pid, ppid, " ".join(p.replace(b"\0", b" ").decode(errors="replace") for p in parts))
+    if pidctl.WINDOWS:
+        from brindle.daemon.winproc import split_command_line
+
+        cmd = args.decode(errors="surrogatepass")
+        return Proc(pid, ppid, cmd, cmd, argv=tuple(split_command_line(cmd)))
+    return Proc.from_posix(pid, ppid, args, env)
 
 
 def environment(pid: int) -> tuple[int, dict[str, str]] | None:
