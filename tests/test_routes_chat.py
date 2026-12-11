@@ -166,3 +166,42 @@ def test_c2_a_read_marker_and_mute_show_at_once_and_leave_through_the_outbox_whi
     me = client.put("/v1/chat/me", json={"handle": "dave", "pause_until": 2000})
     assert (me.json()["handle"], me.json()["pause_until"]) == ("dave", 2000)
     assert client.get("/v1/chat").json()["me"]["handle"] == "dave"
+
+
+class SlackApi(FakeApi):
+    """The server's Slack routes (server.md, "Settle 8"): a link answers the channel's ``Conv``."""
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.linked: dict[str, str] = {}
+
+    def _conv(self, conv: str) -> dict:
+        channel = self.linked.get(conv)
+        return {"conversation": {"conv": conv, "type": "channel", "name": conv, "version": 4, "slack": bool(channel),
+                                 "slack_channel": {"id": channel, "name": "eng"} if channel else None}}
+
+    def slack_link_channel(self, conv: str, slack_channel: str) -> dict:
+        self.calls.append(("slack_link", conv, slack_channel))
+        self.linked[conv] = slack_channel
+        return self._conv(conv)
+
+    def slack_disconnect(self) -> dict:
+        self.calls.append(("slack_disconnect",))
+        self.linked.clear()
+        return {"disconnected": True, "links_removed": 2}
+
+
+def test_b2_a_linked_channel_stays_marked_until_slack_is_disconnected(monkeypatch):
+    api = SlackApi(convs={"c_general": [], "c_search": []})
+    signed_in(monkeypatch, api)
+    client = TestClient(Starlette(routes=CHAT_ROUTES))
+
+    linked = client.put("/v1/chat/conversations/c_general/slack", json={"slack_channel": " C0123ABCD "})
+    assert linked.status_code == 200
+    assert (linked.json()["slack"], linked.json()["slack_channel"]["id"]) == (True, "C0123ABCD")
+    client.put("/v1/chat/conversations/c_search/slack", json={"slack_channel": "C0456EFGH"})
+    marks = lambda: {c["conv"]: c["slack"] for c in client.get("/v1/chat").json()["conversations"]}  # noqa: E731
+    assert marks() == {"c_general": True, "c_search": True}         # kept on the cached rows, not only answered
+
+    assert client.delete("/v1/chat/slack").json() == {"disconnected": True}
+    assert marks() == {"c_general": False, "c_search": False}       # disconnecting removed every link

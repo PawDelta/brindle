@@ -468,16 +468,47 @@ on `inbox`, reads the Inbox feed at once (`inbox_team.poll`) instead of waiting 
 Rejected: the daemon counting fetched messages that mention the person, which would be a second rule
 beside the server's.
 
+## Card b2 (Slack in the app; 2026-12-10)
+
+**D-66. b2: the Slack connection read (the supervisor's decision).** b2 found three gaps against the
+server at session-4: no read of the organization's Slack connection, no name for a linked Slack user's
+message, and no event when a channel is linked. Without them the card can't say whether Slack is
+connected, a message can't show "under the person's name" (UC-63), and other devices miss the mark. The
+supervisor sent all three to the server (`team-chat/b1-slack-gaps`), with a fake Slack workspace in its
+local backend for J5. What b2 builds against:
+- `GET /orgs/{org}/chat/slack`, readable by any member: `{"connected", "team": {"id", "name"},
+  "connected_by", "connected_at", "user_linked"}`. The daemon serves it as `GET /v1/chat/slack`
+  (`ChatSlackDTO`; spec.md 5.6).
+- A `ConvRow` and a `Conv` carry `slack_channel: {"id", "name"}` beside `slack`. `PUT` and `DELETE …/slack`
+  answer `{"conversation": Conv}`, as every other change to a conversation does.
+- Linking and unlinking append the `conv` event (`changed: ["slack"]`). On any `conv` event the link
+  reads the conversation again (`ChatApi.conversation`) and keeps it on the cached row
+  (`chat_cache.keep_conv`, which a rename also uses). That adds `chat_cache.py` to b2's list: it alone
+  writes the cache's tables.
+- A Slack message's `by` carries the member's `name` and `handle` when the Slack user is linked.
+
+**D-67. The Slack mark is the header's own, not a slot.** `ChannelHeader` shows it from `conv.slack`, so
+every channel header has it without `ChannelView.tsx` (not in b2's list) passing anything. Linking and
+unlinking happen in Settings › Integrations (the Slack card), as section 2 says; the mark's pop-up
+points there.
+
+**D-68. The Slack card shows only while Team chat and the `slack` setting are on.** Connecting, the
+channel links and disconnecting are an admin's. Linking one's own Slack user is anyone's, so a member
+sees the Slack card alone in Integrations. Connecting and linking a Slack user are Slack's sign-ins in
+the browser, so the card offers "Check again" instead of polling. A channel is linked by the Slack
+channel's id (`C0123ABCD`), which is what the server takes. Rejected: a name typed as in the mock-up
+(`#eng-billing`), which the server can't resolve without a Slack call on the request thread.
+
 
 ## Card s2 (supervisors in chat, daemon; 2026-12-10)
 
-**D-66. brindle proposes the tag, and the branch is never empty.** The server's status requires a tag
+**D-69. brindle proposes the tag, and the branch is never empty.** The server's status requires a tag
 and a branch, and does not choose a tag itself. brindle sends the person's typed tag, else a slug of
 the branch's last part (the repository's name without a branch, `s-<id>` when neither gives one); on
 `409 tag_taken` it resends once with the server's `suggest`, and no more. Without a branch, `branch`
 carries the repository's name. The supervisor's decision; spec.md 5.11 now says so.
 
-**D-67. `offered` reads one row the uploader keeps current.** `session_log.offered` is called from the
+**D-70. `offered` reads one row the uploader keeps current.** `session_log.offered` is called from the
 MCP tool list, the native tool list and the permission publisher, each of which must stay cheap. It
 reads `chat_sessions` (a row, not private, an org and a channel, the channel still cached and the
 person known); the uploader's pass (`_context`, every 10 seconds) makes the full check (scratch, an
@@ -485,36 +516,36 @@ address, a linked channel, started while chat was off) and writes or clears the 
 tell is "not offered". "Started while chat was off": the session started before the time the person's
 first bootstrap was saved (`on_since`, kept on the person row).
 
-**D-68. A log batch's `first` is set when it is sent.** The outbox row holds the events; `send_row`
+**D-71. A log batch's `first` is set when it is sent.** The outbox row holds the events; `send_row`
 sets `first` from `chat_sessions.uploaded_seq` and stores the server's `head` back. A batch refused or
 discarded therefore leaves no gap the server would refuse every later batch for.
 
-**D-69. The verbs reach the daemon under `/v1/holds/chat/{verb}`.** An agent may call only the holds
+**D-72. The verbs reach the daemon under `/v1/holds/chat/{verb}`.** An agent may call only the holds
 routes over the daemon's socket (`daemon/auth.py`, not in s2's files), and that prefix already checks the
 caller by its process ancestry (`peer.caller_agents`). The route runs `chat_verbs.run`, which answers only
 an offered session's lead. A native lead calls `chat_verbs.run` in its own process, through the same
 function.
 
-**D-70. Only hook holds are published.** A permission request reaches the chat log from `Holder.register`
+**D-73. Only hook holds are published.** A permission request reaches the chat log from `Holder.register`
 (`about`: the tool and the question, never the input), which every hook path uses. A native lead's own
 asks (`native/asks.py`, not in s2's files) are not published yet. The hold stays the only authority;
 publishing is information and its failure changes nothing.
 
-**D-71. Work-request actions wait for a3.** `team_request_status` with an action queues it in the outbox
+**D-74. Work-request actions wait for a3.** `team_request_status` with an action queues it in the outbox
 (tail `/act/<id>`); `ChatApi.act` and `ChatApi.request` are card a3's, so until a3 the row stays waiting
 and the status read says it cannot be read.
 
-**D-72. Private drops what was waiting.** `PUT …/private` with true drops the session's waiting outbox
+**D-75. Private drops what was waiting.** `PUT …/private` with true drops the session's waiting outbox
 rows (status, log, permission events), queues `finish` only if a status was ever sent, and then deletes
 the uploaded log. The private switch lives in `chat_sessions.private`, not in `sessions.py`, which needs
 no change.
 
-**D-73. A teammate's message is framed in its body.** The remote sender id carries kind, handle and tag;
+**D-76. A teammate's message is framed in its body.** The remote sender id carries kind, handle and tag;
 the channel and the message id ride on a first line of the body (`[team chat #<channel> chat:<id>]`,
 `wake.remote_body`), which the notice, the CLI frame and the drawn view read back (`wake.remote_parts`).
 No new column. The browser panel's send (`web/chat.py`) already sends as the person and needed no change.
 
-**D-74. Chat spend's kind is on the wire; its emitter is not built.** `team_events.KINDS` gains `chat`,
+**D-77. Chat spend's kind is on the wire; its emitter is not built.** `team_events.KINDS` gains `chat`,
 which the server already accepts as its own spend line. Telling which turn a teammate's message caused,
 and pricing that turn, needs `events.py` and the native runner's turn accounting, outside s2's files; it
 is left for a later card.

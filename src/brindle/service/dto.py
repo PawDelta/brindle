@@ -1742,9 +1742,16 @@ class ChatConvLinkDTO(_DTO):
     repo_root: str | None = None
 
 
+class ChatSlackChannelDTO(_DTO):
+    """The Slack channel a channel is linked to (card b2): its id, and its name as Slack gave it."""
+    id: str
+    name: str | None = None
+
+
 class ChatConvDTO(_DTO):
     """A ``ConvRow`` (or a ``Conv``), with brindle's ``unread`` (``head > read_seq``), ``behind``
-    (``head > have``: still catching up) and ``links`` with the local checkout."""
+    (``head > have``: still catching up) and ``links`` with the local checkout. ``slack``: linked to
+    a Slack channel, ``slack_channel`` (b2)."""
     conv: str
     type: str | None = None
     visibility: str | None = None
@@ -1760,6 +1767,7 @@ class ChatConvDTO(_DTO):
     ended_at: float | None = None
     links: list[ChatConvLinkDTO] = []
     slack: bool = False
+    slack_channel: ChatSlackChannelDTO | None = None
     version: int | None = None
     unread: bool = False
     behind: bool = False
@@ -1917,6 +1925,32 @@ class ChatLinksDTO(_DTO):
     the conversation's version the app read; without it the daemon reads the current one."""
     repos: list[str]
     if_version: int | None = None
+
+
+class ChatSlackTeamDTO(_DTO):
+    id: str
+    name: str | None = None
+
+
+class ChatSlackDTO(_DTO):
+    """``GET /v1/chat/slack`` (card b2): the organization's Slack connection, and whether the person's own
+    Slack user is linked."""
+    connected: bool = False
+    team: ChatSlackTeamDTO | None = None
+    connected_by: str | None = None
+    connected_at: float | None = None
+    user_linked: bool = False
+
+
+class ChatSlackUrlDTO(_DTO):
+    """``POST /v1/chat/slack/connect`` and ``…/slack/users/link``: the address to open in the person's
+    browser (Slack's own sign-in)."""
+    url: str
+
+
+class ChatSlackLinkDTO(_DTO):
+    """``PUT /v1/chat/conversations/{conv}/slack``: the Slack channel's id (``C0123ABCD``)."""
+    slack_channel: Annotated[str, Field(min_length=1, max_length=40)]
 
 
 class ChatPrincipalDTO(_DTO):

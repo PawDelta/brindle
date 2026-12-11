@@ -301,24 +301,33 @@ class ChatApi:
     def revoke_agent(self, agent: str) -> dict:
         raise NotBuilt("a3", "chat_link.ChatApi.revoke_agent")
 
-    # b2
+    # b2 (server.md, "Settle 8"): the address to open in the person's browser, or the link state
+    def slack(self) -> dict:
+        """The organization's Slack connection: ``{"connected", "team", "connected_by", "connected_at",
+        "user_linked"}``."""
+        return self._call("GET", "/slack")
+
     def slack_connect(self) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_connect")
+        """``{"url"}``: Slack's address for installing the app, opened in the person's browser."""
+        return self._call("POST", "/slack/connect", {})
 
     def slack_disconnect(self) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_disconnect")
+        """``{"disconnected": true, ...}``: the connection and every channel link removed."""
+        return self._call("DELETE", "/slack")
 
     def slack_link_channel(self, conv: str, slack_channel: str) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_link_channel")
+        """``{"conversation": Conv}``, the channel linked to the Slack channel ``slack_channel`` (its id)."""
+        return self._call("PUT", f"/conversations/{conv}/slack", {"slack_channel": slack_channel})
 
     def slack_unlink_channel(self, conv: str) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_unlink_channel")
+        return self._call("DELETE", f"/conversations/{conv}/slack")
 
     def slack_link_user(self) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_link_user")
+        """``{"url"}``: "Sign in with Slack" for the person's own Slack user."""
+        return self._call("POST", "/slack/users/link", {})
 
     def slack_unlink_user(self) -> dict:
-        raise NotBuilt("b2", "chat_link.ChatApi.slack_unlink_user")
+        return self._call("DELETE", "/slack/users/me")
 
 
 # -- the delivery socket -----------------------------------------------------------------------------
@@ -737,7 +746,38 @@ class ChatLink:
                                   if isinstance(e, dict) and e.get("t") == "edit" and isinstance(e.get("seq"), int)
                                   and e["seq"] > have and isinstance(e.get("target"), int) and not e.get("root")}):
                 await self.reread(conv, target, epoch)
+            # A conv event says what changed (a name, a Slack link: b2) and never the new value: the
+            # conversation is read again.
+            if any(isinstance(e, dict) and e.get("t") == "conv" and isinstance(e.get("seq"), int) and e["seq"] > have
+                   for e in page.get("events") or []):
+                await self.reread_conv(conv, epoch)
         return applied
+
+    async def reread_conv(self, conv: str, epoch: tuple[int, int] | None = None) -> bool:
+        """The conversation read again from the server (after a ``conv`` event) and kept on the cached
+        row, unless it was removed meanwhile. As ``reread``: a refusal that says the person is no
+        longer a member goes to the caller, any other failure leaves the cached row as it was."""
+        epoch = self._epoch_of(conv) if epoch is None else epoch
+        try:
+            got = (await self._server(self.api.conversation, conv)).get("conversation") or {}
+        except ChatError as e:
+            if e.code == "not_a_member" or e.status == 404:
+                raise
+            log.debug("brindle: reading conversation %s again was refused: %s", conv, e)
+            return False
+        except Exception:  # noqa: BLE001 - the cached row stays; the next conv event reads it again
+            log.debug("brindle: reading conversation %s again failed", conv, exc_info=True)
+            return False
+
+        def put(db: DB) -> bool:
+            if self._epoch_of(conv) != epoch or conv not in self.members:
+                return False
+            if not chat_cache.keep_conv(db, self.org, conv, got):
+                return False
+            self._publish(db, "conv", conv=conv)
+            return True
+
+        return await self._db(put)
 
     async def reread(self, conv: str, seq: int, epoch: tuple[int, int] | None = None) -> bool:
         """Message ``seq`` of the conversation's own log read again from the server (after an ``edit``

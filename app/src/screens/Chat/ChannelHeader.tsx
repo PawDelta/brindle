@@ -1,10 +1,11 @@
 /* A conversation's header (Team chat card c1; docs/design/team-chat/spec.md, section 5.8; UC-10): its name,
    the root address and linked repositories under it (or its topic), and its controls: Search and Members.
-   Later cards render theirs in `slots`: mute (c2), Active work (s3), the Slack mark (b2). A channel's name
+   Later cards render theirs in `slots`: mute (c2), Active work (s3); the Slack mark (b2) shows itself from
+   `conv.slack`, so every channel header has it. A channel's name
    can be changed in place. */
 
 import { useState, type ReactElement, type ReactNode } from "react";
-import { field, main, quiet } from "../../components/ui";
+import { field, main, panel, quiet } from "../../components/ui";
 import type { ChatConvDTO } from "../../store/chat";
 import { conflictOf } from "./conflict";
 
@@ -50,6 +51,28 @@ export function MuteToggle({ conv, onMute }: { conv: ChatConvDTO; onMute(muted: 
   );
 }
 
+/* The Slack mark (b2, UC-63): a channel linked to a Slack channel shows it in the header; it opens a pop-up
+   saying what flows between them. Linking and unlinking are Settings › Integrations'. */
+export function SlackMark({ conv }: { conv: ChatConvDTO }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const there = conv.slack_channel?.name ? ` #${conv.slack_channel.name}` : "";
+  return (
+    <span className="relative inline-flex">
+      <button type="button" className={quiet} data-testid="slack-mark" aria-expanded={open} title={`Linked to Slack${there}`}
+        onClick={() => setOpen(!open)}>⇄ Slack</button>
+      {open && (
+        <div role="dialog" aria-label="Slack" data-testid="slack-pop"
+          className={`${panel} absolute right-0 top-full z-10 mt-1 w-72 p-3 text-[12.5px] text-ink-2 shadow-lg`}>
+          <p className="font-mono text-ink"># {convTitle(conv)} ⇄ Slack{there}</p>
+          <p className="mt-1">Slack gets channel messages only; no transcripts, direct messages or approvals.</p>
+          <p className="mt-1 text-ink-3">Messages written in Slack appear here tagged “via Slack”. Manage the link in Settings › Integrations.</p>
+          <div className="mt-2 text-right"><button type="button" className={quiet} onClick={() => setOpen(false)}>Close</button></div>
+        </div>
+      )}
+    </span>
+  );
+}
+
 export const convTitle = (conv: ChatConvDTO) => conv.name || (conv.type === "channel" ? conv.conv : "Direct message");
 
 export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note }: ChannelHeaderProps): ReactElement {
@@ -89,6 +112,7 @@ export function ChannelHeader({ conv, onMembers, onSearch, slots, onRename, note
           <button type="button" className={quiet} onClick={onMembers}>Members</button>
           {channel && onRename && naming === null && <button type="button" className={quiet} onClick={() => { setError(null); setNaming(conv.name ?? ""); }}>Rename</button>}
           {slots}
+          {channel && conv.slack && <SlackMark conv={conv} />}
         </nav>
       </div>
       {sub && <p className="mt-0.5 truncate text-[12.5px] text-ink-3" title={sub}>{sub}</p>}

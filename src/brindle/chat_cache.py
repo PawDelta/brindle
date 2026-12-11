@@ -345,6 +345,22 @@ def set_conv_version(db: DB, org: str, conv: str, version: int) -> None:
                   "'$.version', ?) WHERE org=? AND conv=?", (int(version), org, conv))
 
 
+# What a ``Conv`` the server answered says of the conversation itself (never the person's side of it).
+CONV_FIELDS = ("name", "topic", "state", "visibility", "links", "slack", "slack_channel", "version")
+
+
+def keep_conv(db: DB, org: str, conv: str, got: dict) -> bool:
+    """A ``Conv`` the server answered (after a ``conv`` event, or a Slack link changed, card b2), kept on
+    the cached row: a field it names replaces the cached one, and a null one is removed. Whether the
+    conversation is cached."""
+    fields = {k: got[k] for k in CONV_FIELDS if k in got}
+    if not fields:
+        return False
+    with db.tx() as c:
+        return c.execute("UPDATE chat_convs SET row=json_patch(CASE WHEN json_valid(row) THEN row ELSE '{}' END, ?) "
+                         "WHERE org=? AND conv=?", (json.dumps(fields), org, conv)).rowcount > 0
+
+
 def _set(c: sqlite3.Connection, org: str, name: str, value: Any) -> None:
     c.execute("INSERT INTO chat_person (org, name, value) VALUES (?, ?, ?) "
               "ON CONFLICT (org, name) DO UPDATE SET value=excluded.value", (org, name, json.dumps(value)))
