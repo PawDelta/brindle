@@ -27,13 +27,14 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 # Ranked profile routing policy, not model facts. Availability checks fall
 # through this order; model metadata and suitability live in model_catalog.
+SOL_BUILD_PROFILE = "dev.gpt-sol"
 TIER_PREFERENCES: dict[str, tuple[str, ...]] = {
     "light": ("dev.gpt", "dev.claude-haiku", "dev.claude-sonnet", "developer", "dev.qwen3-coder",
               "dev.gpt-luna", "dev.gpt-terra"),
     "medium": ("dev.gpt", "dev.claude-sonnet", "developer", "dev.claude-opus",
                "dev.gpt-terra", "dev.gpt-sol"),
     "heavy": ("dev.claude-opus", "dev.gemini", "developer", "dev.gpt",
-              "dev.gpt-sol", "dev.gpt-astra"),
+              SOL_BUILD_PROFILE, "dev.gpt-astra"),
     "advanced": ("dev.claude-fable", "dev.claude-opus", "dev.gemini"),
 }
 

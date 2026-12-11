@@ -580,6 +580,7 @@ MAX_FAILURE_CHARS = 4_000
 
 TIMEOUT_VERDICT = "timed out, not a failure"
 CHECKS_TIMED_OUT = "Checks timed out, not a failure"   # opens the merge gate's reply for one
+CHECK_FAILED = "Check failed in "
 
 
 def timed_out(out: str) -> bool:
@@ -768,7 +769,7 @@ def run(db: DB, ws: Workspace, cfg: RepoConfig, *, review_required: bool) -> Rep
                 return r.fail(f"{CHECKS_TIMED_OUT}, in {ws.branch}:\n{out}\n"
                               "Nothing is merged; merge again once the machine is quieter.")
             if not ok:
-                return r.fail(f"Check failed in {ws.branch}:\n{out}\nSend this to the worker to fix.")
+                return r.fail(f"{CHECK_FAILED}{ws.branch}:\n{out}\nSend this to the worker to fix.")
             r.passed.append(f"`{cmd}` passed")
     # A verdict recorded while the checks ran (a second reviewer's, #216)
     # counts as much as one recorded before them.

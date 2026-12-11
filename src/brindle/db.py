@@ -828,6 +828,9 @@ CREATE TABLE IF NOT EXISTS pipeline_conflicts (
     sha TEXT NOT NULL,
     PRIMARY KEY (workspace_id, sha)
 );
+CREATE TABLE IF NOT EXISTS pipeline_heavy_escalations (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE
+);
 -- The commits the session review's edit route made (the person's own edits):
 -- only the daemon writes them, so they never un-audit a session's work.
 CREATE TABLE IF NOT EXISTS review_edits (
@@ -3328,6 +3331,14 @@ class DB:
         with self.tx() as c:
             return c.execute(f"INSERT OR IGNORE INTO {table} (workspace_id) VALUES (?)",
                              (workspace_id,)).rowcount == 1
+
+    def heavy_escalated(self, workspace_id: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM pipeline_heavy_escalations WHERE workspace_id=?",
+                                 (workspace_id,)).fetchone() is not None
+
+    def record_heavy_escalation(self, workspace_id: str) -> None:
+        with self.tx() as c:
+            c.execute("INSERT OR IGNORE INTO pipeline_heavy_escalations (workspace_id) VALUES (?)", (workspace_id,))
 
     def find_workspaces(self, repo_root: str | None = None) -> list[Workspace]:
         if repo_root:
