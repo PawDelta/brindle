@@ -2630,10 +2630,13 @@ class Psmux(Dialect):
         default = not name or name == DEFAULT_SOCKET
         prefix = "" if default else f"{name}__"
         spare = Path.home() / ".psmux" / f"{prefix}__warm__.pid"
+        # The spare's files as they are now: only these, unchanged, are its to delete
+        # once it has ended. A new spare may write its own under the same names meanwhile.
+        own = self._spare_files(spare.parent, prefix)
         try:
-            pid_text, _, began = spare.read_text().strip().partition(":")
+            pid_text, _, began = own[spare][3].decode().strip().partition(":")
             pid = int(pid_text)
-        except (OSError, ValueError, OverflowError):
+        except (KeyError, ValueError, OverflowError):
             return 0
         if pid <= 0 or not began.isdigit() or int(began) == 0:
             return 0
@@ -2668,12 +2671,32 @@ class Psmux(Dialect):
                                    still=lambda: answers.append(unclaimed()) or answers[-1])
         # A spare that had ended already leaves its files; a claimed one's are a session's, or a new spare's.
         if ended or (False not in answers and self._runs(spare) is False):
-            for path in spare.parent.glob(f"{prefix}__warm__.*"):
+            now = self._spare_files(spare.parent, prefix)
+            for path, was in own.items():
+                if now.get(path) != was:
+                    continue        # written since: a new spare's
                 try:
                     path.unlink()
                 except OSError:
                     pass
         return ended
+
+    @staticmethod
+    def _spare_files(folder: Path, prefix: str) -> dict[Path, tuple[int, int, int, bytes]]:
+        """Each of a spare's files (``<prefix>__warm__.*``) by its identity: file id,
+        size, write time and content. One that can't be read is left out."""
+        found = {}
+        try:
+            paths = list(folder.glob(f"{prefix}__warm__.*"))
+        except OSError:
+            return found
+        for path in paths:
+            try:
+                st = path.stat()
+                found[path] = (st.st_ino, st.st_size, st.st_mtime_ns, path.read_bytes())
+            except OSError:
+                continue
+        return found
 
     @staticmethod
     def _engine() -> Path | None:

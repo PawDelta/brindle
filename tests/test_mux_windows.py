@@ -538,6 +538,8 @@ def test_a_session_starts_no_spare_server(psmux, monkeypatch):
 
 @pytest.mark.parametrize(("spare", "ends"), [
     pytest.param("own", True, marks=pytest.mark.variant("this daemon's own server's spare: the one that is ended")),
+    # Once it ended, a psmux client started a new spare under the same names: its files stay.
+    ("own, a new spare started once it ended", True),
     pytest.param("another servers", False, marks=pytest.mark.variant("only this daemon's server's spare")),
     pytest.param("start unknown", False, marks=pytest.mark.variant("no proof which process the pid is")),
     # The app runs on psmux's default server (no BRINDLE_TMUX_SOCKET): its files have no "<name>__".
@@ -571,19 +573,25 @@ def test_a_spare_an_older_build_left_is_ended(psmux, monkeypatch, tmp_path, spar
 
     monkeypatch.setattr(pidctl, "windows_program", its_program)
     ended = []
+    new_spare = {}
 
     # What Windows' process list would name it by: its pid and start, in microseconds.
     def end(owned, listed=None, without=frozenset(), still=None):
         if still is not None and not still():
             return 0
         ended.append(owned)
+        if "new spare" in spare:
+            new_spare.update({f"{prefix}__warm__.pid": "7310:134411769600000001", f"{prefix}__warm__.port": "50211"})
+            for name, text in new_spare.items():
+                (files / name).write_text(text)
         return 3
 
     monkeypatch.setattr(pidctl, "windows_end", end)
     assert tmux.end_spares() == (3 if ends else 0)
     assert ended == ([{5140: 13441176952109267}] if ends else [])
     left = sorted(p.name for p in files.iterdir())
-    assert any("__warm__" in n for n in left) is not ends
+    warm = {n: (files / n).read_text() for n in left if "__warm__" in n}
+    assert (warm == new_spare) if ends else warm
     assert session in left
 
 
