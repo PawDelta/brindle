@@ -3,7 +3,10 @@
 
     uv run python scripts/team_chat_check.py --list          # the card table
     uv run python scripts/team_chat_check.py --phase 1       # f3's gate
-    uv run python scripts/team_chat_check.py --final         # every phase, no stub left, then z1
+    uv run python scripts/team_chat_check.py --final         # every phase, no stub left, every use case covered, then z1
+
+--final also fails on each numbered use case of the spec that no journey step and no test covers, by the
+mapping the end-to-end report is built from (scripts/team_chat_e2e.py).
 
 For each card of a phase: every file in its list exists; no ``NotBuilt("<card>"`` remains in any
 file; its one test and its checks-also carry no Team chat, skip or xfail marker and pass with
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -448,11 +452,24 @@ def leftovers(root: Path) -> list[Failure]:
     return failures
 
 
+def uncovered(root: Path) -> list[Failure]:
+    """--final: every numbered use case of the spec has a journey step or a test, by the mapping the
+    end-to-end report is built from (``covering`` in the tree's own scripts/team_chat_e2e.py)."""
+    script = root / E2E
+    if not script.is_file():
+        return [Failure("z1", "use cases unchecked", E2E)]
+    loaded = importlib.util.spec_from_file_location("team_chat_e2e_coverage", script)
+    e2e = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(e2e)
+    return [Failure("z1", "use case not covered", uc) for uc in e2e.uncovered()]
+
+
 def check_final(root: Path, runner: Runner) -> list[Failure]:
     failures = []
     for phase in PHASES:
         failures += check_phase(root, phase, runner)
     failures += leftovers(root)
+    failures += uncovered(root)
     return failures + check_card(root, "z1", runner)
 
 
