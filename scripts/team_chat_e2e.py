@@ -1423,6 +1423,224 @@ def section_c1(run: Run) -> None:
 SECTIONS["c1"] = section_c1
 
 
+# -- rq: requests and proposals (UC-43, UC-44, UC-49, UC-84, UC-85) -----------------------------------------
+
+
+class Rq:
+    """What section rq's steps share: the run, the seed's org and channel, and an outside agent with its token,
+    reached as its own client reaches it (the agent tools and the A2A surface, server.md)."""
+
+    def __init__(self, run: Run) -> None:
+        self.run, self.seed = run, run.server.seed
+        self.owner, self.member = run.daemons["owner"], run.daemons["member"]
+        self.org, self.conv = self.seed["chat"]["org"], self.seed["chat"]["conv"]
+        self.token = ""
+        self.me: dict = {}
+
+    def server(self, user: str, method: str, path: str, body: dict | None = None) -> dict:
+        status, got = http(method, f"{self.seed['base']}/orgs/{self.org}/chat{path}",
+                           self.seed["users"][user]["access_token"], body, {"X-Brindle-Device-Id": f"team-chat-e2e-{user}"})
+        if status != 200:
+            raise Failed(f"the server's {method} {path} for {user}: HTTP {status} {got}")
+        return got
+
+    def tool(self, tool: str, body: dict) -> dict:
+        status, got = http("POST", f"{self.seed['base']}/chat/agent/{tool}", self.token, body)
+        if status != 200:
+            raise Failed(f"the agent's {tool}: HTTP {status} {got}")
+        return got
+
+    def a2a(self, method: str, params: dict) -> dict:
+        """One JSON-RPC call on the agent's A2A surface; its result, or Failed with the JSON-RPC error."""
+        status, got = http("POST", f"{self.seed['base']}/chat/a2a", self.token,
+                           {"jsonrpc": "2.0", "id": uuid.uuid4().hex[:8], "method": method, "params": params},
+                           {"A2A-Version": "1.0"})
+        if status != 200 or "result" not in got:
+            raise Failed(f"the agent's A2A {method}: HTTP {status} {got}")
+        return got["result"]
+
+    def ask(self, title: str) -> str:
+        """The agent asks the member for work in the channel; the request's id (``wr_…``)."""
+        got = self.tool("send_work_request", {"to": self.me["handle"], "channel": self.conv, "title": title,
+                                              "text": "Please bump the parser.", "idempotency_key": uuid.uuid4().hex})
+        return got["request"]["id"].removeprefix("request:")
+
+    def request(self, d: Daemon, request: str) -> dict:
+        """The request as ``d``'s daemon shows it (its route reads the server's own)."""
+        return d.api("GET", f"/chat/requests/{request}")
+
+    def propose(self, area: str, body: dict) -> str:
+        got = self.tool("propose", {"area": area, "body": body, "idempotency_key": uuid.uuid4().hex})
+        return got["proposal"]["id"].removeprefix("request:")
+
+    def card(self, d: Daemon, proposal: str) -> dict:
+        """The proposal's card in the channel, once ``d``'s device has it."""
+        def cached():
+            page = d.api("GET", f"/chat/conversations/{self.conv}/messages")
+            return next((m for m in page.get("messages") or [] if (m.get("rule") or {}).get("proposal") == proposal), None)
+
+        return look(f"the proposal's card to reach {d.name}'s device", cached, step=SERVER_STEP)
+
+
+def rq_setup(r: Rq) -> str:
+    for d in (r.owner, r.member):
+        wait_link_settled(d, "connect, subscribe and catch up")
+    got = r.server("owner", "GET", "/settings")
+    got = r.server("owner", "PUT", "/settings", {"outside_agents": True, "if_version": got["version"]})
+    r.server("owner", "PUT", "/settings", {"agent_work_requests": True, "if_version": got["version"]})
+    made = r.owner.api("POST", "/chat/agents", {"name": "planner-bot", "grants": {
+        "channels": [r.conv], "chat": True, "work_requests": True, "library": "propose", "rules": "propose",
+        "learnings": "none"}})
+    r.token = made["token"]
+    r.me = look("the member's handle", lambda: (lambda me: me if me.get("handle") else None)(r.member.api("GET", "/chat").get("me") or {}))
+    return f"agent {made['agent']} may ask for work and propose to the Library and the rules in #{r.conv[:6]}…"
+
+
+def rq_withdrawn(r: Rq) -> str:
+    """UC-43: the agent's A2A CancelTask (server.md: the request action ``delete``) withdraws it; the member's
+    daemon then shows it canceled, with nothing left to do and the withdrawal in its exchange."""
+    request = r.ask("Bump the parser to 2.4")
+    look("the member's daemon to offer the request", lambda: r.request(r.member, request).get("actions"), step=SERVER_STEP)
+    task = r.a2a("CancelTask", {"id": f"request:{request}"})
+    if (task.get("status") or {}).get("state") != "TASK_STATE_CANCELED":
+        raise Failed(f"the agent's task is not canceled: {task.get('status')}")
+    shown = r.request(r.member, request)
+    if shown.get("state") != "canceled" or shown.get("actions"):
+        raise Failed(f"the member's daemon does not show the request withdrawn with nothing to do: {shown}")
+    if "deleted" not in [e.get("type") for e in shown.get("exchange") or []]:
+        raise Failed(f"the withdrawal is not in the request's exchange: {shown.get('exchange')}")
+    return f"request {request[:11]}… canceled by its sender; the member's daemon offers nothing on it"
+
+
+def rq_question(r: Rq) -> str:
+    """UC-44: the member's supervisor asks a clarifying question, the agent answers over A2A, and both are in
+    the exchange the member's daemon shows. A supervisor asks through its request_status verb, which a run
+    can't reach (the verbs answer only processes under a session); the verb queues the server's ``question``
+    act with ``as: {session}``, and this step sends that same act as the member."""
+    request = r.ask("Upgrade the tokenizer")
+    look("the member's daemon to offer the request", lambda: r.request(r.member, request).get("actions"), step=SERVER_STEP)
+    r.server("member", "POST", f"/requests/{request}/act",
+             {"action": "question", "expect": "submitted", "text": "Which version: 2.4 or 3.0?", "as": {"session": "rq-lead"}})
+    if not r.request(r.member, request).get("open_question"):
+        raise Failed("the question is not open on the request")
+    task = r.a2a("SendMessage", {"message": {"role": "ROLE_USER", "messageId": uuid.uuid4().hex,
+                                             "taskId": f"request:{request}", "parts": [{"text": "2.4; 3.0 is next quarter"}]}})
+    if not task.get("task"):
+        raise Failed(f"the agent's answer gave no task: {task}")
+    shown = r.request(r.member, request)
+    talk = [(e.get("type"), e.get("text")) for e in shown.get("exchange") or [] if e.get("type") in ("question", "answer")]
+    if talk != [("question", "Which version: 2.4 or 3.0?"), ("answer", "2.4; 3.0 is next quarter")] or shown.get("open_question"):
+        raise Failed(f"the member's daemon does not show the question and its answer: {shown}")
+    return "the supervisor's question and the agent's A2A answer are in the exchange; nothing is left open"
+
+
+def rq_take(r: Rq) -> str:
+    """UC-49: the owner asks the member to take a plan (Ask a teammate); the member accepts one through their
+    daemon, which sends the answer and starts no session, and rejects another with a reason the owner reads."""
+    def asked(title: str) -> str:
+        """The request's id, once the member's daemon lists it (the ask is queued: 202)."""
+        status, got = http("POST", f"http://{LOCAL}:{r.owner.port}/v1/chat/conversations/{r.conv}/ask-teammate", r.owner.token,
+                           {"to": r.me["sub"], "doc": "doc_rq_tokenizer", "title": title, "client_id": uuid.uuid4().hex})
+        if status != 202:
+            raise Failed(f"the owner's ask: HTTP {status} {got}")
+
+        def listed():
+            rows = r.member.api("GET", "/chat/requests?role=assignee")["requests"]
+            return next((x for x in rows if x.get("title") == title and (x.get("about") or {}).get("plan")), None)
+
+        return look("the owner's request to reach the member's daemon", listed, step=SERVER_STEP)["request"]
+
+    def act(request: str, body: dict) -> dict:
+        status, got = http("POST", f"http://{LOCAL}:{r.member.port}/v1/chat/requests/{request}/act", r.member.token, body)
+        if status not in (200, 202):
+            raise Failed(f"the member's {body['action']}: HTTP {status} {got}")
+        return got
+
+    take = asked(f"Take the tokenizer plan {uuid.uuid4().hex[:6]}")
+    accepted = act(take, {"action": "accept", "expect": "submitted"})
+    if accepted.get("session"):
+        raise Failed(f"accepting a take request started a session: {accepted}")
+    state = look("the accept to reach the server", lambda: (lambda s: s if s == "working" else None)(
+        r.server("owner", "GET", f"/requests/{take}")["request"].get("state")), step=SERVER_STEP)
+    other = asked(f"Take the cache plan {uuid.uuid4().hex[:6]}")
+    act(other, {"action": "reject", "expect": "submitted", "reason": "I'm on the parser this sprint"})
+    seen = look("the owner's daemon to show the reason", lambda: (lambda q: q if q.get("state") == "rejected" else None)(
+        r.request(r.owner, other)), step=SERVER_STEP)
+    if "I'm on the parser this sprint" not in [e.get("text") for e in seen.get("exchange") or []]:
+        raise Failed(f"the owner does not read the reason: {seen.get('exchange')}")
+    return f"one accepted ({state}, no session started), one rejected with the reason the owner reads"
+
+
+def rq_library_proposal(r: Rq) -> str:
+    """UC-84: the agent proposes a backlog item; the member's board lists it with the agent's name, and the
+    Library has nothing new until the member approves it, after which the item is in the Library as theirs."""
+    title = f"Nightly fuzzing {uuid.uuid4().hex[:6]}"
+    proposal = r.propose("library", {"what": "backlog_item", "title": title, "text": "Fuzz the parser nightly.",
+                                     "channel": r.conv})
+    r.card(r.member, proposal)
+    board = r.member.api("GET", f"/chat/proposals?conv={r.conv}").get("proposals") or []
+    mine = next((p for p in board if p.get("proposal") == proposal), None)
+    if not mine or mine.get("proposed_by") != "planner-bot" or mine.get("title") != title:
+        raise Failed(f"the member's board does not list the proposal with the agent's name: {board}")
+
+    def in_library():
+        return next((x for x in r.member.api("GET", "/analysis-docs").get("docs") or [] if x.get("title") == title), None)
+
+    if in_library():
+        raise Failed("the proposal is in the Library before anyone approved it")
+    decided = r.member.api("POST", f"/chat/suggestions/{proposal}/decide", {"action": "add", "conv": r.conv})
+    if decided.get("decided") != "accepted" or decided.get("library") != title:
+        raise Failed(f"approving did not accept the proposal and queue the item: {decided}")
+    doc = look("the approved item to reach the Library", in_library, step=SERVER_STEP)
+    if any(p.get("proposal") == proposal for p in r.member.api("GET", f"/chat/proposals?conv={r.conv}").get("proposals") or []):
+        raise Failed("the board still lists the approved proposal")
+    return f"listed as proposed by planner-bot; in the Library only once approved ({doc.get('doc_id')})"
+
+
+def rq_rule_proposal(r: Rq) -> str:
+    """UC-85: the agent proposes an organization rule; its card is the rule suggestion, marked with the
+    agent's name, and adding it from the member's daemon writes the team rule both machines read."""
+    text = f"Pin every parser dependency ({uuid.uuid4().hex[:6]})."
+    proposal = r.propose("rules", {"scope": "org", "text": text, "why": "the 2.4 upgrade broke the build"})
+    card = r.card(r.member, proposal)
+    rule = card.get("rule") or {}
+    if card.get("kind") != "suggestion" or rule.get("proposed_by") != "planner-bot" or rule.get("text") != text:
+        raise Failed(f"the card is not a rule suggestion marked with the agent's name: {card}")
+    if any(x.get("text") == text for x in r.member.api("GET", "/chat/rules").get("rules") or []):
+        raise Failed("the rule is a team rule before anyone added it")
+    decided = r.member.api("POST", f"/chat/suggestions/{proposal}/decide", {"action": "add", "conv": r.conv})
+    name = (decided.get("rule") or {}).get("name")
+    if decided.get("decided") != "accepted" or not name:
+        raise Failed(f"adding did not accept the proposal and write the rule: {decided}")
+    look("the owner's daemon to list the team rule",
+         lambda: next((x for x in r.owner.api("GET", "/chat/rules").get("rules") or [] if x.get("text") == text), None),
+         step=SERVER_STEP)
+    r.owner.api("DELETE", f"/chat/rules/{name}")
+    return f"a suggestion card proposed by planner-bot; added as team rule {name}, read on the owner's machine"
+
+
+def section_rq(run: Run) -> None:
+    """J3 and J4, a3, l2 and r2's requests and proposals: an outside agent's request withdrawn by it (UC-43) and
+    one with a clarifying question it answers (UC-44), over its A2A surface; a teammate's request to take a plan
+    accepted with no session, or rejected with a reason (UC-49); the agent's Library proposal on the board until a
+    person approves it (UC-84) and its proposed rule as the rule suggestion (UC-85). Through the daemons' own
+    routes (routes_chat.py) and the server code."""
+    r = Rq(run)
+    if not run.check("rq", "an admin lets an outside agent ask for work and propose", lambda: rq_setup(r)):
+        return
+    run.check("rq", "the sender withdraws its request, and the card shows it withdrawn (UC-43)", lambda: rq_withdrawn(r))
+    run.check("rq", "a supervisor's clarifying question and the sender's answer show in the exchange (UC-44)",
+              lambda: rq_question(r))
+    run.check("rq", "a request to take a plan is accepted, or rejected with a reason (UC-49)", lambda: rq_take(r))
+    run.check("rq", "an outside agent's Library proposal is a Drafting card with its name until a person approves it (UC-84)",
+              lambda: rq_library_proposal(r))
+    run.check("rq", "an outside agent's proposed rule is the rule suggestion, marked with its name (UC-85)",
+              lambda: rq_rule_proposal(r))
+
+
+SECTIONS["rq"] = section_rq
+
+
 def run_sections(cards: list[str], keep: bool = False) -> list[tuple[str, str, str]]:
     """Each card's section in a run of its own: its own server, store and daemons. The server limits each
     address's signed-in calls a minute (``bearer_ip``), and in a local run both daemons and this driver
@@ -1592,6 +1810,37 @@ NOTES.insert(-1,
     "budgets permission), so the app's Members picker could not offer a team. The server's people route now "
     "lists the organization's teams (pawdelta-web `team-chat/fix-chat-teams-list`), the daemon passes them on "
     "with their size, and the journey's member finds the team in their own picker (D-96).")
+
+# rq's screens and the daemon's half of its decisions, beside section rq's steps.
+REQUEST_CARD = f"{CHAT}/WorkRequest.test.tsx::"
+WORK_REQUESTS = "tests/test_work_requests.py::"
+PROPOSED = WORK_REQUESTS + "test_r2_an_outside_agents_proposal_changes_nothing_until_a_person_accepts_it"
+ELSEWHERE.update({
+    "UC-44": [REQUEST_CARD + "UC-44 the supervisor's question and the sender's answer show in the exchange list, the "
+              "agent's words as data"],
+    "UC-49": [REQUEST_CARD + "UC-49 a teammate's request to take a plan is accepted with no checkout, or rejected with a "
+              "reason in the shared form",
+              WORK_REQUESTS + "test_l2_accepting_a_teammates_request_to_take_a_plan_sends_the_answer_and_starts_nothing"],
+    "UC-84": ["app/src/screens/Library/LibraryVersions.test.tsx::UC-84 an outside agent's proposal is a Drafting card "
+              "with its name, and changes nothing until a person approves it", PROPOSED],
+    "UC-85": ["app/src/screens/Knowledge/KnowledgeScreen.test.tsx::UC-85 an outside agent's proposed learning is the "
+              "suggestion card, marked with its name, accepted as proposed", PROPOSED],
+})
+ELSEWHERE["UC-54"] = ELSEWHERE["UC-54"] + [WORK_REQUESTS + "test_r2_a_suggestion_added_for_one_repository_is_written_in_its_checkout"]
+NOTES.insert(-1,
+    "**rq, found and built.** UC-84 and UC-85: an outside agent's proposal card (a `suggestion` message carrying "
+    "`rule.proposal`) showed in a channel as plain text, the daemon could not decide it, and the Library board "
+    "never listed one. The daemon now decides a proposal through the suggestion route (a learning or a repository "
+    "rule is written in this machine's checkout, refused before the server decides when there is none; a Library "
+    "item is created as the person's own), `GET /v1/chat/proposals` lists the open Library proposals, the board "
+    "shows them in Drafting marked with the agent's name, and a proposed rule or learning is the rule suggestion "
+    "with the agent's name and its own scope. UC-49: accepting a request to take a plan tried to start a session "
+    "and asked for a checkout; it now sends the answer only, and Reject on any request uses the shared reason form "
+    "(spec section 2). UC-54: adding a suggestion with the repository scope answered 400 (its reply was changed "
+    "after it was made); fixed. **Server, as built.** The member's request list (`GET .../chat/requests`) lists "
+    "work requests only, so a board reads proposals from the cards in its channels; and a supervisor's question "
+    "needs the session the request concerns (`as`), which only the request_status verb sends, so UC-44's step "
+    "sends that same act as the member.")
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
 
