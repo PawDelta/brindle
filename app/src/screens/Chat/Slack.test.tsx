@@ -1,14 +1,14 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
-import type { DaemonClient } from "../../api/client";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChatSlackState, DaemonClient } from "../../api/client";
 import type { ChatConvDTO, ChatPostDTO } from "../../store/chat";
-import { teamChat } from "../../test/teamChat";
+import { SlackCard, type SlackClient } from "../Settings/Integrations";
 import { ChannelHeader } from "./ChannelHeader";
 import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
 
-teamChat("b2")("Slack", () => {
+describe("Slack", () => {
   it("b2 linking a channel marks its header and a message from Slack shows under the person's name tagged via Slack", () => {
     const linked: ChatConvDTO = { conv: "c_general", type: "channel", name: "general", slack: true };
     render(<ChannelHeader conv={linked} onMembers={vi.fn()} onSearch={vi.fn()} />);
@@ -22,5 +22,29 @@ teamChat("b2")("Slack", () => {
     render(<MessageRow message={fromSlack} me="usr_me" client={{} as DaemonClient} navigate={vi.fn()} />);
     expect(screen.getByText("Maya")).toBeTruthy();
     expect(screen.getByTestId("via-slack")).toBeTruthy();
+  });
+
+  it("b2 unlinking a channel clears its mark", async () => {
+    let general: ChatConvDTO = { conv: "c_general", type: "channel", visibility: "open", name: "general", slack: true,
+      slack_channel: { id: "C0123ABCD", name: "eng" } };
+    const slack: ChatSlackState = { connected: true, team: { id: "T1", name: "acme" }, user_linked: false };
+    const client = {
+      chatState: vi.fn(async () => ({ on: true, settings: { slack: true }, conversations: [general] })),
+      chatSlack: vi.fn(async () => slack),
+      chatSlackUnlink: vi.fn(async (conv: string) => {
+        general = { ...general, conv, slack: false, slack_channel: null };
+        return general;
+      }),
+    } as unknown as SlackClient;
+    render(<SlackCard client={client} open={vi.fn()} admin />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unlink" }));          // confirmed in place
+    await waitFor(() => expect(document.querySelector("[data-slack-link]")).toBeNull());
+    expect(client.chatSlackUnlink).toHaveBeenCalledWith("c_general");
+    cleanup();
+
+    render(<ChannelHeader conv={general} onMembers={vi.fn()} onSearch={vi.fn()} />);   // the channel as unlinked
+    expect(screen.queryByTestId("slack-mark")).toBeNull();
   });
 });
