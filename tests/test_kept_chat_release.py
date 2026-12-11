@@ -96,6 +96,8 @@ def test_kept_chat_one_item_per_turn_end_when_its_stop_lands_before_the_follow_u
     assert [item.text for item in chat.queue_snapshot(db, "chat")] == ["SECOND"]
 
 
+@pytest.mark.variant("the screen read, not the Stop hook, sees the kept chat's turn end: the same mail check "
+                     "must hold on that path, which reverting the shared check would break")
 def test_kept_chat_screen_read_turn_end_leaves_queued_chat_for_the_mail_turn_its_poke_starts(db, repo, monkeypatch):
     # A kept chat ('unknown') is read idle by its screen: the end of a turn no hook reported.
     # Mail waits for it too, and the read's flush only pokes its waiter (a person's chat is
