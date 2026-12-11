@@ -2339,12 +2339,14 @@ class _Cutoff:
     """Shuts a request's connection down at its deadline, whatever it is
     doing then: a proxy's CONNECT, the TLS handshake, the request's write,
     or an answer that dribbles in a byte at a time (each of which a socket
-    timeout alone bounds only per call). It holds its own descriptor of the
-    connection's socket (TLS takes over the one http.client made)."""
+    timeout alone bounds only per call). It holds its own duplicate of the
+    connection's socket (TLS takes over the one http.client made), made by
+    socket.dup: Windows' os.dup refuses a socket's handle, which failed
+    every request there."""
 
     def __init__(self, deadline: float) -> None:
         self._lock = threading.Lock()
-        self._fd: int | None = None
+        self._sock: socket.socket | None = None
         self._over = False
         self.fired = False      # the deadline came: whatever was read since is cut short
         self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._cut)
@@ -2355,17 +2357,16 @@ class _Cutoff:
         with self._lock:
             if self._over:
                 raise TimeoutError("past the request's deadline")
-            if self._fd is None:
-                self._fd = os.dup(sock.fileno())
+            if self._sock is None:
+                self._sock = sock.dup()
 
     def _cut(self) -> None:
         with self._lock:
             if self._over:
                 return
             self._over = self.fired = True
-            fd, self._fd = self._fd, None
-        if fd is not None:
-            cut = socket.socket(fileno=fd)
+            cut, self._sock = self._sock, None
+        if cut is not None:
             try:
                 cut.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -2377,9 +2378,9 @@ class _Cutoff:
         self._timer.cancel()
         with self._lock:
             self._over = True
-            fd, self._fd = self._fd, None
-        if fd is not None:
-            os.close(fd)
+            held, self._sock = self._sock, None
+        if held is not None:
+            held.close()
 
 
 def _bounded_socket(deadline: float, cutoff: _Cutoff):
@@ -2429,7 +2430,6 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
     from brindle.pro import auth
 
     seconds = ACTIVE_DEADLINE if route == "/active" else NETWORK_DEADLINE
-    deadline = time.monotonic() + seconds
     url = auth.check_url(base or auth.base_url())
     path = url.path.rstrip("/")
     if not path.endswith("/v1"):
@@ -2449,6 +2449,11 @@ def _connect(route: str = "/active", base: str | None = None) -> tuple[http.clie
             # A plain request goes to the proxy whole, in absolute form.
             path = f"http://{url.hostname}:{port}{path}"
             _proxy_headers[id(client)] = auth_header
+    # The deadline starts once the connection is set up: making an https one
+    # builds its TLS context, which reads the system's certificates (on
+    # Windows, its certificate stores). That took the whole deadline on a busy
+    # machine, and the request was dropped before its name lookup.
+    deadline = time.monotonic() + seconds
     cutoff = _Cutoff(deadline)
     client._create_connection = _bounded_socket(deadline, cutoff)
     _deadlines[id(client)] = deadline
@@ -2593,9 +2598,9 @@ _app_launch = ContextVar("active_ping_app_launch", default=False)
 
 
 @contextmanager
-def app_session_launch():
-    """Identify a desktop start before its CLI can submit the positional prompt."""
-    token = _app_launch.set(True)
+def app_session_launch(app: bool = True):
+    """Keep the desktop launch source before its CLI can submit a prompt."""
+    token = _app_launch.set(app)
     try:
         yield
     finally:
@@ -2603,11 +2608,19 @@ def app_session_launch():
 
 
 def mark_app_session(conn, agent) -> None:
-    """Record the launch source in the transaction that creates the agent."""
-    if (_app_launch.get() and agent.provider == "claude" and agent.profile == "supervisor"
-            and agent.mode == "interactive" and agent.parent_id is None and not agent.headless):
-        conn.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)",
-                     (agent.id, _APP_SESSION, "1"))
+    """Record the desktop source in the agent's creation transaction.
+
+    Delegated agents keep their parent's source across processes.
+    """
+    conn.execute("INSERT INTO agent_marks (agent_id, kind, value) SELECT ?, ?, '1' "
+                 "WHERE ? OR EXISTS (SELECT 1 FROM agent_marks WHERE agent_id = ? AND kind = ?)",
+                 (agent.id, _APP_SESSION, _app_launch.get(), agent.parent_id, _APP_SESSION))
+
+
+def launch_surface(db=None, agent_id: str | None = None) -> str:
+    """The surface that started this action or launched its acting agent."""
+    app = _app_launch.get() or (db is not None and agent_id is not None and db.mark(agent_id, _APP_SESSION))
+    return "app" if app else "cli"
 
 
 def _app_view_attached(agent) -> bool:

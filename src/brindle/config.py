@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,8 +33,23 @@ PORT_RANGE_START = 20000
 PORT_BLOCK_SIZE = 10
 
 
+# A home fixed for the context it's set in (pin_home), over the environment's.
+_pinned_home: ContextVar[Path | None] = ContextVar("brindle_pinned_home", default=None)
+
+
 def brindle_home() -> Path:
+    pinned = _pinned_home.get()
+    if pinned is not None:
+        return pinned
     return Path(os.environ.get("BRINDLE_HOME", Path.home() / ".brindle"))
+
+
+def pin_home(home: Path) -> None:
+    """Fix brindle_home() at ``home`` for the rest of the current context: a
+    thread running in its own copy of a context (agents.warm_launch_profiles)
+    keeps the home it was started for, whatever BRINDLE_HOME says when it
+    gets that far."""
+    _pinned_home.set(Path(home))
 
 
 def db_path() -> Path:
@@ -122,7 +138,7 @@ class RepoConfig:
     review_risky_paths: list[str] = field(default_factory=lambda: [
         "*auth*", "*permission*", "*daemon*", "*concurr*", "*thread*", "*lock*", "*async*",
     ])
-    # Weight -> reviewer profile for a second, independent review of work of that weight;
+    # Weight -> preferred reviewer profile for a separate review of work of that weight;
     # the pipeline merges only when both approve. Empty: one review (see brindle.pipeline).
     second_review: dict[str, str] = field(default_factory=dict)
     pre_commit: bool = True            # run pre-commit (the framework) over a branch before merging
@@ -132,8 +148,8 @@ class RepoConfig:
     room_wait_max: int = 300           # seconds a worker waits for room before its supervisor is told once (it never starts early)
     check_concurrency: int = 4         # check runs at once on this machine, across branches; the rest queue (0: no cap)
     recheck: str = "touched"           # after a merge, re-run passed milestones whose tests use the changed files (capped); "merge": all of them
-    usage_limit: int = 90              # routing stops giving a provider new work at this % of its usage limit
-    limit_headroom: float = 10         # percentage points reserved for a heavy task; medium uses half, light a quarter
+    usage_limit: int = 100             # legacy routing setting kept for config compatibility
+    limit_headroom: float = 0          # legacy routing setting kept for config compatibility
     limit_cooldown_minutes: int | None = None  # how long a provider that hit its limit counts as unavailable (default 300 for Antigravity)
     graphify: bool | None = None       # point agents at graphify-out/graph.json (None: if it's there)
     graphify_auto_refresh: bool = True  # rebuild untracked code maps automatically; queries work when false

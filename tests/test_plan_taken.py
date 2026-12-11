@@ -9,17 +9,19 @@ import sys
 import time
 from pathlib import Path
 from time import monotonic
+from types import SimpleNamespace
 
 import pytest
 from starlette.testclient import TestClient
 
-from brindle import agents, git, plan_docs, plan_progress, plans, visual_offers, workspaces
+from brindle import agents, git, plan_docs, plan_progress, plans, procs, spawn, visual_offers, workspaces
 from brindle import plan_ownership as po
 from brindle.approval_sources import PERSON_IN_APP
+from brindle.daemon import lifecycle
 from brindle.daemon.app import build_app
 from brindle.db import Agent, Task
 from brindle.pro import analysis_docs as ad
-from brindle.pro import auth, shared_docs
+from brindle.pro import auth, license, shared_docs, shared_reader
 from brindle.service.errors import ServiceError
 from conftest import sh
 from test_plans import AUTH, DECISIONS, PLAN, TOKEN, _shared, session  # noqa: F401 - session is a fixture
@@ -134,6 +136,11 @@ def test_approving_a_shared_plan_casts_its_picks_as_the_authors_votes(db, sessio
 
 class Crash(BaseException):
     """brindle stopping between two steps of a Release (not an error it handles)."""
+
+
+def crashes(*a, **kw):
+    """A step brindle ends at: no error handling of its own runs."""
+    raise Crash
 
 
 @pytest.fixture
@@ -291,8 +298,6 @@ def test_a_release_that_stops_a_worker_and_then_stops_names_its_branch_when_repe
 @pytest.mark.parametrize("commit", [pytest.param("saved", marks=pytest.mark.variant(
     "one release, no repeat: an edit to a tracked file is saved beside an untracked one, and the reply names the "
     "worker in work_saved (the repeated release's test has only an untracked file and no reply)")),
-    pytest.param("refused", marks=pytest.mark.variant(
-    "a commit hook refuses the work-in-progress commit: the edits go to the trash and the release still goes")),
     pytest.param("late", marks=pytest.mark.variant(
         "the worktree is clean while the worker still runs and it writes as it is stopped: the release must stop "
         "it before reading, not remove the workspace unforced and be refused 409 kept")),
@@ -305,10 +310,6 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     boss, _ = session
     pid = built_here(db, boss)
     ws = launch(db, pid, "schema", checkout)
-    if commit == "refused":         # in the hooks folder the worker's worktree uses
-        hook = Path(ws.path) / sh("git rev-parse --git-path hooks", Path(ws.path)) / "pre-commit"
-        hook.write_text("#!/bin/sh\nexit 1\n")
-        hook.chmod(0o755)
     if commit == "late":            # a live worker that writes its edit while it is being stopped
         monkeypatch.setattr(agents, "is_alive", lambda a: a.id == "a_schema")
         monkeypatch.setattr(agents, "_stop", lambda db_, a: (Path(ws.path) / "wip.txt").write_text("half done\n"))
@@ -323,9 +324,6 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
     assert library[-1][2]["branches"] == [{"worker": "schema", "name": ws.branch, "pushed": False}]
     assert db.get_workspace(ws.id) is None
-    if commit == "refused":
-        assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
-        return
     assert (got["work_saved"], got["work_trashed"]) == (["schema"], [])
     assert sh(f"git log -1 --format=%B {ws.branch}", checkout).startswith(po.WIP_SUBJECT)
     if commit == "goals":
@@ -334,6 +332,29 @@ def test_stopping_a_worker_with_uncommitted_edits_for_a_release_keeps_them_on_it
     assert sh(f"git show {ws.branch}:wip.txt", checkout) == "half done"
     if commit == "saved":
         assert sh(f"git show {ws.branch}:schema.txt", checkout) == "schema, edited"
+
+
+def test_a_release_whose_wip_commit_is_refused_names_the_trash_entry_that_brings_the_edits_back(
+        db, session, library, checkout):
+    """A commit hook refuses the work-in-progress commit: the edits go to the trash with the worktree
+    and the release still goes; the reply names the worker's trash entry, which restores them."""
+    from brindle import trash
+
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    hook = Path(ws.path) / sh("git rev-parse --git-path hooks", Path(ws.path)) / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")      # in the hooks folder the worker's worktree uses
+    hook.chmod(0o755)
+    (Path(ws.path) / "wip.txt").write_text("half done\n")
+    got = po.release(db, "doc", stop_workers=True)
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+    assert db.get_workspace(ws.id) is None and not Path(ws.path).exists()
+    assert (got["work_saved"], got["work_trashed"]) == ([], ["schema"])
+    [named] = got["work_trashed_entries"]
+    assert named["worker"] == "schema"
+    assert trash.restore(named["entry"]) == ws.path
+    assert (Path(ws.path) / "wip.txt").read_text() == "half done\n"
 
 
 @pytest.mark.parametrize("report", [pytest.param("sent", marks=pytest.mark.variant(
@@ -556,6 +577,150 @@ def test_a_release_that_fails_here_after_the_stop_hands_the_stopped_tasks_back(d
     assert p["state"] != po.TAKEN
     assert states["b" if failure == "push" else "a"] == "cancelled"     # stopped here, not queued for a next builder
     assert len(told) == 1 and stopped.branch in told[0]
+
+
+def background_pass(db, monkeypatch, now: float | None = None) -> None:
+    """The background pass (``shared_docs.sync_open``) for this account, signed in to a Team Library,
+    with its other sends (saves, unshares, the reader's queue) left out."""
+    monkeypatch.setattr(shared_docs, "save_owed", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_docs, "_send_unshares", lambda *a, **kw: None)
+    monkeypatch.setattr(shared_reader, "drain_pending", lambda *a, **kw: None)
+    monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (client, store))
+    monkeypatch.setattr(license, "current", lambda **kw: SimpleNamespace(
+        sub="me", org_id=None, in_grace=False, features=frozenset((ad.FEATURE, shared_docs.TEAM_FEATURE))))
+    shared_docs.sync_open(db, now=now)
+
+
+@pytest.mark.parametrize("crash", [pytest.param("before sending", marks=pytest.mark.variant(
+    "a crash before anything was sent, settled at daemon start with no network: the only row through the "
+    "startup sweep; the others go through the background pass")), "never landed", "accepted", pytest.param(
+    "sent just now", marks=pytest.mark.variant(
+        "a request sent less than its time ago may still land: the pass must wait, not read 'still ours' as refused; "
+        "on base nothing is ever recovered, so this row's waiting looks the same there"))])
+def test_a_release_cut_short_by_a_crash_after_the_stop_is_finished_on_its_own(db, session, library, checkout,
+                                                                             monkeypatch, crash):
+    boss, _ = session
+    pid = built_here(db, boss)
+    ws = launch(db, pid, "schema", checkout)
+    replay, real_server, asked = ad._call, po._server, []
+    holds = ownership("release") if crash == "accepted" else mine(ownership("build"))   # the server's block after
+
+    def design_holds(method, path, body=None, **kw):
+        if path.endswith("/design"):
+            asked.append(path)
+            return 200, {"rev": 1, "ownership": holds}
+        return replay(method, path, body, **kw)
+    monkeypatch.setattr(ad, "_call", design_holds)
+
+    def dies(*a, **kw):             # brindle ends here: no error handling of its own runs
+        if crash == "accepted":
+            real_server(*a, **kw)   # the server took the release; its answer never came back
+        raise Crash
+    monkeypatch.setattr(po, "_report_first" if crash == "before sending" else "_server", dies)
+    inbox = "SELECT body FROM inbox WHERE agent_id=? ORDER BY id"
+    before = len(db.conn.execute(inbox, (boss.id,)).fetchall())
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    # What the crash left: the stopped task handed on (queued), nothing told, the release recorded unfinished.
+    if crash == "before sending":   # the daemon starts again: nothing was sent, so the Library isn't asked
+        lifecycle._recover_jobs()
+    else:                           # the background pass, once the request's time is up (or, just sent, before)
+        background_pass(db, monkeypatch, now=None if crash == "sent just now" else time.time() + auth.TIMEOUT)
+    p = plans._row(db, pid)
+    states = [w["state"] for w in po.with_handover(db, p, plans._board(db, p))]
+    told = [r["body"] for r in db.conn.execute(inbox, (boss.id,)).fetchall()][before:]
+    left = "SELECT step FROM plan_releases WHERE plan_id=?"
+    if crash == "sent just now":    # the request may still be in the server's hands: nothing done yet
+        assert (states, told) == (["queued"], [])
+        assert len(db.conn.execute(left, (pid,)).fetchall()) == 1   # kept for a later pass
+        return
+    if crash == "accepted":         # taken by the server: the work goes on with the next builder, not back here
+        assert p["state"] == po.TAKEN and states == ["queued"]
+    else:
+        assert p["state"] != po.TAKEN and states == ["cancelled"]
+    assert len([t for t in told if "schema" in t and ws.branch in t]) == 1   # which worker, on which branch
+    assert crash != "before sending" or asked == []      # nothing was sent: the Library isn't asked
+    assert db.conn.execute(left, (pid,)).fetchall() == []
+
+
+def test_a_release_cut_short_before_the_machine_restarted_is_finished_whatever_its_pid_names_now(
+        db, session, library, checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    monkeypatch.setattr(spawn, "boot_id", lambda: "first-boot-uuid")
+    monkeypatch.setattr(po, "_report_first", crashes)
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    # The machine starts again; recorded without a birth, its pid now names an unrelated live process.
+    db.conn.execute("UPDATE plan_releases SET pid=?, birth=NULL WHERE plan_id=?", (os.getppid(), pid))
+    monkeypatch.setattr(spawn, "boot_id", lambda: "second-boot-uuid")
+    monkeypatch.setattr(po, "_report_first", lambda *a, **kw: None)
+    lifecycle._recover_jobs()
+    p = plans._row(db, pid)
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["cancelled"]
+    assert db.conn.execute("SELECT 1 FROM plan_releases WHERE plan_id=?", (pid,)).fetchall() == []
+    po.release(db, "doc")           # a new press is accepted
+    assert library[-1][1] == "release" and plans.get(db, pid)["state"] == po.TAKEN
+
+
+def test_a_release_whose_process_cant_be_told_is_left_to_the_person_who_may_take_it_over(
+        db, session, library, checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    monkeypatch.setattr(po, "_report_first", crashes)
+    with pytest.raises(Crash):
+        po.release(db, "doc", stop_workers=True)
+    monkeypatch.setattr(po, "_report_first", lambda *a, **kw: None)
+    # Its pid is a live process whose start time can't be read (another user's): whether it is the one
+    # that ran the release can't be told, in this boot.
+    other, real_birth = os.getppid(), procs.birth_of
+    db.conn.execute("UPDATE plan_releases SET pid=?, birth='its start time' WHERE plan_id=?", (other, pid))
+    monkeypatch.setattr(procs, "birth_of", lambda p, steady=False: None if p == other else real_birth(p, steady))
+    marker = "SELECT token FROM plan_releases WHERE plan_id=?"
+    held = db.conn.execute(marker, (pid,)).fetchone()["token"]
+    lifecycle._recover_jobs()
+    background_pass(db, monkeypatch, now=time.time() + auth.TIMEOUT)
+    assert db.conn.execute(marker, (pid,)).fetchone()["token"] == held     # no background pass takes it over
+    for sent in (None, "a record recorded since"):
+        with pytest.raises(ServiceError) as e:
+            po.release(db, "doc", take_over=sent)
+        assert e.value.code == po.RELEASE_RUNNING and e.value.extra["take_over"] == held
+    assert "release" not in [c[1] for c in library]
+    po.release(db, "doc", take_over=held)   # the person's press, taking it over
+    p = plans._row(db, pid)
+    assert library[-1][1] == "release" and p["state"] == po.TAKEN
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["queued"]
+
+
+@pytest.mark.variant("a press and a background pass while a release is under way leave its record alone; base has "
+                     "no record, so this can only fail there on the missing table")
+def test_a_second_release_while_one_is_under_way_is_refused_and_a_sweep_leaves_it_alone(db, session, library,
+                                                                                       checkout, monkeypatch):
+    boss, _ = session
+    pid = built_here(db, boss)
+    launch(db, pid, "schema", checkout)
+    real_server, seen = po._server, []
+    marker = "SELECT token, step, at FROM plan_releases WHERE plan_id=?"
+
+    def pressed_again_meanwhile(*a, **kw):
+        held = tuple(db.conn.execute(marker, (pid,)).fetchone())
+        try:
+            po.release(db, "doc", stop_workers=True)
+            seen.append(None)
+        except ServiceError as e:
+            seen.append(e.code)
+        po.recover_releases(db, now=time.time() + auth.TIMEOUT)    # the background pass, as it runs
+        seen.append(tuple(db.conn.execute(marker, (pid,)).fetchone()) == held)
+        return real_server(*a, **kw)
+    monkeypatch.setattr(po, "_server", pressed_again_meanwhile)
+    po.release(db, "doc", stop_workers=True)
+    p = plans._row(db, pid)
+    assert seen == [po.RELEASE_RUNNING, True]
+    assert [c[1] for c in library].count("release") == 1 and p["state"] == po.TAKEN
+    assert [w["state"] for w in po.with_handover(db, p, plans._board(db, p))] == ["queued"]
+    assert db.conn.execute(marker, (pid,)).fetchone() is None
 
 
 def test_a_release_after_a_refused_progress_report_is_answered_by_the_server(db, session, library, checkout,

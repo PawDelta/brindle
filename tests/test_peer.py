@@ -116,6 +116,11 @@ _TREE = {p.pid: p for p in [
 ])
 def test_caller_ancestry_finds_agents_without_a_pane(monkeypatch, caller, agent):
     monkeypatch.setenv("BRINDLE_HOME", "/h")
+    for pid in (300, 500):
+        monkeypatch.setattr(_TREE[pid], "argv", ("claude", "--mcp-config", _CONFIG))
+    for pid, owner in ((300, "ab1"), (400, "ab1"), (601, "ab2"), (700, "ab3")):
+        monkeypatch.setattr(_TREE[pid], "env", {"BRINDLE_AGENT_ID": owner, "BRINDLE_HOME": "/h"})
+    monkeypatch.setattr(_TREE[601], "argv", ("python", "-m", "brindle", "mcp"))
     monkeypatch.setattr(procs, "table", lambda: pytest.fail("caller read the full process table"))
     monkeypatch.setattr(probe, "process", lambda pid, **kw: _TREE.get(pid))
     monkeypatch.setattr(probe, "executable", lambda pid: "/opt/claude/versions/2.1.0")

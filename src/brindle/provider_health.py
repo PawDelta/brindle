@@ -9,14 +9,10 @@ states only this module records:
 - ``rate_limited``: the provider answered 429; out for a few minutes.
 - ``erroring``: ERROR_COUNT turn-ending provider errors within
   ERROR_SPAN_SECONDS with no success between; out for ERROR_OUT_SECONDS.
-- ``closing``: the cutoff is imminent. The window resets more than
-  CLOSING_MIN_RESET_SECONDS away, and the CLI showed its approaching-limit
-  notice, or a live window reads CLOSING_PERCENT or more, or the readings
-  of the last PROJECTION_SPAN_SECONDS (at least PROJECTION_MIN_SPAN_SECONDS
-  apart) project 100% within
-  PROJECTION_AHEAD_SECONDS, or a 429 came within NOTICE_SECONDS while the
-  window reads RATE_LIMIT_CLOSING_PERCENT or more. ``closing`` reads this
-  alone, unmasked by a rate limit, for brindle.checkpoint.
+- ``closing``: a live window reads CLOSING_PERCENT or more and resets more
+  than CLOSING_MIN_RESET_SECONDS away. ``closing`` reads this alone,
+  unmasked by a rate limit, for brindle.checkpoint. ``check`` still allows
+  work during this warning.
 
 Those live in ``provider_health.json`` beside ``quota.json``, keyed by
 subscription identity (``subscription_usage.cache_key``) and written
@@ -54,14 +50,6 @@ ERROR_SPAN_SECONDS = 10 * 60
 ERROR_OUT_SECONDS = 10 * 60
 CLOSING_PERCENT = 97.0
 CLOSING_MIN_RESET_SECONDS = 20 * 60
-PROJECTION_SPAN_SECONDS = 10 * 60
-# Readings closer together than this project nothing: two panes' status lines
-# can disagree by a point (one stale), and 47% then 49% half a second apart
-# "projects" 100% within seconds.
-PROJECTION_MIN_SPAN_SECONDS = 2 * 60
-PROJECTION_AHEAD_SECONDS = 3 * 60
-NOTICE_SECONDS = 10 * 60      # how long a CLI's approaching-limit notice (or a 429) stands
-RATE_LIMIT_CLOSING_PERCENT = 90.0
 FULL_PERCENT = 100.0
 
 
@@ -147,16 +135,7 @@ def record_rate_limited(provider: str, *, now: float | None = None,
     with _locked() as data:
         e = _entry(data, _key(provider))
         e["rate_limited_until"] = max(until, _num(e.get("rate_limited_until")) or 0)
-        e["rate_limited_at"] = now
     return until
-
-
-def record_throttle(provider: str, *, now: float | None = None) -> None:
-    """A 429 showed mid-turn (the CLI waits it out and goes on): no time out
-    of routing, but near the limit it means ``closing``."""
-    now = _clock() if now is None else now
-    with _locked() as data:
-        _entry(data, _key(provider))["rate_limited_at"] = now
 
 
 def record_error(provider: str, *, now: float | None = None) -> bool:
@@ -181,53 +160,7 @@ def record_success(provider: str, *, now: float | None = None) -> None:
             e["errors"] = []
 
 
-def record_notice(provider: str, *, now: float | None = None) -> None:
-    """The CLI showed its approaching-limit notice."""
-    now = _clock() if now is None else now
-    with _locked() as data:
-        _entry(data, _key(provider))["notice_at"] = now
-
-
-def record_reading(provider: str, used: float, resets_at: float | None, *,
-                   now: float | None = None, key: str | None = None) -> None:
-    """A reading of ``provider``'s fullest plan window, kept for the
-    projection. A reading below the last one (the window reset) starts over."""
-    now = _clock() if now is None else now
-    with _locked() as data:
-        e = _entry(data, key or _key(provider))
-        kept = [r for r in e.get("readings", [])
-                if isinstance(r, list) and len(r) == 3 and (_num(r[0]) or 0) > now - PROJECTION_SPAN_SECONDS]
-        if kept and (used < kept[-1][1] or (resets_at or 0) != (kept[-1][2] or 0)):
-            kept = []
-        if kept and kept[-1][1] == used and now - kept[-1][0] < 60:
-            return
-        kept.append([now, used, resets_at])
-        e["readings"] = kept
-
-
 # -- reading -----------------------------------------------------------------------
-
-
-_NOTICE = re.compile(r"approaching (?:your |the )?(?:usage |rate )?limit"
-                     r"|close to (?:your |the )?(?:usage |rate |session |weekly )?limit"
-                     r"|\b(?:9\d)% of your (?:\w+ )?(?:usage )?limit", re.I)
-
-
-def is_notice(text: str | None) -> bool:
-    """Whether ``text`` is a CLI's approaching-limit notice."""
-    return bool(text and _NOTICE.search(text))
-
-
-# A CLI's line for a 429 it is waiting out: Claude Code's "API Error (429 ...)",
-# Codex's "429 Too Many Requests". Not a bare "rate limit",
-# which code on screen says all the time.
-_THROTTLED = re.compile(r"\b429\b[^\n]{0,80}(?:too many requests|rate.?limit)"
-                        r"|(?:api error|status)\W{0,4}429\b", re.I)
-
-
-def is_throttled(text: str | None) -> bool:
-    """Whether ``text`` is a CLI's line for a 429."""
-    return bool(text and _THROTTLED.search(text))
 
 
 def _cap_applies(name: str, model: str | None) -> bool:
@@ -240,19 +173,15 @@ def _cap_applies(name: str, model: str | None) -> bool:
     return bool(words) and all(w in flat for w in words)
 
 
-def _projected_full(readings: list, now: float) -> bool:
-    live = [r for r in readings if isinstance(r, list) and len(r) == 3
-            and (_num(r[0]) or 0) > now - PROJECTION_SPAN_SECONDS]
-    if len(live) < 2:
-        return False
-    (t0, u0, _), (t1, u1, _) = live[0], live[-1]
-    if t1 - t0 < PROJECTION_MIN_SPAN_SECONDS or u1 <= u0:
-        return False
-    rate = (u1 - u0) / (t1 - t0)
-    return u1 + rate * (now - t1 + PROJECTION_AHEAD_SECONDS) >= FULL_PERCENT
+def _window_applies(w: quota.Window, model: str | None) -> bool:
+    """Whether the one-model window ``w`` is ``model``'s: a reading's cap by
+    its name, a held limit (named by the model id that hit it) by that id."""
+    if w.held:
+        return quota.same_model(w.name, model)
+    return w.name is not None and _cap_applies(w.name, model)
 
 
-def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
+def _quota_state(provider: str, model: str | None, now: float, *,
                  repo_root: str | None = None, env: dict[str, str] | None = None,
                  observe_quota: Callable[[quota.Quota], None] | None = None) -> Health | None:
     """``limited`` or ``closing`` from the subscription windows, or None.
@@ -274,23 +203,22 @@ def _quota_state(provider: str, model: str | None, now: float, entry: dict, *,
     label = quota.NAMES.get(provider, provider)
     if q.limited_until is not None and q.limited_until > now:
         return Health(LIMITED, q.limited_until, f"{label} limit reached")
-    state = _windows_state(provider, model, now, entry, q=q)
+    state = _windows_state(provider, model, now, q)
     if state is not None and quota._non_subscription_route(provider, repo_root=repo_root, env=env):
-        return None
+        # A limit error kept on its model only (quota.note_success) is no
+        # subscription window: it holds that model on any route.
+        held = [w for w in q.windows if w.held and _window_applies(w, model)]
+        if not held:
+            return None
+        w = max(held, key=lambda w: w.resets_at or 0)
+        return Health(LIMITED, w.resets_at, f"{label} {w.name} limit reached")
     return state
 
 
-def _windows_state(provider: str, model: str | None, now: float, entry: dict,
-                   *, q: quota.Quota | None = None) -> Health | None:
-    if q is None:
-        q = quota.get(provider, now=now)
-    if q is None:
-        return None
+def _windows_state(provider: str, model: str | None, now: float, q: quota.Quota) -> Health | None:
     label = quota.NAMES.get(provider, provider)
-    if q.limited_until is not None and q.limited_until > now:
-        return Health(LIMITED, q.limited_until, f"{label} limit reached")
     serving_plan, plan_limited_until, has_overage_buffer = quota.effective_windows(q, now=now)
-    caps = [w for w in q.windows if w.name is not None and _cap_applies(w.name, model)
+    caps = [w for w in q.windows if _window_applies(w, model)
             and (w.resets_at is None or w.resets_at > now)]
     full_caps = [w for w in caps if w.used >= FULL_PERCENT and w.resets_at is not None]
     if plan_limited_until is not None or full_caps:
@@ -298,10 +226,8 @@ def _windows_state(provider: str, model: str | None, now: float, entry: dict,
             return Health(LIMITED, plan_limited_until, f"{label} limit reached")
         w = max(full_caps, key=lambda w: w.resets_at)
         return Health(LIMITED, w.resets_at, f"{label} {w.name} limit reached")
-    notice = (_num(entry.get("notice_at")) or 0) > now - NOTICE_SECONDS
-    throttled = (_num(entry.get("rate_limited_at")) or 0) > now - NOTICE_SECONDS
-    readings = [r for r in entry.get("readings", []) if isinstance(r, list) and len(r) == 3]
-    projected = _projected_full(readings, now)
+    if any(w.used >= FULL_PERCENT for w in serving_plan):
+        return Health(LIMITED, reason=f"{label} limit reached")
     # Each window on its own: one that lifts within CLOSING_MIN_RESET_SECONDS
     # (or whose reset is unknown) is waited for, and never hides another.
     # Included plan windows do not warn ``closing`` while paid/unlimited overage
@@ -310,9 +236,7 @@ def _windows_state(provider: str, model: str | None, now: float, entry: dict,
     for w in sorted(closing_candidates, key=lambda w: -w.used):
         if w.resets_at is None or w.resets_at - now <= CLOSING_MIN_RESET_SECONDS:
             continue
-        tracked = w.name is None and projected and readings[-1][2] == w.resets_at
-        if (notice or w.used >= CLOSING_PERCENT or tracked
-                or (throttled and w.used >= RATE_LIMIT_CLOSING_PERCENT)):
+        if w.used >= CLOSING_PERCENT:
             return Health(CLOSING, w.resets_at, f"{label} close to its limit ({w.used:.0f}%)")
     return None
 
@@ -323,9 +247,7 @@ def closing(provider: str, model: str | None = None, *, now: float | None = None
     ``limit``, a rate limit or error run doesn't mask it: a worker should
     save its work whatever else is going on."""
     now = _clock() if now is None else now
-    entry = _load().get(_key(provider))
-    q = _quota_state(provider, model, now, entry if isinstance(entry, dict) else {},
-                     repo_root=repo_root, env=env)
+    q = _quota_state(provider, model, now, repo_root=repo_root, env=env)
     return q if q is not None and q.state == CLOSING else None
 
 
@@ -339,7 +261,7 @@ def limit(provider: str, model: str | None = None, *, now: float | None = None,
     now = _clock() if now is None else now
     entry = _load().get(_key(provider))
     entry = entry if isinstance(entry, dict) else {}
-    q = _quota_state(provider, model, now, entry, repo_root=repo_root, env=env,
+    q = _quota_state(provider, model, now, repo_root=repo_root, env=env,
                      observe_quota=observe_quota)
     if q is not None and q.state == LIMITED:
         return q
@@ -380,4 +302,5 @@ def check(provider: str, *, model: str | None = None, profile: str | None = None
         if why:
             return Health(SIGNED_OUT, None, why) if providers.signed_out(provider, env) \
                 else Health(NOT_INSTALLED, None, why)
-    return limit(provider, model, now=now, repo_root=repo_root, env=env)
+    health = limit(provider, model, now=now, repo_root=repo_root, env=env)
+    return _OK if health.state == CLOSING else health

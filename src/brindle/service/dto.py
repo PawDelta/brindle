@@ -812,13 +812,16 @@ class PlanOwnershipReplyDTO(_DTO):
     the plan's ownership block as the Library left it. A Build also names the local plan it
     imported and the session it started. A release or assign that stopped workers names those whose
     uncommitted edits it committed on their branch (``work_saved``) and those whose edits went to the
-    trash because that commit couldn't be made (``work_trashed``), and the paths of the stopped
-    workers' worktrees it left in place because something was in them (``worktrees_left``)."""
+    trash because that commit couldn't be made (``work_trashed``), with the trash entry each one's
+    went to where one was made (``work_trashed_entries``: ``{"worker", "entry"}``, the id
+    ``brindle trash restore`` takes), and the paths of the stopped workers' worktrees it left in
+    place because something was in them (``worktrees_left``)."""
     ownership: PlanOwnershipDTO
     plan_id: str | None = None
     session: str | None = None
     work_saved: list[str] = Field(default_factory=list)
     work_trashed: list[str] = Field(default_factory=list)
+    work_trashed_entries: list[dict[str, str]] = Field(default_factory=list)
     worktrees_left: list[str] = Field(default_factory=list)
 
 

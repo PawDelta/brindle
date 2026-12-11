@@ -144,6 +144,76 @@ def running() -> dict | None:
     return info if info and _is_daemon(info["pid"]) else None
 
 
+# Seconds a look at a recorded daemon's listener may take (_refuses): well past the
+# second or so Windows takes to report a refused loopback connection (it sends the SYN
+# again after each reset), so a refusal there is never cut short and read as no answer.
+CONNECT_LIMIT = 5.0
+
+
+def _refuses(info: dict) -> bool:
+    """Whether every listener ``info`` names refuses a connection now: nothing
+    listens there. A daemon slow to answer still takes connections into its
+    backlog (only a hung one with its queue full would refuse), and one that
+    can't be reached for any other reason (no answer in time, no socket
+    file) can't be told apart: neither counts."""
+    listeners = []
+    if info.get("socket") and not peer.TCP_ONLY:
+        listeners.append((socket.AF_UNIX, str(info["socket"])))
+    if isinstance(info.get("port"), int):
+        listeners.append((socket.AF_INET, (HOST, info["port"])))
+    for family, address in listeners:
+        s = socket.socket(family, socket.SOCK_STREAM)
+        s.settimeout(CONNECT_LIMIT)
+        try:
+            s.connect(address)
+        except ConnectionRefusedError:
+            continue
+        except OSError:
+            return False
+        finally:
+            s.close()
+        return False
+    return bool(listeners)
+
+
+def _stopped_listening(info: dict) -> bool:
+    """Whether the running daemon ``info`` names has stopped serving: its
+    record says its sockets listened (Server.startup; one still starting
+    doesn't), every listener it named refuses now, and it doesn't say it is
+    pausing (say_pausing: an app's daemon closes its listener to pause its
+    sessions). Pausing is read after the refusal: a daemon says so before it
+    closes its listener, so one that began its pause meanwhile is seen. A
+    plain ``brindle daemon`` (no --idle-exit) says nothing on its way out: one
+    found in the second it drains is ended, with nothing of it lost."""
+    return info.get("listening") is True and _refuses(info) and not _says_pausing(info["pid"])
+
+
+def _end_stopped(info: dict) -> bool:
+    """End the running daemon ``info`` names if it has stopped serving
+    (``_stopped_listening``), so a start can take its place: it never answers
+    again, and while it runs no other daemon may start (the app said "the
+    brindle daemon is unreachable" until the person ended it by hand). All of
+    it is read again right before it is ended: still this record, still a
+    brindle daemon's process, still not listening. On Windows it is ended by
+    the handle its start time is checked through, so a pid that came round
+    again is left alone. True once it has been ended. Called under the
+    lifecycle lock (prepare)."""
+    if not _stopped_listening(info):
+        return False
+    pid = info["pid"]
+    if read_info() != info or not _is_daemon(pid) or not _stopped_listening(info):
+        return False
+    log.warning("brindle: the daemon (pid %d) runs but no longer listens; ending it so a new one can start", pid)
+    try:
+        if pidctl.WINDOWS:
+            return pidctl.windows_end({pid: info["began"] // 10}) == 1
+        pidctl.kill(pid)
+    except (OSError, KeyError, TypeError):
+        log.warning("brindle: couldn't end the daemon (pid %d) that no longer listens", pid, exc_info=True)
+        return False
+    return True
+
+
 def _private_dir(d: Path) -> None:
     """``d`` (brindle home, the socket's folder) made this user's alone: 0700, or on
     Windows an ACL of its own (never left to the interpreter: only CPython 3.12.4+
@@ -217,7 +287,7 @@ def prepare(token: str, *, unix: bool = True, tcp: bool = False,
     if not (unix or tcp):
         raise DaemonError("nothing to listen on: drop --no-socket or add --tcp")
     with _lifecycle_lock():
-        if (other := running()):
+        if (other := running()) and not _end_stopped(other):
             raise DaemonError(f"a brindle daemon is already running (pid {other['pid']})")
         _pausing_path().unlink(missing_ok=True)     # a daemon killed while it paused said so last
         socks: list[socket.socket] = []
@@ -875,25 +945,40 @@ def _resume_session(db, entry: dict, server: str | None, recovery: Recovery, env
         return True
 
 
-def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
-    """Whether Claude's input box came up in session ``root_id``'s pane within
-    RESUME_PROMPT_WAIT. SessionStart marks it idle before a large conversation
-    has finished loading; neither that status nor a live pane means its prompt
-    is up. Read the pane using the provider's existing input detection,
+def _await_resume_prompt(db, root_id: str, recovery: Recovery, until: float) -> bool:
+    """Whether Claude's input box came up in session ``root_id``'s pane by
+    ``until`` (RESUME_PROMPT_WAIT on). SessionStart marks it idle before a
+    large conversation has finished loading; neither that status nor a live
+    pane means its prompt is up. Read the pane using the provider's existing input detection,
     outside the resume/launch locks. False once the daemon is stopping, or for
     other providers and headless sessions (they keep their own readiness path).
+
+    A chat whose live pane the reconcile kept (settle_panes: the last daemon's
+    pause cut short, its Claude Code never stopped) is 'unknown': its screen
+    gives it its true status first (agents.read_kept, as for its kept
+    workers). Idle, its prompt is up; at work, False: the turn under way ends
+    with a Stop hook, which releases the queue then (agents._chat_turn_ended).
+    Still unreadable at the end, the cull's sweep reads it again.
     """
     from brindle import agents, providers, tmux
 
-    until = time.monotonic() + RESUME_PROMPT_WAIT
     while not recovery.stopping.is_set():
         root = db.get_agent(root_id)
         if (root is None or root.provider != "claude" or root.headless or root.mode != "interactive"
-                or root.status not in ("starting", "idle", "processing", "waiting") or not root.tmux_window):
+                or root.status not in ("starting", "idle", "processing", "waiting", "unknown")
+                or not root.tmux_window):
             return False
         left = until - time.monotonic()
         if left <= 0:
             return False
+        if root.status == "unknown":
+            state = agents.read_kept(db, root)
+            if state in ("processing", "waiting"):
+                return False
+            if state is None:   # unreadable, or it changed between reads: looked at again
+                recovery.stopping.wait(min(left, 0.5))
+                continue
+            root = db.get_agent(root_id) or root
         try:
             screen = sweep_timing.run("resume_prompt_capture", tmux.capture, root.tmux_window,
                                       lines=40, server=agents.server_of(root))
@@ -905,35 +990,107 @@ def _await_resume_prompt(db, root_id: str, recovery: Recovery) -> bool:
     return False
 
 
+def _read_kept_workers(db, root_id: str, recovery: Recovery, until: float) -> None:
+    """Give each worker and reviewer of session ``root_id`` whose live pane the
+    reconcile kept (agents.kept_unread) its true status from its screen, by
+    the chat's own read (agents.read_kept): each read once, even when the
+    chat's wait used up the time, then again until ``until``. One still
+    unreadable then stays 'unknown' for the cull's sweep to read."""
+    from brindle import agents
+
+    while not recovery.stopping.is_set():
+        kept = [a for a in agents.tree(db, root_id) if a.id != root_id and agents.kept_unread(a)]
+        if not kept:
+            return
+        for a in kept:
+            if recovery.stopping.is_set():
+                return
+            agents.read_kept(db, a)
+        left = until - time.monotonic()
+        if left <= 0:
+            return
+        recovery.stopping.wait(min(left, 0.5))
+
+
 def _after_prompt(root_id: str, recovery: Recovery) -> threading.Thread:
     """What of session ``root_id``'s return needs Claude's input box, off
     recovery's path: the session is back as soon as its panes run (the
     terminal shows Claude loading its conversation in place), and this waits
     for the prompt on a thread of its own, then delivers what was queued for
     the chat meanwhile (agents.flush), unless the daemon is stopping. Returns
-    the thread (``recovery.stopping`` ends it)."""
-    from brindle import agents
+    the thread (``recovery.stopping`` ends it).
+
+    The turn the pause cut short ran no Stop hook, so nothing else releases
+    what the person queued in the chat while it ran (chat.on_turn_end): its
+    head goes in now, as at a turn's end, under this start's own turn id. A
+    turn end or a second follow-up at the same moment respects the delivery
+    in flight and finds the item gone; a repeat of this start's id releases
+    nothing more. An inbox message delivered first makes the chat busy: the
+    item then waits for that turn's end. So does mail a person's chat is
+    woken with rather than typed into (_waiter_wakes): flush only pokes it,
+    and the item waits for the end of the turn the waiter starts.
+
+    A chat the reconcile kept running (agents.kept_unseen) never stopped: its
+    turn's end is seen, by its Stop or its screen read (agents.read_kept,
+    which the wait for its prompt makes), and that releases its head under
+    the kept turn's id. The follow-up releases nothing of its own for it, so
+    a Stop that moved the chat on before the follow-up first looked can't
+    have a second item typed in as the first one's turn starts. Its workers
+    and reviewers kept running are read too, within the same
+    RESUME_PROMPT_WAIT (_read_kept_workers)."""
+    from brindle import agents, chat
     from brindle.db import DB
 
+    resumed_turn = f"resume:{os.getpid()}:{recovery.born:.6f}"
+
     def follow() -> None:
+        until = time.monotonic() + RESUME_PROMPT_WAIT
         try:
             db = DB()
         except Exception:  # noqa: BLE001 - the next flush (a hook, the sweep) delivers it instead
             log.warning("brindle: couldn't follow session %s's prompt", root_id, exc_info=True)
             return
         try:
-            if (_await_resume_prompt(db, root_id, recovery) and not recovery.stopping.is_set()
-                    and db.pending_count(root_id)):
-                agents.flush(db, root_id)
+            root = db.get_agent(root_id)
+            kept = root is not None and agents.kept_unseen(db, root)
+            if _await_resume_prompt(db, root_id, recovery, until) and not recovery.stopping.is_set():
+                if db.pending_count(root_id):
+                    agents.flush(db, root_id)
+                woken = _waiter_wakes(db, root_id)     # a waiter may have taken it before the look above too
+                if not woken and not kept:
+                    chat.on_turn_end(db, root_id, resumed_turn)
         except Exception:  # noqa: BLE001 - as above
             log.warning("brindle: couldn't deliver session %s's queue once its prompt was up", root_id,
                         exc_info=True)
+        try:
+            _read_kept_workers(db, root_id, recovery, until)
+        except Exception:  # noqa: BLE001 - the cull's sweep reads them again
+            log.warning("brindle: couldn't read session %s's kept workers", root_id, exc_info=True)
         finally:
             db.conn.close()
 
     thread = threading.Thread(target=follow, name=f"brindle-resume-prompt-{root_id[:8]}", daemon=True)
     thread.start()
     return thread
+
+
+def _waiter_wakes(db, root_id: str) -> bool:
+    """Whether mail the follow-up's flush left queued for chat ``root_id``
+    starts a turn of its own: a waiter (brindle.wake) takes it, the live one
+    or the one a poke starts, and wakes the chat with it. Its prompt is up
+    and its status still idle meanwhile, so a queued chat message typed now
+    would go in as that turn starts; it waits for that turn's Stop instead.
+    Mail a waiter has already taken in this idle spell counts too: nothing is
+    queued any more, but the chat stays idle until that waiter marks it busy
+    (wake.main), and its turn is starting all the same."""
+    from brindle import wake
+
+    root = db.get_agent(root_id)
+    if root is None:
+        return False
+    if root.status == "idle" and db.delivered_since(root_id, root.status_since or root.created_at):
+        return True
+    return bool(db.pending_count(root_id)) and (wake.live(root) or wake.pokeable(root))
 
 
 def _join(threads: list[threading.Thread], recovery: Recovery) -> None:
@@ -1247,12 +1404,26 @@ def _restart_on_update(server, now: float) -> None:
         server.should_exit = True
 
 
+def _stopped_listening_here(server) -> bool:
+    """Whether a listening socket of this daemon's server has closed while the
+    server still runs. On Windows, asyncio's proactor closes a server's
+    listener for good when one accept fails (a client that resets before it is
+    accepted: WinError 64), tells the server nothing and serves on: the daemon
+    then took no connection ever again, while its sweeps and its sessions went
+    on, and no app could reach it or start another in its place."""
+    return any(listener.fileno() == -1
+               for served in getattr(server, "servers", ()) or ()
+               for listener in served.sockets)
+
+
 async def _watch(server, activity: Activity, idle_exit: bool, *,
                  wait=_elapse, clock=time.monotonic, parent: int | None = None) -> None:
     """The daemon's periodic checks. ``parent``: the app whose child this
     daemon is (``_app_parent``); once it has gone (force quit: it had no
     chance to stop its daemon) the daemon shuts down, gracefully, so the
-    sessions it ran are paused on its way out (``serve``)."""
+    sessions it ran are paused on its way out (``serve``). So it does once a
+    listener has closed under it (``_stopped_listening_here``): it can never
+    be reached again, and a new daemon can take its place."""
     from brindle.daemon import health
     from brindle.daemon.session_review import ReadinessWatch
     from brindle.jobs import JOB_MONITOR_INTERVAL
@@ -1284,6 +1455,11 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if parent is not None and not sweep_timing.run("app_parent_check", procs.alive, parent):
             server.should_exit = True
             break
+        if not server.should_exit and _stopped_listening_here(server):
+            log.warning("brindle: the daemon's listener has closed under it; stopping, so a new daemon "
+                        "can take its place")
+            server.should_exit = True
+            break
         try:
             sweep_timing.run("daemon_health", monitor.tick, activity, due)
         except Exception:  # noqa: BLE001 - health logging must never stop the watch
@@ -1297,6 +1473,7 @@ async def _watch(server, activity: Activity, idle_exit: bool, *,
         if clock() >= cull_due:
             cull_due = clock() + CULL_EVERY
             await asyncio.to_thread(_cull_sweep)
+            await asyncio.to_thread(_end_spares)
         if clock() >= jobs_due:
             observed = clock()
             jobs_due = observed + JOB_MONITOR_INTERVAL
@@ -1362,12 +1539,15 @@ def _jobs_sweep(now: float) -> None:
 
 
 def _recover_jobs() -> None:
-    from brindle import jobs
+    from brindle import jobs, plan_ownership
     from brindle.db import DB
 
     try:
         db = DB()
         try:
+            # A plan release a crash cut short before it was sent; one that may have been sent waits for the
+            # background pass, which asks the Library. Never raises.
+            plan_ownership.recover_releases(db, network=False)
             jobs.recover_jobs_on_startup(db)
         finally:
             db.conn.close()
@@ -1531,6 +1711,37 @@ def _reset_window_sizes() -> None:
         log.warning("brindle: couldn't reset the old daemon's window sizes", exc_info=True)
 
 
+def _end_spares() -> None:
+    """tmux.end_spares, before the daemon first answers and then with each cull
+    sweep (_watch): the app removes an old engine folder once nothing runs from
+    it, and checks at each launch (native_engine.rs sweep). A spare an older
+    build's psmux left runs from that folder, outlives every session and kept it
+    for good. An older build's session server still running starts its spare
+    again within seconds of it being ended, so the sweep ends the one it left
+    once that session ends too. A failure is only logged."""
+    from brindle import tmux
+
+    try:
+        if ended := tmux.end_spares():
+            log.info("brindle: ended %d processes of a spare psmux server an older build left", ended)
+    except Exception:
+        log.warning("brindle: couldn't end a spare psmux server an older build left", exc_info=True)
+
+
+def _end_idle_terminals() -> None:
+    """session_terminals.end_idle_closed at the daemon's stop: on psmux an idle
+    terminal a session's close left (in use then) is a server of its own that
+    would outlive the daemon. A failure is only logged."""
+    from brindle import session_terminals
+    from brindle.db import DB
+
+    try:
+        if ended := session_terminals.end_idle_closed(DB()):
+            log.info("brindle: ended %d idle terminals of closed sessions", len(ended))
+    except Exception:
+        log.warning("brindle: couldn't end the idle terminals of closed sessions", exc_info=True)
+
+
 def _retheme_sessions() -> None:
     """Re-apply the tmux theme to every live brindle session, off the daemon's
     way: panes started before an update keep the old window-style until
@@ -1667,8 +1878,10 @@ def make_server(app):
             if self.started:
                 app.state.first_meta_listening_at = time.monotonic()
             if self.started and self.connection_info is not None:
-                # Publish again once the sockets are listening for the app's handover.
-                _write_private(info_path(), json.dumps(self.connection_info, indent=2) + "\n")
+                # Publish again once the sockets are listening, saying so: for the app's handover,
+                # and so a start that finds it refusing can tell it from one still starting.
+                listening = {**self.connection_info, "listening": True}
+                _write_private(info_path(), json.dumps(listening, indent=2) + "\n")
 
         async def shutdown(self, sockets=None) -> None:
             began = time.monotonic()
@@ -1716,9 +1929,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
     desktop_swap_started: float | None = None
     exit_timing_staff = False
     live_docs_close_ms: float | None = None
+    server.connection_info = info       # written again, saying it listens, once it does
     if MACOS:
-        server.connection_info = info
-
         async def restart_for_update() -> None:
             nonlocal desktop_swap_started, exit_timing_staff
             if desktop_swap_started is not None:
@@ -1748,6 +1960,7 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
 
     async def run() -> None:
         nonlocal live_docs_close_ms
+        await asyncio.to_thread(_end_spares)
         resumer = await _recover_after_start(activity, recovery, idle_exit=idle_exit)
         watcher = asyncio.create_task(_watch(server, activity, idle_exit, parent=parent))
         reporter = asyncio.create_task(_report_sweeps())
@@ -1802,6 +2015,8 @@ def serve(*, unix: bool = True, tcp: bool = False, idle_exit: bool = False) -> d
                 if idle_exit and server.started:
                     with _exit_span("pause sessions"):
                         pause_for_exit(recovery)
+                with _exit_span("end idle terminals of closed sessions"):
+                    _end_idle_terminals()
                 if desktop_swap_started is not None:
                     with _exit_span("wait for bundle vouch after pause"):
                         remaining = max(0.0, desktop_swap_started + UPDATE_SETTLE_SECONDS - time.monotonic())

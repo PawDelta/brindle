@@ -406,7 +406,7 @@ def _reuse_registered(db: DB, repo_root: str, branch: str, base: str) -> Created
             except git.GitError:
                 pass
             # Repairing in place failed: replacing the folder would strand anything in it.
-            if disk.live_in(db, ws.path, own=ws):
+            if disk.live_in(db, ws.path, own=ws, stops_work=True):   # the last check: its session goes next
                 raise WorkspaceError(
                     f"workspace {ws.id} at {ws.path} is damaged and can't be repaired in place, and it "
                     "is in use: a process or a pane is in it, someone is attached to its session (or "
@@ -798,6 +798,7 @@ class Removed:
     branch_deleted: bool
     branch_note: str | None
     teardown: SetupResult | None
+    trash_entry: str | None = None      # the trash entry its worktree went to (``brindle trash restore``)
 
 
 # Records that couldn't be archived stay (see history.archive): the cull
@@ -898,7 +899,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             return
         why: list = []
         if disk.live_in(db, ws.path, own=ws, keep_session=keep_session, stopping=[a.id for a in stop],
-                        why=why):
+                        why=why, stops_work=True):
             cause = ("a process or a pane of another session is in it, someone is attached to its "
                      "session (or that can't be told)")
             if why:   # a process whose folder can't be read: it could be anywhere
@@ -909,14 +910,13 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
                 "for a later sweep; pass --force to remove it anyway."
             )
 
-    in_use()   # before teardown, its agents or its session go
-
     def guarded() -> None:
         why_kept = guard() if guard is not None else None
         if why_kept:
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {why_kept}")
 
     guarded()   # before anything is stopped or torn down
+    in_use()    # the last check before teardown, its agents or its session go
     stop_them()
 
     cfg = config_for(db, ws)
@@ -927,18 +927,19 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
             raise WorkspaceError(f"teardown failed; fix it or pass --force:\n{teardown.log}")
 
     services.down(ws, cfg)
-    in_use()    # and both again after teardown, which can take long, right before the worktree goes
-    guarded()
+    guarded()   # and both again after teardown, which can take long, right before the worktree goes
+    in_use()
     if not keep_session:
         _rescue_sidebar(db, ws)
         tmux.kill_session(ws.tmux_session)
+    entry = None
     if exists:
         recorded = db.get_workspace(ws.id)   # right before it goes: still the folder brindle recorded
         if recorded is None or not paths.same(recorded.path, ws.path):
             now = f"its record now says {recorded.path}" if recorded else "its record is gone"
             raise WorkspaceError(f"{ws.name}'s worktree {ws.path} is kept: {now}")
         try:
-            git.remove_worktree(ws.repo_root, ws.path, force=force)
+            entry = git.remove_worktree(ws.repo_root, ws.path, force=force)
         except git.GitError as e:
             raise WorkspaceError(f"could not remove worktree directory at {ws.path}: {e}") from e
         if os.path.exists(ws.path):
@@ -952,7 +953,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         if tip and cfg.delete_merged_branches and _merged_into_base(ws, db):
             try:
                 disk.drop_branch(ws.repo_root, ws.branch, tip)   # restorable from refs/brindle-archive/
-                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown))
+                return _forget(db, ws, Removed(True, f"merged branch {ws.branch} deleted", teardown, entry))
             except git.GitError:
                 pass  # checked out in another worktree, or it moved on since
         note = f"branch {ws.branch} kept"
@@ -960,7 +961,7 @@ def remove(db: DB, ws: Workspace, *, force: bool = False, delete_branch: bool | 
         deleted, note = _drop_if_merged(ws, force)
     else:
         note = f"branch {ws.branch} kept"
-    return _forget(db, ws, Removed(deleted, note, teardown))
+    return _forget(db, ws, Removed(deleted, note, teardown, entry))
 
 
 def _drop_if_merged(ws, force: bool) -> tuple[bool, str | None]:
@@ -986,7 +987,7 @@ def _forget(db: DB, ws: Workspace, removed: Removed) -> Removed:
     git.run(["update-ref", "-d", f"refs/brindle/review-base/{ws.id}"], ws.repo_root, check=False)
     if not history.archive(db, ws, db.list_agents(ws.id), "workspace removed"):
         note = "; ".join(n for n in (removed.branch_note, _UNARCHIVED) if n)
-        return Removed(removed.branch_deleted, note, removed.teardown)
+        return replace(removed, branch_note=note)
     rewind.forget_workspace(db, ws)  # its workers' turn snapshots (before the agents go)
     pipeline.on_workspace_cleanup(db, ws)
     db.delete_workspace(ws.id)

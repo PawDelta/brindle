@@ -60,7 +60,7 @@ def test_daemon_publishes_a_directory_change_once_it_listens(monkeypatch):
             server.connection_info = info
             asyncio.run(server.startup(sockets=sockets))
             assert path.stat().st_ino != original_inode
-            assert lifecycle.read_info() == info
+            assert lifecycle.read_info() == {**info, "listening": True}
         finally:
             for sock in sockets:
                 sock.close()

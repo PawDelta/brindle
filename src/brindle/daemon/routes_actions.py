@@ -37,8 +37,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import (agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight, safe_dir, scratch,
-                     spawn, tmux, wake_event, workspaces)
+from brindle import (active_ping, agents, autopilot, bus, gates, git, identity_lock, knowledge, pipeline, preflight,
+                     safe_dir, scratch, spawn, tmux, wake_event, workspaces)
 from brindle import session_sync
 from brindle import sessions as sessions_mod
 from brindle.daemon import session_review as review
@@ -277,8 +277,6 @@ def start_session(db: DB, params: dict, body: Body) -> Any:
     turned off is refused (403 / 409, with ``usable``), and with none usable
     nothing starts. Only opening a session that is running now launches
     nothing, so only that isn't checked."""
-    from brindle import active_ping
-
     repo, choice, session_id = _get(body, "repo", required=True), _get(body, "choice"), _get(body, "session_id")
     name = _session_name(_get(body, "name"))     # checked with the rest, before anything launches
     branch, worktree = _get(body, "branch"), _get(body, "worktree")
@@ -333,7 +331,7 @@ def start_demo(db: DB, params: dict, body: Body) -> Any:
     ``preflight`` as POST /sessions does, with the practice repo it was asked
     for: that repo is kept (the items' actions name it) and the next start
     launches in it; DELETE /demo removes it."""
-    from brindle import active_ping, airgap
+    from brindle import airgap
     from brindle import demo as demo_mod
 
     if airgap.enabled():
@@ -436,7 +434,8 @@ def rename_session(db: DB, params: dict, body: Body) -> Any:
 def handover_session(db: DB, params: dict, body: Body) -> Any:
     root, ws = _root(db, params["root"])
     dest = workspaces.checkout_for_target(db, ws.path, _get(body, "to", required=True))
-    h = sessions_mod.handover_to(db, root.id, dest, _get(body, "note"))
+    with active_ping.app_session_launch():
+        h = sessions_mod.handover_to(db, root.id, dest, _get(body, "note"))
     svc.cull_detached(dest.repo_root)
     return {**SessionDTO.from_agent(h.agent).to_json(), **({"why": h.why} if h.why else {})}
 
@@ -522,7 +521,8 @@ def provider_switch(db: DB, params: dict, body: Body) -> Any:
             if row is None:
                 raise ServiceError("unavailable", "the original provider is unavailable", 409)
             each = ps.get(db, row["id"])
-        return ps.switch(db, each.id, now)
+        with active_ping.app_session_launch():
+            return ps.switch(db, each.id, now)
 
     new = carry_out(group[0])
     for each in group[1:]:
@@ -620,7 +620,7 @@ def inbox_action(db: DB, params: dict, body: Body) -> Any:
             bus.publish_agent(db, "checks.changed", a.id)
         return {"message": message}
     if action == "answer":
-        return {"status": svc.send(db, a.id, _get(body, "text", required=True))}
+        return inbox.answer_question(db, a.id, _get(body, "text", required=True), _get(body, "request_id"))
     if action == "choose":
         # The question menu a's pane shows: one of the card's choices, or the person's own words.
         return inbox.choose_answer(db, a.id, _get(body, "token", required=True), _get(body, "choice"), _get(body, "text"))
@@ -885,7 +885,7 @@ def review_workspace(db: DB, params: dict, body: Body) -> Any:
     # Acquire before dispatch can publish a claim or start any work. Nested
     # engine acquisitions reuse this lock, including the path without checks.
     try:
-        with agents.review_dispatch_lock(ws.id, timeout=REVIEW_LOCK_WAIT):
+        with active_ping.app_session_launch(), agents.review_dispatch_lock(ws.id, timeout=REVIEW_LOCK_WAIT):
             reviewer = agents.start_review(db, None, ws, _get(body, "profile"), _get(body, "focus"),
                                            load_repo_config(ws.repo_root, branch=ws.base_branch))
     except pipeline.LockTimeout:
@@ -899,7 +899,8 @@ def merge_workspace(db: DB, params: dict, body: Body) -> Any:
     squash = _get(body, "squash", bool, False)
 
     def work(db: DB, job: Job) -> Any:
-        text = pipeline.merge(db, None, ws, squash=squash)
+        with active_ping.app_session_launch():
+            text = pipeline.merge(db, None, ws, squash=squash)
         return {"merged": text.startswith(("Merged", "Already merged")), "message": text}
 
     return start_job("merge", work, workspace_id=ws.id, repo_root=ws.repo_root)

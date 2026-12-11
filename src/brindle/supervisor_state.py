@@ -672,35 +672,48 @@ def restart_lock(root_id: str):
     return pipeline._reentrant_lock(f"supervisor-restart-{key}", timeout=RESTART_LOCK_WAIT)
 
 
-def cancel(db: DB, root_id: str, session: str | None = None) -> None:
+def cancel(db: DB, root_id: str, session: str | None = None) -> str | None:
     """The person paused session ``root_id``, or a new turn began in it
     (``session``: the CLI session it began in; None: any): a restart claimed
     for it no longer applies. A launch the restart is committing ends first;
     nothing of it starts after this returns. A new turn in another session (the
-    fresh one the restart started) leaves the claim be."""
+    fresh one the restart started) leaves the claim be. Returns the claim
+    dropped, which ``restore`` takes, or None when none was."""
     from brindle import pipeline
 
     row = db.conn.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
                           (root_id, RESTART_HOLD)).fetchone()
     if row is None:
-        return
+        return None
     try:
         ref = json.loads(row["value"]).get("ref")
     except ValueError:
         ref = None
     if session is not None and ref is not None and session != ref:
-        return
+        return None
     try:
         with restart_lock(root_id):
-            _drop_claim(db, root_id)
+            return _drop_claim(db, root_id)
     except pipeline.LockTimeout:
         log.warning("brindle: supervisor %s's restart held its lock too long; cancelling it anyway", root_id)
-        _drop_claim(db, root_id)
+        return _drop_claim(db, root_id)
 
 
-def _drop_claim(db: DB, root_id: str) -> None:
+def restore(db: DB, root_id: str, claim: str) -> None:
+    """Put back ``claim``, which ``cancel`` dropped, for a pause that stopped
+    nothing: the restart and its hold on the queue stand again, as they were.
+    A claim made since is left alone."""
     with db.tx() as c:
+        c.execute("INSERT INTO agent_marks (agent_id, kind, value) VALUES (?, ?, ?)"
+                  " ON CONFLICT(agent_id, kind) DO NOTHING", (root_id, RESTART_HOLD, claim))
+
+
+def _drop_claim(db: DB, root_id: str) -> str | None:
+    with db.tx() as c:
+        row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
+                        (root_id, RESTART_HOLD)).fetchone()
         c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?", (root_id, RESTART_HOLD))
+    return row["value"] if row else None
 
 
 @contextmanager

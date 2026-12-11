@@ -417,7 +417,10 @@ def test_session_diff_overload(db, repo, monkeypatch):
     monkeypatch.setattr(session_review, "diff", measured)
 
     async def exercise():
-        short, cheap_bound = 0.075, 1.0   # 5x under the 5 s starvation it guards; CI macOS runners hit 146 ms
+        # 5x under the 5 s starvation it guards; CI macOS runners hit 146 ms. Windows: half of it, as
+        # one read of eight took 1.219 s there with every pool free (ci-failure-causes.md in scripts/windows).
+        short, cheap_bound = 0.075, 2.5 if sys.platform == "win32" else 1.0
+        lag_step = 0.05     # the loop-lag probe's interval: how late the loop runs a callback due then
         limiter = anyio.to_thread.current_default_thread_limiter()
         samples, abandoned, shed, answered, latencies = [], [], [], [], {}
         loop = asyncio.get_running_loop()
@@ -469,23 +472,44 @@ def test_session_diff_overload(db, repo, monkeypatch):
                             start = time.monotonic()
                             (await client.get(path)).raise_for_status()
                             # Busy if the heavy lane held a worker when the request began or ended.
+                            # The route and start time too: a slow read is then named, and set
+                            # against the loop lag at that moment.
                             during.append((time.monotonic() - start,
-                                           busy or lane.workers.borrowed_tokens > 0))
+                                           busy or lane.workers.borrowed_tokens > 0, path, start - began))
                             if during[-1][1]:
                                 heavy_busy.set()
+
+                async def probe_lag():
+                    # How late the loop runs a callback due lag_step on: a large lag while a read
+                    # is slow is sync work on the loop; a read slow with the loop on time is the machine.
+                    while not pollers_done.is_set():
+                        due, woke = time.monotonic() + lag_step, loop.create_future()
+                        loop.call_later(lag_step, woke.set_result, None)
+                        await woke
+                        lags.append((due - began, time.monotonic() - due))
 
                 # Drop the cached diff: the first poll recomputes the full history.
                 session_review._forget()
                 gate_armed.set()
-                pollers_done, during = asyncio.Event(), []
-                sampler = asyncio.ensure_future(sample_cheap())
+                pollers_done, during, lags, began = asyncio.Event(), [], [], time.monotonic()
+                sampler, prober = asyncio.ensure_future(sample_cheap()), asyncio.ensure_future(probe_lag())
                 outcomes = await asyncio.gather(*(poll() for _ in range(4)), return_exceptions=True)
                 pollers_done.set()
-                await sampler
+                await asyncio.gather(sampler, prober)
                 assert all(outcome is None for outcome in outcomes), outcomes
-                overlapped = [seconds for seconds, busy in during if busy]
+                overlapped = [seconds for seconds, busy, _, _ in during if busy]
                 assert overlapped, "no cheap read overlapped heavy work"
-                window = [seconds for seconds, _ in during]
+                window = [seconds for seconds, _, _, _ in during]
+                slowest = sorted(during)[-1]
+                # Each read: its route, when it began and took (s from the sampling's start); the
+                # loop's largest lag, and its largest while the slowest read ran.
+                reads = [[path, round(at, 3), round(seconds, 3)] for seconds, _, path, at in during]
+                lag_max = max(lags, key=lambda lag: lag[1], default=(0.0, 0.0))
+                lag_during_slowest = max((late for due, late in lags
+                                          if slowest[3] <= due <= slowest[3] + slowest[0] + lag_step), default=0.0)
+                timing = {"slowest_read": [slowest[2], round(slowest[3], 3), round(slowest[0], 3)],
+                          "loop_lag_during_slowest_s": round(lag_during_slowest, 3),
+                          "loop_lag_max_at_s": [round(lag_max[1], 3), round(lag_max[0], 3)], "reads": reads}
                 executor = loop._default_executor
                 executor_at_probe = [len(executor._threads), executor._work_queue.qsize()] if executor else [0, 0]
                 executor_start = time.monotonic()
@@ -512,6 +536,7 @@ def test_session_diff_overload(db, repo, monkeypatch):
             "heavy_capacity": lane.workers.total_tokens, "heavy_peak_active": max(s[2] for s in samples),
             "heavy_admission_workers_at_probe": heavy_at_probe,
             "executor_probe_s": executor_latency, "executor_threads_queued_at_probe": executor_at_probe,
+            **timing,
         }, sort_keys=True))
         # A busy response can itself arrive after the client's short bound.
         assert len(answered) + len(abandoned) + len(shed) == 12
@@ -525,7 +550,7 @@ def test_session_diff_overload(db, repo, monkeypatch):
         assert occupancy.tasks_waiting == 0
         assert occupancy.borrowed_tokens < occupancy.total_tokens
         assert max(latencies["meta_loaded"], latencies["repos_loaded"]) < cheap_bound, latencies
-        assert max(window) < cheap_bound, sorted(window)[-5:]
+        assert max(window) < cheap_bound, timing
 
     with wall_clock(DEADLINE):
         asyncio.run(exercise())

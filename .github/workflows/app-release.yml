@@ -57,7 +57,7 @@
 # AZURE_SIGNING_ENDPOINT, AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE; the
 # login is azure/login through GitHub's OIDC, no client secret), Tauri's
 # signCommand (signtool with the Azure dlib) signs the app exe and the
-# installer, the engine build signs each of the engine's .exe, .dll and .pyd
+# installer, the engine build signs each of the engine's PE .exe, .dll and .pyd
 # files that has no valid signature with that same command, signtool verify
 # /pa must accept all of them, and a pushed tag publishes the installer to the
 # same downloads (brindle_x64-setup.exe, brindle_arm64-setup.exe). The ARM64
@@ -100,11 +100,12 @@
 #
 # Staff builds: a push to main that touches the app (the
 # paths app.yml runs for) builds the Apple Silicon Mac and the Windows
-# installer, at that commit, as soon as `staff-identity` has its version,
-# while `staff-gate` waits beside them until
-# it finds the commit on main with the newest matching App run passed, and
-# the newest matching CI run passed when one exists; nothing is published
-# unless it does. Both builds carry
+# installer, at that commit, as soon as `staff-identity` has its version;
+# once they finish, `staff-gate` looks once for the commit on main with the
+# newest matching App run passed, and the newest matching CI run passed when
+# one exists; nothing is published unless it finds them. If a check is still
+# running, app-staff-gate.yml re-runs `staff-gate` once it has passed (no
+# runner waits for CI). Both builds carry
 # the version <package.json version>+release.<run>.<sha12>, their updater
 # bundles signed with the staff key (app/src-tauri/staff-updater.pub), both
 # in the `desktop-staff-release` environment, and `release-publish`, the
@@ -171,8 +172,13 @@ on:
 permissions:
   contents: read
 
+# A ref's runs queue one behind another. A re-run attempt (app-staff-gate.yml
+# re-runs a pending staff-gate) gets a group of its own: queued in the ref's
+# group it would cancel a newer commit's pending run, GitHub keeping one
+# pending run per group. release-publish's conditional promote already keeps
+# a re-run publishing beside a newer run from moving the feed back.
 concurrency:
-  group: app-release-${{ github.ref }}
+  group: app-release-${{ github.ref }}${{ github.run_attempt != '1' && format('-rerun-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
@@ -236,22 +242,28 @@ jobs:
 
   # A main push publishes staff only once the newest App run, and CI's run
   # when ci.yml ran, for exactly that commit passed. They start on the same
-  # push, so this waits for them, up to the CI_GATE_DEADLINE_MINUTES variable
-  # (default 45; keep it under this job's 60-minute limit), while `macos`
-  # builds beside it. Every job that publishes staff (`release-publish`)
-  # needs this one and its go; `macos` does not, so the wait and the build
-  # overlap. A failure, or still running at the deadline, fails this job and
-  # nothing is published: re-run the failed jobs once those checks have
-  # passed (the build is kept; release-publish then publishes it).
+  # push as the build, which starts at once and does not wait for them; this
+  # job looks once, after the build, so no runner waits for CI. Every job
+  # that publishes staff (`release-publish`) needs this one and its go.
+  # A check still running ends it green but pending, go=false (the "Checks
+  # still pending" step runs), so an ordinary push whose build beats CI is no
+  # failure; app-staff-gate.yml re-runs this job, and with it
+  # release-publish, once CI and App have passed (the build is kept). A
+  # failed check, or a commit off main, fails it as refused, which nothing
+  # re-runs by itself: re-run the failed jobs once those checks have passed.
   staff-gate:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [staff-identity, macos, windows]
+    if: >-
+      !cancelled() && needs.macos.result == 'success'
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read   # the CI and App workflow runs for this commit
     outputs:
       go: ${{ steps.gate.outputs.go }}
+      state: ${{ steps.gate.outputs.state }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,20 +272,26 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
+      # Exits 0 with go=true, or go=false and state=pending; 1 on a refusal.
       - name: On main, CI and App passed
         id: gate
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_GATE_DEADLINE_MINUTES: ${{ vars.CI_GATE_DEADLINE_MINUTES }}
         run: node app/scripts/release_publish.mjs ci-gate
+      # Its name is release_publish.mjs's PENDING_STEP: app-staff-gate.yml
+      # re-runs this job only when this step ran (the job itself ends green).
+      - name: Checks still pending
+        if: steps.gate.outputs.state == 'pending'
+        run: |
+          echo "CI or App was still running for $GITHUB_SHA when the build finished: nothing published yet; app-staff-gate.yml re-runs this job once both have passed." >> "$GITHUB_STEP_SUMMARY"
 
   # Staff builds only need Apple Silicon; tagged releases retain both arches.
   # Nothing is published from here: the
   # `macos-publish` job does that once both have passed (`release-publish`
   # for a release-branch build).
   macos:
-    # A staff build starts once its identity is known, beside staff-gate's
-    # wait; only release-publish, which needs staff-gate's go, publishes it.
+    # A staff build starts once its identity is known, without waiting for
+    # CI; only release-publish, which needs staff-gate's go, publishes it.
     needs: [staff-identity, release-gate]
     if: >-
       !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag' && needs.release-gate.result == 'success')
@@ -1246,7 +1264,7 @@ jobs:
 
   windows:
     # A staff build (a main push) starts once its identity is known, as the
-    # macos job does, beside staff-gate's wait; it publishes nothing itself:
+    # macos job does, without waiting for CI; it publishes nothing itself:
     # release-publish, which needs staff-gate's go, publishes its installer.
     needs: [staff-identity, release-gate]
     if: >-
@@ -1579,8 +1597,8 @@ jobs:
             --setup "$setup" --arch "$ARCH" --version "$VERSION" --work "$(cygpath -w "$RUNNER_TEMP/update-check")"
 
       # What a downloader's Windows will decide, checked on what is about to be
-      # published: the installer, the app exe it installs and every .exe, .dll
-      # and .pyd of the engine it installs must carry a valid Authenticode
+      # published: the installer, the app exe it installs and every PE .exe,
+      # .dll and .pyd of the engine it installs must carry a valid Authenticode
       # signature (signtool verify /pa). Otherwise the job fails and nothing is
       # published. The app exe is checked as extracted from the installer:
       # target/release's copy is not what ships (Tauri patches it per bundle
@@ -1604,13 +1622,8 @@ jobs:
             MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /v "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
           done
           [ -d "$INSTALLED/engine" ] || { echo "::error::no installed engine to verify"; exit 1; }
-          count=0
-          while IFS= read -r -d '' f; do
-            MSYS2_ARG_CONV_EXCL='*' "$SIGNTOOL" verify /pa /q "$(cygpath -w "$f")" || { echo "::error::$f is not validly signed"; exit 1; }
-            count=$((count + 1))
-          done < <(find "$INSTALLED/engine" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.pyd' \) -print0)
-          [ "$count" -gt 0 ] || { echo "::error::no signed files found in the installed engine"; exit 1; }
-          echo "The engine's $count executables and libraries verify." >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-project --python 3.12 scripts/build_engine_windows.py verify-engine \
+            "$(cygpath -w "$INSTALLED/engine")" --signtool "$SIGNTOOL" >> "$GITHUB_STEP_SUMMARY"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
       # No later step needs the Azure session.

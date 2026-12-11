@@ -105,6 +105,47 @@ def test_work_the_previous_builder_merged_shows_merged_and_ships_with_the_rest(d
     assert sent[-1][0] == "release" and sent[-1][1]["done"] == ["schema"]
 
 
+# The builder revises the imported plan: what the previous builder merged is that work, whatever id
+# the revised split gives it, and a revision that edits the merged worker itself keeps it as it was.
+@pytest.mark.parametrize("split, states, done, kept", [
+    pytest.param([{"id": "schema", "title": "Schema v2", "files": ["src/audit.py"]}, {"id": "ui", "title": "UI"}],
+                 ["merged", "queued"], ["schema"], ["schema"], id="edited"),
+    pytest.param([{"id": "tables", "title": "Schema"}, {"id": "ui", "title": "UI"}], ["merged", "queued"],
+                 ["tables"], [], id="renamed", marks=pytest.mark.variant(
+                     "merged work under a new id must still show merged, and is not carried in again under its "
+                     "old id: keeping by id alone passes edited and fails here")),
+])
+def test_inherited_work_follows_the_task_when_a_revision_changes_its_id(db, session, monkeypatch, split, states,
+                                                                         done, kept):
+    boss, _ = session
+    view = {**VIEW, "split": [{"id": "schema", "title": "Schema"}, {"id": "ui", "title": "UI"}]}
+    block = {**ownership("build"), "last_release": {"by": {"id": "u_jon", "name": "Jon"}, "at": 1796000200,
+                                                    "note": None, "done": ["schema"], "branches": [],
+                                                    "reason": None}}
+    pid = po.import_plan(db, DOC, view, block, root_id=boss.id)
+    po.apply_ownership(db, pid, block)          # a sync keeps the block, the previous builder's release with it
+    monkeypatch.setattr(plans, "_library_draft", lambda *a, **kw: None)     # the Library opens its draft
+    plans.start_draft(db, pid, author=plan_docs.PERSON)
+    reply = plans.propose(db, boss, PLAN, split=split, plan_id=pid)
+    assert reply.get("kept_inherited", []) == kept
+    assert [t["state"] for t in plans.doc_tasks(db, DOC)] == states
+    # The revision approved and built (version 2): the progress the Library reads, and a release's done,
+    # follow it too.
+    db.conn.execute("UPDATE plan_versions SET state='archived' WHERE plan_id=?", (pid,))
+    db.conn.execute("INSERT INTO plan_versions (plan_id, version, rev, state, asked_by, asked_at, approved_at,"
+                    " built_at, library_rev) VALUES (?, 2, ?, 'building', ?, 1.0, 1.0, 1.0, 4)",
+                    (pid, plans.get(db, pid)["rev"], plan_docs.PERSON))
+    assert [w["state"] for w in plan_progress.body(db, pid, 1)["workers"]] == states
+    sent = []
+
+    def call(method, path, body=None, **kw):
+        sent.append((path.rsplit("/", 1)[1], body))
+        return 200, {"ownership": ownership("release") if path.endswith("/release") else block}
+    monkeypatch.setattr(ad, "_call", call)
+    po.release_build(db, pid, push=False)
+    assert sent[-1][0] == "release" and sent[-1][1]["done"] == done
+
+
 class Crash(BaseException):
     """brindle stopping between two steps of a Build (not an error it handles)."""
 
@@ -218,6 +259,8 @@ def test_a_build_stopped_after_its_claim_is_resumed_by_the_next_sync(db, board, 
     assert (len(board.sessions), briefs(db, root)) == (1, 1)
 
 
+@pytest.mark.variant("a Build stopped before it made its supervisor: no background pass may start a paid session; "
+                     "the other resume tests all have a supervisor to resume into")
 def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_build(db, board, monkeypatch):
     held, real, replay = {}, po._start_session, ad._call
 
@@ -247,10 +290,21 @@ def test_a_build_stopped_before_its_supervisor_waits_for_the_person_to_press_bui
     assert origin["built_at"] == board.claim
 
 
-def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board):
+@pytest.mark.parametrize("closes", [
+    pytest.param("session", marks=pytest.mark.variant(
+        "the session dismissed: a closed import is never resurrected by a sync; since the explicit closed-import "
+        "check went, this guards it through the builder lookup alone")),
+    pytest.param("plan", marks=pytest.mark.variant(
+        "the plan closed with its session still live: that supervisor holds a plan, so no resume may import into "
+        "it again; the session row covers a dismissed supervisor")),
+])
+def test_a_sync_leaves_closed_an_imported_build_whose_session_the_person_closed(db, board, closes):
     got = po.build_from_board(db, DOC, 3)
     pid, root = got["plan_id"], got["session"]
-    db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    if closes == "session":
+        db.conn.execute("UPDATE agents SET dismissed_at=? WHERE id=?", (time.time(), root))
+    else:
+        db.conn.execute("UPDATE plans SET state=? WHERE id=?", (plans.CLOSED, pid))
     po.at_sync(db, pid, {"rev": 3, "ownership": got["ownership"]})       # the claim is still this account's
     po.resume_imports(db)
     assert board.sessions == [root]
@@ -267,9 +321,9 @@ def closed_session(db, first):
 
 @pytest.mark.parametrize("first_by, since", [
     pytest.param("u_priya", released, marks=pytest.mark.variant(
-        "this account's own released (taken) copy of the revision: the closed check's state clause")),
+        "this account's own released (taken) copy of the revision must not stop the later Build's resume")),
     pytest.param("u_jon", closed_session, marks=pytest.mark.variant(
-        "another account's import of the revision, closed: the closed check's owner clause")),
+        "another account's import of the revision, closed, must not stop the later Build's resume")),
 ])
 def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, first_by, since):
     board.me = first_by
@@ -297,6 +351,46 @@ def test_a_released_copy_does_not_stop_the_resume_of_a_later_build(db, board, mo
     pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
     assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
     assert pid[0] != first["plan_id"]
+
+
+def closed_plan(db, first):
+    db.conn.execute("UPDATE plans SET state=? WHERE id=?", (plans.CLOSED, first["plan_id"]))
+
+
+@pytest.mark.parametrize("since", [
+    pytest.param(closed_plan, id="plan", marks=pytest.mark.variant(
+        "regression: an earlier import of the revision this account closed stopped the resume of a later Build; the "
+        "fix deletes that check, so no line is left that only this row reaches")),
+    pytest.param(closed_session, id="session", marks=pytest.mark.variant(
+        "this account's earlier import closed by dismissing its session, not by closing the plan: the other half "
+        "of the old closed-import check")),
+])
+def test_a_closed_import_does_not_stop_the_resume_of_a_later_build(db, board, monkeypatch, since):
+    first = po.build_from_board(db, DOC, 3)      # this account's import of revision 3, then closed by the person
+    since(db, first)
+    held, real, replay = {}, po.import_plan, ad._call
+
+    def call(method, path, body=None, **kw):      # the design's ownership block names the claim it holds
+        status, resp = replay(method, path, body, **kw)
+        if method == "POST":
+            held.update(resp["ownership"])
+        return status, ({**resp, "ownership": held} if method == "GET" and held else resp)
+
+    def crash_once(*a, **kw):
+        monkeypatch.setattr(po, "import_plan", real)
+        raise Crash
+    monkeypatch.setattr(ad, "_call", call)
+    monkeypatch.setattr(po, "import_plan", crash_once)
+    with pytest.raises(Crash):                    # Build pressed again on revision 3: its supervisor made, no import
+        po.build_from_board(db, DOC, 3)
+    later = board.sessions[-1]
+    po.resume_imports(db)
+    # Resumed into the supervisor that Build made, briefed once; the closed import stays closed, no session started.
+    pid = db.conn.execute("SELECT id FROM plans WHERE root_id=?", (later,)).fetchone()
+    assert pid is not None and board.sessions == [first["session"], later] and briefs(db, later) == 1
+    assert pid[0] != first["plan_id"]
+    po.resume_imports(db)                        # nothing left to resume: nothing done twice
+    assert (len(board.sessions), briefs(db, later)) == (2, 1)
 
 
 def closed(db, board, pid, root):

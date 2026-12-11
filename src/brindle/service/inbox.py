@@ -92,7 +92,9 @@ def needs_you(agent: dict, ws: dict) -> str | None:
         return FAILED.get(agent.get("failed_why"), FAILED_UNKNOWN)
     if ws.get("asking") == agent["id"]:
         return "has a question"
-    return None if ws.get("autopilot") else awaiting_review(agent, ws)
+    if not ws.get("autopilot") or (ws.get("review_state") or "").startswith("needs you:"):
+        return awaiting_review(agent, ws)
+    return None
 
 
 def summary(snap: list[dict]) -> str:
@@ -450,6 +452,8 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
             row = db.get_agent(a["id"])
             if row is None:
                 continue
+            if a["status"] == "waiting" and row.status != "waiting":
+                a = {**a, "status": row.status}
             link = {"agent_id": a["id"], "workspace_id": ws["id"], "root_id": autopilot.root_of(db, a["id"])}
             # A failed merge waits on the person even when autopilot reviews the rest.
             reason = needs_you(a, ws) or next(
@@ -477,14 +481,14 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
                                         choices=[InboxChoiceDTO(id=n, label=label) for n, label in menu.choices]))
             elif reason and not asking:
                 kind = _kind(a, ws, reason)
-                asked = db.get_autopilot(row.id) if kind == "question" else None
-                out.append(InboxItemDTO(kind=kind, reason=reason, **link,
-                                        request_id=str(occurrences.get(f"question:{a['id']}", 0)) if kind == "question"
-                                        else str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
-                                        detail=asked.question if asked else row.failed_why.removeprefix("review: ")
-                                        if (row.failed_why or "").startswith("review: ")
-                                        else worker_prompts.described(db, row) if kind == "waiting" else None,
-                                        action=_sign_in(row.provider) if kind == "credentials" else None))
+                # The live autopilot row below is authoritative for questions, even with a cached snapshot.
+                if kind != "question":
+                    out.append(InboxItemDTO(kind=kind, reason=reason, **link,
+                                            request_id=str(row.status_since) if kind in ("waiting", "credentials", "failed") else None,
+                                            detail=row.failed_why.removeprefix("review: ")
+                                            if (row.failed_why or "").startswith("review: ")
+                                            else worker_prompts.described(db, row) if kind == "waiting" else None,
+                                            action=_sign_in(row.provider) if kind == "credentials" else None))
             # A worker's plan proposal is its supervisor's to approve (approve_plan); it is
             # never an Inbox card. The supervisor decides whether the person should weigh in.
             if row.parent_id is not None:
@@ -522,11 +526,12 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     team_changes = {i.doc for i in team_items if i.kind == inbox_team.CHANGES}
     # Prefer the author's cross-device notice, which carries the reviewer and their note.
     review_items = [i for i in _review_items(db, repo_root) if i.kind != inbox_team.CHANGES or i.doc not in team_changes]
+    visual_items, visual_questions = _visual_items(db, repo_root)
     all_items = (out + _job_items(db, repo_root) + _idle_items(db, repo_root)
                  + _doc_items(db, repo_root, shown) + review_items
                  # One card per provider limit: sessions to switch and workers'
                  # handovers (brindle.handover) on it alike.
-                 + _visual_items(db, repo_root) + provider_switch.inbox_items(db, repo_root)
+                 + visual_items + provider_switch.inbox_items(db, repo_root)
                  + _plan_offer_items(db, repo_root) + _paused_plan_items(db, repo_root)
                  + _plan_approval_items(db, repo_root, _not_the_final(approvals, review_items)) + _setup_items()
                  + _worker_consents(db, repo_root)
@@ -537,11 +542,11 @@ def items(db: DB, repo_root: str | None, panes: dict[str, bool] | None = None,
     hidden = dismissed_keys(db)
     shown_items = [i for i in all_items if (_requires_consent(i) or _dismiss_key(i) not in hidden) and (not i.agent_id
                    or (a := db.get_agent(i.agent_id)) is None or not view.past_worker(a))]
-    # A choice visual is where the person answers the session. Fold in its
-    # pane or blocked question and the generic card when the agent waits.
-    choosing = {i.root_id for i in shown_items if i.kind == "visual" and i.reason == "asks you to choose"}
+    # Fold only the question occurrence that an open choice visual represents.
+    choosing = {(i.root_id, visual_questions[i.visual_id]) for i in shown_items
+                if i.kind == "visual" and i.visual_id in visual_questions}
     return [i.model_copy(update={"inbox_group": inbox_team.group(i.kind, i.share_role, i.chat)})
-            for i in shown_items if i.kind not in ("question", "waiting") or i.root_id not in choosing]
+            for i in shown_items if i.kind != "question" or (i.agent_id, i.request_id) not in choosing]
 
 
 def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
@@ -576,6 +581,20 @@ def _job_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
+def answer_question(db: DB, agent_id: str, text: str, request_id: str | None = None) -> dict:
+    """Accept the person's answer through the normal delivery queue and settle its question."""
+    if not text.strip():
+        raise ServiceError("invalid", "give text")
+    with agents.delivery_lock(agent_id):
+        question = autopilot.inbox_question(db, agent_id)
+        if question is None or (request_id is not None and question[0] != request_id):
+            raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+        occurrence, asked_by = question
+        status = agents.send_answer(db, agent_id, text, asked_by)
+        autopilot.settle_question(db, agent_id, occurrence)
+    return {"status": status}
+
+
 def _pane_question(agent: Agent) -> prompt_answer.QuestionMenu | None:
     """The Claude question menu ``agent``'s pane shows, or None."""
     if agent.provider != "claude" or not agent.tmux_window or _closed(agent):
@@ -606,6 +625,8 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
         menu = _pane_question(fresh) if fresh.status == "waiting" else None
         if menu is None or menu.token(fresh.status_since) != token:
             raise ServiceError("conflict", "that question is no longer waiting for this answer", 409)
+        root_id = autopilot.root_of(db, fresh.id)
+        question = autopilot.inbox_question(db, root_id, questions=[menu.question])
         key = choice if choice is not None else menu.other
         if key is None or (choice is not None and choice not in {n for n, _ in menu.choices}):
             raise ServiceError("conflict", "the question doesn't offer that answer", 409)
@@ -627,7 +648,9 @@ def choose_answer(db: DB, agent_id: str, token: str, choice: str | None = None, 
                 tmux.paste(fresh.tmux_window, text.strip(), server=server, authorize=authorize)
         except tmux.TmuxError as e:
             raise ServiceError("conflict", "the agent's pane is gone", 409) from e
-        db.set_status(fresh.id, "processing", only_if="waiting")
+        db.finish_pane_question(fresh, menu.token(None))
+        if question and (question[1] or root_id) == fresh.id:
+            autopilot.settle_question(db, root_id, question[0])
     return {"status": "chosen", "choice": key}
 
 
@@ -646,11 +669,12 @@ def _idle_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
     return out
 
 
-def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
-    """Unread visual revisions and open questions (brindle.visuals)."""
+def _visual_items(db: DB, repo_root: str | None) -> tuple[list[InboxItemDTO], dict[str, str]]:
+    """Unread visuals and the question occurrences they replace."""
     from brindle import visuals
 
     out = []
+    questions = {}
     # An Approve held for the Library that couldn't be applied: the person was told nowhere else.
     refused = {r["plan_id"]: r["approve_refused"] for r in db.conn.execute(
         "SELECT p.id AS plan_id, COALESCE(p.approval_notice, s.approve_refused) AS approve_refused"
@@ -671,12 +695,15 @@ def _visual_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:
         visual_kind = "plan" if v["kind"] == "plan" else "visual"
         reason = refused.get(v["id"]) or ("asks you to choose" if v["options"] or v.get("choices")
                                           else f"{visual_kind} is ready")
+        binding = visuals.inbox_question_binding(db, v)
+        if binding:
+            questions[v["id"]] = binding[0]
         # Old plan dismissals did not record a revision, so applying one here could hide a new proposal.
         out.append(InboxItemDTO(kind="visual", reason=reason, detail=v["title"],
                                 request_id=str(v["rev"]) if visual_kind == "plan" else None,
                                 visual_id=v["id"], visual_kind=visual_kind, agent_id=root.id, workspace_id=root.workspace_id,
                                 root_id=root.id))
-    return out
+    return out, questions
 
 
 def _plan_offer_items(db: DB, repo_root: str | None) -> list[InboxItemDTO]:

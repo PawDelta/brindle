@@ -1577,6 +1577,9 @@ def test_lapsed_plan_becomes_a_personal_doc(db, parts, session, backend, monkeyp
     monkeypatch.setattr(ad, "_session", lambda client=None, store=None: (net["client"], net["store"]))
     monkeypatch.setattr(credentials, "default_store", lambda: net["store"])
     monkeypatch.setattr(ad, "on_merged", lambda *a: None)
+    # Its background passes ask the server again right after an outage: no wait after a failed
+    # entitlement fetch (test_entitlement_refetch_backs_off_until_a_success covers the wait).
+    monkeypatch.setattr(auth, "ENTITLEMENT_BACKOFF_FIRST", 0.0)
     share_asked(db, pid, TEAM, reviewers=[{"sub": "u_a"}, {"sub": "u_b"}], **net)
     lib.sign_offs.append({"rev": 1, "sub": "u_a", "at": 9.0})
     lib.threads = [{"id": 1, "kind": "comment", "rev": 1, "author": "u_a", "text": "Which VM?", "status": "open",

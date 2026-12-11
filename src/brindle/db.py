@@ -20,9 +20,10 @@ import uuid
 import weakref
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
+from pathlib import Path
 from typing import Callable, Iterator
 
-from brindle import bus, paths
+from brindle import bus, filelock, paths
 from brindle.config import db_path
 from brindle.redact import mask
 
@@ -248,6 +249,16 @@ CREATE INDEX IF NOT EXISTS goal_archives_branch ON goal_archives(repo_root, bran
 CREATE TABLE IF NOT EXISTS goal_summaries (
     root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
     summary TEXT NOT NULL
+);
+-- A worker can ask through the session's supervisor. Keep that attribution outside the released table.
+CREATE TABLE IF NOT EXISTS inbox_question_askers (
+    root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
+    asked_by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbox_question_times (
+    root_id TEXT PRIMARY KEY REFERENCES autopilot(root_id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    asked_at REAL NOT NULL
 );
 -- brindle's per-goal offer to plan first, outside the released autopilot table
 -- (requested: the retired analysis-doc request, kept for compatibility).
@@ -1278,6 +1289,12 @@ CREATE TABLE IF NOT EXISTS visuals (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS visuals_root ON visuals(root_id, created_at);
+CREATE TABLE IF NOT EXISTS inbox_visual_questions (
+    visual_id TEXT PRIMARY KEY REFERENCES visuals(id) ON DELETE CASCADE,
+    rev INTEGER NOT NULL,
+    occurrence TEXT NOT NULL,
+    asked_by TEXT
+);
 CREATE TABLE IF NOT EXISTS kept_visuals (
     id TEXT PRIMARY KEY,           -- the visual's id; outlives the visual and its session
     title TEXT NOT NULL,
@@ -1940,6 +1957,22 @@ CREATE TABLE IF NOT EXISTS chat_files (
     path TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (org, file)
 );
+-- A release or assign of a plan's build under way (plan_ownership._give_up), one per plan: the
+-- process running it (pid, and its birth as procs.birth_of reads it), the machine's boot it ran
+-- in (boot, as spawn.boot_id reads it; NULL in a record written before it was kept), the
+-- request's token, and the step it reached (stopping: nothing sent yet; sending: the request may
+-- reach the server, since at). Deleted when the request is answered; one left behind by a
+-- process that died is finished by plan_ownership.recover_releases.
+CREATE TABLE IF NOT EXISTS plan_releases (
+    plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,
+    token TEXT NOT NULL,
+    action TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    birth TEXT,
+    step TEXT NOT NULL,
+    at REAL NOT NULL,
+    boot TEXT
+);
 """
 
 
@@ -2398,6 +2431,7 @@ class Task:
 
 
 ANSWERED_PERMISSION_PANE = "answered-permission-pane"
+ANSWERED_QUESTION_PANE = "answered-question-pane"
 
 
 def request_subagent(row) -> str | None:
@@ -2744,8 +2778,6 @@ class DB:
     def __init__(self, path: str | None = None) -> None:
         p = str(path) if path is not None else str(db_path())
         if p != ":memory:":
-            from pathlib import Path
-
             Path(p).parent.mkdir(parents=True, exist_ok=True)
         self.path = p
         self.conn = sqlite3.connect(p, timeout=_BUSY_WAIT, isolation_level=None, check_same_thread=False,
@@ -2753,32 +2785,53 @@ class DB:
         self.conn.row_factory = sqlite3.Row
         self.conn.create_function("path_key", 1, _path_key, deterministic=True)
         try:
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > SCHEMA_VERSION:
-                raise RuntimeError(
-                    "This database was written by a newer brindle. Update brindle."
-                )
-            if (version == SCHEMA_VERSION and p in _set_up
-                    and self.conn.execute("PRAGMA schema_version").fetchone()[0] == _set_up[p]):
-                self.conn.execute("PRAGMA foreign_keys=ON")     # a connection's own setting
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            # With WAL, NORMAL syncs the log at checkpoints, not at every commit: SQLite's recommended
+            # pairing. No corruption either way; a power cut can lose the last commits, which recovery
+            # rebuilds from tmux. FULL cost 2.2 ms a commit on Windows (0.03 with NORMAL), 0.04 on a Mac
+            # (0.007): scripts/windows/test-sqlite-sync.md. A connection's own setting, so set on every open.
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            version = self._user_version()
+            if self._schema_is_current(version):
                 self._enforce_permissions()     # SQLite makes its -wal and -shm files afresh
                 return
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
-            # A new database's schema is one transaction: run statement by statement (autocommit) each of
-            # its ~190 would commit, and sync the disk, alone: seconds on Windows, at every first start.
-            # One that has its schema keeps the statements apart, so opening it never takes the write lock.
-            self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
-            self._enforce_permissions()
-            self._migrate()
-            # Mark the upgrade only after all required migrations succeed.
-            if version < SCHEMA_VERSION:
-                self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            if p != ":memory:":
-                _set_up[p] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
+            # Serialize schema setup across processes. Read the version and migration
+            # columns while holding the lock, after any previous opener has finished.
+            lock = (filelock.locked(f"{Path(p).resolve()}.migrate.lock")
+                    if p and p != ":memory:" else nullcontext())
+            with lock:
+                self._setup_schema()
         except BaseException:
             self.conn.close()
             raise
+
+    def _user_version(self) -> int:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError("This database was written by a newer brindle. Update brindle.")
+        return version
+
+    def _schema_is_current(self, version: int) -> bool:
+        cached = _set_up.get(self.path)
+        return (version == SCHEMA_VERSION and cached is not None
+                and self.conn.execute("PRAGMA schema_version").fetchone()[0] == cached)
+
+    def _setup_schema(self) -> None:
+        version = self._user_version()
+        if self._schema_is_current(version):
+            self._enforce_permissions()
+            return
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        # Batch the schema of a new database to avoid a disk sync per statement.
+        # An existing schema keeps the statements apart to avoid taking a SQLite write lock on open.
+        self.conn.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nCOMMIT;" if version < SCHEMA_VERSION else SCHEMA)
+        self._enforce_permissions()
+        self._migrate()
+        # Mark the upgrade only after all required migrations succeed.
+        if version < SCHEMA_VERSION:
+            self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        if self.path and self.path != ":memory:":
+            _set_up[self.path] = self.conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _enforce_permissions(self) -> None:
         if self.path == ":memory:":
@@ -3029,6 +3082,8 @@ class DB:
         merge_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(session_pr_merges)")}
         if "owner" not in merge_cols:
             self.conn.execute("ALTER TABLE session_pr_merges ADD COLUMN owner TEXT")
+        if "boot" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(plan_releases)")}:
+            self.conn.execute("ALTER TABLE plan_releases ADD COLUMN boot TEXT")
         input_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(visual_input_state)")}
         if "observer" not in input_cols:
             self.conn.execute("ALTER TABLE visual_input_state ADD COLUMN observer INTEGER NOT NULL DEFAULT 0")
@@ -4227,19 +4282,20 @@ class DB:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind='pane-delivery'", (agent_id,))
 
     def claim_stop_mark(self, agent_id: str, kind: str, status_since: float,
-                        reopened_at: float | None) -> tuple[bool, str | None]:
+                        reopened_at: float | None, *, any_result: bool = False) -> tuple[bool, str | None]:
         """``claim_mark`` for a notice about one stop of an idle agent, the
         one its caller read (``status_since``, ``reopened_at``): won only if
-        that stop is still the agent's current one, with no result, and not
-        claimed yet. A stale read of an older stop neither sends its notice
-        nor overwrites a newer stop's mark. Returns whether it won and the
-        value it replaced (for ``release_stop_mark``)."""
+        that stop is still the agent's current one, with no result (or any,
+        with ``any_result``: a worker in a fix round keeps its first report's),
+        and not claimed yet. A stale read of an older stop neither sends its
+        notice nor overwrites a newer stop's mark. Returns whether it won and
+        the value it replaced (for ``release_stop_mark``)."""
         value = repr(status_since)
         with self.tx() as c:
             current = c.execute(
-                "SELECT 1 FROM agents WHERE id=? AND status='idle' AND result IS NULL"
+                "SELECT 1 FROM agents WHERE id=? AND status='idle' AND (result IS NULL OR ?)"
                 " AND COALESCE(status_since, created_at) IS ? AND reopened_at IS ?",
-                (agent_id, status_since, reopened_at)).fetchone()
+                (agent_id, any_result, status_since, reopened_at)).fetchone()
             if current is None:
                 return False, None
             row = c.execute("SELECT value FROM agent_marks WHERE agent_id=? AND kind=?",
@@ -4433,7 +4489,7 @@ class DB:
         then (see _record_worker). ``fold_visuals=False``: the person's message
         that must not close their open visual prompts (inbox_unfolded)."""
         now = time.time()
-        with self.tx() as c:
+        with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
             cur = c.execute(
                 "INSERT INTO inbox (agent_id, sender_id, body, created_at, noticed_at) VALUES (?,?,?,?,?)",
                 (agent_id, sender_id, mask(body), now, now if notice else None),
@@ -4526,18 +4582,28 @@ class DB:
                 ("answered" if answer else "prompt", answer, agent_id, request_id),
             ).rowcount
             if changed and answer:
-                moved = self._retire_permission_wait(c, agent_id, pane_digest)
+                moved = self._retire_pane_wait(c, agent_id, pane_digest)
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
     def finish_pane_permission(self, agent_id: str) -> None:
         with self.tx() as c:
-            moved = self._retire_permission_wait(c, agent_id, None)
+            moved = self._retire_pane_wait(c, agent_id, None)
         if moved:
             bus.publish_agent(self, "agent.status", agent_id, status="processing")
 
+    def finish_pane_question(self, agent: Agent, question_token: str) -> None:
+        """Retire the waiting spell and remember the menu until the pane moves on."""
+        with self.tx() as c:
+            current = self.get_agent(agent.id)
+            moved = (current is not None and current.status_since == agent.status_since
+                     and self._retire_pane_wait(c, agent.id, question_token, mark=ANSWERED_QUESTION_PANE))
+        if moved:
+            bus.publish_agent(self, "agent.status", agent.id, status="processing")
+
     @staticmethod
-    def _retire_permission_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None) -> bool:
+    def _retire_pane_wait(c: sqlite3.Connection, agent_id: str, pane_digest: str | None,
+                          *, mark: str = ANSWERED_PERMISSION_PANE) -> bool:
         now = time.time()
         moved = bool(c.execute(
             "UPDATE agents SET status='processing', status_since=? WHERE id=? AND status='waiting' "
@@ -4547,11 +4613,11 @@ class DB:
         ).rowcount)
         if moved and pane_digest is None:
             c.execute("DELETE FROM agent_marks WHERE agent_id=? AND kind=?",
-                      (agent_id, ANSWERED_PERMISSION_PANE))
+                      (agent_id, mark))
         elif moved:
             c.execute(
                 "INSERT OR REPLACE INTO agent_marks (agent_id, kind, value) VALUES (?,?,?)",
-                (agent_id, ANSWERED_PERMISSION_PANE, json.dumps([now, pane_digest])),
+                (agent_id, mark, json.dumps([now, pane_digest])),
             )
         return moved
 
@@ -5030,19 +5096,61 @@ class DB:
                 (root_id, int(enabled), time.time()),
             )
 
+    def remember_inbox_question_time(self, root_id: str) -> None:
+        """Keep the original time of the current question, including across reminders."""
+        self.conn.execute(
+            "INSERT INTO inbox_question_times (root_id, generation, asked_at) "
+            "SELECT ap.root_id, COALESCE(o.generation, 0), ap.nudged_time FROM autopilot ap "
+            "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+            "WHERE ap.root_id=? AND ap.state='blocked' AND ap.question=ap.note AND ap.nudged_time>0 "
+            "ON CONFLICT(root_id) DO UPDATE SET generation=excluded.generation, asked_at=excluded.asked_at "
+            "WHERE inbox_question_times.generation<>excluded.generation", (root_id,),
+        )
+
+    def preserve_pruned_question_times(self, cutoff: float) -> None:
+        """Backfill already-reminded questions from their last ask before its event is pruned."""
+        self.conn.execute(
+            "INSERT INTO inbox_question_times (root_id, generation, asked_at) "
+            "SELECT ap.root_id, COALESCE(o.generation, 0), e.ts FROM autopilot ap "
+            "LEFT JOIN inbox_occurrences o ON o.source='question:' || ap.root_id "
+            "LEFT JOIN inbox_question_times t ON t.root_id=ap.root_id AND t.generation=COALESCE(o.generation, 0) "
+            "JOIN events e ON e.id=(SELECT id FROM events WHERE agent_id=ap.root_id "
+            "AND kind='autopilot.need_user' ORDER BY id DESC LIMIT 1) "
+            "WHERE ap.state='blocked' AND ap.question=ap.note AND ap.nudged_time<0 AND t.root_id IS NULL "
+            "AND e.ts<? AND json_extract(e.payload, '$.ask') AND json_extract(e.payload, '$.question')=ap.question "
+            "ON CONFLICT(root_id) DO UPDATE SET generation=excluded.generation, asked_at=excluded.asked_at",
+            (cutoff,),
+        )
+
     def update_autopilot(self, root_id: str, **fields: object) -> None:
         """Update goal fields, joining a caller's goal-replacement transaction."""
         has_summary = "summary" in fields
         summary = fields.pop("summary", None)
         offer = fields.pop("plan_offer", "keep")
         goal_at = fields.pop("offer_goal_at", None)
+        update_asker = "question" in fields or "question_asked_by" in fields
+        asked_by = fields.pop("question_asked_by", None)
+        question_fields = {k: fields[k] for k in fields.keys() & {"state", "note", "question"}}
+        if update_asker:
+            question_fields["asked_by"] = asked_by
         cols = ", ".join(f"{k}=?" for k in fields)
         with (nullcontext(self.conn) if self.conn.in_transaction else self.tx()) as c:
-            if fields.keys() & {"state", "note", "question"}:
-                before = c.execute("SELECT state, note, question FROM autopilot WHERE root_id=?", (root_id,)).fetchone()
-                if before and any(fields[k] != before[k] for k in fields.keys() & {"state", "note", "question"}):
+            nudged_time = fields.get("nudged_time")
+            if isinstance(nudged_time, (int, float)) and nudged_time < 0:
+                self.remember_inbox_question_time(root_id)
+            if question_fields:
+                before = c.execute("SELECT ap.state, ap.note, ap.question, asker.asked_by FROM autopilot ap "
+                                   "LEFT JOIN inbox_question_askers asker ON asker.root_id=ap.root_id "
+                                   "WHERE ap.root_id=?", (root_id,)).fetchone()
+                if before and any(value != before[key] for key, value in question_fields.items()):
                     c.execute("INSERT INTO inbox_occurrences (source, generation) VALUES (?,1) "
                               "ON CONFLICT(source) DO UPDATE SET generation=generation+1", (f"question:{root_id}",))
+                    if update_asker and asked_by != before["asked_by"]:
+                        if asked_by is None:
+                            c.execute("DELETE FROM inbox_question_askers WHERE root_id=?", (root_id,))
+                        else:
+                            c.execute("INSERT INTO inbox_question_askers (root_id, asked_by) VALUES (?,?) "
+                                      "ON CONFLICT(root_id) DO UPDATE SET asked_by=excluded.asked_by", (root_id, asked_by))
             if has_summary:
                 if summary is None:
                     c.execute("DELETE FROM goal_summaries WHERE root_id=?", (root_id,))
@@ -6479,15 +6587,26 @@ class DB:
         with self.tx() as c:
             c.execute("UPDATE native_subagents SET ended_at=? WHERE id=?", (time.time(), sub_id))
 
-    def end_native_subagents(self, parent_id: str) -> None:
+    def end_native_subagents(self, parent_id: str) -> float:
         """Mark every still-running native subagent of ``parent_id`` as ended:
         for when the parent itself stops (paused or killed), since a dead
-        parent's own SubagentStop hooks will never fire."""
+        parent's own SubagentStop hooks will never fire. Returns the time
+        they were marked ended at, which ``reopen_native_subagents`` takes."""
+        now = time.time()
         with self.tx() as c:
             c.execute(
                 "UPDATE native_subagents SET ended_at=? WHERE parent_id=? AND ended_at IS NULL",
-                (time.time(), parent_id),
+                (now, parent_id),
             )
+        return now
+
+    def reopen_native_subagents(self, parent_id: str, ended_at: float) -> None:
+        """Undo ``end_native_subagents`` (which returned ``ended_at``) for a
+        parent that didn't stop after all: those it ended run again, unless
+        their own SubagentStop has ended them since."""
+        with self.tx() as c:
+            c.execute("UPDATE native_subagents SET ended_at=NULL WHERE parent_id=? AND ended_at=?",
+                      (parent_id, ended_at))
 
     def native_subagents(self, parent_id: str) -> list[NativeSubagent]:
         rows = self.conn.execute(
