@@ -19,7 +19,7 @@ from typing import Any
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from brindle import chat_cache, plan_outbox
+from brindle import chat_cache, plan_outbox, private_file
 from brindle.chat_stub import NotBuilt
 from brindle.daemon.routes_actions import _endpoint
 from brindle.db import DB
@@ -723,10 +723,9 @@ def stage_file(db: DB, org: str, sub: str, conv: str, name: str, data: bytes) ->
         raise ServiceError("invalid", "that conversation id can't hold files")
     data, masked = redact.mask_file(data)
     key = uuid.uuid4().hex
-    folder.mkdir(parents=True, exist_ok=True)
+    private_file.make_dir(folder)
     path = folder / f"{key}-{name}"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as out:
+    with os.fdopen(private_file.create(path), "wb") as out:      # a teammate's file: private to this user
         out.write(data)
     type_ = mimetypes.guess_type(name)[0] or "application/octet-stream"
     plan_outbox.queue_chat(db, sub, f"{org}/{conv}", (key, "/files", {
@@ -792,9 +791,16 @@ def chat_file(db: DB, params: Params, body: Body) -> Any:
     if folder is not None:
         import hashlib
 
-        folder.mkdir(parents=True, exist_ok=True)
+        private_file.make_dir(folder)
         path = folder / file
-        path.write_bytes(data)
+        fd, tmp = private_file.create_temp(folder, f".{file}.")       # written whole, then put in place
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         chat_cache.keep_file(db, org, conv, file, str(path), seq=found["seq"], name=str(entry.get("name") or ""),
                              type=str(entry.get("type") or ""), size=len(data), sha256=hashlib.sha256(data).hexdigest())
     return _file_reply(data, str(entry.get("name") or ""))
