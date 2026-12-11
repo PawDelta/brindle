@@ -90,9 +90,17 @@ def body(db: DB, plan_id: str, claim: int) -> dict:
 def _record(db: DB, plan_id: str, claim: int, tried: dict, *, sent: bool, owed: str | None = None,
             error: str | None = None, stopped: bool = False) -> None:
     """Keep the outcome of one attempt for ``claim``. A row about an older claim starts afresh;
-    one about a newer claim (a later sync stored it meanwhile) is left as it is."""
+    one about a newer claim (a later sync stored it meanwhile) is left as it is. An earlier body
+    that showed a worker running and whose answer never came (``owed`` failed) may be the one the
+    Library holds: when this attempt doesn't land either and replaces it as the last tried, it is
+    kept as ``sent``, so ``publish_stopped`` still hands its running workers on."""
     text = json.dumps(tried, sort_keys=True)
     with db.tx() as c:
+        kept = text if sent else None
+        prior = c.execute("SELECT claim, sent, tried, owed FROM plan_progress WHERE plan_id=?", (plan_id,)).fetchone()
+        if (kept is None and prior is not None and prior["claim"] == claim and prior["owed"] == FAILED
+                and prior["tried"] != text and _shows_running(prior["tried"])):
+            kept = prior["tried"]
         c.execute(
             "INSERT INTO plan_progress (plan_id, claim, sent, tried, owed, error, stopped, at)"
             " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(plan_id) DO UPDATE SET"
@@ -102,7 +110,15 @@ def _record(db: DB, plan_id: str, claim: int, tried: dict, *, sent: bool, owed: 
             "  THEN MAX(plan_progress.stopped, excluded.stopped) ELSE excluded.stopped END,"
             " claim=excluded.claim, tried=excluded.tried, owed=excluded.owed, error=excluded.error, at=excluded.at"
             " WHERE excluded.claim >= plan_progress.claim",
-            (plan_id, claim, text if sent else None, text, owed, error, int(stopped), time.time()))
+            (plan_id, claim, kept, text, owed, error, int(stopped), time.time()))
+
+
+def _shows_running(text: str | None) -> bool:
+    try:
+        workers = json.loads(text or "{}").get("workers") or ()
+    except (ValueError, AttributeError):
+        return False
+    return any(isinstance(w, dict) and w.get("state") in po.RUNNING for w in workers)
 
 
 def _row(db: DB, plan_id: str, claim: int):

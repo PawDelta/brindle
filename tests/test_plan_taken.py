@@ -182,6 +182,8 @@ def library(monkeypatch):
         return 200, {"ownership": replies[tail]}
 
     monkeypatch.setattr(ad, "_call", call)
+    # Signed in, as the replayed Library's answers say: a build given up checks that before it stops anything.
+    monkeypatch.setattr(po, "_signed_in_first", lambda client=None, store=None: None, raising=False)
     return calls
 
 

@@ -20,14 +20,18 @@ A terminal is ended only on positive evidence that it is idle (``_idle``):
   first window ``tmux.ensure_session`` opens), running nothing in front
   (``tmux.PaneInfo.idle``), whose process the process table shows as that
   shell, with no child process at all;
+- the pane has shown no new output for ``QUIET`` seconds (``PaneInfo.activity``:
+  tmux's window_activity, psmux's screen hash): output that merely looks like
+  a prompt, the cursor just after it, is no proof the shell is at rest;
 - and the shell sits at its prompt (``_at_prompt``): work it runs within its
   own process (a builtin-only loop, a cmdlet such as ``Get-Content -Wait``)
   starts no child, and leaves the cursor below the prompt it was typed at.
 
 Anything unknown (a session not listed, a pane whose process isn't in the
-table, a table or screen that can't be read) counts as in use. Each session is planned
-again from a fresh listing just before it is ended, and left if anything
-about it changed. Nothing here raises: an error while planning or ending
+table, a table or screen that can't be read, a pane whose last output time
+isn't known) counts as in use. Each session is planned again from a fresh
+listing just before it is ended, and left if anything about it changed,
+new output included. Nothing here raises: an error while planning or ending
 one terminal is logged and the rest are still tried, and closing a session
 never fails for it (the kill itself is best effort, as tmux.kill_session is).
 """
@@ -37,6 +41,7 @@ from __future__ import annotations
 import logging
 import ntpath
 import re
+import time
 
 from brindle import agents, procs, reap, tmux, view
 from brindle.db import DB, Workspace
@@ -87,6 +92,8 @@ def _screen(pane: str) -> tuple[list[str], int, int] | None:
     return rows.stdout.split("\n"), int(x), int(y)
 
 
+# How long a pane must have shown no new output (tmux.PaneInfo.activity) to count as idle, in seconds.
+QUIET = 60.0
 # How a shell's prompt ends: PowerShell's ``PS C:\\w>``, cmd's ``C:\\w>``, ``$``, ``%``, ``#``, ``❯``.
 PROMPT_ENDS = (">", "$", "%", "#", "❯")
 # A prompt that continues a command being typed (``>>``, sh's ``>``, zsh's ``quote>``): not one at rest.
@@ -123,6 +130,8 @@ def _idle(s: tmux.SessionInfo, live_panes: set[str], live: set[str],
             return False
         if any(q.ppid == p.pid for q in table.values()):
             return False    # a job it started, in front or in the background
+        if p.activity <= 0 or time.time() - p.activity < QUIET:
+            return False    # output of late, or no proof when: a prompt-shaped row may be its output
         if not _at_prompt(_screen(p.id)):
             return False    # work it runs itself (a cmdlet, a builtin loop), or no proof either way
     return True
@@ -131,7 +140,7 @@ def _idle(s: tmux.SessionInfo, live_panes: set[str], live: set[str],
 def _state(s: tmux.SessionInfo) -> tuple:
     """What about ``s`` must not change between planning and ending it."""
     return (s.attached, s.created, s.home,
-            tuple((p.id, p.pid, p.command, p.start, p.dead, p.path) for p in s.panes))
+            tuple((p.id, p.pid, p.command, p.start, p.dead, p.path, p.activity) for p in s.panes))
 
 
 def _plan(db: DB, root_id: str, only: str | None = None,
