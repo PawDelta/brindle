@@ -3355,6 +3355,18 @@
           "default": null,
           "title": "Decided"
         },
+        "library": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Library"
+        },
         "rule": {
           "anyOf": [
             {
@@ -5995,6 +6007,173 @@
         "private"
       ],
       "title": "ChatPrivateDTO",
+      "type": "object"
+    },
+    "ChatProposalDTO": {
+      "description": "An outside agent's Library proposal still waiting on a person (UC-84), from its card in ``conv``:\nthe board shows it as a Drafting card marked with ``proposed_by``. ``title`` and ``text`` are the\nagent's words.",
+      "properties": {
+        "area": {
+          "default": "library",
+          "title": "Area",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "proposal": {
+          "title": "Proposal",
+          "type": "string"
+        },
+        "proposed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Proposed By"
+        },
+        "seq": {
+          "default": 0,
+          "title": "Seq",
+          "type": "integer"
+        },
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "what": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "What"
+        }
+      },
+      "required": [
+        "proposal",
+        "conv"
+      ],
+      "title": "ChatProposalDTO",
+      "type": "object"
+    },
+    "ChatProposalsDTO": {
+      "$defs": {
+        "ChatProposalDTO": {
+          "description": "An outside agent's Library proposal still waiting on a person (UC-84), from its card in ``conv``:\nthe board shows it as a Drafting card marked with ``proposed_by``. ``title`` and ``text`` are the\nagent's words.",
+          "properties": {
+            "area": {
+              "default": "library",
+              "title": "Area",
+              "type": "string"
+            },
+            "at": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "At"
+            },
+            "conv": {
+              "title": "Conv",
+              "type": "string"
+            },
+            "proposal": {
+              "title": "Proposal",
+              "type": "string"
+            },
+            "proposed_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Proposed By"
+            },
+            "seq": {
+              "default": 0,
+              "title": "Seq",
+              "type": "integer"
+            },
+            "text": {
+              "default": "",
+              "title": "Text",
+              "type": "string"
+            },
+            "title": {
+              "default": "",
+              "title": "Title",
+              "type": "string"
+            },
+            "what": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "What"
+            }
+          },
+          "required": [
+            "proposal",
+            "conv"
+          ],
+          "title": "ChatProposalDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first.",
+      "properties": {
+        "proposals": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatProposalDTO"
+          },
+          "title": "Proposals",
+          "type": "array"
+        }
+      },
+      "title": "ChatProposalsDTO",
       "type": "object"
     },
     "ChatReadDTO": {
@@ -27681,6 +27860,10 @@
     {
       "method": "GET",
       "path": "/v1/chat/people"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/chat/proposals"
     },
     {
       "method": "GET",

@@ -58,6 +58,8 @@ export interface ApiSchema {
   ChatPrefsDTO: ChatPrefsDTO;
   ChatPrincipalDTO: ChatPrincipalDTO;
   ChatPrivateDTO: ChatPrivateDTO;
+  ChatProposalDTO: ChatProposalDTO;
+  ChatProposalsDTO: ChatProposalsDTO;
   ChatReadDTO: ChatReadDTO;
   ChatRepoDTO: ChatRepoDTO;
   ChatRequestDTO: ChatRequestDTO;
@@ -796,6 +798,7 @@ export interface ChatDecideDTO {
 export interface ChatDecidedDTO {
   committed?: string | null;
   decided?: string | null;
+  library?: string | null;
   rule?: {
     [k: string]: unknown;
   } | null;
@@ -1116,6 +1119,34 @@ export interface ChatPrincipalDTO {
  */
 export interface ChatPrivateDTO {
   private: boolean;
+}
+/**
+ * An outside agent's Library proposal still waiting on a person (UC-84), from its card in ``conv``:
+ * the board shows it as a Drafting card marked with ``proposed_by``. ``title`` and ``text`` are the
+ * agent's words.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatProposalDTO".
+ */
+export interface ChatProposalDTO {
+  area?: string;
+  at?: number | null;
+  conv: string;
+  proposal: string;
+  proposed_by?: string | null;
+  seq?: number;
+  text?: string;
+  title?: string;
+  what?: string | null;
+}
+/**
+ * ``GET /v1/chat/proposals?conv=``: the open Library proposals, newest first.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatProposalsDTO".
+ */
+export interface ChatProposalsDTO {
+  proposals?: ChatProposalDTO[];
 }
 /**
  * ``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).

@@ -42,6 +42,25 @@ it("a row whose list knows a newer version than its detail says so, and no other
   expect(rowOf("current").querySelector("[data-state=newer-pending]")).toBeNull();
 });
 
+it("UC-84 an outside agent's proposal is a Drafting card with its name, and changes nothing until a person approves it", async () => {
+  const proposal = { proposal: "wr_doc", conv: "c_general", what: "backlog_item", title: "Nightly fuzzing", text: "Fuzz the parser nightly.", proposed_by: "planner-bot" };
+  const chatDecide = vi.fn(async () => ({ decided: "accepted", library: "Nightly fuzzing" }));
+  const chatProposals = vi.fn(async () => ({ proposals: [proposal] }));
+  const onOpen = vi.fn();
+  render(<LibraryBoard docs={[plan("p", 1)]} queue={docQueue([])} records={new Map()} folderOf={() => undefined} onOpen={onOpen}
+    proposals={{ conv: "c_general", client: { chatProposals, chatDecide } }} />);
+  const card = await screen.findByTestId("library-proposal");
+  expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("drafting");
+  expect(chatProposals).toHaveBeenCalledWith("c_general");
+  expect(card.querySelector("[data-field=proposed-by]")?.textContent).toContain("planner-bot");
+  expect(card.querySelector("[data-remote=proposal-title]")).not.toBeNull();   // the agent's words, as data
+  expect(chatDecide).not.toHaveBeenCalled();
+  fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+  await vi.waitFor(() => expect(card.getAttribute("data-state")).toBe("approved"));
+  expect(chatDecide).toHaveBeenCalledWith("wr_doc", { action: "add", conv: "c_general" });
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
 it("the board shows one card per plan, with its version", () => {
   const records = new Map([["p", record("archived", "asking")]]);
   render(<LibraryBoard docs={[plan("p", 2), plan("p-copy", 1, "p")]} queue={docQueue([])} records={records} folderOf={() => undefined} onOpen={() => undefined} />);

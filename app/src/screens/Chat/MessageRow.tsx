@@ -19,6 +19,7 @@ import { MessageAttachments } from "./MessageAttachments";   // l2
 import { SupervisorChip } from "./SupervisorChip";
 import { WorkRequestCard } from "./WorkRequest";
 import { RuleSuggestion } from "./RuleSuggestion";   // r2
+import { ProposalCard } from "../Library/ProposalCard";   // UC-84
 
 export interface MessageRowProps {
   message: ChatPostDTO;
@@ -139,6 +140,13 @@ export function MessageRow({ message, me, compact = false, onReply, onEdit, onDe
     // r2: a suggested team rule (or an outside agent's proposed one), with its scope, Add and Not now. The
     // message's id is `<conv>:<seq>` (server.md's Message), which names its conversation.
     body = <RuleSuggestion message={message} conv={message.id.split(":")[0]} client={client} navigate={navigate} />;
+  } else if (kind === "suggestion" && message.rule?.proposal && message.id) {
+    // UC-84 and UC-85: an outside agent's proposal, the card the server posts where it landed. A rule or a
+    // learning is the rule suggestion, marked with the agent's name; a Library item is the board's card.
+    const conv = message.id.split(":")[0], rule = message.rule;
+    body = rule.area === "library"
+      ? <ProposalCard client={client} proposal={{ proposal: rule.proposal!, conv, what: rule.what, title: rule.title, text: rule.text, proposed_by: rule.proposed_by }} />
+      : <RuleSuggestion message={message} conv={conv} client={client} navigate={navigate} />;
   } else if (!SAID.has(kind)) {
     body = <p className="whitespace-pre-wrap text-[14px] leading-[22px] text-ink" data-kind="unknown">{message.text ?? ""}</p>;
   } else {

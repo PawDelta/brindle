@@ -31,7 +31,7 @@ import type {
 import type { ChatLogDTO, ChatSessionDTO, ChatWorkDTO } from "../store/chat";   // s3
 import type { ChatFileDTO, ChatLibraryLinkDTO } from "../store/chat";            // l2
 import type { ChatAttachmentDTO } from "./schema";                                // l2
-import type { ChatOrderDTO } from "../store/chat";                                 // r2
+import type { ChatOrderDTO, ChatProposalDTO } from "../store/chat";                // r2
 /* r2: a team rule in the org library, and where it applies. */
 export type TeamRuleScope = { kind: "org"; repos?: string[] } | { kind: "repos"; repos: string[] };
 export type TeamRuleScopeKind = "repo" | "channel" | "org";
@@ -2354,9 +2354,16 @@ export class DaemonClient {
     return this.put<ChatOrderDTO>(`${chatConvPath(conv)}/order`, order);
   }
 
+  /* `suggestion` may also be an outside agent's proposal id (UC-84, UC-85): Add accepts it, Not now rejects it
+     (`text`: the reason); `library` is the title of the Library item an accepted proposal queued. */
   chatDecide(suggestion: string, body: { action: "add" | "not_now"; scope?: TeamRuleScopeKind; text?: string; conv: string }) {
-    return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null }>(
+    return this.post<{ decided?: string; rule?: { name?: string; version?: number } | null; committed?: string | null; library?: string | null }>(
       `/chat/suggestions/${encodeURIComponent(suggestion)}/decide`, body);
+  }
+
+  /* The outside agents' Library proposals waiting on a person, in one conversation or all of the person's. */
+  chatProposals(conv?: string) {
+    return this.get<{ proposals: ChatProposalDTO[] }>("/chat/proposals", { conv });
   }
 
   chatRules() {

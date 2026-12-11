@@ -224,6 +224,27 @@ describe("team rules", () => {
     expect(within(listed[0]).getByText("Set a timeout on every outbound HTTP call.")).toBeTruthy();
     expect(within(listed[0]).getByText("every repository the team works in")).toBeTruthy();
   });
+
+  it("UC-85 an outside agent's proposed learning is the suggestion card, marked with its name, accepted as proposed", async () => {
+    const decided: [string, unknown][] = [];
+    const client = new DaemonClient({ baseUrl: BASE_URL, token: TOKEN, fetch: async (input, init) => {
+      const decide = new URL(String(input)).pathname.match(/^\/v1\/chat\/suggestions\/([^/]+)\/decide$/);
+      decided.push([decide?.[1] ?? "", JSON.parse(String(init?.body))]);
+      return new Response(JSON.stringify({ decided: "accepted", committed: "/w/search/.brindle/rules/learned.md" }), { headers: { "content-type": "application/json" } });
+    } });
+    // The server's card for a proposal: its sender names the agent by id alone; `proposed_by` is its name.
+    const message = { id: "c-search:42", seq: 42, kind: "suggestion", by: { kind: "agent", agent: "ag_1" }, text: "planner-bot proposed a learning",
+      rule: { proposal: "wr_learn", area: "learnings" as const, proposed_by: "planner-bot", repo: "github.com/acme/search", text: "Pin the parser version.", untrusted: true } };
+    render(<StoreContext.Provider value={createAppStore()}><MessageRow message={message} me="u_me" client={client} navigate={() => undefined} /></StoreContext.Provider>);
+
+    const card = screen.getByTestId("rule-suggestion");
+    expect(within(card).getByText("Pin the parser version.").dataset.remote).toBe("proposal-text");   // the agent's words, as data
+    expect(within(card).queryByLabelText("Rule text")).toBeNull();                                    // nothing to edit or rescope
+    expect(card.querySelector("[data-field=proposed-by]")?.textContent).toContain("planner-bot");
+    fireEvent.click(within(card).getByRole("button", { name: "Add the learning" }));
+    await waitFor(() => expect(card.getAttribute("data-state")).toBe("added"));
+    expect(decided).toEqual([["wr_learn", { action: "add", conv: "c-search" }]]);
+  });
 });
 
 describe("a design opened in the Library", () => {

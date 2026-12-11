@@ -801,7 +801,9 @@ export function DocsView({ client, repo, session: initialSession, doc, pickFolde
       )}
       {shown.length > 0 && layout === "board" && (
         <LibraryBoard docs={shown} queue={queue} records={records} ownership={ownership} ask={ask} onOpen={openListed}
-          order={conv && "chatOrder" in client ? { conv, client: client as DaemonClient } : null} navigate={navigate} card={focusCard} folderOf={(id) => {
+          order={conv && "chatOrder" in client ? { conv, client: client as DaemonClient } : null}
+          proposals={ask && "chatProposals" in client ? { conv, client: client as DaemonClient } : null}
+          navigate={navigate} card={focusCard} folderOf={(id) => {
           const f = placements.get(id);
           if (f) return { label: f.repo ? `${repoName(f.repo, repos)} / ${f.name}` : f.name, private: f.private };
           const draft = drafts.get(id);

@@ -62,6 +62,7 @@ from brindle.service.dto import (  # s2
 from brindle.service.dto import ChatFileDTO, ChatLibraryLinkDTO  # l2
 from brindle.service.dto import ChatSlackDTO, ChatSlackLinkDTO, ChatSlackUrlDTO  # b2
 from brindle.service.dto import ChatDecidedDTO, ChatDecideDTO, ChatOrderDTO, ChatTeamRuleDTO, ChatTeamRulesDTO  # r2
+from brindle.service.dto import ChatProposalDTO, ChatProposalsDTO  # UC-84
 from brindle.service.errors import ServiceError
 
 Body = dict[str, Any]
@@ -924,25 +925,114 @@ def chat_put_order(db: DB, params: Params, body: Body) -> Any:
     return ChatOrderDTO.model_validate(got).to_json()
 
 
-def _suggestion_rule(db: DB, org: str, conv: str, suggestion: str) -> dict:
-    """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}."""
+def _suggestion_rule(db: DB, org: str, conv: str, suggestion: str, field: str = "suggestion") -> dict:
+    """The cached suggestion card's ``rule`` (``{suggestion, text, repo, branches, people}``), or {}. With
+    ``field`` "proposal", an outside agent's proposal card (``{proposal, area, title, text, proposed_by,
+    scope?, repo?, what?}``, server.md "The propose body per area")."""
     row = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND "
-                          "json_extract(message, '$.rule.suggestion')=? LIMIT 1",
+                          f"json_extract(message, '$.rule.{field}')=? LIMIT 1",
                           (org, conv, suggestion)).fetchone()
     rule = (json.loads(row[0]) if row and row[0] else {}).get("rule")
     return rule if isinstance(rule, dict) else {}
 
 
+def _in_repo(card: dict) -> bool:
+    """A proposal that, once accepted, is written in a checkout of this machine: a learning, or a rule
+    for one repository. A team rule for a channel or the org is written by the server."""
+    return card.get("area") == "learnings" or (card.get("area") == "rules" and card.get("scope") == "repo")
+
+
+def _decide_proposal(db: DB, org: str, sub: str, link: Any, proposal: str, card: dict, want: Any) -> dict:
+    """A person's decision on an outside agent's proposal (UC-84, UC-85): the server's request act, which
+    decides a proposal (``accept`` or ``reject``) and writes nothing else. What an accepted one hands back
+    is made here as the person's own: a repository rule or a learning as a learned rule in their checkout,
+    for them to commit; a Library item through the outbox, created in the organization's Library. A
+    proposal that needs a checkout this machine lacks is refused before the server decides it."""
+    from brindle import learned_rules
+
+    if want.action == "not_now":
+        got = _server(link.api.act, proposal, {"action": "reject", "expect": "submitted",
+                                               **({"reason": want.text} if want.text else {})})
+        _publish(db, org, "request", request=proposal)
+        return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "rejected").to_json()
+    root = None
+    if _in_repo(card):
+        address = card.get("repo")
+        root = _repo_roots(db, [address]).get(address) if isinstance(address, str) else None
+        if root is None:
+            raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here to "
+                                              "accept this proposal", 409)
+    got = _server(link.api.act, proposal, {"action": "accept", "expect": "submitted"})
+    _publish(db, org, "request", request=proposal)
+    committed = library = None
+    apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
+    if apply and root is not None:
+        committed = str(learned_rules.write_team_rule(db, root, proposal, str(apply.get("text") or "")))
+    made = got.get("create_in_library") if isinstance(got.get("create_in_library"), dict) else None
+    if made:
+        library = str(made.get("title") or card.get("title") or "Proposal")[:120]
+        lines = [f"# {library}", "", str(made.get("text") or ""), "",
+                 f"Proposed by {card.get('proposed_by') or 'an outside agent'}; accepted in Team chat.", ""]
+        # One row per proposal (its key), so a second accept that reached here queues nothing more.
+        plan_outbox.queue_chat(db, sub, f"{org}/library", (f"proposal-{proposal}", "/library", {
+            "title": library, "text": "\n".join(lines), "name": f"{made.get('what') or 'document'}.md",
+            "ref": f"proposal {proposal[:11]}"}), kind="decision")
+        link.wake("library")
+    if got.get("rule"):
+        _refetch_library(org)
+    return ChatDecidedDTO(decided=(got.get("request") or {}).get("state") or "accepted", rule=got.get("rule"),
+                          committed=committed, library=library).to_json()
+
+
+PROPOSALS_SHOWN = 50       # the newest Library proposal cards whose state the board asks the server for
+
+
+def chat_proposals(db: DB, params: Params, body: Body) -> dict:
+    """The outside agents' Library proposals still waiting on a person (UC-84), newest first: the cards the
+    server posted in the person's conversations (``conv`` narrows it to one), each one's state read from
+    the server, which keeps it. The board shows them as Drafting cards marked with the agent's name; a
+    proposal decided or no longer readable is left out."""
+    org, _sub, link = _account(db)
+    conv = params.get("conv") or None
+    if conv:
+        _conv(db, org, {"conv": conv})
+    rows = db.conn.execute(
+        "SELECT conv, seq, at, message FROM chat_messages WHERE org=? AND (? IS NULL OR conv=?) AND "
+        "json_extract(message, '$.rule.proposal') IS NOT NULL AND json_extract(message, '$.rule.area')='library' "
+        "ORDER BY at DESC, seq DESC LIMIT ?", (org, conv, conv, PROPOSALS_SHOWN)).fetchall()
+    from brindle.pro.chat_link import ChatError
+
+    found: list[ChatProposalDTO] = []
+    for row in rows:
+        rule = (json.loads(row["message"]) or {}).get("rule") or {}
+        try:
+            view = link.api.request(str(rule["proposal"])).get("request") or {}
+        except ChatError as e:
+            if e.status in (403, 404):        # no longer the person's to see (they left its channel)
+                continue
+            raise _refusal(e) from None
+        if view.get("state") != "submitted":
+            continue
+        found.append(ChatProposalDTO(proposal=str(rule["proposal"]), conv=row["conv"], seq=row["seq"], at=row["at"],
+                                     area="library", what=rule.get("what"), title=str(rule.get("title") or ""),
+                                     text=str(rule.get("text") or ""), proposed_by=rule.get("proposed_by")))
+    return ChatProposalsDTO(proposals=found).to_json()
+
+
 def chat_decide(db: DB, params: Params, body: Body) -> dict:
     """Add as a team rule (scope repo, channel or org) or Not now. Scope ``repo`` is answered with the
     rule's text, which the daemon writes as a learned rule in the person's checkout of the repository
-    for them to commit (spec.md 5.17); it never commits or pushes."""
+    for them to commit (spec.md 5.17); it never commits or pushes. An outside agent's proposal card is
+    decided the same way (Add accepts it, Not now rejects it): :func:`_decide_proposal`."""
     from brindle import learned_rules
 
-    org, _sub, link = _account(db)
+    org, sub, link = _account(db)
     want = ChatDecideDTO.model_validate(body)
     conv = _conv(db, org, {"conv": want.conv})["conv"]
     suggestion = params.get("suggestion", "")
+    card = _suggestion_rule(db, org, conv, suggestion, "proposal")
+    if card:
+        return _decide_proposal(db, org, sub, link, suggestion, card, want)
     if want.action == "add" and want.scope is None:
         raise ServiceError("invalid", "adding a rule names its scope")
     root = None
@@ -953,16 +1043,16 @@ def chat_decide(db: DB, params: Params, body: Body) -> dict:
             raise ServiceError("no_checkout", "this machine has no checkout of that repository: open it here, "
                                               "or choose the channel or org scope", 409)
     got = _server(link.api.decide, suggestion, want.model_dump(exclude_none=True))
-    out = ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"))
+    committed = None
     apply = got.get("apply_in_repo") if isinstance(got.get("apply_in_repo"), dict) else None
     if apply and root is not None:
         reviews = _suggestion_rule(db, org, conv, suggestion).get("branches")
         path = learned_rules.write_team_rule(db, root, suggestion, str(apply.get("text") or want.text or ""),
                                              reviews if isinstance(reviews, int) else 0)
-        out.committed = str(path)
-    if out.rule:
+        committed = str(path)     # the DTO is frozen: built once, with what was written
+    if got.get("rule"):
         _refetch_library(org)
-    return out.to_json()
+    return ChatDecidedDTO(decided=got.get("decided"), rule=got.get("rule"), committed=committed).to_json()
 
 
 def _refetch_library(org: str) -> None:
@@ -1217,6 +1307,12 @@ def chat_act(db: DB, params: Params, body: Body) -> Any:
                               {"action": "reject", "expect": act.expect, "reason": act.reason})
             _publish(db, org, "request", request=request)
             return _acted(db, sub, after or view, None, None, pending=after is None)
+        if (view.get("about") or {}).get("plan"):
+            # A teammate's request to take a Library plan (UC-48, UC-49, D-88): the answer only. Accepting
+            # starts no session and needs no checkout; the plan's owner does not change in this build.
+            after = _send_act(db, org, sub, link, view, client_id, {"action": "accept", "expect": act.expect})
+            _publish(db, org, "request", request=request)
+            return _acted(db, sub, after or view, None, None, pending=after is None)
         repo = _repo_for(db, view, act.repo)
         provider = _provider_for(repo)
         if recovering:
@@ -1401,6 +1497,7 @@ CHAT_ROUTES = [
     _r(f"{CONV}/order", chat_order, "GET"),
     _r(f"{CONV}/order", chat_put_order, "PUT"),
     _r("/suggestions/{suggestion}/decide", chat_decide, "POST"),
+    _r("/proposals", chat_proposals, "GET"),
     _r("/rules", chat_rules, "GET"),
     _r("/rules/{name:path}", chat_put_rule, "PUT"),
     _r("/rules/{name:path}", chat_delete_rule, "DELETE"),
