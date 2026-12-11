@@ -158,6 +158,8 @@ def test_final_fails_while_a_stub_module_or_a_marker_is_left(tmp_path, monkeypat
                                     "z1, test marked, tests/test_z1.py::test_z1"])
 
 
+@pytest.mark.variant("the scaffold listing a file z1 deletes: the filter is one comprehension line, which "
+                     "coverage can't tell apart, and without it --final fails phase 0 once z1 is built")
 def test_a_file_a_later_card_deletes_is_not_missing_from_the_scaffolds_list(tmp_path, monkeypatch, capsys):
     """The scaffold (d2c) lists the stub modules z1 deletes: once deleted, phase 0 still passes."""
     (tmp_path / "tests").mkdir()
