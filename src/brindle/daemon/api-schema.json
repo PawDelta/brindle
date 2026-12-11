@@ -3003,6 +3003,38 @@
       "title": "ChatLinksDTO",
       "type": "object"
     },
+    "ChatLogDTO": {
+      "description": "A teammate's session log, the server's page unchanged. ``read_only`` is always true: nothing in it\noffers an answer to a permission request (spec.md 5.13, item 6).",
+      "properties": {
+        "events": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Events",
+          "type": "array"
+        },
+        "head": {
+          "default": 0,
+          "title": "Head",
+          "type": "integer"
+        },
+        "more": {
+          "default": false,
+          "title": "More",
+          "type": "boolean"
+        },
+        "read_only": {
+          "const": true,
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        }
+      },
+      "title": "ChatLogDTO",
+      "type": "object"
+    },
     "ChatMeDTO": {
       "properties": {
         "handle": {
@@ -4574,6 +4606,20 @@
       "title": "ChatPrincipalDTO",
       "type": "object"
     },
+    "ChatPrivateDTO": {
+      "description": "``PUT /v1/chat/sessions/{root}/private``.",
+      "properties": {
+        "private": {
+          "title": "Private",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "private"
+      ],
+      "title": "ChatPrivateDTO",
+      "type": "object"
+    },
     "ChatReadDTO": {
       "description": "``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).",
       "properties": {
@@ -4822,6 +4868,85 @@
         }
       },
       "title": "ChatSenderDTO",
+      "type": "object"
+    },
+    "ChatSessionDTO": {
+      "description": "A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session\nthat was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the\nserver's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's.",
+      "properties": {
+        "conv": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conv"
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preset"
+        },
+        "private": {
+          "default": false,
+          "title": "Private",
+          "type": "boolean"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request"
+        },
+        "root_id": {
+          "title": "Root Id",
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tag"
+        }
+      },
+      "required": [
+        "root_id"
+      ],
+      "title": "ChatSessionDTO",
       "type": "object"
     },
     "ChatSetMeDTO": {
@@ -5233,6 +5358,63 @@
       "title": "ChatStateDTO",
       "type": "object"
     },
+    "ChatTagDTO": {
+      "description": "``PATCH /v1/chat/sessions/{root}/tag``: the server's pattern.",
+      "properties": {
+        "tag": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,15}$",
+          "title": "Tag",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "title": "ChatTagDTO",
+      "type": "object"
+    },
+    "ChatTellDTO": {
+      "description": "``POST /v1/chat/sessions/{root}/tell``: a message of ``conv`` passed to the person's own supervisor,\nas information (a teammate's) or as an instruction (the person's own word).",
+      "properties": {
+        "as": {
+          "default": "information",
+          "enum": [
+            "information",
+            "instruction"
+          ],
+          "title": "As",
+          "type": "string"
+        },
+        "conv": {
+          "title": "Conv",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
+        },
+        "seq": {
+          "minimum": 1,
+          "title": "Seq",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "conv",
+        "seq"
+      ],
+      "title": "ChatTellDTO",
+      "type": "object"
+    },
     "ChatWhoDTO": {
       "description": "server.md's ``Who``, as the app may name one: a person or a team (r1) to add. The server's other\nkinds (``role``, ``author``) are passed through where it sends them, never asked for here.",
       "properties": {
@@ -5254,6 +5436,612 @@
         "id"
       ],
       "title": "ChatWhoDTO",
+      "type": "object"
+    },
+    "ChatWorkDTO": {
+      "$defs": {
+        "ChatWorkPersonDTO": {
+          "properties": {
+            "handle": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Handle"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Name"
+            },
+            "sessions": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChatWorkRowDTO"
+              },
+              "title": "Sessions",
+              "type": "array"
+            },
+            "sub": {
+              "title": "Sub",
+              "type": "string"
+            }
+          },
+          "required": [
+            "sub"
+          ],
+          "title": "ChatWorkPersonDTO",
+          "type": "object"
+        },
+        "ChatWorkRowDTO": {
+          "description": "server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the\nlocal session (the server's session id is the root agent's id).",
+          "properties": {
+            "blocked_on": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Blocked On"
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Branch"
+            },
+            "device": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Device"
+            },
+            "goal": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Goal"
+            },
+            "milestone": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Milestone"
+            },
+            "mine": {
+              "default": false,
+              "title": "Mine",
+              "type": "boolean"
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Plan"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Repo"
+            },
+            "root_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Id"
+            },
+            "session": {
+              "title": "Session",
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "State"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tag"
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "title": "ChatWorkRowDTO",
+          "type": "object"
+        }
+      },
+      "description": "``GET /v1/chat/conversations/{conv}/work``: Active work, not cached.",
+      "properties": {
+        "finished": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatWorkRowDTO"
+          },
+          "title": "Finished",
+          "type": "array"
+        },
+        "people": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatWorkPersonDTO"
+          },
+          "title": "People",
+          "type": "array"
+        }
+      },
+      "title": "ChatWorkDTO",
+      "type": "object"
+    },
+    "ChatWorkPersonDTO": {
+      "$defs": {
+        "ChatWorkRowDTO": {
+          "description": "server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the\nlocal session (the server's session id is the root agent's id).",
+          "properties": {
+            "blocked_on": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Blocked On"
+            },
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Branch"
+            },
+            "device": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Device"
+            },
+            "goal": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Goal"
+            },
+            "milestone": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Milestone"
+            },
+            "mine": {
+              "default": false,
+              "title": "Mine",
+              "type": "boolean"
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Plan"
+            },
+            "repo": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Repo"
+            },
+            "root_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Root Id"
+            },
+            "session": {
+              "title": "Session",
+              "type": "string"
+            },
+            "since": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Since"
+            },
+            "state": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "State"
+            },
+            "sub": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sub"
+            },
+            "tag": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Tag"
+            }
+          },
+          "required": [
+            "session"
+          ],
+          "title": "ChatWorkRowDTO",
+          "type": "object"
+        }
+      },
+      "properties": {
+        "handle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Handle"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "sessions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatWorkRowDTO"
+          },
+          "title": "Sessions",
+          "type": "array"
+        },
+        "sub": {
+          "title": "Sub",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sub"
+      ],
+      "title": "ChatWorkPersonDTO",
+      "type": "object"
+    },
+    "ChatWorkRowDTO": {
+      "description": "server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the\nlocal session (the server's session id is the root agent's id).",
+      "properties": {
+        "blocked_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blocked On"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Branch"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goal"
+        },
+        "milestone": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Milestone"
+        },
+        "mine": {
+          "default": false,
+          "title": "Mine",
+          "type": "boolean"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo"
+        },
+        "root_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root Id"
+        },
+        "session": {
+          "title": "Session",
+          "type": "string"
+        },
+        "since": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Since"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
+        },
+        "sub": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sub"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tag"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "ChatWorkRowDTO",
       "type": "object"
     },
     "CloudLoginDTO": {
@@ -24808,6 +25596,10 @@
     {
       "method": "POST",
       "path": "/v1/holds/app"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/holds/chat/{verb}"
     },
     {
       "method": "POST",
