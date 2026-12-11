@@ -11,6 +11,7 @@
 import type { AnalysisDoc, AnalysisDocDetail, DaemonClient, DesignVersion, DocScope, FolderGroup, LibraryFolder, TrackerLink, WorkItemLink } from "../../api/client";
 import type { DesignTaskDTO, InboxItemDTO, RepoDTO } from "../../api/schema";
 import type { LibraryStage } from "../../routes";
+import { speaksOwnership } from "../../api/engine";
 
 export type DesignReview = NonNullable<AnalysisDocDetail["design"]>;
 /* What the Library reads from a design's detail. */
@@ -120,6 +121,10 @@ export function latestRows(docs: AnalysisDoc[], records: Map<string, DesignRecor
 }
 
 export function stageOf(id: string, queue: Queue, record?: DesignRecord | null): DesignStage {
+  // A shared plan's build, as the Library says: taking it leaves it Approved, Build moves it on.
+  const build = record?.design?.ownership?.build;
+  if (build?.state === "shipped") return "shipped";
+  if (build) return "building";
   const tasks = live(record?.tasks);
   if (tasks.length > 0 && tasks.every((t) => t.state === "merged")) return "shipped";
   if (tasks.some((t) => t.state !== "queued")) return "building";
@@ -146,11 +151,26 @@ export function stageCounts(docs: AnalysisDoc[], queue: Queue, records: Map<stri
   return counts;
 }
 
-/* Each listed design's record (from its detail). A failed read is skipped: the design shows as Drafting. */
-export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
+/* Whether each client's daemon last said it has the ownership routes. */
+const spoke = new WeakMap<object, boolean>();
+
+/* Each listed design's record (from its detail). A failed read is skipped: the design shows as Drafting.
+   A shared plan's ownership block is kept only from a daemon whose API has the ownership routes
+   (api/engine.ts speaksOwnership): below it the daemon still passes the server's block on, and the
+   board, its columns and its counts behave as before. */
+export async function loadRecords(client: Pick<DaemonClient, "doc"> & Partial<Pick<DaemonClient, "libraryWorkItems" | "meta">>, docs: AnalysisDoc[], repo?: string): Promise<Map<string, DesignRecord>> {
   const saved = docs.filter((d) => !d.draft);
+  // A failed read of the daemon's API keeps the last answer from this client, so cards don't jump column.
+  const ownership = client.meta
+    ? client.meta().then((m) => { const yes = speaksOwnership(m?.api_version); spoke.set(client, yes); return yes; }, () => spoke.get(client) ?? false)
+    : Promise.resolve(false);
+  const design = async (x: AnalysisDocDetail) => {
+    if (!x.design?.ownership || await ownership) return x.design;
+    const { ownership: _dropped, ...rest } = x.design;
+    return rest;
+  };
   const [got, work] = await Promise.all([
-    Promise.all(saved.map((d) => client.doc(d.id, repo).then((x): DesignRecord => ({ design: x.design, tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
+    Promise.all(saved.map((d) => client.doc(d.id, repo).then(async (x): Promise<DesignRecord> => ({ design: await design(x), tasks: x.tasks, threads: x.threads, decisions: x.decisions, verdict: x.verdict, work_item: x.work_item, can_edit: x.can_edit, can_comment: x.can_comment, shared_with: x.shared_with }), () => null))),
     // The linked work item is a nicety: a failed or refused read leaves the column empty, never the list.
     client.libraryWorkItems ? loadWorkItems(client.libraryWorkItems.bind(client), saved.map((d) => d.id), repo) : Promise.resolve({}),
   ]);
@@ -204,9 +224,12 @@ export function epicLink(epic: TrackerLink, done: number, total: number): WorkIt
   };
 }
 
-/* The plan's progress once it is building: tasks merged, in review, and in all (cancelled ones left out). */
+/* The plan's progress once it is building: tasks merged, in review, and in all (cancelled ones left
+   out). A plan built on another machine has no tasks here: its builder's published counts stand in. */
 export function taskProgress(record?: DesignRecord | null): { merged: number; review: number; total: number } | null {
   const tasks = live(record?.tasks);
+  const build = record?.design?.ownership?.build;
+  if (tasks.length === 0 && build?.total) return { merged: build.merged ?? 0, review: 0, total: build.total };
   if (tasks.length === 0) return null;
   return { merged: tasks.filter((t) => t.state === "merged").length, review: tasks.filter((t) => t.state === "in review").length, total: tasks.length };
 }

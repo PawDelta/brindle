@@ -1644,11 +1644,12 @@ def analysis_doc_results(db: DB, request: Request) -> Any:
 @_json
 def analysis_doc(db: DB, request: Request) -> Any:
     """One doc: its files, what the server read from it and how often briefs used it,
-    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state).
-    The reader uses the last known folder for kept docs."""
+    and ``tasks`` when it is a plan on this machine (plans.doc_tasks: its split, in board state),
+    not one that changed hands (plan_ownership.card_tasks). The reader uses the last known folder
+    for kept docs."""
     from urllib.parse import quote
 
-    from brindle import plans
+    from brindle import plan_ownership
     from brindle.pro import local_library
 
     doc_id = request.path_params["id"]
@@ -1668,7 +1669,7 @@ def analysis_doc(db: DB, request: Request) -> Any:
                     account, doc_id, server_id, repo, got.get("design", {}).get("folder"),
                     lambda: docs_api("GET", remote_path, repo=repo),
                 )
-    tasks = plans.doc_tasks(db, task_doc_id)
+    tasks = plan_ownership.card_tasks(db, task_doc_id)
     return dict(got, tasks=tasks) if isinstance(got, dict) and tasks is not None else got
 
 

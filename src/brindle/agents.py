@@ -3343,6 +3343,10 @@ def _resume(db: DB, root_id: str, *, watch_pane: bool, only, recovery_env, settl
         _gate_check()
         if a.dismissed_at is not None:
             db.update_agent(a.id, dismissed_at=None)  # running again: show it again
+        if a.id == root_id:
+            from brindle import plans
+
+            plans.reopen_with_session(db, a.id)   # the session's draft, closed with it, is its draft again
         before = "paused" if a.status == "done" else a.status    # a launch records its status before its window opens
         steps: dict[str, float] = {}
         step_token = _launch_steps.set(steps if timing.enabled else None)
@@ -5198,8 +5202,12 @@ def warm_checks(ws: Workspace) -> None:
 
 
 def _detach(args: list[str]) -> None:
-    """Start a brindle helper that outlives this process."""
-    processes.detach(args)
+    """Start a brindle helper that outlives this process, from the home folder: never from
+    the worktree its caller may be in (a worker's MCP server, a review's helper), which it
+    would keep in use while it waits. A release that stopped a just-launched reviewer found
+    its launch-health helper there and was refused (the helper itself names every path)."""
+    home = os.path.expanduser("~")
+    processes.detach(args, cwd=home if os.path.isdir(home) else os.sep)
 
 
 def _detach_orphan(args: list[str]) -> None:

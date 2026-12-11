@@ -389,10 +389,14 @@ def propose_plan(markdown: str, decisions: list[PlanDecision] | None = None,
         left = f" Not applied (a draft holds only text): {', '.join(w['not_applied'])}." if w["not_applied"] else ""
         return (f"Wrote into plan {p['id']}'s live draft: {w['applied']} change(s) went in, {w['suggested']} "
                 f"became your suggestion(s) where others changed the same words.{left} The person decides again.")
+    kept = p.get("kept_inherited")
+    kept_text = (f" Kept as they were, since the previous builder merged their work: worker(s) {', '.join(kept)}."
+                 " Add any new work beside them under a new id." if kept else "")
     return (f"Proposed plan {p['id']} r{p['rev']} (brindle://visual/{p['id']}). Assign calls queue behind it "
             "until the person approves; their decision arrives as a message. "
             f"For each split card, pass plan_worker=\"{p['id']}:<split-id>\" to assign or handoff; "
-            "use the exact proving check command as its test." + doc_templates.brief(db, p["id"], p["markdown"]))
+            "use the exact proving check command as its test." + kept_text
+            + doc_templates.brief(db, p["id"], p["markdown"]))
 
 
 @mcp.tool()

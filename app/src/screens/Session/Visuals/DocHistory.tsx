@@ -5,16 +5,20 @@
    - Work items: the tracker items (Azure Boards, Jira) linked to the design's tasks and passages,
      under the Tasks tab. Until given (`items` null), the tab says so. */
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DocHistoryEntry, DocRevisionComparison } from "../../../api/client";
+import type { PlanLastReleaseDTO } from "../../../api/schema";
 import { button, label, main, quiet } from "../../../components/ui";
 import { HistoryPage, revisionCount, type HistoryPageOptions } from "./HistoryPage";
 
 export interface HistoryEvent {
   id: string;
-  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "share" | "pick";
-  /* "Dana Okafor signed version 2", with who in bold: `who` then `what`. */
+  kind: "revision" | "freeze" | "reopen" | "sign_off" | "changes" | "share" | "pick" | "built" | "passed" | "released" | "returned";
+  /* "Dana Okafor signed version 2", with who in bold: `lead`, `who` then `what` ("Passed to **Jon**"). */
+  lead?: string;
   who: string;
+  /* A release's time (its event's `since`): the plan's last release, when it is this one, adds an admin's reason. */
+  releasedAt?: number;
   brindle?: boolean;
   what: string;
   /* When, as the reader shows it ("Today 14:31"), and what else to say under it. */
@@ -60,7 +64,7 @@ function DocHistory({ events, latest, actions }: {
         const current = rev === latest;
         const body = (
           <div className="grid gap-1.5 py-2.5 pr-2.5">
-            <span><b className="font-medium text-ink">{e.who}</b>{` ${e.what}`}</span>
+            <span>{e.lead}<b className="font-medium text-ink">{e.lead && e.who === "You" ? "you" : e.who}</b>{e.what ? ` ${e.what}` : ""}</span>
             <span className="text-[11.5px] text-ink-3">{[e.when, e.detail].filter(Boolean).join(" · ")}</span>
             {current ? <span className="text-[11.5px] text-ink-2">Current</span> : rev != null && rev < latest && actions(rev)}
           </div>
@@ -78,6 +82,10 @@ function DocHistory({ events, latest, actions }: {
   );
 }
 
+/* The plan's last release, from its Library ownership block (the reader's ownership strip): the
+   timeline's line for that release names an admin's reason, which the history itself doesn't keep. */
+export const LastRelease = createContext<PlanLastReleaseDTO | null>(null);
+
 export interface HistoryClient {
   planHistory(id: string): Promise<{ events: DocHistoryEntry[] }>;
   planRevisionChanges(id: string, rev: number): Promise<DocRevisionComparison>;
@@ -86,9 +94,16 @@ export interface HistoryClient {
 /* `choiceOf` names a pick (its option, on its decision) as the plan on screen has them. */
 export function historyEvents(entries: DocHistoryEntry[], choiceOf?: (decision: string, option: string) => string | undefined): HistoryEvent[] {
   return [...entries].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id, undefined, { numeric: true })).map((e) => ({
-    id: e.id, kind: e.kind, who: e.actor === "person" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
+    id: e.id, kind: e.kind,
+    // A build from the board is recorded under the account that built it, which is this machine's.
+    who: e.actor === "person" || e.kind === "built" || e.kind === "returned" ? "You" : e.actor === "supervisor" ? "brindle" : e.actor.replace(/^teammate:/, ""),
     brindle: e.actor === "supervisor",
-    what: e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`
+    lead: e.kind === "passed" ? "Passed to " : e.kind === "released" ? "Released by " : undefined,
+    releasedAt: e.kind === "released" ? Number(e.id.split(":")[1]) || undefined : undefined,
+    what: e.kind === "built" ? "built this plan from the Library board"
+      : e.kind === "returned" ? "have this plan back: it is yours again"
+      : e.kind === "passed" || e.kind === "released" ? ""
+      : e.kind === "revision" ? `made revision ${e.rev} · ${e.source ?? "edit"}`
       : e.kind === "freeze" ? `froze version ${e.version} for approval`
       : e.kind === "reopen" ? `reopened version ${e.version} · approvals withdrawn`
       : e.kind === "sign_off" ? `approved ${e.version == null ? `revision ${e.rev}` : `version ${e.version}`}`
@@ -110,6 +125,7 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
   restore?: { blocked?: string; busy?: boolean; run(rev: number, from: number): Promise<boolean> };
 }) {
   const [events, setEvents] = useState<HistoryEvent[] | null>(null);
+  const lastRelease = useContext(LastRelease);
   const [comparison, setComparison] = useState<DocRevisionComparison | null>(null);
   const [error, setError] = useState(false);
   const [compareError, setCompareError] = useState(false);
@@ -221,7 +237,9 @@ export function DocumentHistory({ client, planId, latest, refresh, enabled = tru
       </div>}
     </>;
   };
-  const named = (e: HistoryEvent) => ({ ...e, who: e.brindle || e.who === "You" ? e.who : nameOf?.(e.who) ?? "A teammate" });
+  const named = (e: HistoryEvent) => ({ ...e, who: e.brindle || e.who === "You" ? e.who : nameOf?.(e.who) ?? "A teammate",
+    detail: e.releasedAt != null && lastRelease?.reason && lastRelease.at === e.releasedAt
+      ? [e.detail, `an admin's release · reason: ${lastRelease.reason}`].filter(Boolean).join(" · ") : e.detail });
   const namedEvents = events?.map(named) ?? null;
   if (page) {
     const preview = !loading && !compareError && comparison?.revision.rev === selectedRev ? comparison : null;

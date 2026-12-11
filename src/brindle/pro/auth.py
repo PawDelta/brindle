@@ -19,8 +19,10 @@ Transport rules (``UrllibTransport``):
 * TLS verification is always on (system trust store, hostname checks); there
   is no switch to turn it off.
 * Every request has a timeout; responses larger than ``MAX_RESPONSE`` are
-  refused; only 307/308 redirects to the same scheme, host and port are
-  followed.
+  refused, except on Library calls, whose transport is built with
+  ``max_bytes=None`` (a plan can be far larger); token and entitlement
+  calls keep the cap even on a Library client. Only 307/308 redirects to
+  the same scheme, host and port are followed.
 * Connections are kept alive (HTTP/1.1) in a small process-wide pool per
   scheme, host and port, so a Library call doesn't pay a TLS handshake each
   time. A connection is dropped after any error, a partial read or
@@ -255,7 +257,7 @@ _POOL = _ConnectionPool()
 class _KeepAlive:
     """``do_open`` for urllib's HTTP(S) handlers: send on a pooled connection
     (urllib's own sends ``Connection: close`` and opens a new one each time),
-    read the whole capped body, put the connection back if it is still clean,
+    read the whole body (up to ``max_bytes``, when it is set), put the connection back if it is still clean,
     and hand urllib an in-memory response. Redirects, error statuses and the
     rest of the opener chain work on that response as before."""
 
@@ -292,7 +294,7 @@ class _KeepAlive:
                     conn.close()
                     conn, reused = None, False
                     continue
-                body = r.read(self.max_bytes + 1)
+                body = r.read() if self.max_bytes is None else r.read(self.max_bytes + 1)
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 raise urllib.error.URLError(e) from None
@@ -300,8 +302,8 @@ class _KeepAlive:
                 conn.close()
                 raise
             break
-        clean = r.isclosed() and not r.will_close and len(body) <= self.max_bytes \
-            and conn.sock is not None
+        clean = r.isclosed() and not r.will_close \
+            and (self.max_bytes is None or len(body) <= self.max_bytes) and conn.sock is not None
         if not clean:
             conn.close()   # Connection: close, a partial read or an over-size body
         resp = _Held(io.BytesIO(body), r.msg, req.get_full_url(), r.status,
@@ -392,7 +394,8 @@ def _tls_context() -> ssl.SSLContext:
 
 
 class UrllibTransport:
-    def __init__(self, timeout: float = TIMEOUT, max_bytes: int = MAX_RESPONSE) -> None:
+    def __init__(self, timeout: float = TIMEOUT, max_bytes: int | None = MAX_RESPONSE) -> None:
+        """``max_bytes=None`` reads the whole response, however large (Library reads)."""
         self.timeout, self.max_bytes = timeout, max_bytes
         # build_opener would add default handlers (incl. file:// and ftp://);
         # assemble exactly what's needed instead.
@@ -452,10 +455,10 @@ class UrllibTransport:
             try:
                 status = resp.status if hasattr(resp, "status") else resp.code
                 try:
-                    body = resp.read(self.max_bytes + 1)
+                    body = resp.read() if self.max_bytes is None else resp.read(self.max_bytes + 1)
                 except OSError as e:
                     raise TransportError("error reading the backend response") from e
-                if len(body) > self.max_bytes:
+                if self.max_bytes is not None and len(body) > self.max_bytes:
                     raise TransportError("backend response too large")
                 return self._decode_response(status, body, resp.headers.get("Content-Type") or "")
             except BaseException:
@@ -611,14 +614,179 @@ def _signed_in_providers() -> list[str]:
         return []
 
 
-def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: str | None = None):
+def _capped(client: Client) -> Client:
+    """``client``, or one for the same backend whose responses are capped at
+    ``MAX_RESPONSE`` when ``client`` reads without a cap (a Library client):
+    token and entitlement answers keep the cap whoever starts them."""
+    transport = client.transport
+    if getattr(transport, "max_bytes", MAX_RESPONSE) is not None:
+        return client
+    return Client(client.base, UrllibTransport(timeout=getattr(transport, "timeout", TIMEOUT)))
+
+
+# After a failed entitlement fetch or token rotation, brindle waits before asking again: every process
+# of this home (the daemon, its background passes, each CLI) reads one record per backend.
+ENTITLEMENT_BACKOFF_FIRST = 15.0     # seconds after the first failure; doubled after each further one
+ENTITLEMENT_BACKOFF_MOST = float(license.CACHE_SECONDS)   # never longer than an entitlement is cached
+ENTITLEMENT_BACKOFF_FILE = "entitlement-backoff.json"
+
+
+def _backoff_path(create: bool) -> Path | None:
+    from brindle.pro._files import private_dir
+
+    d = private_dir(create)
+    return None if d is None else d / ENTITLEMENT_BACKOFF_FILE
+
+
+def _backoff_read() -> dict:
+    """The back-off records by backend; empty when there are none or they can't be read
+    (no wait is known then, so the server is asked as it would be without one)."""
+    from brindle.pro._files import read_private
+
+    try:
+        path = _backoff_path(create=False)
+        raw = read_private(path, 64 * 1024) if path is not None else None
+        data = json.loads(raw) if raw else {}
+    except Exception:  # noqa: BLE001 - an unreadable record holds nothing back
+        log.debug("couldn't read the entitlement back-off", exc_info=True)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _backoff_write(data: dict) -> None:
+    """Replace the records atomically (under the refresh lock, which every fetch holds)."""
+    from brindle.config import brindle_home
+    from brindle.pro._files import write_private
+
+    try:
+        if not data:
+            path = _backoff_path(create=False)
+            if path is not None:
+                path.unlink(missing_ok=True)
+        elif brindle_home().is_dir():     # no home yet: recording a wait mustn't create it
+            write_private(_backoff_path(create=True), json.dumps(data).encode())
+    except Exception:  # noqa: BLE001 - a wait that can't be recorded only means asking sooner
+        log.debug("couldn't record the entitlement back-off", exc_info=True)
+
+
+# A backend's record has a part per request that failed: "entitlement" (GET /entitlement)
+# and "rotation" (POST /token/refresh), each with its own doubling delay, so an answer to
+# one ends only the wait its own failures started.
+ENTITLEMENT, ROTATION = "entitlement", "rotation"
+
+
+def _backoff_parts(data: dict, base: str) -> dict:
+    """``base``'s parts in ``data``; a record written before rotations had a part of
+    their own (the wait's fields at its top level) is the entitlement part."""
+    held = data.get(base)
+    if not isinstance(held, dict):
+        return {}
+    if "next_attempt_at" in held:
+        return {ENTITLEMENT: held}
+    return {k: v for k, v in held.items() if k in (ENTITLEMENT, ROTATION) and isinstance(v, dict)}
+
+
+def _backoff_wait(base: str, now: float, parts: tuple[str, ...]) -> AuthError | None:
+    """The error to raise instead of asking ``base`` now, while the wait after the last
+    failure of any of ``parts`` lasts; None once they have passed. A wait that would end
+    more than ENTITLEMENT_BACKOFF_MOST from ``now`` (the clock was set back) holds nothing."""
+    held, latest = _backoff_parts(_backoff_read(), base), None
+    for name in parts:
+        part = held.get(name) or {}
+        try:
+            until = float(part.get("next_attempt_at"))
+        except (TypeError, ValueError):
+            continue
+        if now < until <= now + ENTITLEMENT_BACKOFF_MOST and (latest is None or until > latest[0]):
+            latest = (until, part)
+    if latest is None:
+        return None
+    part = latest[1]
+    msg = "the brindle Pro server failed a moment ago; brindle asks it again shortly"
+    if part.get("transport"):
+        network = part.get("network") if part.get("network") in (NETWORK_SLOW, NETWORK_OFFLINE) else None
+        return TransportError(msg, code="backoff", network=network)
+    return AuthError(msg, code="backoff")
+
+
+def _backoff_failed(base: str, now: float, err: BaseException, part: str) -> None:
+    """Start, or double up to ENTITLEMENT_BACKOFF_MOST, the wait of ``base``'s ``part``."""
+    data = _backoff_read()
+    held = _backoff_parts(data, base)
+    try:
+        last = float((held.get(part) or {}).get("delay") or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    delay = min(ENTITLEMENT_BACKOFF_MOST, max(ENTITLEMENT_BACKOFF_FIRST, last * 2))
+    held[part] = {"next_attempt_at": now + delay, "delay": delay,
+                  "transport": isinstance(err, TransportError), "network": getattr(err, "network", None)}
+    data[base] = held
+    _backoff_write(data)
+
+
+def _backoff_answered(base: str, part: str) -> None:
+    """``base`` answered the request of ``part``: whatever it said, that part's wait is over."""
+    data = _backoff_read()
+    held = _backoff_parts(data, base)
+    if held.pop(part, None) is None:
+        return
+    if held:
+        data[base] = held
+    else:
+        data.pop(base, None)
+    _backoff_write(data)
+
+
+def _entitlement_wait(base: str, now: float) -> AuthError | None:
+    return _backoff_wait(base, now, (ENTITLEMENT,))
+
+
+def _entitlement_failed(base: str, now: float, err: BaseException) -> None:
+    _backoff_failed(base, now, err, ENTITLEMENT)
+
+
+def _entitlement_answered(base: str) -> None:
+    _backoff_answered(base, ENTITLEMENT)
+
+
+def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: str | None = None, *,
+                       explicit: bool = False):
     """(token, verified entitlement), or 401 when the access token was refused.
-    ``org_id`` selects a team org (default: the personal org)."""
+    ``org_id`` selects a team org (default: the personal org).
+
+    A failure (not an answer that the session is gone, or a refused access token)
+    starts a wait for this backend: until it passes, a call that isn't ``explicit``
+    (a person's own sign-in, org switch or sync) sends nothing and raises a ``backoff``
+    error, so callers keep the entitlement they hold. An answer ends the wait."""
+    client = _capped(client)
+    t = time.time() if now is None else now
     params = {}
     if org_id is not None:
         if not ORG_ID_RE.match(org_id):
             raise AuthError("invalid org id", code="bad_request")
         params["org_id"] = org_id
+    if not explicit:
+        held = _entitlement_wait(client.base, t)
+        if held is not None:
+            raise held
+    try:
+        got = _ask_entitlement(client, access, t, org_id, params)
+    except AirGapped:
+        raise
+    except AuthError as e:
+        if e.revoked:
+            _entitlement_answered(client.base)
+        else:
+            _entitlement_failed(client.base, t, e)
+        raise
+    except Exception as e:
+        _entitlement_failed(client.base, t, e)
+        raise
+    _entitlement_answered(client.base)
+    return got
+
+
+def _ask_entitlement(client: Client, access: str, now: float, org_id: str | None, params: dict):
     names = _signed_in_providers()
     if names:
         params["providers"] = ",".join(names)
@@ -640,7 +808,7 @@ def _fetch_entitlement(client: Client, access: str, now: float | None, org_id: s
     tok = body.get("entitlement")
     if not isinstance(tok, str):
         raise AuthError("backend returned no entitlement", code="bad_response")
-    ent = license.verify(tok, issuer=client.base, now=time.time() if now is None else now, grace=0)
+    ent = license.verify(tok, issuer=client.base, now=now, grace=0)
     if org_id is not None and ent.org_id != org_id:
         raise AuthError("backend returned an entitlement for another org", code="bad_response")
     return tok, ent
@@ -776,7 +944,7 @@ def login(client: Client, store, *, show: Callable[[str], None] = print,
             raise
         store.save(creds)     # keep the refresh token before anything else can fail
         try:
-            got = _fetch_entitlement(client, creds["access_token"], clock())
+            got = _fetch_entitlement(client, creds["access_token"], clock(), explicit=True)
             if got == 401:
                 raise AuthError("backend refused its own access token", code="invalid_token")
         except Exception:
@@ -862,7 +1030,8 @@ def refresh_lock(timeout: float = LOCK_TIMEOUT):
         os.close(fd)
 
 
-def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False) -> dict:
+def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False,
+            explicit: bool = False) -> dict:
     """Spend the refresh token once and save the new pair immediately. Call
     with the refresh lock held.
 
@@ -870,14 +1039,36 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
     token that was refused. If another brindle saved a newer pair meanwhile
     (one that rotated without this lock), that pair is the sign-in now: with
     ``adopt`` it is returned for the caller to use; otherwise nothing is
-    deleted and ``record_changed`` is raised."""
+    deleted and ``record_changed`` is raised.
+
+    A failure (the backend unreachable, an error answer other than that the session is
+    gone, or a reply with no usable token pair) starts a wait for this backend's
+    rotations as :func:`_fetch_entitlement` does for its fetches: until it passes, a
+    rotation that isn't ``explicit`` sends nothing and raises a ``backoff`` error. A
+    new token pair, or an answer that the session is gone, ends that wait (and only
+    that one)."""
+    client = _capped(client)
     old = cur.get("refresh_token")
     if not old:
         raise AuthError("not logged in", code="invalid_grant", revoked=True)
-    status, body = client.post("/token/refresh", {
-        "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
+    if not explicit:
+        held = _backoff_wait(client.base, now, (ROTATION,))
+        if held is not None:
+            raise held
+    try:
+        status, body = client.post("/token/refresh", {
+            "grant_type": "refresh_token", "refresh_token": old, "client_id": CLIENT_ID})
+    except AirGapped:
+        raise
+    except TransportError as e:
+        _backoff_failed(client.base, now, e, ROTATION)
+        raise
     if status != 200:
         err = _error(status, body)
+        if err.revoked:
+            _backoff_answered(client.base, ROTATION)
+        else:       # as for a fetch: only an answer that the session is gone ends the wait
+            _backoff_failed(client.base, now, err, ROTATION)
         if err.revoked:
             try:
                 now_stored = store.load() or {}
@@ -893,8 +1084,15 @@ def _rotate(client: Client, store, cur: dict, now: float, *, adopt: bool = False
             store.delete()
             license.clear_cache()
         raise err
-    new = {**cur, **_token_set(body, now, old_refresh=old), "base_url": client.base}
+    try:
+        pair = _token_set(body, now, old_refresh=old)
+    except AuthError as e:      # an answer with no usable token pair: the server is failing
+        _backoff_failed(client.base, now, e, ROTATION)
+        raise
+    new = {**cur, **pair, "base_url": client.base}
     store.save(new)
+    # Ends only the rotations' wait: an entitlement fetch that keeps failing keeps doubling its own.
+    _backoff_answered(client.base, ROTATION)
     return new
 
 
@@ -907,11 +1105,13 @@ def _usable_entitlement(cur: dict, issuer: str, now: float) -> license.Entitleme
 
 
 def refresh(client: Client, store, seen: dict | None = None, *, now: float | None = None,
-            force: bool = False) -> license.Entitlement:
+            force: bool = False, explicit: bool = False) -> license.Entitlement:
     """Get a fresh entitlement, rotating the refresh token when the access
     token is expired (or ``force``). ``seen`` is the credentials the caller
     read before deciding to refresh: if another process rotated them since,
-    its result is used instead of spending a refresh token again."""
+    its result is used instead of spending a refresh token again. ``explicit``:
+    a person asked for it, so no wait after a failure holds it back (see
+    :func:`_fetch_entitlement`)."""
     with refresh_lock():
         cur = store.load() or {}
         if not cur.get("refresh_token"):
@@ -923,25 +1123,33 @@ def refresh(client: Client, store, seen: dict | None = None, *, now: float | Non
             if ent is not None:
                 license.clear_cache()
                 return ent
-        ent = _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True)
+        ent = _refresh_locked(client, store, cur, now, force=force and not elsewhere, adopt=True,
+                              explicit=explicit)
     license.clear_cache()
     return ent
 
 
 def _refresh_locked(client: Client, store, cur: dict, now: float | None, *,
-                    force: bool = False, adopt: bool = False) -> license.Entitlement:
+                    force: bool = False, adopt: bool = False,
+                    explicit: bool = False) -> license.Entitlement:
     """Fetch and save an entitlement for the credentials selected under the refresh lock."""
     t = time.time() if now is None else now
     fresh_access = bool(cur.get("access_token")) and \
         float(cur.get("access_expires_at") or 0) > t + ACCESS_SLACK
     rotated = force or not fresh_access
     if rotated:
-        cur = _rotate(client, store, cur, t, adopt=adopt)
+        if not explicit:
+            # The fetch this token is for would be held back: don't spend a rotation on it.
+            held = _entitlement_wait(client.base, t)
+            if held is not None:
+                raise held
+        cur = _rotate(client, store, cur, t, adopt=adopt, explicit=explicit)
     org = cur.get("org_id")
-    got = _fetch_entitlement(client, cur["access_token"], now, org)
+    got = _fetch_entitlement(client, cur["access_token"], now, org, explicit=explicit)
     if got == 401 and not rotated:
-        cur = _rotate(client, store, cur, time.time() if now is None else now, adopt=adopt)
-        got = _fetch_entitlement(client, cur["access_token"], now, org)
+        cur = _rotate(client, store, cur, time.time() if now is None else now, adopt=adopt,
+                      explicit=explicit)
+        got = _fetch_entitlement(client, cur["access_token"], now, org, explicit=explicit)
     if got == 401:
         raise AuthError("backend refused a fresh access token", code="invalid_token")
     if license.paid(cur.get("entitlement")) and not license.paid(got[0]):
@@ -994,11 +1202,13 @@ def refresh_after_provider_update() -> None:
 
 
 def switch_org(client: Client, store, org_id: str | None, *,
-               now: float | None = None, expect: Callable[[dict], bool] | None = None) -> license.Entitlement:
+               now: float | None = None, expect: Callable[[dict], bool] | None = None,
+               explicit: bool = False) -> license.Entitlement:
     """Make ``org_id`` (None: the personal org) the org whose entitlement is
     stored and used. Nothing changes unless the backend issues a valid
     entitlement for it. ``expect``: checked against the stored credentials
-    under the refresh lock first; False changes nothing (``record_changed``)."""
+    under the refresh lock first; False changes nothing (``record_changed``).
+    ``explicit``: a person chose the org, so no wait after a failed fetch holds it back."""
     if org_id is not None and not ORG_ID_RE.match(org_id):
         raise AuthError("invalid org id", code="bad_request")
     with refresh_lock():
@@ -1010,11 +1220,11 @@ def switch_org(client: Client, store, org_id: str | None, *,
         if expect is not None and not expect(cur):
             raise AuthError("the stored sign-in changed", code="record_changed")
         if float(cur.get("access_expires_at") or 0) <= t + ACCESS_SLACK:
-            cur = _rotate(client, store, cur, t)
-        got = _fetch_entitlement(client, cur["access_token"], now, org_id)
+            cur = _rotate(client, store, cur, t, explicit=explicit)
+        got = _fetch_entitlement(client, cur["access_token"], now, org_id, explicit=explicit)
         if got == 401:
-            cur = _rotate(client, store, cur, time.time() if now is None else now)
-            got = _fetch_entitlement(client, cur["access_token"], now, org_id)
+            cur = _rotate(client, store, cur, time.time() if now is None else now, explicit=explicit)
+            got = _fetch_entitlement(client, cur["access_token"], now, org_id, explicit=explicit)
         if got == 401:
             raise AuthError("backend refused a fresh access token", code="invalid_token")
         if got[1].org_id != (org_id or got[1].org_id):

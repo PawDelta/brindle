@@ -1,0 +1,10 @@
+{"status": 409, "body": {"error": {"code": "conflict", "message": "This plan changed hands since you read it.",
+  "ownership": {
+    "author": {"id": "u_maya", "name": "Maya"},
+    "owner": {"id": "u_jon", "name": "Jon", "member": true, "since": 1796000200},
+    "assigned": {"by": {"id": "u_alex", "name": "Alex"}, "at": 1796000200},
+    "build": null,
+    "last_release": null,
+    "awaiting_owner_sync": false,
+    "can": {"take": false, "assign": true, "build": false, "release": false, "admin_release": false}
+  }}}}

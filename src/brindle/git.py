@@ -1175,23 +1175,26 @@ def _add_exclude(root: str | Path, pattern: str) -> None:
             fh.write(f"{sep}{pattern}\n")
 
 
-def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> None:
+def remove_worktree(root: str | Path, path: str | Path, force: bool = False) -> str | None:
+    """Remove the worktree at ``path`` into brindle's trash. Returns the trash entry's id, or None
+    when nothing went to the trash (no folder there, or removed in place: not recoverable)."""
     from brindle import trash
 
     if os.path.lexists(path):
         try:
-            trash.put(root, path, force=force)
+            entry = trash.put(root, path, force=force)
         except trash.TrashUnavailable:
             _remove_in_place(root, path, force)
-            return
+            return None
         except OSError as e:
             raise GitError(f"worktree kept: {e}") from e
         try:
             trash.retain()
         except (OSError, GitError):
             pass  # Removal succeeded; the hourly sweep can apply retention later.
-    else:
-        run(["worktree", "prune"], root, check=False)
+        return entry
+    run(["worktree", "prune"], root, check=False)
+    return None
 
 
 def _remove_in_place(root: str | Path, path: str | Path, force: bool) -> None:

@@ -28,7 +28,7 @@ import { OrgSwitchPrompt } from "../../components/OrgSwitchPrompt";
 import type { Route } from "../../routes";
 import { displayName } from "../Session/Visuals/PlanCards";
 import { isBrindleAuthor } from "../Session/Visuals/Mentions";
-import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
+import { describeItem, isPlan, itemKey, kindLabel, opensVisual, seenAt, seenKey, OWNERSHIP_KINDS, PLAN_CARD_KINDS, REVIEW_KINDS } from "./items";
 import {
   LONG_WAIT_MS, TABS, TABS_FROM, activeRows, ageOf, clearRow, laterTimes, onTriage, putBack, recordDone, rowSig, setAside, signoffSig,
   teamKeys, triageState, unread, type DoneEntry, type Part, type Row,
@@ -117,6 +117,11 @@ function titleOf(row: Row): string {
     case "shared_doc_comment":
     case "changes_requested":
     case "signed_off":
+    case "plan_taken":
+    case "plan_released":
+    case "plan_assigned":
+    case "plan_moved":
+    case "plan_admin_released":
       return item.detail || "Plan";
     case "pr_ready":
       return item.detail?.trim() || describeItem(item);
@@ -168,8 +173,24 @@ function prFacts(item: InboxItemDTO): ReactNode[] {
     item.checks_state && <span data-checks={item.checks_state} className={item.checks_state === "passed" ? "iq-ok" : item.checks_state === "failed" ? "iq-wait" : undefined}>checks {item.checks_state}</span>];
 }
 
+/* A plan changing hands (inbox_team.OWNERSHIP): who did it, and to whom when it moved. */
+const OWNERSHIP_DID: Record<string, string> = {
+  plan_taken: "took your plan",
+  plan_released: "released the plan",
+  plan_assigned: "assigned it to you",
+  plan_moved: "moved it to",
+  plan_admin_released: "released it as an admin",
+};
+
+function ownershipMeta(item: InboxItemDTO): ReactNode[] {
+  return [<span data-ownership-by={item.from_person?.sub}><b>{personName(item.from_person)}</b> {OWNERSHIP_DID[item.kind]}
+    {item.kind === "plan_moved" && item.to_person && <> <b data-ownership-to={item.to_person.sub}>{personName(item.to_person)}</b></>}</span>,
+    item.kind === "plan_admin_released" && item.excerpt && <span data-ownership-reason>“{item.excerpt}”</span>];
+}
+
 function metaOf(row: Row, ctx: QueueContext): ReactNode[] {
   const item = row.items[0];
+  if (OWNERSHIP_KINDS.includes(row.kind)) return ownershipMeta(item);
   const who = ctx.who(item);
   const session = ctx.sessionTitle(item);
   const branch = ctx.branch(item);
@@ -238,7 +259,7 @@ export function InboxQueue({ items, synced, fresh, actions, client, refresh, ctx
   };
   const withNames = (row: Row): Row => ({
     ...row,
-    items: row.items.map((item) => ({ ...item, from_person: namedPerson(item.from_person),
+    items: row.items.map((item) => ({ ...item, from_person: namedPerson(item.from_person), to_person: namedPerson(item.to_person),
       signoff: item.signoff && { ...item.signoff, waiting: item.signoff.waiting?.map((person) => namedPerson(person)!) } })),
   });
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -663,6 +684,11 @@ function goOf({ row, ctx, actions, settle, markRead, onToggle, refresh, client }
       });
     case "signoff_progress":
     case "shared_with_you":
+    case "plan_taken":
+    case "plan_released":
+    case "plan_assigned":
+    case "plan_moved":
+    case "plan_admin_released":
       return btn("Open plan", item.doc == null || !nav ? undefined : () => {
         markRead();
         nav(sharedDesignRoute(item, ctx));
@@ -767,6 +793,19 @@ function RowBody(props: RowProps & { title: string }) {
         <div className="iq-acts">
           <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
             onClick={() => nav?.(sharedDesignRoute(item, ctx))}>Open plan <Kbd k="⏎" /></button>
+          {triage}
+        </div>
+      </div>
+    );
+  }
+
+  if (OWNERSHIP_KINDS.includes(row.kind)) {
+    return (
+      <div className="iq-body" data-testid="row-body">
+        <div className="iq-facts">{joined(ownershipMeta(item))}</div>
+        <div className="iq-acts">
+          <button type="button" className="btn btn-primary text-xs" data-primary disabled={item.doc == null || !nav}
+            onClick={() => { markRead(); nav?.(sharedDesignRoute(item, ctx)); }}>Open plan <Kbd k="⏎" /></button>
           {triage}
         </div>
       </div>
