@@ -539,8 +539,9 @@ def section_c2(run: Run) -> None:
         return
 
     def device_counts() -> str:
-        # The sidebar's mark reads the device's cached count; spec.md 5.7/5.9 has it arrive as a person event.
-        got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"))
+        # The sidebar's mark reads the device's cached count; spec.md 5.7/5.9 has it arrive as a person event
+        # (a `read` with the new count), promptly: well inside the minute a reconnect's bootstrap could take.
+        got = look("the member's device to count the mention", lambda: conv_row(member, conv).get("mentions"), within=20.0)
         return f"the member's cached conversation counts {got} mention(s)"
 
     run.check("c2", "the person's device counts the mention for the sidebar's mark (UC-60)", device_counts)
@@ -595,7 +596,16 @@ def section_c2(run: Run) -> None:
             raise Failed("the member was notified of a mention in a conversation they are not in")
         owner.api("POST", f"/chat/conversations/{side}/members",
                   {"add": [{"kind": "person", "id": found["member"]["sub"]}], "notify_seq": message["seq"]})
-        row = look("the added member to be told of the message", lambda: inbox_row(member, "chat_mention", side))
+        try:
+            row = look("the added member to be told of the message", lambda: inbox_row(member, "chat_mention", side))
+        except Failed as e:
+            _status, feed = http("GET", f"{seed['base']}/me/inbox", seed["users"]["member"]["access_token"])
+            rows = [i for i in (feed.get("items") or []) if side in json.dumps(i)]
+            members = [m.get("sub") for m in server("owner", "GET", f"/conversations/{side}/members").get("members") or []]
+            stored = [{k: m.get(k) for k in ("seq", "by", "mentions")}
+                      for m in server("owner", "GET", f"/conversations/{side}/messages").get("messages") or []]
+            raise Failed(f"{e}; on the server the member's Inbox has {rows}, the channel's members are {members} "
+                         f"(member {found['member']['sub']}), its messages {stored}") from None
         if int(row["chat"]["seq"]) != message["seq"]:
             raise Failed(f"the added member was told of another message: {row}")
         return f"not_member notice offering add; added with notify_seq {message['seq']}, the member's Inbox got its mention"
