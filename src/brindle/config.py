@@ -129,6 +129,10 @@ class RepoConfig:
     scoped_checks_max_files: int = 40  # a worker branch whose scoped tests exceed this many files runs only its own and namesake tests (0: no cap)
     scoped_checks_max_tests: int = 300  # with a coverage map: at most this many tests run, most specific first (0: no cap)
     pre_pr_full: bool = False          # run every check in full before a PR (for a repo without CI); else scoped to the PR's diff
+    setup_deps: bool = False
+    review_runs_checks: bool = False
+    sol_builds: bool = False
+    brindle_next: bool = False         # enable all three settings above
     review: bool | None = None         # require a reviewer's approval (None: only under autopilot)
     reviewer: str = "review.claude-sonnet.high"  # agent profile that reviews branches
     review_profile: str | None = None  # force request_review's profile (skips automatic selection)
@@ -542,6 +546,7 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
     user = user_settings()
 
     cfg = RepoConfig()
+    next_settings = ("setup_deps", "review_runs_checks", "sol_builds")
     for key in ("setup", "teardown", "copy", "checks", "add_dirs", "worker_extra_read_dirs", "protected_paths",
                 "live_check_ignore"):
         merged = _merge_commands(list(shared.get(key, [])), local.get(key))
@@ -562,11 +567,18 @@ def load_repo_config(repo_root: str | Path, *, user_only: bool = False, branch: 
                 "native_permission_wait_seconds", "agy_approvals",
                 "learned_rules_repeats", "learned_rules_profile", "exclude_providers",
                 "reviewer_fallbacks", "supervisor_profile", "supervisor_fallbacks", "scoped_checks",
-                "scoped_checks_max_files", "scoped_checks_max_tests", "pre_pr_full", "agent_env_mode"):
+                "scoped_checks_max_files", "scoped_checks_max_tests", "pre_pr_full", "agent_env_mode",
+                *next_settings, "brindle_next"):
         for source in (local, shared, user):
             if key in source:
-                setattr(cfg, key, source[key])
+                value = source[key]
+                if (key in next_settings or key == "brindle_next") and not isinstance(value, bool):
+                    raise ValueError(f"{key}: expected a boolean")
+                setattr(cfg, key, value)
                 break
+    if cfg.brindle_next:
+        for key in next_settings:
+            setattr(cfg, key, True)
     # Profile ids in the config may be old built-in ids: read them as their current ids.
     from brindle.profiles import current_name
 
