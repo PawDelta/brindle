@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from brindle import agents, gates, mcp_server, pipeline, workspaces
 from brindle.config import RepoConfig
 from brindle.db import Agent
 from test_merge_order import add
+from test_permission_providers import codex_payload
 
 
 def inbox(db, agent_id):
@@ -26,9 +28,10 @@ def commit(ws, name):
 
 
 @pytest.fixture
-def ws(db, repo):
+def ws(db, repo, request):
     ws = workspaces.create(db, str(repo), "feat").workspace
-    (Path(ws.path) / "new.py").write_text("x = 1\n")
+    name, content = getattr(request, "param", ("new.py", "x = 1\n"))
+    (Path(ws.path) / name).write_text(content)
     sh("git add -A && git commit -qm work", Path(ws.path))
     return ws
 
@@ -157,3 +160,73 @@ def test_the_mcp_tool_says_so_when_the_worktree_is_gone(db, repo, ws, boss, spaw
     out = asyncio.run(mcp_server.request_review(ws.id, profile="reviewer"))
     assert "No reviewer started" in out and ws.path in out
     assert spawned == [] and detached == []
+
+
+REVIEW_CHECK = "/opt/homebrew/bin/python3.13 -m unittest discover -s tests -t ."
+COMPOUND_CHECK = "cd tests && /opt/homebrew/bin/python3.13 -m unittest discover"
+
+
+@pytest.fixture
+def review_checks_config(repo):
+    (repo / ".brindle" / "config.json").write_text(json.dumps({
+        "checks": [REVIEW_CHECK, COMPOUND_CHECK], "review_runs_checks": True,
+    }))
+
+
+def test_review_runs_checks_launch(db, ws, boss, review_checks_config, monkeypatch):
+    launched = []
+
+    def launch(database, reviewer, workspace, **kwargs):
+        launched.append(agents._profile_for(database, reviewer, workspace))
+
+    monkeypatch.setattr(agents, "_reviewer_can_run", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "model_problem", lambda *a, **kw: None)
+    monkeypatch.setattr(agents, "_launch", launch)
+    profile = replace(agents.load_profile("reviewer-codex", ws.repo_root), model="test-model")
+    resolved = agents.resolve_review_launch(profile, ws, boss.id)
+    reviewer = agents.request_review(db, boss, ws, "reviewer-codex", check_summary="PASS `cached`")
+    assert f"Bash({REVIEW_CHECK})" in resolved.allowed_tools
+    assert f"Bash({REVIEW_CHECK})" in launched[0].allowed_tools
+    assert REVIEW_CHECK in reviewer.task and "tests_run" in reviewer.task
+    assert "don't run the whole suite yourself" not in reviewer.task
+
+    def decision(command):
+        return agents.permission_request_decision(
+            db, reviewer, codex_payload("Bash", {"command": command}, ws.path), provider="codex")
+
+    assert decision(REVIEW_CHECK)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+    assert decision(REVIEW_CHECK + " -v") is None
+    assert decision(COMPOUND_CHECK)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+    assert decision(COMPOUND_CHECK.split(" && ")[1]) is None
+
+
+@pytest.mark.parametrize("ws, enabled, tests_run, held", [
+    (("new.py", "x = 1\n"), True, None, True),
+    pytest.param(("new.py", "x = 1\n"), True, [REVIEW_CHECK], False,
+                 marks=pytest.mark.variant("a reported test is saved with the first verdict")),
+    pytest.param(("new.py", "x = 1\n"), False, None, False,
+                 marks=pytest.mark.variant("an opted-out repo still records an untested approval immediately")),
+    pytest.param(("README.md", "# Notes\n"), True, None, False,
+                 marks=pytest.mark.variant("a documentation-only branch can be approved without tests")),
+], indirect=["ws"])
+def test_review_runs_checks_sends_untested_approval_back_once(
+        db, ws, boss, review_checks_config, monkeypatch, enabled, tests_run, held):
+    sha = gates.head(ws)
+    add(db, ws, "r1", "review", profile="reviewer", parent=boss.id, review_sha=sha)
+    if not enabled:
+        (Path(ws.repo_root) / ".brindle" / "config.json").write_text(json.dumps({
+            "checks": [REVIEW_CHECK], "review_runs_checks": False,
+        }))
+    monkeypatch.setenv("BRINDLE_AGENT_ID", "r1")
+    monkeypatch.setattr(agents, "finish_review_later", lambda *a: None)
+
+    mcp_server.submit_review(True, "Looks good", tests_run=tests_run)
+    if held:
+        assert db.latest_review(ws.id, sha) is None
+        assert db.get_agent("r1").result is None
+        mcp_server.submit_review(True, "The test runner is unavailable")
+
+    verdict = db.latest_review(ws.id, sha)
+    assert verdict.approved
+    if tests_run:
+        assert REVIEW_CHECK in verdict.summary

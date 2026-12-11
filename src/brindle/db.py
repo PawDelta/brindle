@@ -445,6 +445,11 @@ CREATE TABLE IF NOT EXISTS reviews (
 );
 -- The sidebar reads each workspace's latest review on every refresh (last_review).
 CREATE INDEX IF NOT EXISTS reviews_workspace_id ON reviews(workspace_id, id);
+CREATE TABLE IF NOT EXISTS review_check_followups (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    sha TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, sha)
+);
 -- The commit a workspace's branch was merged into its base at, so a repeated
 -- merge of the same commit is a no-op (see pipeline.merge).
 CREATE TABLE IF NOT EXISTS merges (
@@ -6204,6 +6209,12 @@ class DB:
             )
 
     # -- reviews -------------------------------------------------------------
+
+    def claim_review_check_followup(self, workspace_id: str, sha: str) -> bool:
+        """Ask for a second verdict about tests once per reviewed commit."""
+        with self.tx() as c:
+            return bool(c.execute("INSERT INTO review_check_followups (workspace_id, sha) VALUES (?, ?) "
+                                  "ON CONFLICT DO NOTHING", (workspace_id, sha)).rowcount)
 
     def add_review(self, workspace_id: str, sha: str, reviewer_id: str | None,
                    approved: bool, summary: str) -> None:
