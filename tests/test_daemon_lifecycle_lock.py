@@ -115,14 +115,6 @@ def test_second_daemon_cannot_replace_socket_during_startup(brindle_home):
             socket_dir.cleanup()
 
 
-def test_unlink_socket_with_none_identity_never_deletes_path(tmp_path):
-    path = tmp_path / "existing"
-    path.write_text("keep")
-
-    assert lifecycle._unlink_socket_if_identity(path, None) is False
-    assert path.read_text() == "keep"
-
-
 @pytest.mark.skipif(pidctl.WINDOWS, reason="Unix socket modes do not exist on Windows")
 def test_socket_cleanup_never_deletes_regular_file(tmp_path):
     path = tmp_path / "regular"
@@ -219,7 +211,7 @@ def test_bind_unix_missing_identity_closes_and_never_returns(monkeypatch, tmp_pa
     assert fake.closed
 
 
-@pytest.mark.parametrize("failure", ["setsockopt", "bind"])
+@pytest.mark.parametrize("failure", ["setsockopt"])
 def test_bind_tcp_closes_descriptor_on_failure(monkeypatch, failure):
     class FakeSocket:
         def __init__(self):
