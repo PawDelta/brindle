@@ -12,7 +12,9 @@ import { UsageProvider } from "../../store/usage";
 import { BASE_URL, FakeDaemon, TOKEN } from "../../test/fakeDaemon";
 import { REPO } from "../../test/fixtures";
 import { connectDaemon, inTestContext } from "../../test/harness";
+import { Prose } from "../Session/Native/Prose";
 import { ChannelView } from "./ChannelView";
+import { MessageRow } from "./MessageRow";
 
 afterEach(cleanup);
 // The sidebar remembers a suggestion turned down on this machine: each test starts from none.
@@ -201,6 +203,63 @@ describe("Chat screens", () => {
     await screen.findByTestId("chat-groups");
     expect(screen.queryByTestId("suggested-channel")).toBeNull();
     expect([...first.created(), ...again.created()]).toEqual([]);
+  });
+
+  it("c1 the Library opens from the Library button at the foot of the sidebar", async () => {
+    chatApp([channelRow("c_search", { name: "search" })]);
+    await sidebarRow("c_search");
+    const [library] = screen.getAllByTestId("library-button");
+    expect(screen.getAllByTestId("library-button")).toHaveLength(1);
+    expect(screen.getByTestId("sidebar-foot-row").contains(library)).toBe(true);
+    expect(library.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(library);
+    await waitFor(() => expect(screen.getByTestId("library-button").getAttribute("aria-pressed")).toBe("true"));
+  });
+
+  it("c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing text area, confirms in place, an inline status line and the settings rail", async () => {
+    const proseScale = (render(<Prose text="scale" />).container.firstElementChild as HTMLElement).className;
+    cleanup();
+    const { daemon } = chatApp([channelRow("c_search", { name: "search", head: 1 })]);
+    daemon.data.chat!.messages.c_search.push({ id: "c_search:1", seq: 1, at: Date.now() / 1000 - 4 * 60 - 5,
+      by: { kind: "person", sub: "u_me", handle: "me" }, text: "the cache is warm", kind: "message" });
+    const confirm = vi.spyOn(window, "confirm");
+    fireEvent.click(await sidebarRow("c_search"));
+    const row = await screen.findByTestId("message-row");
+    expect((within(row).getByText("the cache is warm").closest("div") as HTMLElement).className).toBe(proseScale);
+    expect(row.querySelector("time")!.textContent).toMatch(/^\d+ min$/);
+
+    // The message box grows with its text.
+    const box = screen.getByTestId("composer").querySelector("textarea")!;
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 96 });
+    fireEvent.change(box, { target: { value: "one\ntwo\nthree\nfour" } });
+    expect(box.style.height).toBe("96px");
+
+    // Delete asks in the row itself, never in a dialog.
+    fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    expect(row.querySelector('[data-state="confirm-delete"]')).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(daemon.requests.some((r) => r.method === "DELETE" && r.path === "/chat/conversations/c_search/messages/1")).toBe(true));
+    expect(confirm).not.toHaveBeenCalled();
+
+    // Team chat's settings are pages of the vertical settings rail, not tabs across a page.
+    fireEvent.click(screen.getByTestId("profile-pill"));
+    const rail = await screen.findByRole("tablist", { name: "Settings" });
+    expect(rail.getAttribute("aria-orientation")).toBe("vertical");
+    fireEvent.click(within(rail).getByRole("tab", { name: "Notifications" }));
+    await waitFor(() => expect(within(screen.getByRole("tablist", { name: "Settings" })).getByRole("tab", { name: "Notifications" }).getAttribute("aria-selected")).toBe("true"));
+    expect(screen.getAllByRole("tablist").every((t) => t.getAttribute("aria-orientation") === "vertical")).toBe(true);
+
+    // A failed action is said on a status line in the message's own row.
+    cleanup();
+    const failing = () => Promise.reject(new Error("the server is unreachable"));
+    render(<MessageRow message={{ seq: 2, at: Date.now() / 1000, by: { kind: "person", sub: "u_me" }, text: "mine", kind: "message" }}
+      me="u_me" onDelete={failing} client={{} as DaemonClient} navigate={vi.fn()} />);
+    const own = screen.getByTestId("message-row");
+    fireEvent.click(within(own).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(own).getByRole("button", { name: "Delete" }));
+    expect(own.contains(await screen.findByRole("alert"))).toBe(true);
+    confirm.mockRestore();
   });
 
   it("l2 the composer's add control links a Library document into the message", async () => {

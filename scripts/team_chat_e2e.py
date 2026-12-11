@@ -706,6 +706,8 @@ def section_s3(run: Run) -> None:
 
     if not run.check("s3", "Active work lists a teammate's session by repository, with tag, goal and state (UC-16, UC-86)", lists_session):
         return
+    run.check("s3", "a channel whose linked repository has no sessions of the owner's answers Active work with no one "
+              "working (UC-67)", lambda: s3_billing_empty(run, session))
 
     def tell() -> str:
         row = found["row"]
@@ -768,6 +770,37 @@ def section_s3(run: Run) -> None:
         return f"renamed to index; the earlier tell still reads @{old}"
 
     run.check("s3", "a tag rename leaves earlier messages unchanged (UC-30)", rename)
+
+
+def s3_billing_empty(run: Run, session: str) -> str:
+    """UC-67: a second channel (the mock-up's `# billing`) links a repository the owner has no sessions in; its
+    Active work, read through the owner's daemon from the server, has no one working in it, while #general's,
+    whose repository the owner's ``session`` works in, lists that session to the same daemon at the same time.
+    The app draws Active work's empty line from that answer (ActiveWork.test.tsx)."""
+    owner = run.daemons["owner"]
+    general = run.server.seed["chat"]["conv"]
+    address = "github.com/acme/billing"
+    checkout = run.work / "billing"
+    checkout.mkdir()
+    for args in (["init", "-q"], ["remote", "add", "origin", f"https://{address}.git"]):
+        subprocess.run(["git", *args], cwd=str(checkout), check=True, capture_output=True)
+    made = owner.api("POST", "/chat/conversations", {"type": "channel", "name": f"billing-{uuid.uuid4().hex[:6]}",
+                                                      "visibility": "open", "members": []})
+    linked = owner.api("PUT", f"/chat/conversations/{made['conv']}/links",
+                       {"repos": [str(checkout)], "if_version": made.get("version")})
+    if [link["address"] for link in linked.get("links") or []] != [address]:
+        raise Failed(f"#{made.get('name')} does not link {address}: {linked.get('links')}")
+
+    def sessions(conv: str) -> list[dict]:
+        work = owner.api("GET", f"/chat/conversations/{conv}/work")
+        return [s for p in work.get("people") or [] for s in p.get("sessions") or []] + list(work.get("finished") or [])
+
+    look("the owner's session to show in #general's Active work on the owner's device",
+         lambda: any(s.get("session") == session for s in sessions(general)), step=SERVER_STEP)
+    listed = sessions(made["conv"])
+    if listed:
+        raise Failed(f"#{made['name']}'s Active work lists sessions where none works: {listed}")
+    return f"#{made['name']} links {address}: no one working; #general lists the owner's session to the same daemon"
 
 
 def _raw(method: str, url: str, token: str, data: bytes | None = None,
@@ -1592,6 +1625,15 @@ NOTES.insert(-1,
     "budgets permission), so the app's Members picker could not offer a team. The server's people route now "
     "lists the organization's teams (pawdelta-web `team-chat/fix-chat-teams-list`), the daemon passes them on "
     "with their size, and the journey's member finds the team in their own picker (D-96).")
+
+# Active work's empty line (UC-67, beside s3's journey step), the Library from the sidebar's foot (UC-87) and the
+# house style of Team chat's screens (UC-89), in the app's own tests.
+ELSEWHERE.update({
+    "UC-67": [ACTIVE + "a channel whose repository has no sessions shows Active work's empty line"],
+    "UC-87": [SCREENS + "c1 the Library opens from the Library button at the foot of the sidebar"],
+    "UC-89": [SCREENS + "c1 channel messages keep the house style: Prose's type scale, ages in minutes, a growing "
+              "text area, confirms in place, an inline status line and the settings rail"],
+})
 
 PERSONAS = {"david": "owner", "maya": "member", "jon": "teammate"}     # the mock-up's names, as the run's roles
 
