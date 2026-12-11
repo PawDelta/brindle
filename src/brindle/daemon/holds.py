@@ -431,7 +431,57 @@ async def register(request: Request) -> JSONResponse:
                           keepable=body.get("keepable") is not False):
         return JSONResponse({"error": {"code": "conflict", "message": "already held, or too many holds"}}, 409)
     hold = HOLDS.held(fields[0], fields[1])
+    about = body.get("about")
+    if isinstance(about, dict):
+        # Team chat (s2): an offered session's request is published to its log, after the reply and off the
+        # loop; a failure there changes nothing about the hold, which stays the only authority (spec 5.13).
+        asyncio.get_running_loop().run_in_executor(None, _publish_hold, fields[0], fields[1], dict(about))
     return JSONResponse({"held": True, "joined": bool(hold and hold.joined)})
+
+
+def _publish_hold(agent_id: str, request_id: str, about: dict) -> None:
+    """A ``permission_request`` for a hold of an offered session's (session_log.publish_permission)."""
+    from brindle import autopilot
+    from brindle.db import DB
+    from brindle.pro import session_log
+
+    db = DB()
+    try:
+        root_id = autopilot.root_of(db, agent_id)
+        session_log.publish_permission(db, root_id, {"id": request_id, "agent": agent_id,
+                                                     "tool": str(about.get("tool") or ""),
+                                                     "question": str(about.get("question") or "")})
+    except Exception:  # noqa: BLE001 - publishing is information only; the hold goes on as it is
+        log.debug("brindle: couldn't publish a permission request to Team chat", exc_info=True)
+    finally:
+        db.conn.close()
+
+
+async def chat_verb(request: Request) -> JSONResponse:
+    """A Team chat verb (brindle.chat_verbs) for the agent it runs under, by its processes' ancestry."""
+    from brindle import chat_verbs
+    from brindle.daemon import peer
+    from brindle.db import DB
+
+    body = await _body(request)
+    agent_id = _str(body, "agent_id") or ""
+    args = body.get("args") if isinstance(body.get("args"), dict) else {}
+    pid = request.scope.get(peer.PEER_PID)
+    if pid is None or agent_id not in await asyncio.to_thread(peer.caller_agents, pid):
+        return JSONResponse({"error": {"code": "forbidden", "message": "a verb runs only for its own agent"}}, 403)
+
+    def run() -> str:
+        db = DB()       # on the thread that uses it
+        try:
+            return chat_verbs.run(db, agent_id, request.path_params["verb"], args)
+        finally:
+            db.conn.close()
+    try:
+        return JSONResponse({"text": await asyncio.to_thread(run)})
+    except chat_verbs.VerbError as e:
+        return JSONResponse({"error": {"code": "refused", "message": str(e)}}, 409)
+    except (ValueError, TypeError) as e:
+        return JSONResponse({"error": {"code": "invalid", "message": str(e)[:300]}}, 400)
 
 
 async def wait(request: Request) -> JSONResponse:
@@ -510,6 +560,7 @@ async def app_presence(request: Request) -> JSONResponse:
 ROUTES = [
     Route(PREFIX, register, methods=["POST"]),
     Route(PREFIX + "/app", app_presence, methods=["POST"]),
+    Route(PREFIX + "/chat/{verb}", chat_verb, methods=["POST"]),
     Route(PREFIX + "/{id}/wait", wait, methods=["POST"]),
     Route(PREFIX + "/{id}/end", end, methods=["POST"]),
     Route(PREFIX + "/{id}/ack", ack, methods=["POST"]),
@@ -656,6 +707,8 @@ class Holder:
     """A hook's hold on one request: its nonce stays here, in memory."""
 
     joined = False      # the daemon joined it to the same request waiting on the supervisor (Holds.register)
+    # Team chat (s2): {"tool", "question"}, what an offered session's log shows of the request (never the answer).
+    about: dict | None = None
 
     def __init__(self, agent_id: str, request_id: str, digest: str) -> None:
         self.agent_id, self.request_id, self.digest = agent_id, request_id, digest
@@ -670,6 +723,8 @@ class Holder:
         Holds.register's)."""
         body: dict = {"agent_id": self.agent_id, "request_id": self.request_id, "digest": self.digest,
                       "nonce": self.nonce, "hold_until": hold_until}
+        if self.about:
+            body["about"] = self.about
         if not keepable:
             body["keepable"] = False
         if supervise_until is not None:

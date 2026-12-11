@@ -33,6 +33,7 @@ export interface ApiSchema {
   ChatInboxDTO: ChatInboxDTO;
   ChatLibraryLinkDTO: ChatLibraryLinkDTO;
   ChatLinksDTO: ChatLinksDTO;
+  ChatLogDTO: ChatLogDTO;
   ChatMeDTO: ChatMeDTO;
   ChatMemberDTO: ChatMemberDTO;
   ChatMentionDTO: ChatMentionDTO;
@@ -43,10 +44,12 @@ export interface ApiSchema {
   ChatPostDTO: ChatPostDTO;
   ChatPrefsDTO: ChatPrefsDTO;
   ChatPrincipalDTO: ChatPrincipalDTO;
+  ChatPrivateDTO: ChatPrivateDTO;
   ChatReadDTO: ChatReadDTO;
   ChatResultDTO: ChatResultDTO;
   ChatSendDTO: ChatSendDTO;
   ChatSenderDTO: ChatSenderDTO;
+  ChatSessionDTO: ChatSessionDTO;
   ChatSetMeDTO: ChatSetMeDTO;
   ChatSlackChannelDTO: ChatSlackChannelDTO;
   ChatSlackDTO: ChatSlackDTO;
@@ -54,7 +57,12 @@ export interface ApiSchema {
   ChatSlackTeamDTO: ChatSlackTeamDTO;
   ChatSlackUrlDTO: ChatSlackUrlDTO;
   ChatStateDTO: ChatStateDTO;
+  ChatTagDTO: ChatTagDTO;
+  ChatTellDTO: ChatTellDTO;
   ChatWhoDTO: ChatWhoDTO;
+  ChatWorkDTO: ChatWorkDTO;
+  ChatWorkPersonDTO: ChatWorkPersonDTO;
+  ChatWorkRowDTO: ChatWorkRowDTO;
   CloudLoginDTO: CloudLoginDTO;
   CloudOptionsDTO: CloudOptionsDTO;
   ConnectionReadyDTO: ConnectionReadyDTO;
@@ -715,6 +723,21 @@ export interface ChatLinksDTO {
   repos: string[];
 }
 /**
+ * A teammate's session log, the server's page unchanged. ``read_only`` is always true: nothing in it
+ * offers an answer to a permission request (spec.md 5.13, item 6).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatLogDTO".
+ */
+export interface ChatLogDTO {
+  events?: {
+    [k: string]: unknown;
+  }[];
+  head?: number;
+  more?: boolean;
+  read_only?: true;
+}
+/**
  * This interface was referenced by `ApiSchema`'s JSON-Schema
  * via the `definition` "ChatMeDTO".
  */
@@ -869,6 +892,15 @@ export interface ChatPrincipalDTO {
   tag?: string | null;
 }
 /**
+ * ``PUT /v1/chat/sessions/{root}/private``.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatPrivateDTO".
+ */
+export interface ChatPrivateDTO {
+  private: boolean;
+}
+/**
  * ``PUT /v1/chat/conversations/{conv}/read``: the newest message read (``root``: a thread's).
  *
  * This interface was referenced by `ApiSchema`'s JSON-Schema
@@ -904,6 +936,23 @@ export interface ChatSendDTO {
   mentions?: ChatMentionDTO[];
   root?: number | null;
   text: string;
+}
+/**
+ * A local session as Team chat sees it (spec.md 5.11): ``private`` (the person's switch, or a session
+ * that was never offered), ``conv`` (the channel it shows in; empty when not offered), ``state`` (the
+ * server's: working, waiting_owner or idle). ``request`` and ``preset`` are card a3's.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatSessionDTO".
+ */
+export interface ChatSessionDTO {
+  conv?: string | null;
+  preset?: string | null;
+  private?: boolean;
+  request?: string | null;
+  root_id: string;
+  state?: string | null;
+  tag?: string | null;
 }
 /**
  * ``PUT /v1/chat/me``: the person's handle and notification settings. ``pause_until`` (epoch
@@ -976,6 +1025,71 @@ export interface ChatStateDTO {
     [k: string]: unknown;
   } | null;
   why_off?: string | null;
+}
+/**
+ * ``PATCH /v1/chat/sessions/{root}/tag``: the server's pattern.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTagDTO".
+ */
+export interface ChatTagDTO {
+  tag: string;
+}
+/**
+ * ``POST /v1/chat/sessions/{root}/tell``: a message of ``conv`` passed to the person's own supervisor,
+ * as information (a teammate's) or as an instruction (the person's own word).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatTellDTO".
+ */
+export interface ChatTellDTO {
+  as?: "information" | "instruction";
+  conv: string;
+  root?: number | null;
+  seq: number;
+}
+/**
+ * ``GET /v1/chat/conversations/{conv}/work``: Active work, not cached.
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatWorkDTO".
+ */
+export interface ChatWorkDTO {
+  finished?: ChatWorkRowDTO[];
+  people?: ChatWorkPersonDTO[];
+}
+/**
+ * server.md's ``Work``: one supervisor session. ``mine``: this person's own; ``root_id``: then, the
+ * local session (the server's session id is the root agent's id).
+ *
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatWorkRowDTO".
+ */
+export interface ChatWorkRowDTO {
+  blocked_on?: string | null;
+  branch?: string | null;
+  device?: string | null;
+  goal?: string | null;
+  milestone?: string | null;
+  mine?: boolean;
+  plan?: string | null;
+  repo?: string | null;
+  root_id?: string | null;
+  session: string;
+  since?: number | null;
+  state?: string | null;
+  sub?: string | null;
+  tag?: string | null;
+}
+/**
+ * This interface was referenced by `ApiSchema`'s JSON-Schema
+ * via the `definition` "ChatWorkPersonDTO".
+ */
+export interface ChatWorkPersonDTO {
+  handle?: string | null;
+  name?: string | null;
+  sessions?: ChatWorkRowDTO[];
+  sub: string;
 }
 /**
  * A cloud login's state (brindle.cloud_login.status): ``valid`` now,

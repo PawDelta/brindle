@@ -1,63 +1,596 @@
 """Supervisor sessions in Team chat: status, log and the permission events
 (docs/design/team-chat/spec.md, sections 5.11 and 5.13). Card s2 builds the uploader; card a3 adds
 the request and preset fields of the status body and the preset check, in a function of its own.
+
+Every write goes through the outbox (kind ``session``, doc ``<org>/s/<root_id>``), in order per session:
+``/status`` rows carry a status body, ``/log`` rows a batch of masked events. A log row's ``first`` is
+set when it is sent, from ``chat_sessions.uploaded_seq`` (the server's head as it last answered), so a
+refused row never leaves a gap that would stop every later batch. ``send_row`` is the outbox's sender
+for these rows; the chat link runs it.
+
+Whether a session is offered is decided in one place. The uploader makes the full check each tick
+(``_context``: not private, not scratch, a repository address, a channel linked to it that the person is
+in, not started while chat was off) and records the channel in the session's row; ``offered`` reads that
+row and the cache, and answers "not offered" whenever it cannot tell.
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable
 from typing import Any
 
+from brindle import chat_cache, plan_outbox
 from brindle.chat_stub import NotBuilt
 from brindle.db import DB
+from brindle.redact import mask_data
 
 RENEW_SECONDS = 60          # a running session's status is renewed this often (section 5.11)
+LOG_BATCH = 500             # events in one log append (the server's limit)
+TAG = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}$")     # the server's tag pattern
+STATES = ("working", "waiting_owner", "idle")
+PERMISSION_STATES = ("answered", "expired")
+
+log = logging.getLogger(__name__)
+
+# Called with a root id after a row is queued, so the running chat link sends it now (set by the link).
+on_queued: Callable[[str], None] | None = None
+_locks = [threading.Lock() for _ in range(16)]
+
+
+def _lock(root_id: str) -> threading.Lock:
+    return _locks[hash(root_id) % len(_locks)]
+
+
+# -- the session's row ------------------------------------------------------------------------------
+
+
+def row(db: DB, root_id: str) -> dict[str, Any] | None:
+    found = db.conn.execute("SELECT * FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone()
+    if found is None:
+        return None
+    out = dict(found)
+    try:
+        sent = json.loads(out.get("sent") or "{}")
+    except ValueError:
+        sent = {}
+    out["sent"] = sent if isinstance(sent, dict) else {}
+    return out
+
+
+def _save(c: sqlite3.Connection, root_id: str, **fields: Any) -> None:
+    fields = {k: (json.dumps(v) if k == "sent" else v) for k, v in fields.items()}
+    c.execute("INSERT INTO chat_sessions (root_id) VALUES (?) ON CONFLICT (root_id) DO NOTHING", (root_id,))
+    if fields:
+        c.execute(f"UPDATE chat_sessions SET {', '.join(f'{k}=?' for k in fields)} WHERE root_id=?",
+                  (*fields.values(), root_id))
+
+
+def doc(org: str, root_id: str) -> str:
+    """The outbox doc of a session's rows."""
+    return f"{org}/s/{root_id}"
+
+
+def _owner(db: DB, org: str) -> str | None:
+    me = chat_cache.person(db, org, "me")
+    sub = me.get("sub") if isinstance(me, dict) else None
+    return str(sub) if sub else None
 
 
 def offered(db: DB, root_id: str) -> bool:
     """Whether a session is offered to the team: not private, a repository with an address, linked to
     a channel the person is in. Anything it cannot tell is "not offered"."""
-    raise NotBuilt("s2", "session_log.offered")
+    try:
+        found = row(db, root_id)
+        if found is None or found["private"] or not found["org"] or not found["conv"]:
+            return False
+        conv = chat_cache.conv_row(db, found["org"], found["conv"])
+        return bool(conv and not conv.get("ended_at") and _owner(db, found["org"]))
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+
+
+def note_offered(db: DB, root_id: str, org: str, conv: str) -> bool:
+    """The uploader's check found the session offered in channel ``conv`` of ``org``. Whether it was not
+    offered before (a ``start`` is due). A private session stays private."""
+    with db.tx() as c:
+        before = c.execute("SELECT org, conv, private FROM chat_sessions WHERE root_id=?", (root_id,)).fetchone()
+        if before is not None and before["private"]:
+            return False
+        _save(c, root_id, org=org, conv=conv)
+        return before is None or not before["conv"] or before["org"] != org
+
+
+# -- what the session is doing ----------------------------------------------------------------------
 
 
 def state_of(db: DB, root_id: str) -> str:
     """brindle's own state as the server's: ``working``, ``waiting_owner`` or ``idle``."""
-    raise NotBuilt("s2", "session_log.state_of")
+    from brindle import agents
+
+    root = db.get_agent(root_id)
+    if root is None:
+        return "idle"
+    members = agents.tree(db, root_id)
+    ap = db.get_autopilot(root_id)
+    if (ap is not None and ap.question) or any(db.hook_permission_request(m.id) is not None for m in members):
+        return "waiting_owner"
+    if any(m.status == "processing" for m in members if m.status not in ("paused", "done", "failed")):
+        return "working"
+    return "idle"
+
+
+def _milestone(db: DB, root_id: str) -> str | None:
+    passed = [m.title for m in db.milestones(root_id) if m.status == "passed"]
+    return passed[-1][:200] if passed else None
+
+
+def _slug(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
+    return slug[:16].strip("-")
+
+
+def default_tag(branch: str, repo: str, root_id: str) -> str:
+    """The tag brindle proposes when the person typed none: the branch's last part, else the repository's
+    name, as the server's pattern allows; else one made from the session id."""
+    for text in (branch.rsplit("/", 1)[-1], repo.rsplit("/", 1)[-1]):
+        if TAG.match(slug := _slug(text)):
+            return slug
+    return "s-" + re.sub(r"[^a-z0-9]", "", root_id.lower())[:14]
 
 
 def status_body(db: DB, root_id: str, event: str) -> dict[str, Any]:
-    raise NotBuilt("s2", "session_log.status_body")
+    """The status of server.md, "Routes: sessions and Active work (s1)", as ``event`` sends it. The session
+    must have a row (``note_offered``) and a repository with an address."""
+    from brindle import sessions
+
+    found = row(db, root_id) or {}
+    root = db.get_agent(root_id)
+    ws = db.get_workspace(root.workspace_id) if root else None
+    address = chat_cache.repo_address(ws.repo_root) if ws else None
+    if root is None or ws is None or not address:
+        raise ValueError("the session has no repository address")
+    branch = ws.branch or address.rsplit("/", 1)[-1]
+    tag = found.get("tag") or default_tag(branch, address, root_id)
+    # The server's bounds (StatusIn): branch 255, goal 500, milestone 200, blocked_on 500.
+    body: dict[str, Any] = {"repo": address, "branch": branch[:255], "tag": tag,
+                            "goal": (sessions.goal_line(db, root) or "")[:500], "conv": found.get("conv") or "",
+                            "event": event}
+    if event == "finish":
+        body["state"] = "finished"
+        return body
+    body["state"] = state_of(db, root_id)
+    if milestone := _milestone(db, root_id):
+        body["milestone"] = milestone[:200]
+    ap = db.get_autopilot(root_id)
+    if ap is not None and ap.question:
+        body["blocked_on"] = " ".join(ap.question.split())[:200]
+    return body
+
+
+def _queue(db: DB, org: str, owner: str, root_id: str, tail: str, body: dict) -> None:
+    plan_outbox.queue_chat(db, owner, doc(org, root_id), (uuid.uuid4().hex, tail, body), kind="session")
+
+
+def _queued(root_id: str) -> None:
+    hook = on_queued
+    if hook is not None:
+        try:
+            hook(root_id)
+        except Exception:  # noqa: BLE001 - the link's next tick sends it
+            log.debug("brindle: couldn't wake the chat link", exc_info=True)
+
+
+def queue_status(db: DB, root_id: str, event: str, now: float | None = None) -> bool:
+    """Queue a status row for an offered session. Whether one was queued."""
+    found = row(db, root_id)
+    if found is None or not found["org"] or not found["conv"] or found["private"]:
+        return False
+    owner = _owner(db, found["org"])
+    if owner is None:
+        return False
+    body = status_body(db, root_id, event)
+    sent = {"state": body["state"], "milestone": body.get("milestone"), "finished": event == "finish"}
+    with db.tx() as c:
+        _queue(db, found["org"], owner, root_id, "/status", body)
+        _save(c, root_id, sent=sent, status_at=now if now is not None else time.time(),
+              **({"conv": ""} if event == "finish" else {}))
+    _queued(root_id)
+    return True
+
+
+def _queue_events(db: DB, root_id: str, events: list[dict]) -> int:
+    """Queue log events for an offered session, masked again, in batches, inside the caller's
+    transaction. How many were queued (the caller wakes the link once it commits)."""
+    found = row(db, root_id)
+    if not events or found is None or found["private"] or not found["org"] or not found["conv"]:
+        return 0
+    owner = _owner(db, found["org"])
+    if owner is None:
+        return 0
+    kept = [{**mask_data(e), "v": 1, "masked": 1} for e in events]
+    for i in range(0, len(kept), LOG_BATCH):
+        _queue(db, found["org"], owner, root_id, "/log", {"events": kept[i:i + LOG_BATCH]})
+    return len(kept)
+
+
+# -- the person's switch ----------------------------------------------------------------------------
 
 
 def set_private(db: DB, root_id: str, private: bool) -> dict[str, Any]:
-    raise NotBuilt("s2", "session_log.set_private")
+    """The person's switch. Private: nothing more is uploaded at once (every row still waiting is dropped),
+    and a session that had sent a status sends ``finish``; the caller deletes the uploaded log
+    (``ChatApi.log_delete``) when ``delete_log`` says so. Returns ``{"private", "delete_log", "org"}``."""
+    with _lock(root_id):
+        before = row(db, root_id)
+        if private:
+            delete_log = bool(before and before["org"] and before["status_at"])
+            finish = None
+            if delete_log and before["conv"] and not before["sent"].get("finished"):
+                try:
+                    finish = status_body(db, root_id, "finish")
+                except ValueError:
+                    finish = None
+            owner = _owner(db, before["org"]) if before and before["org"] else None
+            with db.tx() as c:
+                if before and before["org"]:
+                    c.execute("DELETE FROM plan_outbox WHERE doc=? AND kind='session' AND state='waiting'",
+                              (doc(before["org"], root_id),))
+                    if finish is not None and owner:
+                        _queue(db, before["org"], owner, root_id, "/status", finish)
+                _save(c, root_id, private=1, conv="", pending="[]")
+            if finish is not None:
+                _queued(root_id)
+            return {"private": True, "delete_log": delete_log, "org": before["org"] if before else None}
+        with db.tx() as c:
+            # Offered again at the uploader's next check, as a new start; the server keeps no old log.
+            _save(c, root_id, private=0, conv="", uploaded_seq=0, sent={}, status_at=None, session_conv=None)
+        return {"private": False, "delete_log": False, "org": before["org"] if before else None}
+
+
+def set_tag(db: DB, root_id: str, tag: str) -> None:
+    """The tag the person typed, or the server's choice: later messages and statuses carry it."""
+    if not TAG.match(tag):
+        raise ValueError("a tag is 1 to 16 lower-case letters, digits and dashes, starting with a letter or digit")
+    with db.tx() as c:
+        _save(c, root_id, tag=tag)
+
+
+def forget(db: DB, root_id: str) -> None:
+    """The session is gone from this machine: its row, and its rows still waiting in the outbox."""
+    found = row(db, root_id)
+    with db.tx() as c:
+        if found and found["org"]:
+            c.execute("DELETE FROM plan_outbox WHERE doc=? AND kind='session' AND state='waiting'",
+                      (doc(found["org"], root_id),))
+        c.execute("DELETE FROM chat_sessions WHERE root_id=?", (root_id,))
+
+
+def forget_org(db: DB, org: str) -> None:
+    """Team chat is off: every session row of the organization (their outbox rows go with the cache)."""
+    with db.tx() as c:
+        c.execute("DELETE FROM chat_sessions WHERE org=?", (org,))
+
+
+# -- permission events (section 5.13) ---------------------------------------------------------------
+
+
+def _pending(found: dict | None) -> list[dict]:
+    try:
+        got = json.loads((found or {}).get("pending") or "[]")
+    except ValueError:
+        return []
+    return [p for p in got if isinstance(p, dict) and isinstance(p.get("id"), str)] if isinstance(got, list) else []
 
 
 def publish_permission(db: DB, root_id: str, hold: dict[str, Any]) -> None:
     """A ``permission_request`` event for a hold of an offered session (section 5.13, item 1)."""
-    raise NotBuilt("s2", "session_log.publish_permission")
+    if not offered(db, root_id) or not isinstance(hold.get("id"), str):
+        return
+    found = row(db, root_id) or {}
+    waits_on = hold.get("waits_on") or _owner(db, found["org"])
+    event = {"kind": "permission_request", "id": hold["id"],
+             "question": str(hold.get("question") or hold.get("detail") or "")[:2000],
+             "tool": str(hold.get("tool") or hold.get("kind") or "")[:200],
+             "state": "pending", "waits_on": waits_on}
+    with _lock(root_id):
+        pending = _pending(row(db, root_id))
+        if any(p["id"] == hold["id"] for p in pending):
+            return
+        with db.tx() as c:
+            queued = _queue_events(db, root_id, [event])
+            if queued:
+                _save(c, root_id, pending=json.dumps([*pending, {"id": hold["id"], "agent": hold.get("agent")}]))
+    if queued:
+        _queued(root_id)
 
 
 def publish_permission_state(db: DB, root_id: str, request_id: str, state: str) -> None:
     """``permission_state`` with the hold's id and ``answered`` or ``expired`` (section 5.13, item 2)."""
-    raise NotBuilt("s2", "session_log.publish_permission_state")
+    queued = 0
+    with _lock(root_id):
+        found = row(db, root_id)
+        pending = _pending(found)
+        with db.tx() as c:
+            if found is not None:
+                _save(c, root_id, pending=json.dumps([p for p in pending if p["id"] != request_id]))
+            if offered(db, root_id):
+                queued = _queue_events(db, root_id, [{"kind": "permission_state", "id": request_id,
+                                                      "state": state if state in PERMISSION_STATES else "expired"}])
+    if queued:
+        _queued(root_id)
 
 
-def forget(db: DB, root_id: str) -> None:
-    raise NotBuilt("s2", "session_log.forget")
+def settle_permissions(db: DB, root_id: str, holds: Any) -> int:
+    """Each published request whose hold has left ``holds`` (``daemon.holds.Holds``) gets its
+    ``permission_state``: ``answered`` when its hook took the person's answer, else ``expired``. How many."""
+    settled = 0
+    for p in _pending(row(db, root_id)):
+        agent = p.get("agent")
+        if isinstance(agent, str) and holds.held(agent, p["id"]) is not None:
+            continue
+        publish_permission_state(db, root_id, p["id"], "answered" if holds.outcome(p["id"]) == "consumed" else "expired")
+        settled += 1
+    return settled
+
+
+# -- mail in: a teammate's message to a session (section 5.11) -------------------------------------
+
+
+def _who(by: dict) -> tuple[str, str, str | None]:
+    """(kind, handle, tag) of a message's ``by``, for wake.remote_sender."""
+    kind = {"person": "person", "agent": "agent", "slack": "slack"}.get(str(by.get("kind") or ""), "person")
+    if by.get("session"):
+        kind = "supervisor"
+    handle = str(by.get("handle") or by.get("name") or by.get("sub") or "someone")
+    return kind, handle, (str(by["tag"]) if by.get("tag") else None)
+
+
+def _cached_message(db: DB, org: str, conv: str, seq: int) -> dict | None:
+    found = db.conn.execute("SELECT message FROM chat_messages WHERE org=? AND conv=? AND thread=0 AND seq=?",
+                            (org, conv, seq)).fetchone()
+    try:
+        return json.loads(found[0]) if found and found[0] else None
+    except ValueError:
+        return None
+
+
+def deliver_mail(db: DB, org: str, conv: str, events: list[dict], me: str | None) -> int:
+    """Newly applied events of a conversation: a message that mentions one of the person's own offered
+    sessions is queued for that session's lead, and a reply in the thread of a question a session asked is
+    a notice to it; both through ``gates.tell_remote``, as a teammate's information. How many were queued."""
+    from brindle import gates
+
+    if not me:
+        return 0
+    try:
+        name = json.loads((chat_cache.conv_row(db, org, conv) or {}).get("row") or "{}").get("name") or None
+    except (ValueError, AttributeError):
+        name = None
+    queued = 0
+    for e in events:
+        by = e.get("by") if isinstance(e.get("by"), dict) else {}
+        if e.get("t") == "message" and isinstance(e.get("text"), str) and e["text"]:
+            roots = {m.get("session") for m in e.get("mentions") or []
+                     if isinstance(m, dict) and m.get("sub") == me and isinstance(m.get("session"), str)}
+            roots.discard(by.get("session") if by.get("sub") == me else None)   # never a session's own words
+            ref = f"chat:{e.get('id') or conv + ':' + str(e.get('seq'))}"
+            for root_id in sorted(r for r in roots if r and offered(db, r)):
+                kind, handle, tag = _who(by)
+                gates.tell_remote(db, root_id, e["text"], kind=kind, handle=handle, tag=tag, channel=name, ref=ref)
+                queued += 1
+        elif e.get("t") == "thread" and isinstance(e.get("root"), int):
+            asked = _cached_message(db, org, conv, e["root"]) or {}
+            asker = asked.get("by") if isinstance(asked.get("by"), dict) else {}
+            root_id = asker.get("session")
+            if (asker.get("sub") == me and isinstance(root_id, str) and asked.get("kind") == "question"
+                    and not (by.get("sub") == me and by.get("session") == root_id) and offered(db, root_id)):
+                kind, handle, tag = _who(by)
+                gates.tell_remote(db, root_id, f"{handle} answered your question in its thread.", kind=kind,
+                                  handle=handle, tag=tag, channel=name,
+                                  ref=f"chat:{conv}:{e['root']}:{int(e.get('thread_seq') or 0)}")
+                queued += 1
+    return queued
+
+
+# -- the outbox's sender for session rows -----------------------------------------------------------
+
+
+def send_row(db: DB, api: Any, root_id: str, tail: str, body: dict) -> dict:
+    """One session row's server call. A log batch's ``first`` is the server's head as it last answered,
+    plus one; a status whose tag another live session holds takes the server's suggestion, once."""
+    from brindle.pro.chat_link import ChatError
+
+    if tail == "/log":
+        found = row(db, root_id) or {}
+        reply = api.log_append(root_id, {**body, "first": int(found.get("uploaded_seq") or 0) + 1})
+        if isinstance(reply.get("head"), int):
+            with db.tx() as c:
+                _save(c, root_id, uploaded_seq=reply["head"])
+        return reply
+    if tail == "/status":
+        # The status route takes no key and refuses a field it does not know; a repeat of one is harmless.
+        body = {k: v for k, v in body.items() if k != "idempotency_key"}
+        try:
+            reply = api.session_status(root_id, body)
+        except ChatError as e:
+            suggest = e.reply.get("suggest")
+            if e.code != "tag_taken" or not isinstance(suggest, str) or not TAG.match(suggest):
+                raise
+            reply = api.session_status(root_id, {**body, "tag": suggest})
+        fields: dict[str, Any] = {}
+        if isinstance(reply.get("tag"), str) and TAG.match(reply["tag"]):
+            fields["tag"] = reply["tag"]
+        if isinstance(reply.get("session_conv"), str):
+            fields["session_conv"] = reply["session_conv"]
+        if fields:
+            with db.tx() as c:
+                _save(c, root_id, **fields)
+        return reply
+    raise ValueError(f"the session outbox has no route for {tail!r}")
+
+
+# -- the uploader -----------------------------------------------------------------------------------
+
+
+def _channel(db: DB, org: str, address: str, prefer: str | None) -> str | None:
+    """The channel of ``org`` the person is in whose links name ``address`` (the one the session already
+    shows in, if it still does)."""
+    found = []
+    for conv in chat_cache.convs(db, org):
+        if conv.get("ended_at") or conv.get("type") != "channel":
+            continue
+        try:
+            links = json.loads(conv.get("row") or "{}").get("links") or []
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(links, list) and address in links:
+            found.append(conv["conv"])
+    if prefer in found:
+        return prefer
+    return sorted(found)[0] if found else None
+
+
+def _context(db: DB, org: str, root_id: str, addresses: dict[str, str | None]) -> str | None:
+    """The full check: the channel a live session is offered in, or None (private, scratch, no address,
+    no linked channel, started while chat was off, or anything unknown)."""
+    from brindle import scratch
+
+    root = db.get_agent(root_id)
+    found = row(db, root_id)
+    if root is None or root.parent_id is not None or (found and found["private"]):
+        return None
+    ws = db.get_workspace(root.workspace_id)
+    if ws is None or scratch.is_scratch(ws.repo_root):
+        return None
+    on_since = chat_cache.person(db, org, "on_since")
+    if found is None and isinstance(on_since, (int, float)) and root.created_at < on_since:
+        with db.tx() as c:     # started while chat was off: private without a switch
+            _save(c, root_id, private=1)
+        return None
+    if ws.repo_root not in addresses:
+        addresses[ws.repo_root] = chat_cache.repo_address(ws.repo_root)
+    address = addresses[ws.repo_root]
+    if not address or _owner(db, org) is None:
+        return None
+    return _channel(db, org, address, found["conv"] if found else None)
+
+
+def _live_roots(db: DB) -> dict[str, Any]:
+    from brindle import agents, sessions, tmux
+
+    panes = tmux.list_panes()
+    owners = agents.pane_owners(db, panes)
+    out: dict[str, Any] = {}
+    for (repo_root,) in db.conn.execute("SELECT DISTINCT repo_root FROM workspaces").fetchall():
+        for s in sessions.live(db, repo_root, panes, owners):
+            out[s.root.id] = s.root
+    return out
 
 
 class Uploader:
     """Follows each offered session: status on start, state, milestone and finish, a renewal every
     ``RENEW_SECONDS``, and a native session's masked log in batches through the outbox."""
 
-    def __init__(self, db_factory: Any = DB) -> None:
+    def __init__(self, db_factory: Any = DB, *, live: Callable[[DB], dict[str, Any]] = _live_roots,
+                 holds: Any = None) -> None:
         self._db_factory = db_factory
+        self._live = live
+        self._holds = holds
+        self._followers: dict[str, Any] = {}
+        self.org: str | None = None
 
     def tick(self, now: float) -> None:
-        raise NotBuilt("s2", "session_log.Uploader.tick")
+        """One pass over every local session, for the organization the link is signed in to."""
+        org = self.org
+        if not org:
+            return
+        db = self._db_factory()
+        try:
+            self._tick(db, org, now)
+        finally:
+            if self._db_factory is DB:      # a connection of its own (a test's factory may share one)
+                db.conn.close()
+
+    def _tick(self, db: DB, org: str, now: float) -> None:
+        holds = self._holds
+        if holds is None:
+            from brindle.daemon.holds import HOLDS as holds
+        live = self._live(db)
+        addresses: dict[str, str | None] = {}
+        for root_id in live:
+            try:
+                self._step(db, org, root_id, now, addresses, holds)
+            except Exception:  # noqa: BLE001 - one session's trouble never stops the others
+                log.debug("brindle: a session's chat upload failed", exc_info=True)
+        for (root_id,) in db.conn.execute("SELECT root_id FROM chat_sessions WHERE org=? AND conv!=''",
+                                          (org,)).fetchall():
+            if root_id not in live:        # it ended (or paused): finished, until it is offered again
+                try:
+                    queue_status(db, root_id, "finish", now)
+                except ValueError:
+                    with db.tx() as c:
+                        _save(c, root_id, conv="")
+                self._followers.pop(root_id, None)
+
+    def _step(self, db: DB, org: str, root_id: str, now: float, addresses: dict, holds: Any) -> None:
+        conv = _context(db, org, root_id, addresses)
+        found = row(db, root_id)
+        if conv is None:
+            if found and found["conv"]:
+                queue_status(db, root_id, "finish", now)
+            return
+        if note_offered(db, root_id, org, conv):
+            queue_status(db, root_id, "start", now)
+        else:
+            sent = (row(db, root_id) or {}).get("sent") or {}
+            state, milestone = state_of(db, root_id), _milestone(db, root_id)
+            if milestone != sent.get("milestone"):
+                queue_status(db, root_id, "milestone", now)
+            elif state != sent.get("state"):
+                queue_status(db, root_id, "state", now)
+            elif now - float((row(db, root_id) or {}).get("status_at") or 0) >= RENEW_SECONDS:
+                queue_status(db, root_id, "renew", now)
+        settle_permissions(db, root_id, holds)
+        self.upload_log(db, root_id)
 
     def upload_log(self, db: DB, root_id: str) -> int:
-        raise NotBuilt("s2", "session_log.Uploader.upload_log")
+        """A native session's new transcript events, queued for its log; a terminal CLI's session has no
+        structured log and uploads status only. How many events were queued."""
+        from brindle.daemon.routes_read import native_events_path
+        from brindle.native import events as native_events
+        from brindle.service.errors import ServiceError
+
+        if not offered(db, root_id):
+            return 0
+        root = db.get_agent(root_id)
+        if root is None or root.provider != "native":
+            return 0
+        try:
+            path = native_events_path(db, root_id)
+        except ServiceError:
+            return 0
+        if not path:
+            return 0
+        found = row(db, root_id) or {}
+        follower = self._followers.get(root_id)
+        if follower is None or str(follower.path) != path:
+            follower = self._followers[root_id] = native_events.Follower(path, int(found.get("log_seq") or 0))
+        events = [e for e in follower.events(LOG_BATCH) if e.get("type") != "delta"]
+        if not events and follower.seq == int(found.get("log_seq") or 0):
+            return 0
+        with _lock(root_id), db.tx() as c:
+            queued = _queue_events(db, root_id, events)
+            _save(c, root_id, log_seq=follower.seq)
+        if queued:
+            _queued(root_id)
+        return queued
 
 
 # -- a3 ---------------------------------------------------------------------------------------------
